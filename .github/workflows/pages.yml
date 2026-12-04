@@ -5,6 +5,7 @@ on:
   workflow_run:
     workflows: [promote]
     types: [completed]
+  workflow_dispatch:
 concurrency:
   group: pages
   cancel-in-progress: true
@@ -12,7 +13,7 @@ permissions:
   contents: read
 jobs:
   deploy:
-    if: github.event.workflow_run.conclusion == 'success'
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     permissions:
       pages: write
@@ -29,7 +30,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @pdf-editor/web build
         env: { BASE_PATH: /pdf-editor/ }
-      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5
+      - uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4
         with: { path: apps/web/dist }
       - id: deployment
-        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4
