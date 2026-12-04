@@ -43,7 +43,11 @@ importers:
         specifier: ^8.4.1
         version: 8.4.1(@types/node@22.20.7)
 
-  packages/core: {}
+  packages/core:
+    devDependencies:
+      '@types/node':
+        specifier: ^22.20.7
+        version: 22.20.7
 
 packages:
 

@@ -26,6 +26,16 @@ export class PdfDict {
   }
 }
 
+/** ストリーム（§7.3.8）。raw は展開前のバイト列。 */
+export class PdfStream {
+  constructor(
+    readonly dict: PdfDict,
+    readonly raw: Uint8Array,
+    /** ファイル（または読んだバイト列）内で raw が始まる位置 */
+    readonly offset: number,
+  ) {}
+}
+
 export type PdfObject =
   | null
   | boolean
@@ -34,4 +44,5 @@ export type PdfObject =
   | PdfString
   | PdfRef
   | PdfDict
+  | PdfStream
   | PdfObject[];
