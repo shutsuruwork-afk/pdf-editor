@@ -23,6 +23,9 @@ jobs:
       # 独立した実装による検査に使う（qpdf：構造・暗号、poppler：描画の比較）。ないと gate は失敗する。
       - name: 検査用の外部ツールを入れる
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qpdf poppler-utils
+      # 画面の検査（apps/web の *.gate.test.ts）は本物のブラウザで動かす。版は apps/web の playwright に合わせる。
+      - name: 検査用のブラウザを入れる
+        run: pnpm --filter @pdf-editor/web exec playwright install --with-deps chromium
       - run: pnpm gate
       # 監査テスト：監査役のリポジトリ（実装者は変更しない）の最新の main を、このコミットに対して実行する。
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

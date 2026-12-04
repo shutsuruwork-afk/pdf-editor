@@ -12,7 +12,8 @@
 - 作業中・作業ブランチ：`pnpm check`（変わったパッケージと、それに依存するものだけ）。
 - main への入口：`pnpm gate`（全型検査・全テスト・`*.gate.test.ts`・ビルド）。
 - 重い検査（ファジング、PDFコーパスの往復、描画の比較）は `*.gate.test.ts` に置く。
-- gate は qpdf と poppler-utils を入れてから走る（`promote.yml`）。外部ツールがなければ、その検査は飛ばさず失敗させる。
+- gate は qpdf と poppler-utils、画面の検査用の Chromium（Playwright）を入れてから走る（`promote.yml`）。
+  外部ツールがなければ、その検査は飛ばさず失敗させる。
 - `pnpm gate` は最初に `scripts/corpus.sh` で実在のPDFのコーパスを取ってくる（ネットワークが要る）。
 - gate のテストは必ず再現可能にする（乱数は固定の種）。揺らぐテストは main を止める。
 
