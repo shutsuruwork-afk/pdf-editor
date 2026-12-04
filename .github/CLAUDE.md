@@ -5,6 +5,8 @@
 - 手順：作業ブランチを `origin/main` の上に揃え（merge か rebase）、`pnpm gate` を手元で通してから、
   同じコミットを `promote/<topic>` に push する。CI が gate を通せば main がそのコミットへ早送りされる。
 - 結果は Actions で確認する。失敗したら直して作業ブランチから出し直す。
+- main は保護されている（`gate` の成功が必須・強制 push と削除は不可）。直接 push は拒否される。
+- promote が成功すると `pages` ワークフローが Web アプリを GitHub Pages に公開する。
 
 ## テストの強さ
 - 作業中・作業ブランチ：`pnpm check`（変わったパッケージと、それに依存するものだけ）。
