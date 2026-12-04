@@ -204,7 +204,7 @@ describe("PdfDocument: streams", () => {
     expect(String.fromCharCode(...(doc.getObject(6, 0) as PdfStream).raw)).toBe("xyz");
   });
 
-  it("refuses to decode streams of encrypted documents for now", () => {
+  it("refuses to decode streams when the /Encrypt dictionary is unusable", () => {
     const b = basicObjects(new PdfBuilder());
     b.stream(5, "/Filter /FlateDecode", new Uint8Array(4));
     b.obj(6, "<< /Filter /Standard /V 2 /R 3 >>");

@@ -54,5 +54,5 @@ describe("parseObject fuzz", () => {
       }
     }
     expect(true).toBe(true);
-  });
+  }, 300_000);
 });

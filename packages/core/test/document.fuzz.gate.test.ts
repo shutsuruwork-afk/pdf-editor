@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { deflateSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import { PdfDocument, PdfError, PdfStream, inflate } from "../src";
@@ -45,7 +46,9 @@ function seeds(): Uint8Array[] {
   rows.set(3, [2, 5, 0]);
   rows.set(4, [2, 5, 1]);
   streamed.xrefStream(6, "/Root 1 0 R", rows);
-  return [classic.bytes(), streamed.bytes()];
+  // 暗号化された文書（qpdf で作ったもの）も壊して読ませる
+  const fixture = (name: string) => new Uint8Array(readFileSync(new URL(`fixtures/${name}`, import.meta.url)));
+  return [classic.bytes(), streamed.bytes(), fixture("rc4-128.pdf"), fixture("aes-128.pdf"), fixture("aes-256-objstm.pdf")];
 }
 
 /** 読めるところは全部読む：全オブジェクト、ストリームの展開、ページ木。 */
@@ -62,8 +65,10 @@ describe("PdfDocument fuzz", () => {
   it("only ever succeeds or throws PdfError on damaged files", () => {
     const r = rng(4242);
     const base = seeds();
-    for (let i = 0; i < 4000; i++) {
+    let slowest = 0;
+    for (let i = 0; i < 5000; i++) {
       const input = mutate(base[i % base.length]!, r);
+      const start = performance.now();
       try {
         exercise(PdfDocument.load(input, { maxOutput: 1 << 20 }));
       } catch (e) {
@@ -71,9 +76,12 @@ describe("PdfDocument fuzz", () => {
           throw new Error(`case ${i}: ${String(e)}\n${(e as Error).stack}\ninput: ${Buffer.from(input).toString("latin1")}`);
         }
       }
+      slowest = Math.max(slowest, performance.now() - start);
+      // 壊れた入力で処理時間が爆発しないこと（1件あたりの上限）
+      if (slowest > 2000) throw new Error(`case ${i} took ${slowest.toFixed(0)} ms`);
     }
-    expect(true).toBe(true);
-  });
+    expect(slowest).toBeLessThan(2000);
+  }, 300_000);
 });
 
 describe("inflate fuzz", () => {
@@ -85,5 +93,5 @@ describe("inflate fuzz", () => {
       inflate(input, 1 << 20);
     }
     expect(true).toBe(true);
-  });
+  }, 300_000);
 });

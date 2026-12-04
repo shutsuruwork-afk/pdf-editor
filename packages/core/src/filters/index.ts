@@ -51,12 +51,9 @@ export function applyFilter(name: string, data: Uint8Array, parms: PdfDict | nul
       return ascii85Decode(data, max);
     case "RunLengthDecode":
       return runLengthDecode(data, max);
-    case "Crypt": {
-      // 既定の Identity のみ。暗号化の解除は別の層で扱う。
-      const n = parms?.get("Name");
-      if (n === undefined || (n instanceof PdfName && n.name === "Identity")) return data;
-      throw new PdfFilterError("Crypt filter other than Identity is not supported here");
-    }
+    case "Crypt":
+      // 暗号の解除は文書の層（PdfDocument.decodeStream）が先に済ませている
+      return data;
     default:
       throw new PdfFilterError(`unsupported filter ${name}`);
   }

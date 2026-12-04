@@ -56,7 +56,7 @@ function png(data: Uint8Array, bpp: number, rowLen: number): Uint8Array {
 
 function tiff(data: Uint8Array, p: PredictorParams, rowLen: number): Uint8Array {
   if (p.bitsPerComponent !== 8) throw new PdfFilterError(`unsupported TIFF predictor with ${p.bitsPerComponent} bits per component`);
-  const out = data.slice();
+  const out = new Uint8Array(data); // 複製（Buffer の slice() は複製しないため使わない）
   for (let row = 0; row < out.length; row += rowLen) {
     const end = Math.min(row + rowLen, out.length);
     for (let i = row + p.colors; i < end; i++) out[i] = out[i]! + out[i - p.colors]!;

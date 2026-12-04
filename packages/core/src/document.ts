@@ -6,8 +6,9 @@ import { PdfError } from "./errors";
 import { DEFAULT_MAX_OUTPUT, decodeStreamData } from "./filters";
 import { readPdfVersion } from "./header";
 import { Lexer } from "./lexer";
-import { PdfDict, PdfName, PdfRef, PdfStream, type PdfObject } from "./objects";
+import { PdfDict, PdfName, PdfRef, PdfStream, PdfString, type PdfObject } from "./objects";
 import { Parser } from "./parser";
+import { SecurityHandler } from "./security";
 import { findStartxref, readXrefSection, type XrefEntry } from "./xref";
 
 export interface PageEntry {
@@ -37,6 +38,17 @@ export class PdfDocument {
   /** "%PDF-" の位置。先頭にゴミがあるファイルでは 0 より大きい。 */
   readonly headerOffset: number;
 
+  /** 暗号化の解除に使う。暗号化されていない・まだ開けていないときは null。 */
+  security: SecurityHandler | null = null;
+  /** 暗号化されているが、パスワードが合わず開けていない */
+  needsPassword = false;
+  /** 暗号化の方式に対応していないなど、開けない理由 */
+  securityError: string | null = null;
+  private encryptNum: number | null = null;
+  private password = "";
+  /** 暗号化された文書で、ストリームがどのオブジェクトに属するか（ストリームの鍵に必要） */
+  private readonly streamOwner = new WeakMap<PdfStream, [number, number]>();
+
   private readonly cache = new Map<number, PdfObject>();
   private readonly objStms = new Map<number, ObjectStream | null>();
   private readonly loading = new Set<number>();
@@ -51,10 +63,12 @@ export class PdfDocument {
   }
 
   /** PDF を読む。読めないときは PdfError を投げる。 */
-  static load(data: Uint8Array, options: { maxOutput?: number } = {}): PdfDocument {
+  static load(data: Uint8Array, options: { maxOutput?: number; password?: string } = {}): PdfDocument {
     const doc = new PdfDocument(data, options.maxOutput ?? DEFAULT_MAX_OUTPUT);
+    doc.password = options.password ?? "";
     try {
       doc.readXrefChain();
+      doc.setupSecurity();
       if (!doc.catalog) throw new PdfError("document catalog not found");
     } catch (e) {
       if (!(e instanceof PdfError)) throw e;
@@ -65,6 +79,72 @@ export class PdfDocument {
 
   get isEncrypted(): boolean {
     return this.trailer.get("Encrypt") !== undefined;
+  }
+
+  /** パスワードで暗号化を解除する。合えば true。 */
+  unlock(password: string): boolean {
+    this.password = password;
+    this.setupSecurity();
+    return this.security !== null;
+  }
+
+  // --- 暗号化 ---------------------------------------------------------------
+
+  private setupSecurity(): void {
+    this.security = null;
+    this.needsPassword = false;
+    this.securityError = null;
+    this.encryptNum = null;
+    const ref = this.trailer.get("Encrypt");
+    if (ref === undefined) return;
+    if (ref instanceof PdfRef) this.encryptNum = ref.num;
+    // /Encrypt 辞書そのものは暗号化されていない。解除の前に読むので復号もされない。
+    const enc = this.resolve(ref);
+    if (!(enc instanceof PdfDict)) {
+      this.securityError = "invalid /Encrypt dictionary";
+      return;
+    }
+    const ids = this.resolve(this.trailer.get("ID"));
+    const id0 = Array.isArray(ids) && ids[0] instanceof PdfString ? ids[0].bytes : new Uint8Array(0);
+    const r = enc.get("R");
+    // R5・R6 は UTF-8、それより前は PDFDocEncoding（ここでは1文字1バイトで近似）
+    const pw =
+      typeof r === "number" && r >= 5
+        ? new TextEncoder().encode(this.password)
+        : Uint8Array.from([...this.password].filter((c) => c.charCodeAt(0) < 256), (c) => c.charCodeAt(0));
+    try {
+      this.security = SecurityHandler.open(enc, id0, pw);
+      this.needsPassword = this.security === null;
+    } catch (e) {
+      if (!(e instanceof PdfError)) throw e;
+      this.securityError = e.message;
+    }
+    // 解除の前に読んだオブジェクトは復号されていないので捨てる
+    const keep = this.encryptNum !== null ? this.cache.get(this.encryptNum) : undefined;
+    this.cache.clear();
+    this.objStms.clear();
+    if (keep !== undefined && this.encryptNum !== null) this.cache.set(this.encryptNum, keep);
+  }
+
+  /** 読んだオブジェクトの中の文字列を復号し、ストリームの持ち主を記録する（§7.6.2）。 */
+  private decryptTree(o: PdfObject, num: number, gen: number): PdfObject {
+    const sec = this.security;
+    if (!sec) return o;
+    if (o instanceof PdfString) return new PdfString(sec.decryptString(o.bytes, num, gen), o.hex);
+    if (Array.isArray(o)) return o.map((x) => this.decryptTree(x, num, gen));
+    if (o instanceof PdfDict) {
+      const m = new Map<string, PdfObject>();
+      for (const [k, v] of o.map) m.set(k, this.decryptTree(v, num, gen));
+      return new PdfDict(m);
+    }
+    if (o instanceof PdfStream) {
+      const type = o.dict.get("Type");
+      if (type instanceof PdfName && type.name === "XRef") return o; // xref ストリームは暗号化されない
+      const s = new PdfStream(this.decryptTree(o.dict, num, gen) as PdfDict, o.raw, o.offset);
+      this.streamOwner.set(s, [num, gen]);
+      return s;
+    }
+    return o;
   }
 
   get catalog(): PdfDict | null {
@@ -153,13 +233,32 @@ export class PdfDocument {
     return o instanceof PdfRef ? null : o;
   }
 
-  /** ストリームを展開する。暗号化された文書のストリームはまだ扱えない。 */
+  /** ストリームを（暗号化されていれば復号してから）展開する。 */
   decodeStream(stream: PdfStream): Uint8Array {
+    let raw = stream.raw;
     const type = this.resolve(stream.dict.get("Type"));
-    if (this.isEncrypted && !(type instanceof PdfName && type.name === "XRef")) {
-      throw new PdfError("encrypted documents are not supported yet");
+    const typeName = type instanceof PdfName ? type.name : null;
+    if (this.isEncrypted && typeName !== "XRef") {
+      if (this.securityError) throw new PdfError(this.securityError);
+      if (!this.security) throw new PdfError("password required");
+      const owner = this.streamOwner.get(stream);
+      // /EncryptMetadata false なら XMP メタデータは暗号化されていない
+      if (owner && !(typeName === "Metadata" && !this.security.encryptMetadata)) {
+        raw = this.security.decryptStream(raw, owner[0], owner[1], this.cryptFilterName(stream.dict));
+      }
     }
-    return decodeStreamData(stream.dict, stream.raw, (o) => this.resolve(o), this.maxOutput);
+    return decodeStreamData(stream.dict, raw, (o) => this.resolve(o), this.maxOutput);
+  }
+
+  /** ストリーム自身が /Crypt フィルタで暗号フィルタを指定していれば、その名前（§7.4.10）。 */
+  private cryptFilterName(dict: PdfDict): string | undefined {
+    const f = this.resolve(dict.get("Filter"));
+    const first = Array.isArray(f) ? this.resolve(f[0]) : f;
+    if (!(first instanceof PdfName) || first.name !== "Crypt") return undefined;
+    const p = this.resolve(dict.get("DecodeParms"));
+    const parms = this.resolve(Array.isArray(p) ? p[0] : p);
+    const name = parms instanceof PdfDict ? parms.get("Name") : undefined;
+    return name instanceof PdfName ? name.name : "Identity";
   }
 
   private parser(data: Uint8Array, pos: number): Parser {
@@ -178,7 +277,10 @@ export class PdfDocument {
       if (at >= this.data.length) continue;
       try {
         const obj = this.parser(this.data, at).parseIndirectObject();
-        if (obj.num === num && obj.gen === gen) return obj.value;
+        if (obj.num === num && obj.gen === gen) {
+          // オブジェクトストリームの中身は、ストリームごと復号されるので個別には復号しない
+          return num === this.encryptNum ? obj.value : this.decryptTree(obj.value, num, gen);
+        }
       } catch (e) {
         if (!(e instanceof PdfError)) throw e;
       }
@@ -248,17 +350,38 @@ export class PdfDocument {
     }
     if (this.entries.size === 0) throw new PdfError("no PDF objects found");
 
-    const trailers: PdfDict[] = [];
+    // [ファイル内の位置, 辞書]。後ろにあるものほど新しい。
+    const trailers: [number, PdfDict][] = [];
     for (let i = text.indexOf("trailer"); i >= 0; i = text.indexOf("trailer", i + 1)) {
       try {
         const t = new Parser(this.data, i + "trailer".length).parseObject();
-        if (t instanceof PdfDict) trailers.push(t);
+        if (t instanceof PdfDict) trailers.push([i, t]);
       } catch (e) {
         if (!(e instanceof PdfError)) throw e;
       }
     }
+    const newestFirst = (list: [number, PdfDict][]) => [...list].sort((a, b) => b[0] - a[0]).map(([, d]) => d);
 
-    // オブジェクトストリームの中身と、xref ストリームの辞書（trailer の代わり）を拾う
+    this.trailer = mergeTrailers(newestFirst(trailers));
+    this.setupSecurity();
+    const scanned = this.scanObjects();
+    let catalog = scanned.catalog;
+    const xrefDicts = scanned.xrefDicts;
+    const hadSecurity = this.trailer.get("Encrypt") !== undefined;
+    this.trailer = mergeTrailers(newestFirst([...trailers, ...xrefDicts]));
+    if (!hadSecurity && this.trailer.get("Encrypt") !== undefined) {
+      // /Encrypt が xref ストリームの辞書にしかなかった：解除してから中身を拾い直す
+      this.setupSecurity();
+      ({ catalog } = this.scanObjects());
+    }
+    if (!(this.resolve(this.trailer.get("Root")) instanceof PdfDict) && catalog) {
+      this.trailer.map.set("Root", catalog);
+    }
+  }
+
+  /** 走査で見つけたオブジェクトから、オブジェクトストリームの中身・xref ストリームの辞書・カタログを拾う。 */
+  private scanObjects(): { xrefDicts: [number, PdfDict][]; catalog: PdfRef | null } {
+    const xrefDicts: [number, PdfDict][] = [];
     const direct = [...this.entries.entries()];
     let catalog: PdfRef | null = null;
     for (const [num, e] of direct) {
@@ -267,7 +390,7 @@ export class PdfDocument {
       const dict = v instanceof PdfStream ? v.dict : v instanceof PdfDict ? v : null;
       const type = dict?.get("Type");
       if (!(type instanceof PdfName)) continue;
-      if (type.name === "XRef" && dict) trailers.push(dict);
+      if (type.name === "XRef" && dict) xrefDicts.push([e.offset, dict]);
       if (type.name === "Catalog") catalog = new PdfRef(num, e.gen);
       if (type.name === "ObjStm") {
         const os = this.objectStream(num);
@@ -276,10 +399,7 @@ export class PdfDocument {
         });
       }
     }
-    this.trailer = mergeTrailers(trailers.reverse());
-    if (!(this.resolve(this.trailer.get("Root")) instanceof PdfDict) && catalog) {
-      this.trailer.map.set("Root", catalog);
-    }
+    return { xrefDicts, catalog };
   }
 
   // --- ページ ---------------------------------------------------------------

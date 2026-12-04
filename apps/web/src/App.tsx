@@ -1,32 +1,34 @@
 import { useState } from "react";
 import { PdfDocument, PdfError } from "@pdf-editor/core";
 
-type Loaded =
-  | { name: string; size: number; version: string | null; pages: number; recovered: boolean; encrypted: boolean }
-  | { name: string; size: number; error: string };
+type Loaded = { name: string; size: number } & ({ doc: PdfDocument } | { error: string });
 
 export function App() {
   const [file, setFile] = useState<Loaded | null>(null);
+  const [password, setPassword] = useState("");
+  const [wrongPassword, setWrongPassword] = useState(false);
+  const [, rerender] = useState(0);
 
   async function onChange(e: React.ChangeEvent<HTMLInputElement>) {
     const f = e.target.files?.[0];
     if (!f) return;
     // ファイルはブラウザ内だけで読む。外部には送らない。
     const data = new Uint8Array(await f.arrayBuffer());
+    setPassword("");
+    setWrongPassword(false);
     try {
-      const doc = PdfDocument.load(data);
-      setFile({
-        name: f.name,
-        size: f.size,
-        version: doc.version,
-        pages: doc.getPages().length,
-        recovered: doc.recovered,
-        encrypted: doc.isEncrypted,
-      });
+      setFile({ name: f.name, size: f.size, doc: PdfDocument.load(data) });
     } catch (err) {
       if (!(err instanceof PdfError)) throw err;
       setFile({ name: f.name, size: f.size, error: err.message });
     }
+  }
+
+  function onUnlock(e: React.FormEvent) {
+    e.preventDefault();
+    if (!file || !("doc" in file)) return;
+    setWrongPassword(!file.doc.unlock(password));
+    rerender((n) => n + 1);
   }
 
   return (
@@ -47,11 +49,36 @@ export function App() {
           ) : (
             <>
               <dt>PDF のバージョン</dt>
-              <dd>{file.version ?? "（ヘッダーなし）"}</dd>
+              <dd>{file.doc.version ?? "（ヘッダーなし）"}</dd>
               <dt>ページ数</dt>
-              <dd>{file.pages}</dd>
-              {file.recovered && <dd>※ 目次（xref）が壊れていたため、ファイル全体から組み立て直しました</dd>}
-              {file.encrypted && <dd>※ 暗号化されています（中身の表示はまだ対応していません）</dd>}
+              <dd>{file.doc.getPages().length}</dd>
+              {file.doc.recovered && <dd>※ 目次（xref）が壊れていたため、ファイル全体から組み立て直しました</dd>}
+              {file.doc.isEncrypted && (
+                <>
+                  <dt>暗号化</dt>
+                  <dd>
+                    {file.doc.securityError
+                      ? `対応していない方式です（${file.doc.securityError}）`
+                      : file.doc.needsPassword
+                        ? "パスワードが必要です"
+                        : `解除済み（R${file.doc.security?.revisionNumber}${file.doc.security?.isOwner ? "・所有者" : ""}）`}
+                  </dd>
+                  {file.doc.needsPassword && (
+                    <dd>
+                      <form onSubmit={onUnlock}>
+                        <input
+                          type="password"
+                          aria-label="パスワード"
+                          value={password}
+                          onChange={(e) => setPassword(e.target.value)}
+                        />
+                        <button type="submit">開く</button>
+                        {wrongPassword && <span role="alert">　パスワードが違います</span>}
+                      </form>
+                    </dd>
+                  )}
+                </>
+              )}
             </>
           )}
         </dl>
