@@ -1,5 +1,6 @@
 # main が promote で更新されたら、Web アプリを GitHub Pages に公開する。
 # （GITHUB_TOKEN による main への push は他のワークフローを起動しないため、promote の完了を合図にする）
+# ビルドと公開はジョブを分ける（GitHub の推奨構成。同じジョブだと公開側が成果物を見つけられないことがある）。
 name: pages
 on:
   workflow_run:
@@ -12,15 +13,9 @@ concurrency:
 permissions:
   contents: read
 jobs:
-  deploy:
+  build:
     if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
-    permissions:
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with: { ref: main }
@@ -32,5 +27,15 @@ jobs:
         env: { BASE_PATH: /pdf-editor/ }
       - uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4
         with: { path: apps/web/dist }
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
       - id: deployment
         uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4
