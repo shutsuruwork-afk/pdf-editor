@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MAX_DEPTH, PdfDict, PdfName, PdfRef, PdfString, parseObject, readPdfVersion } from "../src";
+import { MAX_DEPTH, Parser, PdfDict, PdfName, PdfRef, PdfStream, PdfString, PdfSyntaxError, parseObject, readPdfVersion, type PdfObject } from "../src";
 
 const enc = (s: string) => Uint8Array.from(s, (c) => c.charCodeAt(0));
 const parse = (s: string) => parseObject(enc(s));
@@ -62,5 +62,59 @@ describe("very long tokens", () => {
     expect(() => parseObject(digits)).not.toThrow(RangeError);
     const word = new Uint8Array(1_000_000).fill(0x61);
     expect(() => parseObject(word)).toThrow(/unexpected keyword/);
+  });
+});
+
+// 実在のPDF（pdf.js のテスト用コーパス）で見つかった壊れ方。qpdf・pdf.js と同じく、読めるところは読む。
+describe("damaged objects found in real files", () => {
+  const indirect = (s: string) => new Parser(enc(s), 0).parseIndirectObject();
+
+  it("reads an empty indirect object as null", () => {
+    expect(indirect("1 0 obj % ---- Dummy ----\r\nendobj\r\n")).toEqual({ num: 1, gen: 0, value: null });
+  });
+
+  it("skips unknown keywords where a dictionary key is expected (a name with a space in it)", () => {
+    const d = parse("<< /FontName /AASGAA+Arial,Unicode MS /ItalicAngle 0 >>") as PdfDict;
+    expect((d.get("FontName") as PdfName).name).toBe("AASGAA+Arial,Unicode");
+    expect(d.get("ItalicAngle")).toBe(0);
+    expect(d.map.size).toBe(2);
+  });
+
+  it("drops an entry whose value is an unknown keyword", () => {
+    const d = parse("<< /A junk /B 1 >>") as PdfDict;
+    expect([...d.map.keys()]).toEqual(["B"]);
+    expect(parse("[1 junk 2]")).toEqual([1, 2]);
+  });
+
+  it("skips stray delimiters that cannot start a value", () => {
+    const d = parse("<< /Kids 3 0 R] /Count 1 { } >>") as PdfDict;
+    expect(d.get("Kids")).toEqual(new PdfRef(3, 0));
+    expect(d.get("Count")).toBe(1);
+    expect(parse("[1 { 2 } 3]")).toEqual([1, 2, 3]);
+  });
+
+  it("treats >> inside an array as the end of an unterminated array", () => {
+    const d = parse("<< /Kids [1 0 R >> ") as PdfDict;
+    expect(d.get("Kids")).toEqual([new PdfRef(1, 0)]);
+  });
+
+  it("ends an unterminated dictionary at endobj or stream, leaving the keyword for the caller", () => {
+    expect(indirect("4 0 obj << /Type /Page /Rotate 90 endobj")).toEqual({
+      num: 4,
+      gen: 0,
+      value: new PdfDict(new Map<string, PdfObject>([["Type", new PdfName("Page")], ["Rotate", 90]])),
+    });
+    const s = indirect("5 0 obj << /Length 3 stream\nabc\nendstream endobj").value as PdfStream;
+    expect(s).toBeInstanceOf(PdfStream);
+    expect(String.fromCharCode(...s.raw)).toBe("abc");
+  });
+
+  it("drops a key that has no value at the end of a dictionary", () => {
+    expect([...(parse("<< /A 1 /Resources >>") as PdfDict).map.keys()]).toEqual(["A"]);
+  });
+
+  it("still rejects a lone unknown keyword or a stray delimiter at the top level", () => {
+    expect(() => parse("junk")).toThrow(PdfSyntaxError);
+    expect(() => parse("]")).toThrow(PdfSyntaxError);
   });
 });

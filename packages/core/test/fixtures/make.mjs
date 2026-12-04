@@ -42,6 +42,10 @@ make("aes-128-user.pdf", enc("secret", 128, "--use-aes=y"));
 make("aes-256-user.pdf", enc("pässwörd", 256));
 make("aes-256-objstm.pdf", ["--object-streams=generate", ...enc("", 256)]);
 make("aes-128-cleartext-metadata.pdf", enc("", 128, "--use-aes=y", "--cleartext-metadata"));
+// R6 のパスワードは SASLprep（RFC 4013）をかけてから使う。qpdf はかけない。
+// 利用者が "Ⅸ"（U+2168）と打ったとき、前者は "IX" を、後者は "Ⅸ" をそのまま鍵の材料にする。
+make("aes-256-saslprep.pdf", enc("IX", 256)); // 仕様どおりに作られた文書：SASLprep で開く
+make("aes-256-raw-password.pdf", enc("Ⅸ", 256)); // SASLprep をかけない作成ソフト：元の文字列でも試して開く
 // aes-256-edge.pdf は作り直さない（qpdf は R5・R6 の salt を固定できず、作り直すと境界から外れるため）。
 // これは Algorithm 2.B の終了条件の境界（64回目の後の E の最後のバイトがちょうど 32）に当たるファイルで、
 // 利用者パスワード "edge-<n>" で qpdf に暗号化させては調べることを、当たるまで繰り返して得た（今のファイルは edge-7）。

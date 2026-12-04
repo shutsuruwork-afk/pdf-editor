@@ -9,3 +9,6 @@
 - 独立した実装（qpdf など）で作ったテスト用PDFは `test/fixtures/`（作り方は `make.mjs`）。自作の組み立ては `test/helpers/build.ts`。
 - 編集は `setObject`・`createObject` を通す。読んだオブジェクト（辞書の map・配列）を直接書き換えない（保存されず、表示と食い違う）。
 - `*.external.gate.test.ts` は独立した実装（qpdf・poppler の pdftoppm）で結果を確かめる。手元で gate を回すにはこの2つが要る。
+- 実在のPDFのコーパス（pdf.js のテスト用PDF）は `scripts/corpus.sh` で `.corpus/` に取る（git の管理外）。検査は
+  `test/helpers/corpus.ts`、ファイルごとの結果の基準は `test/corpus/*.tsv`。結果が変わったら（改善でも）基準を更新し、
+  差分をコミットで見せる。

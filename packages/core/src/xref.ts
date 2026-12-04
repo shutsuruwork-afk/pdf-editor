@@ -21,6 +21,8 @@ export interface XrefSection {
 }
 
 const STARTXREF = Uint8Array.from("startxref", (c) => c.charCodeAt(0));
+/** これより大きいオブジェクト番号を示す xref は壊れているとみなす（多くの実装の整数の上限） */
+const MAX_OBJECT_NUMBER = 2 ** 31 - 1;
 
 /** ファイル末尾側の startxref が指す位置。見つからなければ null。 */
 export function findStartxref(data: Uint8Array): number | null {
@@ -47,7 +49,10 @@ function readTable(data: Uint8Array, lexer: Lexer): XrefSection {
     const t = lexer.next();
     if (t.type === "keyword" && t.value === "trailer") break;
     const c = lexer.next();
-    if (t.type !== "number" || !t.integer || t.value < 0 || c.type !== "number" || !c.integer || c.value < 0) {
+    if (
+      t.type !== "number" || !t.integer || t.value < 0 || c.type !== "number" || !c.integer || c.value < 0 ||
+      t.value + c.value - 1 > MAX_OBJECT_NUMBER
+    ) {
       throw new PdfSyntaxError("invalid xref subsection header", lexer.pos);
     }
     let start = t.value;
@@ -91,6 +96,9 @@ function readStream(data: Uint8Array, offset: number): XrefSection {
   const size = dict.get("Size");
   const index = intArray(dict.get("Index")) ?? (typeof size === "number" ? [0, size] : null);
   if (!index || index.length % 2 !== 0) throw new PdfSyntaxError("invalid /Index in xref stream", offset);
+  for (let i = 0; i < index.length; i += 2) {
+    if (index[i]! + index[i + 1]! - 1 > MAX_OBJECT_NUMBER) throw new PdfSyntaxError("invalid /Index in xref stream", offset);
+  }
   // xref ストリーム自身は暗号化されない（§7.6.3）。/Length も直接値でなければならない。
   const rows = decodeStreamData(dict, obj.value.raw);
 

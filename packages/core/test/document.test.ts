@@ -215,3 +215,55 @@ describe("PdfDocument: streams", () => {
     expect((doc.resolve(doc.catalog?.get("Pages")) as PdfDict).get("Type")).toEqual(new PdfName("Pages"));
   });
 });
+
+// 実在のPDF（pdf.js のテスト用コーパス）で見つかった壊れ方
+describe("PdfDocument: damage found in real files", () => {
+  it("treats an in-use xref entry at offset 0 as a missing object, without rebuilding (like qpdf and pdf.js)", () => {
+    const b = basicObjects(new PdfBuilder());
+    const entries = new Map<number, [number, number, "n" | "f"]>([
+      [0, [0, 65535, "f"]],
+      ...[1, 2, 3, 4].map((n) => [n, [b.offsets.get(n)!, 0, "n"]] as [number, [number, number, "n"]]),
+      [5, [0, 0, "n"]], // 実在しないオブジェクトを「使用中・位置0」と書く作成ソフトがある
+    ]);
+    b.xrefTable("<< /Size 6 /Root 1 0 R >>", entries);
+    const doc = PdfDocument.load(b.bytes());
+    expect(doc.getObject(5, 0)).toBeNull();
+    expect(doc.recovered).toBe(false);
+    expect(doc.getPages()).toHaveLength(2);
+  });
+
+  it("rebuilds when an xref subsection claims impossible object numbers", () => {
+    // 小節「2 3」が壊れて「4294967296 3」になった：カタログ（1番）は読めるが、ページ木が消える
+    const b = basicObjects(new PdfBuilder());
+    const at = b.length;
+    const row = (n: number) => `${String(b.offsets.get(n)).padStart(10, "0")} 00000 n\r\n`;
+    b.write(`xref\n0 2\n0000000000 65535 f\r\n${row(1)}4294967296 3\n${row(2)}${row(3)}${row(4)}`);
+    b.write(`trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n${at}\n%%EOF\n`);
+    const doc = PdfDocument.load(b.bytes());
+    expect(doc.recovered).toBe(true);
+    expect(doc.getPages()).toHaveLength(2);
+  });
+
+  it("reads /Kids that points straight at a single page instead of an array", () => {
+    const b = new PdfBuilder();
+    b.obj(1, "<< /Type /Catalog /Pages 2 0 R >>");
+    b.obj(2, "<< /Type /Pages /Kids 3 0 R /Count 1 >>");
+    b.obj(3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>");
+    b.xrefTable("<< /Size 4 /Root 1 0 R >>");
+    const pages = PdfDocument.load(b.bytes()).getPages();
+    expect(pages.map((p) => p.ref?.num)).toEqual([3]);
+  });
+
+  it("does not rebuild when an object stream exists but cannot be decoded", () => {
+    const b = new PdfBuilder("%PDF-1.5\n");
+    b.obj(1, "<< /Type /Catalog /Pages 2 0 R >>");
+    b.obj(2, "<< /Type /Pages /Kids [] /Count 0 >>");
+    b.stream(3, "/Type /ObjStm /N 1 /First 4 /Filter /DCTDecode", enc("4 0 << >>"));
+    const rows = b.rows();
+    rows.set(4, [2, 3, 0]);
+    b.xrefStream(5, "/Root 1 0 R", rows);
+    const doc = PdfDocument.load(b.bytes());
+    expect(doc.getObject(4, 0)).toBeNull();
+    expect(doc.recovered).toBe(false);
+  });
+});

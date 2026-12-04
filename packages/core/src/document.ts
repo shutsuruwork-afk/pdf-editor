@@ -8,7 +8,7 @@ import { readPdfVersion } from "./header";
 import { Lexer } from "./lexer";
 import { PdfDict, PdfName, PdfRef, PdfStream, PdfString, type PdfObject } from "./objects";
 import { Parser } from "./parser";
-import { SecurityHandler } from "./security";
+import { SecurityHandler, saslprep } from "./security";
 import { ByteWriter, writeIndirect, writeXrefStream, writeXrefTable, type XrefRow } from "./writer";
 import { findStartxref, readXrefSection, type XrefEntry } from "./xref";
 
@@ -96,11 +96,11 @@ export class PdfDocument {
     return this.trailer.get("Encrypt") !== undefined;
   }
 
-  /** パスワードで暗号化を解除する。合えば true。 */
+  /** パスワードで暗号化を解除する。合えば（鍵が得られれば）true。 */
   unlock(password: string): boolean {
     this.password = password;
     this.setupSecurity();
-    return this.security !== null;
+    return this.security?.hasKey ?? false;
   }
 
   // --- 暗号化 ---------------------------------------------------------------
@@ -122,13 +122,20 @@ export class PdfDocument {
     const ids = this.resolve(this.trailer.get("ID"));
     const id0 = Array.isArray(ids) && ids[0] instanceof PdfString ? ids[0].bytes : new Uint8Array(0);
     const r = enc.get("R");
-    // R5・R6 は UTF-8、それより前は PDFDocEncoding（ここでは1文字1バイトで近似）
-    const pw =
+    // R5・R6 は SASLprep の後の UTF-8（前処理をしない作成ソフトもあるので、元の文字列でも試す）。
+    // それより前は PDFDocEncoding（ここでは1文字1バイトで近似）。
+    const utf8 = (s: string) => new TextEncoder().encode(s);
+    const candidates =
       typeof r === "number" && r >= 5
-        ? new TextEncoder().encode(this.password)
-        : Uint8Array.from([...this.password].filter((c) => c.charCodeAt(0) < 256), (c) => c.charCodeAt(0));
+        ? [utf8(saslprep(this.password)), utf8(this.password)]
+        : [Uint8Array.from([...this.password].filter((c) => c.charCodeAt(0) < 256), (c) => c.charCodeAt(0))];
     try {
-      this.security = SecurityHandler.open(enc, id0, pw);
+      for (const pw of candidates) {
+        this.security = SecurityHandler.open(enc, id0, pw);
+        if (this.security) break;
+      }
+      // 埋め込みファイルだけが暗号化された文書は、パスワードなしでも本文を読める
+      this.security ??= SecurityHandler.withoutPassword(enc);
       this.needsPassword = this.security === null;
     } catch (e) {
       if (!(e instanceof PdfError)) throw e;
@@ -138,6 +145,7 @@ export class PdfDocument {
     const keep = this.encryptNum !== null ? this.cache.get(this.encryptNum) : undefined;
     this.cache.clear();
     this.objStms.clear();
+    this.undecodableObjStms.clear();
     if (keep !== undefined && this.encryptNum !== null) this.cache.set(this.encryptNum, keep);
   }
 
@@ -224,6 +232,9 @@ export class PdfDocument {
     const e = this.entries.get(num);
     if (!e || e.type === 0) return null;
     if (e.type === 1 ? e.gen !== gen : gen !== 0) return null;
+    // 位置0はファイルの先頭（ヘッダ）で、オブジェクトはありえない。作成ソフトの誤りで、
+    // 「使っていない」の意味で書かれる。組み立て直さずに null とする（qpdf・pdf.js と同じ）。
+    if (e.type === 1 && e.offset === 0 && !this.recovered) return null;
     if (this.cache.has(num)) return this.cache.get(num)!;
     if (this.loading.has(num)) return null; // 自分自身に依存する循環（例：/Length が自分を指す）
     this.loading.add(num);
@@ -273,7 +284,17 @@ export class PdfDocument {
     // 持ち主がないのは、編集で新しく作ったストリーム（中身は平文）
     const owner = this.streamOwner.get(stream);
     if (!owner) return stream.raw;
-    return this.security.decryptStream(stream.raw, owner[0], owner[1], this.cryptFilterName(stream.dict));
+    return this.security.decryptStream(stream.raw, owner[0], owner[1], this.streamCryptFilter(stream.dict));
+  }
+
+  /** ストリームに使う暗号フィルタの名前。undefined なら既定の StmF。 */
+  private streamCryptFilter(dict: PdfDict): string | undefined {
+    const own = this.cryptFilterName(dict);
+    if (own !== undefined) return own;
+    // 埋め込みファイルは /EFF の暗号フィルタを使う（§7.6.5）
+    const type = this.resolve(dict.get("Type"));
+    if (type instanceof PdfName && type.name === "EmbeddedFile") return this.security?.embeddedFileFilter;
+    return undefined;
   }
 
   /** ストリーム自身が /Crypt フィルタで暗号フィルタを指定していれば、その名前（§7.4.10）。 */
@@ -314,6 +335,9 @@ export class PdfDocument {
     return undefined;
   }
 
+  /** オブジェクトストリームのうち、ストリームはあるが展開できなかったもの（パスワードがない、壊れているなど） */
+  private readonly undecodableObjStms = new Set<number>();
+
   private objectStream(num: number): ObjectStream | null {
     if (this.objStms.has(num)) return this.objStms.get(num)!;
     this.objStms.set(num, null); // 循環に備えて先に埋める
@@ -339,6 +363,7 @@ export class PdfDocument {
           result = { data, first, nums, offsets };
         } catch (err) {
           if (!(err instanceof PdfError)) throw err;
+          this.undecodableObjStms.add(num);
         }
       }
     }
@@ -348,7 +373,8 @@ export class PdfDocument {
 
   private readFromObjectStream(num: number, stream: number, index: number): PdfObject | undefined {
     const os = this.objectStream(stream);
-    if (!os) return undefined;
+    // 展開できないなら、組み立て直しても同じストリームしか見つからない：null とする
+    if (!os) return this.undecodableObjStms.has(stream) ? null : undefined;
     const i = os.nums[index] === num ? index : os.nums.indexOf(num);
     if (i < 0) return undefined;
     try {
@@ -369,6 +395,7 @@ export class PdfDocument {
     this.entries.clear();
     this.cache.clear();
     this.objStms.clear();
+    this.undecodableObjStms.clear();
     const text = latin1(this.data);
     const re = /(?<![0-9A-Za-z.+-])(\d{1,10})[\0\t\n\f\r ]+(\d{1,5})[\0\t\n\f\r ]+obj(?![A-Za-z0-9])/g;
     for (let m = re.exec(text); m; m = re.exec(text)) {
@@ -502,7 +529,7 @@ export class PdfDocument {
     for (const num of [...this.changes.keys()].sort((a, b) => a - b)) {
       const { gen, value } = this.changes.get(num)!;
       rows.set(num, { type: 1, offset: w.position, gen });
-      writeIndirect(w, num, gen, value, this.encryptionHooks(num, gen, random));
+      writeIndirect(w, num, gen, value, this.encryptionHooks(num, gen, value, random));
     }
     // 書く途中で xref の誤りに気づいて組み立て直した：全体の xref を書くために最初からやり直す
     if (this.recovered !== wasRecovered) return this.save(options);
@@ -545,9 +572,14 @@ export class PdfDocument {
   }
 
   /** 暗号化された文書で、オブジェクト num gen として書くときの文字列・ストリームの暗号化（§7.6.2）。 */
-  private encryptionHooks(num: number, gen: number, random: (n: number) => Uint8Array) {
+  private encryptionHooks(num: number, gen: number, value: PdfObject, random: (n: number) => Uint8Array) {
     const sec = this.security;
     if (!this.isEncrypted || !sec) return {};
+    // xref ストリームは、辞書の文字列も含めて暗号化しない（§7.6.3。読むときも復号しない）
+    if (value instanceof PdfStream) {
+      const type = this.resolve(value.dict.get("Type"));
+      if (type instanceof PdfName && type.name === "XRef") return {};
+    }
     return {
       string: (b: Uint8Array) => sec.encryptString(b, num, gen, random(16)),
       stream: (s: PdfStream) => {
@@ -555,7 +587,7 @@ export class PdfDocument {
         const owner = this.streamOwner.get(s);
         // 同じオブジェクトとして読んだストリームは、同じ鍵で暗号化されたままなのでそのまま書く
         if (owner && owner[0] === num && owner[1] === gen) return s.raw;
-        return sec.encryptStream(this.plainRaw(s), num, gen, random(16), this.cryptFilterName(s.dict));
+        return sec.encryptStream(this.plainRaw(s), num, gen, random(16), this.streamCryptFilter(s.dict));
       },
     };
   }
@@ -580,9 +612,12 @@ export class PdfDocument {
       const dict = this.resolve(node);
       if (!(dict instanceof PdfDict)) continue;
       const type = this.resolve(dict.get("Type"));
-      const kids = this.resolve(dict.get("Kids"));
+      const rawKids = dict.get("Kids");
+      const resolved = this.resolve(rawKids);
+      // /Kids が配列でなく1つの子を直接指す壊れたファイルもある（qpdf・poppler と同じく1つの子として読む）
+      const kids = Array.isArray(resolved) ? resolved : resolved instanceof PdfDict ? [rawKids!] : null;
       const typeName = type instanceof PdfName ? type.name : null;
-      if (typeName !== "Page" && Array.isArray(kids)) {
+      if (typeName !== "Page" && kids) {
         for (let i = kids.length - 1; i >= 0; i--) stack.push(kids[i]!);
       } else if (typeName === "Page" || typeName === null) {
         // /Type が欠けた葉もページとみなす。それ以外の種類（Catalog など）は飛ばす。

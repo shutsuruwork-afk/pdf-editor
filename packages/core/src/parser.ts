@@ -22,6 +22,9 @@ export interface IndirectObject {
 
 const ENDSTREAM = Uint8Array.from("endstream", (c) => c.charCodeAt(0));
 
+/** ファイルの構造を表すキーワード。配列・辞書の途中でこれが来たら、その配列・辞書は閉じ忘れとみなす。 */
+const STRUCTURAL = new Set(["obj", "endobj", "stream", "endstream", "xref", "trailer", "startxref"]);
+
 export function indexOfBytes(hay: Uint8Array, needle: Uint8Array, from: number): number {
   const first = needle[0]!;
   for (let i = hay.indexOf(first, from); i >= 0 && i + needle.length <= hay.length; i = hay.indexOf(first, i + 1)) {
@@ -60,6 +63,8 @@ export class Parser {
     ) {
       throw new PdfSyntaxError("expected indirect object header", start);
     }
+    // 中身のない「n g obj endobj」は null として読む（qpdf・pdf.js と同じ）
+    if (this.peekKeyword("endobj")) return { num: n.value, gen: g.value, value: null };
     let value = this.parseObject();
     if (value instanceof PdfDict && this.peekKeyword("stream")) value = this.readStream(value);
     this.peekKeyword("endobj"); // endobj は欠けていても受け入れる
@@ -145,12 +150,36 @@ export class Parser {
     return num;
   }
 
+  /**
+   * 配列・辞書（inside）の中で読んだ字句のうち、値にならないものの扱い。
+   * - 構造のキーワード・外側を閉じる記号（配列の中の >>）："close"。位置を戻し、閉じ忘れとして終える。
+   * - true・false・null 以外の知らないキーワード、場違いな記号（辞書の中の ]、{ }）："skip"。読み飛ばす。
+   * - それ以外："value"。
+   */
+  private strayToken(tok: Token, start: number, inside: "array" | "dict"): "close" | "skip" | "value" {
+    if (tok.type === "keyword") {
+      if (tok.value === "true" || tok.value === "false" || tok.value === "null") return "value";
+      if (!STRUCTURAL.has(tok.value)) return "skip";
+    } else if (tok.type === "delim") {
+      if (tok.value === "[" || tok.value === "<<") return "value";
+      if (!(inside === "array" && tok.value === ">>")) return "skip";
+    } else {
+      return "value";
+    }
+    this.lexer.pos = start;
+    return "close";
+  }
+
   private parseArray(depth: number): PdfObject[] {
     const out: PdfObject[] = [];
     for (;;) {
+      const start = this.lexer.pos;
       const tok = this.lexer.next();
       if (tok.type === "delim" && tok.value === "]") return out;
       if (tok.type === "eof") throw new PdfSyntaxError("unterminated array", this.lexer.pos);
+      const kind = this.strayToken(tok, start, "array");
+      if (kind === "close") return out;
+      if (kind === "skip") continue;
       out.push(this.parseFrom(tok, depth + 1));
     }
   }
@@ -158,19 +187,25 @@ export class Parser {
   private parseDict(depth: number): PdfDict {
     const dict = new PdfDict();
     for (;;) {
+      const start = this.lexer.pos;
       const tok = this.lexer.next();
       if (tok.type === "delim" && tok.value === ">>") return dict;
       if (tok.type === "eof") throw new PdfSyntaxError("unterminated dictionary", this.lexer.pos);
       if (tok.type !== "name") {
-        // キーが名前でない壊れた辞書：その値を読み捨てて続行する。
-        this.parseFrom(tok, depth + 1);
+        // キーが名前でない壊れた辞書：知らないキーワードは読み飛ばし、それ以外はその値を読み捨てて続行する。
+        // 例：/FontName /AASGAA+Arial,Unicode MS（名前に空白が混ざっている）
+        const kind = this.strayToken(tok, start, "dict");
+        if (kind === "close") return dict;
+        if (kind === "value") this.parseFrom(tok, depth + 1);
         continue;
       }
+      const valueStart = this.lexer.pos;
       const valueTok = this.lexer.next();
-      if (valueTok.type === "delim" && valueTok.value === ">>") {
-        dict.map.set(tok.value, null); // 値のないキー
-        return dict;
-      }
+      // 値のないキー：null（＝項目なし、§7.3.7）として捨てる
+      if (valueTok.type === "delim" && valueTok.value === ">>") return dict;
+      const kind = this.strayToken(valueTok, valueStart, "dict");
+      if (kind === "close") return dict;
+      if (kind === "skip") continue; // 値が知らないキーワード：項目ごと捨てる
       const value = this.parseFrom(valueTok, depth + 1);
       // 値が null のキーは「存在しない」と同じ（§7.3.7）
       if (value !== null) dict.map.set(tok.value, value);

@@ -8,7 +8,7 @@
     "test": "pnpm -r test",
     "typecheck": "pnpm -r typecheck",
     "check": "bash scripts/affected.sh typecheck && bash scripts/affected.sh test",
-    "gate": "pnpm -r typecheck && GATE=1 pnpm -r test && pnpm -r build"
+    "gate": "bash scripts/corpus.sh && pnpm -r typecheck && GATE=1 pnpm -r test && pnpm -r build"
   },
   "devDependencies": {
     "typescript": "^7.0.2",

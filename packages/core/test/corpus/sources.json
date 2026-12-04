@@ -1,0 +1,7 @@
+{
+  "pdfjs": {
+    "repo": "https://github.com/mozilla/pdf.js",
+    "commit": "4234a4e84296aa3087cb011784bdc37db53c2a4a",
+    "note": "pdf.js のテスト用PDF（test/pdfs/*.pdf）と、パスワードの載った test/test_manifest.json。取得のみで、このリポジトリには含めない。"
+  }
+}

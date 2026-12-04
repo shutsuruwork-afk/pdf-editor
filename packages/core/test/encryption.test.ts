@@ -1,10 +1,24 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { PdfDict, PdfDocument, PdfStream, PdfString } from "../src";
+import {
+  ByteWriter,
+  PdfDict,
+  PdfDocument,
+  PdfName,
+  PdfRef,
+  PdfStream,
+  PdfString,
+  SecurityHandler,
+  saslprep,
+  writeObject,
+  type PdfObject,
+} from "../src";
+import { PdfBuilder } from "./helpers/build";
 
 // fixtures/ は qpdf（独立した実装）で暗号化したもの。作り方は fixtures/make.mjs。
 const fixture = (name: string) => new Uint8Array(readFileSync(new URL(`fixtures/${name}`, import.meta.url)));
 const text = (b: Uint8Array) => new TextDecoder("latin1").decode(b);
+const utf8 = (s: string) => new TextEncoder().encode(s);
 
 /** 暗号を解いた中身が元の文書と一致することを確かめる。 */
 function expectReadable(doc: PdfDocument) {
@@ -82,5 +96,120 @@ describe("encrypted documents with a damaged xref", () => {
       expect(doc.recovered, name).toBe(true);
       expectReadable(doc);
     }
+  });
+});
+
+describe("R6 passwords are prepared with SASLprep (§7.6.4.3.3, RFC 4013)", () => {
+  it("maps and normalizes like RFC 4013's examples", () => {
+    expect(saslprep("I­X")).toBe("IX"); // 消える文字（B.1）
+    expect(saslprep("user")).toBe("user");
+    expect(saslprep("USER")).toBe("USER");
+    expect(saslprep("ª")).toBe("a"); // NFKC
+    expect(saslprep("Ⅸ")).toBe("IX"); // NFKC
+    expect(saslprep("a b　c")).toBe("a b c"); // 空白（C.1.2）
+    expect(saslprep("a​b﻿")).toBe("ab");
+  });
+
+  it("opens a file whose key was made from the prepared password", () => {
+    // qpdf に "IX" で暗号化させた。"Ⅸ" を SASLprep すると "IX" になる
+    const doc = PdfDocument.load(fixture("aes-256-saslprep.pdf"));
+    expect(doc.needsPassword).toBe(true);
+    expect(doc.unlock("Ⅸ")).toBe(true);
+    expect(doc.unlock("I­X")).toBe(true);
+    expectReadable(doc);
+  });
+
+  it("also tries the password as typed, for writers that skip SASLprep", () => {
+    // qpdf は SASLprep をかけないので、"Ⅸ" で暗号化したファイルの鍵は "Ⅸ" の UTF-8 から作られている
+    const doc = PdfDocument.load(fixture("aes-256-raw-password.pdf"));
+    expect(doc.unlock("IX")).toBe(false);
+    expect(doc.unlock("Ⅸ")).toBe(true);
+    expectReadable(doc);
+  });
+});
+
+describe("only embedded files encrypted (/StmF and /StrF Identity, /EFF StdCF; §7.6.5)", () => {
+  // aes-128-user.pdf（qpdf、利用者パスワード "secret"）の /O・/U・/ID をそのまま使い、
+  // 本文は平文、埋め込みファイルだけを StdCF（AESV2）で暗号化した文書を組み立てる。
+  function attachmentOnly(): { data: Uint8Array; plain: string } {
+    const base = PdfDocument.load(fixture("aes-128-user.pdf"));
+    const enc0 = base.resolve(base.trailer.get("Encrypt")) as PdfDict;
+    const encDict = new PdfDict(new Map(enc0.map));
+    encDict.map.set("StmF", new PdfName("Identity"));
+    encDict.map.set("StrF", new PdfName("Identity"));
+    encDict.map.set("EFF", new PdfName("StdCF"));
+    const ids = base.resolve(base.trailer.get("ID")) as PdfString[];
+    const sec = SecurityHandler.open(encDict, ids[0]!.bytes, utf8("secret"))!;
+    const plain = "the secret attachment";
+    const encrypted = sec.encryptStream(utf8(plain), 6, 0, new Uint8Array(16).fill(7), "StdCF");
+
+    const objText = (o: PdfObject) => {
+      const w = new ByteWriter();
+      writeObject(w, o);
+      return String.fromCharCode(...w.toBytes());
+    };
+    const b = new PdfBuilder();
+    b.obj(1, "<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [(a.txt) 7 0 R] >> >> >>");
+    b.obj(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    b.obj(3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >>");
+    b.stream(4, "", utf8("BT (visible) Tj ET"));
+    b.obj(5, objText(encDict));
+    b.stream(6, "/Type /EmbeddedFile", encrypted);
+    b.obj(7, "<< /Type /Filespec /F (a.txt) /EF << /F 6 0 R >> >>");
+    b.obj(8, "<< /Title (plain title) >>");
+    b.xrefTable(`<< /Size 9 /Root 1 0 R /Encrypt 5 0 R /Info 8 0 R /ID ${objText(ids)} >>`);
+    return { data: b.bytes(), plain };
+  }
+
+  it("opens without the password; only the embedded file needs it", () => {
+    const { data, plain } = attachmentOnly();
+    const doc = PdfDocument.load(data);
+    expect(doc.needsPassword).toBe(false);
+    expect(doc.security?.hasKey).toBe(false);
+    const title = (doc.resolve(doc.trailer.get("Info")) as PdfDict).get("Title") as PdfString;
+    expect(text(title.bytes)).toBe("plain title");
+    const page = doc.getPages()[0]!;
+    expect(text(doc.decodeStream(doc.resolve(page.dict.get("Contents")) as PdfStream))).toBe("BT (visible) Tj ET");
+    const file = doc.getObject(6, 0) as PdfStream;
+    expect(() => doc.decodeStream(file)).toThrow(/password/);
+
+    expect(doc.unlock("wrong")).toBe(false);
+    expect(doc.needsPassword).toBe(false); // 本文は読めるまま
+    expect(doc.unlock("secret")).toBe(true);
+    expect(text(doc.decodeStream(doc.getObject(6, 0) as PdfStream))).toBe(plain);
+  });
+
+  it("encrypts new embedded files with /EFF, and saves other edits without the password", () => {
+    const { data } = attachmentOnly();
+    const doc = PdfDocument.load(data, { password: "secret" });
+    const added = doc.createObject(new PdfStream(new PdfDict(new Map([["Type", new PdfName("EmbeddedFile")]])), utf8("new attachment"), 0));
+    const page = doc.createObject(new PdfStream(new PdfDict(), utf8("BT (new page text) Tj ET"), 0));
+    const saved = doc.save();
+    const appended = text(saved.subarray(data.length));
+    expect(appended).not.toContain("new attachment"); // 暗号化された
+    expect(appended).toContain("new page text"); // StmF は Identity なので平文のまま
+    const again = PdfDocument.load(saved, { password: "secret" });
+    expect(text(again.decodeStream(again.getObject(added.num, 0) as PdfStream))).toBe("new attachment");
+    expect(text(again.decodeStream(again.getObject(page.num, 0) as PdfStream))).toBe("BT (new page text) Tj ET");
+
+    const keyless = PdfDocument.load(data);
+    keyless.setObject(new PdfRef(8, 0), new PdfDict(new Map([["Title", new PdfString(utf8("edited"), false)]])));
+    const t = (PdfDocument.load(keyless.save()).resolve(new PdfRef(8, 0)) as PdfDict).get("Title") as PdfString;
+    expect(text(t.bytes)).toBe("edited");
+  });
+});
+
+describe("cross-reference streams are never encrypted (§7.6.3)", () => {
+  it("writes an old xref stream object back without encrypting the strings in its dictionary", () => {
+    const doc = PdfDocument.load(fixture("aes-256-objstm.pdf"));
+    const [num, entry] = [...doc.entries].find(([n, e]) => {
+      const v = e.type === 1 ? doc.getObject(n, e.gen) : null;
+      return v instanceof PdfStream && (v.dict.get("Type") as PdfName | undefined)?.name === "XRef";
+    })!;
+    const before = doc.getObject(num, entry.type === 1 ? entry.gen : 0) as PdfStream;
+    doc.setObject(new PdfRef(num, 0), before);
+    const again = PdfDocument.load(doc.save());
+    const after = again.getObject(num, 0) as PdfStream;
+    expect(after.dict.get("ID")).toEqual(before.dict.get("ID"));
   });
 });
