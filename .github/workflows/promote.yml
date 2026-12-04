@@ -21,6 +21,10 @@ jobs:
         with: { node-version: 22, cache: pnpm }
       - run: pnpm install --frozen-lockfile
       - run: pnpm gate
+      # 監査テスト：監査役のリポジトリ（実装者は変更しない）の最新の main を、このコミットに対して実行する。
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { repository: shutsuruwork-afk/pdf-editor-audit, ref: main, path: audit-suite }
+      - run: bash audit-suite/run.sh .
   promote:
     needs: gate
     runs-on: ubuntu-latest

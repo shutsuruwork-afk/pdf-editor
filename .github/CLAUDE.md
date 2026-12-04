@@ -2,7 +2,7 @@
 
 ## main への反映
 - main を直接 push しない。main を更新するのは `promote` ワークフローだけ。
-- 手順：作業ブランチを `origin/main` の上に揃え（merge か rebase）、`pnpm gate` を手元で通してから、
+- 手順：作業ブランチを `origin/main` の上に揃え（merge か rebase）、`pnpm gate` と監査テスト（下記）を手元で通してから、
   同じコミットを `promote/<topic>` に push する。CI が gate を通せば main がそのコミットへ早送りされる。
 - 結果は Actions で確認する。失敗したら直して作業ブランチから出し直す。
 - main は保護されている（`gate` の成功が必須・強制 push と削除は不可）。直接 push は拒否される。
@@ -20,6 +20,7 @@
 - CI で使う外部の Action はコミットのハッシュで固定する（タグは書き換えられるため）。
 
 ## 監査
-- gate には監査役（別セッション、毎日 04:17 JST に定期実行）の監査テスト `pdf-editor-audit` の `run.sh` が入る。
+- gate には監査役（Claude Projects の別プロジェクト、毎日定期実行）の監査テスト `pdf-editor-audit` の `run.sh` が入る。
+- 手元で確かめるときは、`pdf-editor-audit` を作業ディレクトリの外に読み取り専用で clone し、`bash <clone>/run.sh <pdf-editor のパス>` を実行する。
 - 監査テストは監査役の管轄。実装者は変更しない・弱めない・回避しない（CI 設定から外すことも含む）。
 - 監査テストと食い違ったら、pdf-editor に `audit` ラベルの issue を立てて監査役の判断を待つ。
