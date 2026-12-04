@@ -180,8 +180,7 @@ export class SecurityHandler {
 
   /** cryptFilter はストリーム自身の /Crypt フィルタで指定された名前（なければ既定の StmF）。 */
   decryptStream(data: Uint8Array, num: number, gen: number, cryptFilter?: string): Uint8Array {
-    const method = cryptFilter === undefined ? this.streamMethod : (this.methods.get(cryptFilter) ?? "None");
-    return this.decrypt(data, num, gen, method);
+    return this.decrypt(data, num, gen, this.methodFor(cryptFilter));
   }
 
   /** 書き出し用。iv は AES のときの初期化ベクトル（16バイトの乱数）。 */
@@ -189,8 +188,12 @@ export class SecurityHandler {
     return this.encrypt(data, num, gen, this.stringMethod, iv);
   }
 
-  encryptStream(data: Uint8Array, num: number, gen: number, iv: Uint8Array): Uint8Array {
-    return this.encrypt(data, num, gen, this.streamMethod, iv);
+  encryptStream(data: Uint8Array, num: number, gen: number, iv: Uint8Array, cryptFilter?: string): Uint8Array {
+    return this.encrypt(data, num, gen, this.methodFor(cryptFilter), iv);
+  }
+
+  private methodFor(cryptFilter: string | undefined): Method {
+    return cryptFilter === undefined ? this.streamMethod : (this.methods.get(cryptFilter) ?? "None");
   }
 
   get revisionNumber(): number {

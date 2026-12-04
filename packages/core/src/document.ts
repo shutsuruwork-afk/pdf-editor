@@ -9,6 +9,7 @@ import { Lexer } from "./lexer";
 import { PdfDict, PdfName, PdfRef, PdfStream, PdfString, type PdfObject } from "./objects";
 import { Parser } from "./parser";
 import { SecurityHandler } from "./security";
+import { ByteWriter, writeIndirect, writeXrefStream, writeXrefTable, type XrefRow } from "./writer";
 import { findStartxref, readXrefSection, type XrefEntry } from "./xref";
 
 export interface PageEntry {
@@ -24,9 +25,16 @@ interface ObjectStream {
   offsets: number[];
 }
 
+export interface SaveOptions {
+  /** 乱数（AES の初期化ベクトルと文書 ID）。省くと crypto.getRandomValues を使う。 */
+  randomBytes?: (n: number) => Uint8Array;
+}
+
 const TRAILER_KEYS = ["Size", "Root", "Info", "Encrypt", "ID"];
 const MAX_XREF_SECTIONS = 10_000;
 const MAX_REF_CHAIN = 32;
+/** オブジェクト番号の上限（PDF 1.7 の実装上の限界）。これを超える /Size は信用しない。 */
+const MAX_OBJECT_NUMBER = 8_388_607;
 
 export class PdfDocument {
   /** オブジェクト番号 → xref 項目（新しい節が優先） */
@@ -52,6 +60,13 @@ export class PdfDocument {
   private readonly cache = new Map<number, PdfObject>();
   private readonly objStms = new Map<number, ObjectStream | null>();
   private readonly loading = new Set<number>();
+
+  /** 最後の xref 節の位置（startxref の値）と形式。増分保存の /Prev と形式に使う。 */
+  private startxref: number | null = null;
+  private xrefKind: "table" | "stream" = "table";
+  /** 編集：オブジェクト番号 → 新しい値。保存すると、元のバイト列の後ろに追記される。 */
+  private readonly changes = new Map<number, { gen: number; value: PdfObject }>();
+  private nextNumber = 0;
 
   private constructor(
     readonly data: Uint8Array,
@@ -160,12 +175,14 @@ export class PdfDocument {
     const trailers: PdfDict[] = [];
     const visited = new Set<number>();
     const queue = [start];
+    this.startxref = start;
     while (queue.length > 0) {
       const offset = queue.shift()!;
       if (visited.has(offset)) continue; // Prev の循環
       if (visited.size >= MAX_XREF_SECTIONS) throw new PdfError("too many xref sections");
       visited.add(offset);
       const section = this.readSectionAt(offset);
+      if (trailers.length === 0) this.xrefKind = section.kind;
       trailers.push(section.trailer);
       this.merge(section.entries);
       // 混成ファイル：表の次に XRefStm、その次に Prev の順で優先する（§7.5.8.4）
@@ -202,6 +219,8 @@ export class PdfDocument {
 
   /** 間接オブジェクトを返す。存在しない・読めないものは null（§7.3.10）。 */
   getObject(num: number, gen: number): PdfObject {
+    const changed = this.changes.get(num);
+    if (changed) return changed.gen === gen ? changed.value : null;
     const e = this.entries.get(num);
     if (!e || e.type === 0) return null;
     if (e.type === 1 ? e.gen !== gen : gen !== 0) return null;
@@ -235,19 +254,26 @@ export class PdfDocument {
 
   /** ストリームを（暗号化されていれば復号してから）展開する。 */
   decodeStream(stream: PdfStream): Uint8Array {
-    let raw = stream.raw;
+    return decodeStreamData(stream.dict, this.plainRaw(stream), (o) => this.resolve(o), this.maxOutput);
+  }
+
+  /** ストリームが暗号化されずに置かれるもの（xref ストリーム・平文のメタデータ）か（§7.6.2・§7.6.3）。 */
+  private isCleartextStream(stream: PdfStream): boolean {
     const type = this.resolve(stream.dict.get("Type"));
     const typeName = type instanceof PdfName ? type.name : null;
-    if (this.isEncrypted && typeName !== "XRef") {
-      if (this.securityError) throw new PdfError(this.securityError);
-      if (!this.security) throw new PdfError("password required");
-      const owner = this.streamOwner.get(stream);
-      // /EncryptMetadata false なら XMP メタデータは暗号化されていない
-      if (owner && !(typeName === "Metadata" && !this.security.encryptMetadata)) {
-        raw = this.security.decryptStream(raw, owner[0], owner[1], this.cryptFilterName(stream.dict));
-      }
-    }
-    return decodeStreamData(stream.dict, raw, (o) => this.resolve(o), this.maxOutput);
+    // /EncryptMetadata false なら XMP メタデータは暗号化されていない
+    return typeName === "XRef" || (typeName === "Metadata" && this.security?.encryptMetadata === false);
+  }
+
+  /** ストリームの raw を、暗号化を解いた形（フィルタはかかったまま）で返す。 */
+  private plainRaw(stream: PdfStream): Uint8Array {
+    if (!this.isEncrypted || this.isCleartextStream(stream)) return stream.raw;
+    if (this.securityError) throw new PdfError(this.securityError);
+    if (!this.security) throw new PdfError("password required");
+    // 持ち主がないのは、編集で新しく作ったストリーム（中身は平文）
+    const owner = this.streamOwner.get(stream);
+    if (!owner) return stream.raw;
+    return this.security.decryptStream(stream.raw, owner[0], owner[1], this.cryptFilterName(stream.dict));
   }
 
   /** ストリーム自身が /Crypt フィルタで暗号フィルタを指定していれば、その名前（§7.4.10）。 */
@@ -339,6 +365,7 @@ export class PdfDocument {
   /** xref を使わず、ファイル全体から「n g obj」と trailer を探して組み立て直す。 */
   private recover(): void {
     this.recovered = true;
+    this.nextNumber = 0; // 番号の割り当ては、見つけ直したオブジェクトも見て決め直す
     this.entries.clear();
     this.cache.clear();
     this.objStms.clear();
@@ -400,6 +427,137 @@ export class PdfDocument {
       }
     }
     return { xrefDicts, catalog };
+  }
+
+  // --- 編集と保存 -------------------------------------------------------------
+  // 読んだオブジェクトは直接書き換えない。値を作り直して setObject・createObject に渡す。
+
+  /** 編集があるか */
+  get hasChanges(): boolean {
+    return this.changes.size > 0;
+  }
+
+  /** 既存の間接オブジェクトの値を置き換える。 */
+  setObject(ref: PdfRef, value: PdfObject): void {
+    if (ref.num === this.encryptNum) throw new PdfError("the encryption dictionary cannot be changed");
+    const gen = this.currentGeneration(ref.num);
+    if (gen === null || gen !== ref.gen) throw new PdfError(`object ${ref.num} ${ref.gen} does not exist`);
+    this.changes.set(ref.num, { gen, value });
+  }
+
+  /** 新しい間接オブジェクトを作り、その参照を返す。 */
+  createObject(value: PdfObject): PdfRef {
+    if (this.nextNumber === 0) this.nextNumber = this.firstUnusedNumber();
+    const num = this.nextNumber++;
+    this.changes.set(num, { gen: 0, value });
+    return new PdfRef(num, 0);
+  }
+
+  /** 番号 num の今の世代番号。オブジェクトがなければ null。 */
+  private currentGeneration(num: number): number | null {
+    const changed = this.changes.get(num);
+    if (changed) return changed.gen;
+    const e = this.entries.get(num);
+    if (!e || e.type === 0) return null;
+    return e.type === 1 ? e.gen : 0;
+  }
+
+  /** 元のファイルでも編集でも使われていない最小の番号（/Size と、実際にある番号の両方を見る）。 */
+  private firstUnusedNumber(): number {
+    let n = 1;
+    for (const k of this.entries.keys()) n = Math.max(n, k + 1);
+    for (const k of this.changes.keys()) n = Math.max(n, k + 1);
+    const size = this.trailer.get("Size");
+    if (typeof size === "number" && Number.isInteger(size) && size <= MAX_OBJECT_NUMBER + 1) n = Math.max(n, size);
+    return n;
+  }
+
+  /**
+   * 保存したバイト列を返す（増分保存、§7.5.6）。元のバイト列はそのまま先頭に残り、
+   * 編集したオブジェクトと新しい xref 節だけを後ろに足す。編集がなければ元のバイト列と同じ。
+   * 文書そのもの（この PdfDocument）は変えない。続けて編集するなら、返したバイト列を読み直す。
+   */
+  save(options: SaveOptions = {}): Uint8Array {
+    if (this.changes.size === 0) return this.data.slice();
+    if (this.isEncrypted && !this.security) {
+      throw new PdfError(this.securityError ?? "password required to save an encrypted document");
+    }
+    const random = options.randomBytes ?? ((n: number) => crypto.getRandomValues(new Uint8Array(n)));
+    const wasRecovered = this.recovered;
+    const last = this.data[this.data.length - 1];
+    const needsEol = this.data.length > 0 && last !== 0x0a && last !== 0x0d;
+    const w = new ByteWriter(this.data.length);
+    if (needsEol) w.text("\n");
+
+    const rows = new Map<number, XrefRow>();
+    if (this.recovered) {
+      // 元の xref は壊れている：/Prev で辿らせず、すべてのオブジェクトを載せた xref を書く
+      rows.set(0, { type: 0, next: 0, gen: 65535 });
+      for (const [num, e] of this.entries) {
+        if (num === 0) continue;
+        if (e.type === 1) rows.set(num, { type: 1, offset: e.offset, gen: e.gen });
+        else if (e.type === 2) rows.set(num, { type: 2, stream: e.stream, index: e.index });
+      }
+    }
+    for (const num of [...this.changes.keys()].sort((a, b) => a - b)) {
+      const { gen, value } = this.changes.get(num)!;
+      rows.set(num, { type: 1, offset: w.position, gen });
+      writeIndirect(w, num, gen, value, this.encryptionHooks(num, gen, random));
+    }
+    // 書く途中で xref の誤りに気づいて組み立て直した：全体の xref を書くために最初からやり直す
+    if (this.recovered !== wasRecovered) return this.save(options);
+
+    const kind = this.recovered
+      ? [...rows.values()].some((r) => r.type === 2) ? "stream" : "table"
+      : this.xrefKind;
+    let size = this.firstUnusedNumber();
+    const xrefNum = size;
+    if (kind === "stream") size++;
+    const trailer = new PdfDict();
+    trailer.map.set("Size", size);
+    for (const key of ["Root", "Info", "Encrypt"]) {
+      const v = this.trailer.get(key);
+      if (v !== undefined) trailer.map.set(key, v);
+    }
+    const id = this.nextId(random);
+    if (id) trailer.map.set("ID", id);
+    if (!this.recovered && this.startxref !== null) trailer.map.set("Prev", this.startxref);
+
+    if (kind === "table") writeXrefTable(w, rows, trailer);
+    else writeXrefStream(w, xrefNum, rows, trailer);
+
+    const appendix = w.toBytes();
+    const out = new Uint8Array(this.data.length + appendix.length);
+    out.set(this.data);
+    out.set(appendix, this.data.length);
+    return out;
+  }
+
+  /** 保存する版の文書 ID（§14.4）。1つ目は変えず、2つ目は版ごとに新しくする。 */
+  private nextId(random: (n: number) => Uint8Array): PdfString[] | null {
+    const ids = this.resolve(this.trailer.get("ID"));
+    const first = Array.isArray(ids) ? this.resolve(ids[0]) : null;
+    const next = new PdfString(random(16), true);
+    if (first instanceof PdfString) return [new PdfString(first.bytes, true), next];
+    // 暗号化の鍵は ID の1つ目から作る（R2〜R4）。もとが無いなら、足すと開けなくなるので足さない。
+    if (this.isEncrypted) return null;
+    return [next, next];
+  }
+
+  /** 暗号化された文書で、オブジェクト num gen として書くときの文字列・ストリームの暗号化（§7.6.2）。 */
+  private encryptionHooks(num: number, gen: number, random: (n: number) => Uint8Array) {
+    const sec = this.security;
+    if (!this.isEncrypted || !sec) return {};
+    return {
+      string: (b: Uint8Array) => sec.encryptString(b, num, gen, random(16)),
+      stream: (s: PdfStream) => {
+        if (this.isCleartextStream(s)) return s.raw;
+        const owner = this.streamOwner.get(s);
+        // 同じオブジェクトとして読んだストリームは、同じ鍵で暗号化されたままなのでそのまま書く
+        if (owner && owner[0] === num && owner[1] === gen) return s.raw;
+        return sec.encryptStream(this.plainRaw(s), num, gen, random(16), this.cryptFilterName(s.dict));
+      },
+    };
   }
 
   // --- ページ ---------------------------------------------------------------

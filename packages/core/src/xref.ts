@@ -16,6 +16,8 @@ export interface XrefSection {
   entries: Map<number, XrefEntry>;
   /** 表形式なら trailer 辞書、ストリーム形式ならストリーム辞書 */
   trailer: PdfDict;
+  /** 表形式か、ストリーム形式か */
+  kind: "table" | "stream";
 }
 
 const STARTXREF = Uint8Array.from("startxref", (c) => c.charCodeAt(0));
@@ -65,7 +67,7 @@ function readTable(data: Uint8Array, lexer: Lexer): XrefSection {
   }
   const trailer = new Parser(data, lexer.pos).parseObject();
   if (!(trailer instanceof PdfDict)) throw new PdfSyntaxError("trailer is not a dictionary", lexer.pos);
-  return { entries, trailer };
+  return { entries, trailer, kind: "table" };
 }
 
 function intArray(v: PdfObject | undefined): number[] | null {
@@ -103,7 +105,7 @@ function readStream(data: Uint8Array, offset: number): XrefSection {
     const first = index[s]!;
     const count = index[s + 1]!;
     for (let i = 0; i < count; i++, pos += width) {
-      if (pos + width > rows.length) return { entries, trailer: dict };
+      if (pos + width > rows.length) return { entries, trailer: dict, kind: "stream" };
       const num = first + i;
       const type = w[0] === 0 ? 1 : field(pos, w[0]!);
       const f2 = field(pos + w[0]!, w[1]!);
@@ -115,7 +117,7 @@ function readStream(data: Uint8Array, offset: number): XrefSection {
       // それ以外の種類は null オブジェクトへの参照として扱う（項目を作らない）
     }
   }
-  return { entries, trailer: dict };
+  return { entries, trailer: dict, kind: "stream" };
 }
 
 
