@@ -1,5 +1,6 @@
 # main への唯一の入口。promote/** に push されたコミットに全検査（gate）をかけ、
 # 通ったときだけ main をそのコミットへ早送りする。検査したものと main に入るものは同一。
+# main の保護ルールは、ジョブ名 "gate" の成功を必須にする。
 name: promote
 on:
   push:
@@ -8,20 +9,35 @@ concurrency:
   group: promote
   cancel-in-progress: false
 permissions:
-  contents: write
+  contents: read
 jobs:
   gate:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with: { fetch-depth: 0 }
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with: { node-version: 22, cache: pnpm }
       - run: pnpm install --frozen-lockfile
       - run: pnpm gate
+  promote:
+    needs: gate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { fetch-depth: 0 }
       - name: main を早送りで更新（早送りできなければ失敗する）
         run: git push origin "HEAD:refs/heads/main"
+  cleanup:
+    needs: [gate, promote]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: promote ブランチを削除
-        if: always()
         run: git push origin --delete "$GITHUB_REF_NAME"
