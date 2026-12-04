@@ -6,7 +6,9 @@
     "dev": "pnpm --filter @pdf-editor/web dev",
     "build": "pnpm -r build",
     "test": "pnpm -r test",
-    "typecheck": "pnpm -r typecheck"
+    "typecheck": "pnpm -r typecheck",
+    "check": "bash scripts/affected.sh typecheck && bash scripts/affected.sh test",
+    "gate": "pnpm -r typecheck && GATE=1 pnpm -r test && pnpm -r build"
   },
   "devDependencies": {
     "typescript": "^7.0.2",

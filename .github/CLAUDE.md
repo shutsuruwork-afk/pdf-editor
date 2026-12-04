@@ -1,0 +1,13 @@
+# .github
+
+## main への反映
+- main を直接 push しない。main を更新するのは `promote` ワークフローだけ。
+- 手順：作業ブランチを `origin/main` の上に揃え（merge か rebase）、`pnpm gate` を手元で通してから、
+  同じコミットを `promote/<topic>` に push する。CI が gate を通せば main がそのコミットへ早送りされる。
+- 結果は Actions で確認する。失敗したら直して作業ブランチから出し直す。
+
+## テストの強さ
+- 作業中・作業ブランチ：`pnpm check`（変わったパッケージと、それに依存するものだけ）。
+- main への入口：`pnpm gate`（全型検査・全テスト・`*.gate.test.ts`・ビルド）。
+- 重い検査（ファジング、PDFコーパスの往復、描画の比較）は `*.gate.test.ts` に置く。
+- gate のテストは必ず再現可能にする（乱数は固定の種）。揺らぐテストは main を止める。

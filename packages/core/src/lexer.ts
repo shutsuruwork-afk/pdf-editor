@@ -1,5 +1,7 @@
 // 字句解析（ISO 32000-2 §7.2）。壊れた入力でも例外ではなく寛容に読む。
 
+import { latin1 } from "./bytes";
+
 export type Token =
   | { type: "number"; value: number; integer: boolean }
   | { type: "name"; value: string }
@@ -83,7 +85,7 @@ export class Lexer {
       if ((c >= 0x30 && c <= 0x39) || c === 0x2b || c === 0x2d || c === 0x2e) this.pos++;
       else break;
     }
-    let text = String.fromCharCode(...d.subarray(start, this.pos));
+    let text = latin1(d.subarray(start, this.pos));
     // "--5" のような壊れた符号は先頭の符号だけ残す。
     text = text.replace(/^([+-])[+-]+/, "$1");
     const value = Number.parseFloat(text);
@@ -187,6 +189,6 @@ export class Lexer {
       this.pos++;
     }
     if (this.pos === start) this.pos++; // 進まない場合も必ず1バイト進める（無限ループ防止）
-    return { type: "keyword", value: String.fromCharCode(...d.subarray(start, this.pos)) };
+    return { type: "keyword", value: latin1(d.subarray(start, this.pos)) };
   }
 }

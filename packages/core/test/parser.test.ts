@@ -55,3 +55,12 @@ describe("readPdfVersion", () => {
     expect(readPdfVersion(enc("not a pdf"))).toBeNull();
   });
 });
+
+describe("very long tokens", () => {
+  it("does not overflow the call stack", () => {
+    const digits = new Uint8Array(1_000_000).fill(0x31);
+    expect(() => parseObject(digits)).not.toThrow(RangeError);
+    const word = new Uint8Array(1_000_000).fill(0x61);
+    expect(() => parseObject(word)).toThrow(/unexpected keyword/);
+  });
+});

@@ -1,0 +1,27 @@
+# main への唯一の入口。promote/** に push されたコミットに全検査（gate）をかけ、
+# 通ったときだけ main をそのコミットへ早送りする。検査したものと main に入るものは同一。
+name: promote
+on:
+  push:
+    branches: ["promote/**"]
+concurrency:
+  group: promote
+  cancel-in-progress: false
+permissions:
+  contents: write
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm gate
+      - name: main を早送りで更新（早送りできなければ失敗する）
+        run: git push origin "HEAD:refs/heads/main"
+      - name: promote ブランチを削除
+        if: always()
+        run: git push origin --delete "$GITHUB_REF_NAME"
