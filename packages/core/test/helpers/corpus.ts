@@ -1,5 +1,6 @@
 // 実在のPDFのコーパス（pdf.js のテスト用PDF、scripts/corpus.sh で取得）で、読み込みと保存を確かめる。
-// gate でだけ走る（*.gate.test.ts）。qpdf と poppler-utils が必要。
+// gate でだけ走る（*.gate.test.ts）。qpdf と poppler-utils、Python の pikepdf が必要
+// （Python は PDF_EDITOR_PYTHON で指定できる。既定は python3）。
 //
 // 各ファイルについて、次を守らなければ失敗：
 // 1. 読み込み・全オブジェクトの読み出し・全ストリームの展開で、PdfError 以外の例外を出さない。
@@ -15,16 +16,23 @@
 //    - 書き直したものを書き直しても、同じバイト列になる。
 //    - qpdf --check の判定が元より悪くならない。
 //    - 元が組み立て直しなしで読め、poppler の描画が揺らがないなら、描画が1画素も変わらない。
-// さらに、ファイルごとの結果（状態・ページ数・組み立て直し・オブジェクト数・展開できないストリーム数・書き直しで残る数）を
+// 5. 各ページのコンテンツストリームを命令の列にし（PdfError 以外の例外を出さない）：
+//    - 各命令の範囲だけを読み直すと同じ命令になり、書き出して読み直すと同じ列になる。
+//    - qpdf（pikepdf 経由、test/tools/content_ops.py）が読んだ列と比べ、食い違うページの数を記録する
+//      （食い違いには、こちらが pdf.js に合わせて読むもの・長さの分かるインライン画像を正しく区切るものがある）。
+// さらに、ファイルごとの結果（状態・ページ数・組み立て直し・オブジェクト数・展開できないストリーム数・書き直しで残る数・
+// 命令の列が qpdf と食い違うページ数/比べたページ数）を
 // test/corpus/ の基準と比べる。変わったら（改善でも）基準を更新して差分をコミットする：
 //   UPDATE_CORPUS_BASELINE=1 GATE=1 pnpm --filter @pdf-editor/core test corpus
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
-import { PdfDocument, PdfError, PdfRef, PdfStream, type PdfObject } from "../../src";
+import { PdfDocument, PdfError, PdfRef, PdfStream, pageContent, parseContent, writeContent, type PdfObject } from "../../src";
+import { canonicalOp, opKey, writtenKey } from "./content";
 import { listed, live, valueKey } from "./live";
 import { randomBytesFrom, rng } from "./random";
 
@@ -75,9 +83,31 @@ interface Row {
   undecodable: number;
   /** 書き直しで残るオブジェクトの数（書き直せないときは -） */
   kept: number | "-";
+  /** 命令の列が qpdf と食い違うページ数/比べたページ数（qpdf が開けないときは -） */
+  ops: string;
 }
 
-const rowText = (file: string, r: Row) => [file, r.status, r.pages, r.recovered, r.objects, r.undecodable, r.kept].join("\t");
+const rowText = (file: string, r: Row) =>
+  [file, r.status, r.pages, r.recovered, r.objects, r.undecodable, r.kept, r.ops].join("\t");
+
+const sha1 = (b: Uint8Array | string) => createHash("sha1").update(b).digest("hex");
+
+type QpdfPage = { ref: [number, number]; count?: number; hash?: string; error?: string };
+
+/** qpdf（pikepdf）で、各ファイルの各ページの命令の列を読む。ファイル名 → ページ（開けなければ null） */
+function qpdfContentOps(files: string[], pw: Map<string, string>): Map<string, QpdfPage[] | null> {
+  const tool = fileURLToPath(new URL("../tools/content_ops.py", import.meta.url));
+  const input = files.map((f) => `${join(pdfDir, f)}\t${pw.get(f) ?? ""}\n`).join("");
+  const r = spawnSync(process.env.PDF_EDITOR_PYTHON ?? "python3", [tool], { input, maxBuffer: 1 << 30, timeout: 1_200_000 });
+  if (r.error) throw r.error;
+  if (r.status !== 0) throw new Error(`content_ops.py failed: ${r.stderr.toString().slice(0, 2000)}`);
+  const out = new Map<string, QpdfPage[] | null>();
+  for (const line of r.stdout.toString().trim().split("\n")) {
+    const j = JSON.parse(line) as { file: string; pages?: QpdfPage[]; error?: string };
+    out.set(j.file.slice(pdfDir.length + 1), j.pages ?? null);
+  }
+  return out;
+}
 
 export function corpusShard(shard: number, shards: number): void {
   const baselinePath = fileURLToPath(new URL(`../corpus/pdfjs-${shard}.tsv`, import.meta.url));
@@ -117,11 +147,12 @@ export function corpusShard(shard: number, shards: number): void {
 
       const failures: string[] = [];
       const rows: string[] = [];
+      const theirOps = qpdfContentOps(files, pw);
       for (const file of files) {
         const fail = (what: string) => failures.push(`${file}: ${what}`);
         const data = new Uint8Array(readFileSync(join(pdfDir, file)));
         const password = pw.get(file) ?? "";
-        const row: Row = { status: "ok", pages: 0, recovered: false, objects: 0, undecodable: 0, kept: "-" };
+        const row: Row = { status: "ok", pages: 0, recovered: false, objects: 0, undecodable: 0, kept: "-", ops: "-" };
         let doc: PdfDocument | null = null;
         try {
           doc = PdfDocument.load(data, { password });
@@ -199,13 +230,47 @@ export function corpusShard(shard: number, shards: number): void {
         } catch (err) {
           fail(`could not rewrite: ${(err as Error)?.stack ?? err}`);
         }
+
+        // 5. コンテンツストリーム
+        try {
+          const ours = new Map<string, string>();
+          for (const page of doc.getPages()) {
+            if (!page.ref) continue;
+            const content = pageContent(doc, page.dict).data;
+            const ops = parseContent(content);
+            for (const op of ops) {
+              const again = parseContent(content.subarray(op.start, op.end));
+              if (again.length !== 1 || opKey(again[0]!) !== opKey(op)) {
+                fail(`page ${page.ref.num}: the range of an operation reads back differently (${op.operator} at ${op.start})`);
+                break;
+              }
+            }
+            if (parseContent(writeContent(ops)).map(writtenKey).join("\n") !== ops.map(writtenKey).join("\n")) {
+              fail(`page ${page.ref.num}: written content reads back differently`);
+            }
+            ours.set(`${page.ref.num} ${page.ref.gen}`, sha1(Buffer.from(ops.map((o) => canonicalOp(o, sha1)).join("\n"), "latin1")));
+          }
+          const theirs = theirOps.get(file);
+          if (theirs) {
+            let compared = 0;
+            let differ = 0;
+            for (const p of theirs) {
+              const mine = ours.get(`${p.ref[0]} ${p.ref[1]}`);
+              if (mine === undefined) continue;
+              compared++;
+              if (p.hash !== mine) differ++;
+            }
+            row.ops = `${differ}/${compared}`;
+          }
+        } catch (err) {
+          fail(`could not read the content streams: ${(err as Error)?.stack ?? err}`);
+        }
         rows.push(rowText(file, row));
 
         // 3. 全オブジェクトを書き直す
-        const encrypt = doc.trailer.get("Encrypt");
         const values = new Map<number, [PdfRef, PdfObject]>();
         for (const [num, e] of doc.entries) {
-          if (e.type === 0 || (encrypt instanceof PdfRef && encrypt.num === num)) continue;
+          if (e.type === 0 || doc.isEncryptionObject(num)) continue;
           const ref = new PdfRef(num, e.type === 1 ? e.gen : 0);
           const v = doc.getObject(ref.num, ref.gen);
           if (v !== null) values.set(num, [ref, v]);

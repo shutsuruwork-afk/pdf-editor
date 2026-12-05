@@ -23,6 +23,12 @@ jobs:
       # 独立した実装による検査に使う（qpdf：構造・暗号、poppler：描画の比較）。ないと gate は失敗する。
       - name: 検査用の外部ツールを入れる
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qpdf poppler-utils
+      # コンテンツストリームの命令列の比較に使う pikepdf（libqpdf 同梱）。版とハッシュで固定し、wheel だけを入れる。
+      - name: 検査用の Python ライブラリを入れる
+        run: |
+          python3 -m venv "$RUNNER_TEMP/py"
+          "$RUNNER_TEMP/py/bin/pip" install --only-binary=:all: --require-hashes -r packages/core/test/tools/requirements.txt
+          echo "PDF_EDITOR_PYTHON=$RUNNER_TEMP/py/bin/python" >> "$GITHUB_ENV"
       # 画面の検査（apps/web の *.gate.test.ts）は本物のブラウザで動かす。版は apps/web の playwright に合わせる。
       - name: 検査用のブラウザを入れる
         run: pnpm --filter @pdf-editor/web exec playwright install --with-deps chromium

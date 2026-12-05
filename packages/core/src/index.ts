@@ -9,3 +9,4 @@ export * from "./xref";
 export * from "./document";
 export * from "./security";
 export * from "./writer";
+export * from "./content";

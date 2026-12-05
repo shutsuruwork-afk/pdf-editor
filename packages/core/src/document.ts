@@ -54,7 +54,8 @@ export class PdfDocument {
   needsPassword = false;
   /** 暗号化の方式に対応していないなど、開けない理由 */
   securityError: string | null = null;
-  private encryptNum: number | null = null;
+  /** 暗号化の辞書と、そこから参照されるオブジェクト（暗号フィルタの辞書など）。暗号化されない（§7.6.2）。 */
+  private encryptionObjects = new Set<number>();
   private password = "";
   /** 暗号化された文書で、ストリームがどのオブジェクトに属するか（ストリームの鍵に必要） */
   private readonly streamOwner = new WeakMap<PdfStream, [number, number]>();
@@ -111,12 +112,12 @@ export class PdfDocument {
     this.security = null;
     this.needsPassword = false;
     this.securityError = null;
-    this.encryptNum = null;
+    this.encryptionObjects = new Set();
     const ref = this.trailer.get("Encrypt");
     if (ref === undefined) return;
-    if (ref instanceof PdfRef) this.encryptNum = ref.num;
-    // /Encrypt 辞書そのものは暗号化されていない。解除の前に読むので復号もされない。
-    const enc = this.resolve(ref);
+    // /Encrypt 辞書と、そこから参照されるもの（/CF の中の暗号フィルタの辞書など）は暗号化されていない。
+    // 解除の前に読むので復号もされない。参照を解いた写しを使う。
+    const enc = this.encryptionDictionary(ref);
     if (!(enc instanceof PdfDict)) {
       this.securityError = "invalid /Encrypt dictionary";
       return;
@@ -143,12 +144,40 @@ export class PdfDocument {
       if (!(e instanceof PdfError)) throw e;
       this.securityError = e.message;
     }
-    // 解除の前に読んだオブジェクトは復号されていないので捨てる
-    const keep = this.encryptNum !== null ? this.cache.get(this.encryptNum) : undefined;
+    // 解除の前に読んだオブジェクトは復号されていないので捨てる（暗号化されないものは残す）
+    const keep = [...this.encryptionObjects].map((n) => [n, this.cache.get(n)] as const);
     this.cache.clear();
     this.objStms.clear();
     this.undecodableObjStms.clear();
-    if (keep !== undefined && this.encryptNum !== null) this.cache.set(this.encryptNum, keep);
+    for (const [n, v] of keep) if (v !== undefined) this.cache.set(n, v);
+  }
+
+  /** 暗号化の辞書か、そこから参照されるオブジェクトか（暗号化されず、編集もできない）。 */
+  isEncryptionObject(num: number): boolean {
+    return this.encryptionObjects.has(num);
+  }
+
+  /** /Encrypt の値の参照をすべて解いた写し。辿ったオブジェクトを encryptionObjects に記録する。 */
+  private encryptionDictionary(ref: PdfObject): PdfObject {
+    const done = new Map<number, PdfObject>();
+    const visiting = new Set<number>();
+    const deep = (o: PdfObject, depth: number): PdfObject => {
+      if (depth > 32) return null;
+      if (o instanceof PdfRef) {
+        if (done.has(o.num)) return done.get(o.num)!;
+        if (visiting.has(o.num)) return null; // 循環
+        visiting.add(o.num);
+        this.encryptionObjects.add(o.num);
+        const v = deep(this.getObject(o.num, o.gen), depth + 1);
+        visiting.delete(o.num);
+        done.set(o.num, v);
+        return v;
+      }
+      if (Array.isArray(o)) return o.map((x) => deep(x, depth + 1));
+      if (o instanceof PdfDict) return new PdfDict(new Map([...o.map].map(([k, v]) => [k, deep(v, depth + 1)])));
+      return o;
+    };
+    return deep(ref, 0);
   }
 
   /** 読んだオブジェクトの中の文字列を復号し、ストリームの持ち主を記録する（§7.6.2）。 */
@@ -328,7 +357,7 @@ export class PdfDocument {
         const obj = this.parser(this.data, at).parseIndirectObject();
         if (obj.num === num && obj.gen === gen) {
           // オブジェクトストリームの中身は、ストリームごと復号されるので個別には復号しない
-          return num === this.encryptNum ? obj.value : this.decryptTree(obj.value, num, gen);
+          return this.encryptionObjects.has(num) ? obj.value : this.decryptTree(obj.value, num, gen);
         }
       } catch (e) {
         if (!(e instanceof PdfError)) throw e;
@@ -468,7 +497,7 @@ export class PdfDocument {
 
   /** 既存の間接オブジェクトの値を置き換える。 */
   setObject(ref: PdfRef, value: PdfObject): void {
-    if (ref.num === this.encryptNum) throw new PdfError("the encryption dictionary cannot be changed");
+    if (this.encryptionObjects.has(ref.num)) throw new PdfError("the encryption dictionary cannot be changed");
     const gen = this.currentGeneration(ref.num);
     if (gen === null || gen !== ref.gen) throw new PdfError(`object ${ref.num} ${ref.gen} does not exist`);
     this.changes.set(ref.num, { gen, value });
@@ -593,14 +622,15 @@ export class PdfDocument {
     for (const [num, gen] of live) {
       size = Math.max(size, num + 1);
       const value = this.withoutDanglingRefs(this.getObject(num, gen), live);
-      // オブジェクトストリームに入れられないもの：ストリーム、世代が0でないもの、暗号化の辞書（§7.5.7）
-      if (pack && gen === 0 && num !== this.encryptNum && !(value instanceof PdfStream)) {
+      // オブジェクトストリームに入れられないもの：ストリーム、世代が0でないもの、暗号化の辞書（§7.5.7）。
+      // 暗号化の辞書から参照されるものも、解除する前に読めるよう外に置く
+      if (pack && gen === 0 && !this.encryptionObjects.has(num) && !(value instanceof PdfStream)) {
         packed.push([num, value]);
         continue;
       }
       rows.set(num, { type: 1, offset: w.position, gen });
-      // 暗号化の辞書そのものは暗号化しない（§7.6.2）
-      writeIndirect(w, num, gen, value, num === this.encryptNum ? {} : this.encryptionHooks(num, gen, value, random));
+      // 暗号化の辞書と、そこから参照されるものは暗号化しない（§7.6.2）
+      writeIndirect(w, num, gen, value, this.encryptionObjects.has(num) ? {} : this.encryptionHooks(num, gen, value, random));
     }
     // 読む途中で xref の誤りに気づいて組み立て直した：組み立て直した内容で最初からやり直す
     if (this.recovered !== wasRecovered) return this.rewrite(options);

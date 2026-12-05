@@ -1,0 +1,16 @@
+# gate の独立した検査（test/tools/content_ops.py）が使う pikepdf（libqpdf 同梱）とその依存。
+# 版とハッシュで固定する。CI のランナーの Python（3.12〜3.14、x86_64 の manylinux）の wheel のハッシュを並べている。
+pikepdf==10.18.4 \
+    --hash=sha256:085e6ecbd3513f3bce04ee157c9fa510b4370c1029c53535b8bd796a33d17328 \
+    --hash=sha256:8553188f4c3bd00c43a8cfd3c6fee2c11d6ee5371e0dec0f5ef8590756acbced \
+    --hash=sha256:cb1612c60dd613134d045d081057dd55b63a911fa7ac406ee85c46617ea898f8
+lxml==6.2.1 \
+    --hash=sha256:0871dd64bfd2e230a8ed6d05edcd94add024f8449f973a19dfec53708917ffc8 \
+    --hash=sha256:2f42f649a9d5939a73f2a09da4fce97f18f4017a7c54e07f14dcda3e710550a8 \
+    --hash=sha256:81307344fdc473cb0755f9162dde016dee27eb33de29066b87c35a2c4b6cc169
+packaging==26.4 \
+    --hash=sha256:81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2
+pillow==13.0.0 \
+    --hash=sha256:42d63be3af4f9b951b199b0a9d23365d37ab14687e6d77b74940432c8515c4ca \
+    --hash=sha256:5f56499c1a74d2b862beb0c33b8016f99d095858455df9d21583bbbc1c15b582 \
+    --hash=sha256:e91c2b1cbeae768c98752e67e717e283d68dae45717b41f2d91eaee648e37b7d

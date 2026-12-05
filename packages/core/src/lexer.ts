@@ -85,14 +85,29 @@ export class Lexer {
       if ((c >= 0x30 && c <= 0x39) || c === 0x2b || c === 0x2d || c === 0x2e) this.pos++;
       else break;
     }
+    // 指数表記（1e2・1.5E-3）。PDF にはないが書く作成ソフトがあり、pdf.js も数として読む。
+    // e の後に数字（または符号と数字）が続かなければ、e は次の字句（演算子など）の始まり。
+    let exponent = false;
+    if (d[this.pos] === 0x65 || d[this.pos] === 0x45) {
+      let p = this.pos + 1;
+      if (d[p] === 0x2b || d[p] === 0x2d) p++;
+      if (d[p] !== undefined && d[p]! >= 0x30 && d[p]! <= 0x39) {
+        while (d[p] !== undefined && d[p]! >= 0x30 && d[p]! <= 0x39) p++;
+        this.pos = p;
+        exponent = true;
+      }
+    }
     let text = latin1(d.subarray(start, this.pos));
     // "--5" のような壊れた符号は先頭の符号だけ残す。
     text = text.replace(/^([+-])[+-]+/, "$1");
-    const value = Number.parseFloat(text);
+    // 指数の前が壊れている（"1-2e3" など）ときは、指数を使わない
+    const e = text.search(/[eE]/);
+    const mantissa = e < 0 ? text : text.slice(0, e);
+    const value = e >= 0 && /^[+-]?(\d+\.?\d*|\.\d+)$/.test(mantissa) ? Number(text) : Number.parseFloat(mantissa);
     return {
       type: "number",
       value: Number.isFinite(value) ? value : 0,
-      integer: !text.includes("."),
+      integer: !text.includes(".") && !exponent,
     };
   }
 

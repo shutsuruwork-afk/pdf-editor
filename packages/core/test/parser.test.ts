@@ -17,6 +17,24 @@ describe("parseObject", () => {
     expect(parse("[1 2 3 -4 .5 4.]")).toEqual([1, 2, 3, -4, 0.5, 4]);
   });
 
+  it("reads numbers in exponent notation, which some writers produce (like pdf.js)", () => {
+    expect(parse("[1e2 1.5E-3 -2e+1 .5e1]")).toEqual([100, 0.0015, -20, 5]);
+    // e の後に数字がなければ、数は e の前で終わる（"12endobj" の e は endobj の始まり）
+    expect(parse("[12 endobj")).toEqual([12]);
+    const p = new Parser(enc("1e 2e- 3E+x"));
+    expect([p.lexer.next(), p.lexer.next()]).toEqual([
+      { type: "number", value: 1, integer: true },
+      { type: "keyword", value: "e" },
+    ]);
+    expect([p.lexer.next(), p.lexer.next()]).toEqual([
+      { type: "number", value: 2, integer: true },
+      { type: "keyword", value: "e-" },
+    ]);
+    expect(p.lexer.next()).toEqual({ type: "number", value: 3, integer: true });
+    // 指数表記の数は、参照の番号にはならない
+    expect(parse("[1e0 0 R]")).toEqual([1, 0]);
+  });
+
   it("parses booleans, null and comments", () => {
     expect(parse("[true % comment\n false null]")).toEqual([true, false, null]);
   });

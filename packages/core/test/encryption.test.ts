@@ -87,6 +87,58 @@ describe("encrypted documents with a user password", () => {
   });
 });
 
+describe("indirect values in the /Encrypt dictionary", () => {
+  /**
+   * 増分更新で、/Encrypt の /CF・暗号フィルタの辞書・/R を間接オブジェクト（90〜92 番）にする（pdf.js issue7665 と同じ形）。
+   * 暗号フィルタの辞書には文字列も入れる：暗号化の辞書から参照されるものは暗号化されない。
+   */
+  function indirectCryptFilters(name: string): Uint8Array {
+    const data = fixture(name);
+    const doc = PdfDocument.load(data);
+    const encNum = (doc.trailer.get("Encrypt") as PdfRef).num;
+    const s = text(data);
+    const body = new RegExp(`(?:^|\\n)${encNum} 0 obj\\s*(<<[\\s\\S]*?>>)\\s*endobj`).exec(s)![1]!;
+    const cf = /\/CF\s*<<\s*\/StdCF\s*(<<[^<>]*>>)\s*>>/.exec(body)!;
+    const r = /\/R (\d)/.exec(body)!;
+    const dict = body.replace(cf[0], "/CF 90 0 R").replace(r[0], "/R 92 0 R");
+    const stdcf = cf[1]!.replace(">>", " /Note (plain text) >>");
+    const prev = Number(/startxref\s+(\d+)\s+%%EOF\s*$/.exec(s)![1]);
+    const t = (key: string) => {
+      const v = new ByteWriter();
+      writeObject(v, doc.trailer.get(key)!);
+      return text(v.toBytes());
+    };
+    let out = s.endsWith("\n") ? "" : "\n";
+    const offsets: number[] = [];
+    for (const [n, b] of [[encNum, dict], [90, "<< /StdCF 91 0 R >>"], [91, stdcf], [92, r[1]!]] as const) {
+      offsets.push(data.length + out.length);
+      out += `${n} 0 obj\n${b}\nendobj\n`;
+    }
+    const xref = data.length + out.length;
+    const row = (o: number) => `${String(o).padStart(10, "0")} 00000 n \n`;
+    out += `xref\n${encNum} 1\n${row(offsets[0]!)}90 3\n${offsets.slice(1).map(row).join("")}`;
+    out += `trailer\n<< /Size 93 /Root ${t("Root")} /Info ${t("Info")} /ID ${t("ID")} /Encrypt ${encNum} 0 R /Prev ${prev} >>\n`;
+    out += `startxref\n${xref}\n%%EOF\n`;
+    return Uint8Array.from([...data, ...Array.from(out, (c) => c.charCodeAt(0))]);
+  }
+
+  for (const name of ["aes-128.pdf", "aes-256.pdf", "aes-256-objstm.pdf"]) {
+    it(`${name}: resolves them, and keeps them out of encryption and object streams`, () => {
+      const doc = PdfDocument.load(indirectCryptFilters(name));
+      expect(doc.recovered).toBe(false);
+      expect(doc.needsPassword).toBe(false);
+      expectReadable(doc);
+      expect(() => doc.setObject(new PdfRef(91, 0), new PdfDict())).toThrow(/encryption dictionary/);
+
+      const out = doc.rewrite({ randomBytes: (n) => new Uint8Array(n).fill(7) });
+      expect(text(out)).toContain("(plain text)");
+      const again = PdfDocument.load(out);
+      expectReadable(again);
+      for (const n of [90, 91, 92]) expect(again.entries.get(n)?.type, `object ${n}`).toBe(1);
+    });
+  }
+});
+
 describe("encrypted documents with a damaged xref", () => {
   it("recovers and still decrypts, including objects in encrypted object streams", () => {
     for (const name of ["aes-128.pdf", "aes-256-objstm.pdf", "rc4-40.pdf"]) {
