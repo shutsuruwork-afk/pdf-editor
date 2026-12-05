@@ -40,7 +40,8 @@ export type LineLock =
   | "metrics" // 字幅が分からない字を含む（字幅を書いていない書体・読めない書体）。字の位置を決められない
   | "container" // 行の字が、複数のコンテンツ（ページとフォームなど）にまたがる
   | "damaged" // 内容のデータが壊れていて、推測で読んだ（書き直すと、ほかの閲覧ソフトでの見え方が変わりうる）
-  | "incomplete"; // ページの字を最後まで読めなかった
+  | "incomplete" // ページの字を最後まで読めなかった
+  | "restricted"; // 文書の作成者が、内容の変更を禁じている（暗号化の権限。所有者パスワードで開けば編集できる）
 
 export interface EditableLine {
   readonly line: TextLine;

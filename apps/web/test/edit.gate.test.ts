@@ -348,6 +348,30 @@ describe("editing text in place in a real browser", () => {
     await s.context.close();
   }, 90_000);
 
+  it("tells, on opening, that the author forbids changes, and lets nothing be edited", async () => {
+    // qpdf で変更を禁じて暗号化したもの（利用者パスワードは空。packages/core/test/fixtures/make.mjs）
+    const data = readFileSync(new URL("../../../packages/core/test/fixtures/aes-256-no-modify.pdf", import.meta.url));
+    const s = await openApp(app, { width: 900, height: 1000 });
+    const { page } = s;
+    await upload(page, "locked.pdf", data);
+    await waitRendered(page, 1);
+    await notice(page).filter({ hasText: "作成者が変更を禁止している" }).waitFor();
+    const original = await picture(page, 1);
+    // 字（72, 700 から 24pt の "Hello, encrypted world"）を押しても、キャレットは立たず、理由を知らせる
+    const box = (await slot(page, 1).boundingBox())!;
+    const point: [number, number] = [box.x + (90 / 612) * box.width, box.y + ((792 - 708) / 792) * box.height];
+    await page.mouse.move(...point);
+    await slot(page, 1).locator('[style*="cursor: not-allowed"]').waitFor();
+    await page.mouse.click(...point);
+    await notice(page).filter({ hasText: "作成者が変更を禁止している" }).waitFor();
+    expect(await caret(page, 1)).toBeNull();
+    await page.keyboard.insertText("x");
+    expect(await revision(page)).toBe(0);
+    expect(await picture(page, 1)).toBe(original);
+    expect(s.problems).toEqual([]);
+    await s.context.close();
+  }, 90_000);
+
   it("types spaces in a font that has no space glyph, one key at a time", async () => {
     // 字は A〜z だけ（幅 500）で、空白の字のない書体。語の間は位置で空けてある（TeX の組版など）
     const widths = Array(58).fill(500).join(" ");

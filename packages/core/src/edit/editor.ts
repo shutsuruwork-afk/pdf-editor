@@ -178,7 +178,8 @@ export class PageEditor {
     this.layout = layoutText(this.text.chars, { bounds: this.bounds });
     const held = editor.held(index);
     this.lines = this.layout.lines.map((l) => {
-      const line = editableLine(this.text, this.layout, l);
+      const found = editableLine(this.text, this.layout, l);
+      const line: EditableLine = doc.mayModify ? found : { ...found, locked: "restricted" };
       const last = line.elements[line.elements.length - 1];
       return held && !line.locked && last?.kind === "cell" && last.chars.includes(held.char) ? withTrailing(line, held.widths) : line;
     });

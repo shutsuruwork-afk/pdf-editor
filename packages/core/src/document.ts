@@ -95,6 +95,14 @@ export class PdfDocument {
     return doc;
   }
 
+  /**
+   * 内容を変えてよいか（§7.6.4.2 表 22 のビット4：注釈・フォームの欄・ページの組み立て以外の変更）。暗号化していない
+   * 文書と、所有者パスワードで開いた文書は変えてよい。作成者が禁じた文書は、技術的には変えられても変えない（約束を守る）。
+   */
+  get mayModify(): boolean {
+    return !this.isEncrypted || !this.security || this.security.allows(4);
+  }
+
   get isEncrypted(): boolean {
     return this.trailer.get("Encrypt") !== undefined;
   }
