@@ -1,0 +1,275 @@
+// ページの上に重ねる編集の層：行の上でのポインターの操作、キャレットと選択の表示、キーボードと IME の入力。
+// 文字はページの画（pdf.js が描いたもの）そのもので、ここには置かない。入力は、キャレットの位置に置いた見えない
+// textarea で受ける（IME の候補の窓がキャレットのそばに出る。変換中の文字列は、その textarea を見せて表示する）。
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { PageEditor, type EditableLine, type Vector } from "@pdf-editor/core";
+import type { PageGeometry } from "../view/PdfView";
+import type { EditSession } from "./session";
+
+/** 行の枠から、これだけ離れたところまでを行の上とみなす（CSS px） */
+const REACH = 5;
+/** 続けて押したとみなす間隔（ms）と距離（CSS px） */
+const MULTI_CLICK_MS = 450;
+const MULTI_CLICK_DISTANCE = 5;
+
+const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
+
+interface Props {
+  session: EditSession;
+  page: number;
+  geometry: PageGeometry;
+}
+
+export function PageOverlay({ session, page, geometry }: Props) {
+  const snap = useSyncExternalStore(session.subscribe, session.getSnapshot);
+  const root = useRef<HTMLDivElement>(null);
+  const input = useRef<HTMLTextAreaElement>(null);
+  const [hover, setHover] = useState<{ line: number; locked: boolean } | null>(null);
+  const [composing, setComposing] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const clicks = useRef({ time: 0, x: 0, y: 0, count: 0 });
+  const dragging = useRef(false);
+
+  const [a, b, c, d, e, f] = geometry.toView;
+  const toView = (p: Vector): Vector => [a * p[0] + c * p[1] + e, b * p[0] + d * p[1] + f];
+  const det = a * d - b * c;
+  /** ユーザー空間の長さ 1 が、CSS px でいくつか */
+  const unit = Math.sqrt(Math.abs(det)) || 1;
+  const toUser = (x: number, y: number): Vector => [(d * (x - e) - c * (y - f)) / det, (a * (y - f) - b * (x - e)) / det];
+  const pointOf = (ev: { clientX: number; clientY: number }): Vector => {
+    const r = root.current!.getBoundingClientRect();
+    return toUser(ev.clientX - r.left, ev.clientY - r.top);
+  };
+
+  const selection = snap.selection?.page === page ? snap.selection : null;
+  const ghost = snap.ghost?.page === page ? snap.ghost : null;
+  const editor = selection || hover ? session.page(page) : null;
+  const line = selection ? (editor?.lines[selection.line] ?? null) : null;
+  const active = !!(selection && line) || !!ghost;
+
+  // キャレット（上端・下端。表示の座標）
+  let caret: { top: Vector; bottom: Vector } | null = null;
+  if (selection && line) {
+    const s = line.stops[selection.focus] ?? line.stops[line.stops.length - 1]!;
+    caret = { top: toView(PageEditor.point(line, s, line.baseline - line.ascent)), bottom: toView(PageEditor.point(line, s, line.baseline + line.descent)) };
+  } else if (ghost) caret = { top: toView(ghost.top), bottom: toView(ghost.bottom) };
+
+  // 入力を受ける textarea に、キャレットがある間はフォーカスを置く
+  useEffect(() => {
+    if (active) input.current?.focus({ preventScroll: true });
+  }, [active, snap.selection, snap.ghost]);
+
+  // 版が変わったら、ホバーしていた行はもう同じ行とは限らない
+  useEffect(() => {
+    setHover(null);
+  }, [snap.revision]);
+
+  // キャレットが画面の外に出たら、見えるところまで動かす（打っている・キーで動かしているとき）
+  const caretKey = caret ? `${caret.top[0].toFixed(1)},${caret.top[1].toFixed(1)},${caret.bottom[1].toFixed(1)}` : "";
+  useEffect(() => {
+    if (!caretKey || dragging.current || !focused) return;
+    input.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [caretKey, focused]);
+
+  const box = (l: EditableLine, from: number, to: number): string => {
+    const top = l.baseline - l.ascent;
+    const bottom = l.baseline + l.descent;
+    return [PageEditor.point(l, from, top), PageEditor.point(l, to, top), PageEditor.point(l, to, bottom), PageEditor.point(l, from, bottom)]
+      .map(toView)
+      .map((p) => `${p[0].toFixed(2)},${p[1].toFixed(2)}`)
+      .join(" ");
+  };
+
+  const hovered = hover && !dragging.current ? (editor?.lines[hover.line] ?? null) : null;
+
+  function onPointerDown(ev: React.PointerEvent) {
+    if (ev.button !== 0) return;
+    const now = ev.timeStamp;
+    const k = clicks.current;
+    const again = now - k.time < MULTI_CLICK_MS && Math.hypot(ev.clientX - k.x, ev.clientY - k.y) < MULTI_CLICK_DISTANCE;
+    clicks.current = { time: now, x: ev.clientX, y: ev.clientY, count: again ? k.count + 1 : 1 };
+    const count = clicks.current.count;
+    session.press(page, pointOf(ev), REACH / unit, ev.shiftKey ? "extend" : count === 2 ? "word" : count >= 3 ? "line" : "caret");
+    if (session.getSnapshot().selection?.page === page) {
+      dragging.current = count === 1;
+      root.current!.setPointerCapture(ev.pointerId);
+    }
+  }
+
+  function onPointerMove(ev: React.PointerEvent) {
+    const point = pointOf(ev);
+    if (dragging.current) return session.drag(page, point);
+    const at = session.hit(page, point, REACH / unit);
+    setHover((h) => (at ? (h && h.line === at.line && h.locked === !!at.locked ? h : { line: at.line, locked: !!at.locked }) : null));
+  }
+
+  function onPointerUp(ev: React.PointerEvent) {
+    dragging.current = false;
+    if (root.current!.hasPointerCapture(ev.pointerId)) root.current!.releasePointerCapture(ev.pointerId);
+  }
+
+  /** 行の向きから、矢印キーの意味を決める：行の進む向きのキーは字を動かし、行送りの向きのキーは隣の行へ */
+  function arrow(key: string): { along: 1 | -1 } | { across: 1 | -1 } | null {
+    if (!line) return null;
+    const view = (v: Vector): Vector => [a * v[0] + c * v[1], b * v[0] + d * v[1]];
+    const dir = view(line.direction);
+    const normal = view(line.normal);
+    const keyOf = (v: Vector) => (Math.abs(v[0]) >= Math.abs(v[1]) ? (v[0] >= 0 ? "ArrowRight" : "ArrowLeft") : v[1] >= 0 ? "ArrowDown" : "ArrowUp");
+    const opposite: Record<string, string> = { ArrowRight: "ArrowLeft", ArrowLeft: "ArrowRight", ArrowDown: "ArrowUp", ArrowUp: "ArrowDown" };
+    const forward = keyOf(dir);
+    let next = keyOf(normal);
+    // 斜めの行で2つが同じ軸になったら、行送りは残りの軸に割り当てる
+    if (next === forward || next === opposite[forward]) next = forward === "ArrowRight" || forward === "ArrowLeft" ? (normal[1] >= 0 ? "ArrowDown" : "ArrowUp") : normal[0] >= 0 ? "ArrowRight" : "ArrowLeft";
+    if (key === forward) return { along: 1 };
+    if (key === opposite[forward]) return { along: -1 };
+    if (key === next) return { across: 1 };
+    if (key === opposite[next]) return { across: -1 };
+    return null;
+  }
+
+  function onKeyDown(ev: React.KeyboardEvent) {
+    // 変換中のキーは IME のもの
+    if (ev.nativeEvent.isComposing || ev.keyCode === 229) return;
+    const mod = isMac ? ev.metaKey : ev.ctrlKey;
+    const word = isMac ? ev.altKey : ev.ctrlKey;
+    const handled = () => ev.preventDefault();
+    if (ghost && !selection) {
+      // 字をすべて消した行：打てば入る。ほかのキーは、キャレットを片づけるだけ
+      if (ev.key === "Escape") handled(), session.clear();
+      else if (ev.key === "Backspace" || ev.key === "Delete" || ev.key === "Enter" || ev.key.startsWith("Arrow")) handled();
+      return;
+    }
+    switch (ev.key) {
+      case "ArrowLeft":
+      case "ArrowRight":
+      case "ArrowUp":
+      case "ArrowDown": {
+        const to = arrow(ev.key);
+        handled();
+        if (!to) return;
+        if ("along" in to) {
+          if (isMac && ev.metaKey) session.moveToEdge(to.along > 0 ? "end" : "start", ev.shiftKey);
+          else session.move(to.along, ev.shiftKey, word ? "word" : "element");
+        } else if (ev.shiftKey) session.moveToEdge(to.across > 0 ? "end" : "start", true);
+        else session.moveLine(to.across);
+        return;
+      }
+      case "Home":
+      case "End":
+        handled();
+        return session.moveToEdge(ev.key === "Home" ? "start" : "end", ev.shiftKey);
+      case "Backspace":
+      case "Delete":
+        handled();
+        return session.remove(ev.key === "Backspace" ? -1 : 1, word ? "word" : "element");
+      case "Enter":
+        handled();
+        return session.notify("改行は、まだ入れられません（いまは、行の中の文字を書き換えられます）。");
+      case "Escape":
+        handled();
+        return session.clear();
+      case "a":
+      case "A":
+        if (mod) handled(), session.selectLine();
+        return;
+    }
+  }
+
+  /** textarea に入った文字列を、文書に入れる */
+  function commit() {
+    const el = input.current!;
+    const text = el.value;
+    el.value = "";
+    if (text) session.insert(text);
+  }
+
+  const height = caret ? Math.hypot(caret.bottom[0] - caret.top[0], caret.bottom[1] - caret.top[1]) : 0;
+  const angle = caret ? (Math.atan2(caret.bottom[0] - caret.top[0], caret.bottom[1] - caret.top[1]) * -180) / Math.PI : 0;
+
+  return (
+    <div
+      ref={root}
+      data-overlay={page + 1}
+      // 押してもフォーカスを奪わせない（入力の textarea に置いたままにする）
+      onMouseDown={(ev) => ev.preventDefault()}
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={onPointerUp}
+      onPointerCancel={onPointerUp}
+      onPointerLeave={() => setHover(null)}
+      style={{ position: "absolute", inset: 0, overflow: "hidden", cursor: hover ? (hover.locked ? "not-allowed" : "text") : "default", userSelect: "none", WebkitUserSelect: "none" }}
+    >
+      <svg width="100%" height="100%" style={{ position: "absolute", inset: 0, pointerEvents: "none" }} aria-hidden="true">
+        {hovered && (!selection || hover!.line !== selection.line) && (
+          <polygon className={hover!.locked ? "line-hover locked" : "line-hover"} points={box(hovered, hovered.stops[0]!, hovered.stops[hovered.stops.length - 1]!)} />
+        )}
+        {selection && line && <polygon className="line-active" points={box(line, line.stops[0]!, line.stops[line.stops.length - 1]!)} />}
+        {selection && line && selection.anchor !== selection.focus && (
+          <polygon className="selection" data-selection="" points={box(line, line.stops[Math.min(selection.anchor, selection.focus)]!, line.stops[Math.max(selection.anchor, selection.focus)]!)} />
+        )}
+        {caret && (!selection || selection.anchor === selection.focus) && !composing && (
+          <line
+            // 動かすたびに点滅をやり直す（動かした直後は必ず見える）
+            key={`${caretKey}:${snap.revision}`}
+            className={focused ? "caret blinking" : "caret"}
+            data-caret=""
+            x1={caret.top[0]}
+            y1={caret.top[1]}
+            x2={caret.bottom[0]}
+            y2={caret.bottom[1]}
+          />
+        )}
+      </svg>
+      {active && caret && (
+        <textarea
+          ref={input}
+          className={composing ? "edit-input composing" : "edit-input"}
+          aria-label="選んだ行の文字を編集"
+          autoCapitalize="off"
+          autoCorrect="off"
+          autoComplete="off"
+          spellCheck={false}
+          rows={1}
+          style={{
+            left: caret.top[0],
+            top: caret.top[1],
+            height: Math.max(height, 8),
+            fontSize: Math.max(8, height * 0.75),
+            lineHeight: `${Math.max(height, 8)}px`,
+            transform: Math.abs(angle) > 0.5 ? `rotate(${angle}deg)` : undefined,
+          }}
+          onKeyDown={onKeyDown}
+          onInput={(ev) => {
+            // 変換中の文字列は、確定してから入れる
+            if (!(ev.nativeEvent as InputEvent).isComposing && !composing) commit();
+          }}
+          onCompositionStart={() => setComposing(true)}
+          onCompositionEnd={() => {
+            setComposing(false);
+            commit();
+          }}
+          onCopy={(ev) => {
+            ev.preventDefault();
+            ev.clipboardData.setData("text/plain", session.selectedText());
+          }}
+          onCut={(ev) => {
+            ev.preventDefault();
+            const text = session.selectedText();
+            if (!text) return;
+            ev.clipboardData.setData("text/plain", text);
+            session.remove(1);
+          }}
+          onPaste={(ev) => {
+            ev.preventDefault();
+            session.insert(ev.clipboardData.getData("text/plain"));
+          }}
+          onFocus={() => setFocused(true)}
+          onBlur={() => {
+            setFocused(false);
+            setComposing(false);
+          }}
+        />
+      )}
+    </div>
+  );
+}
