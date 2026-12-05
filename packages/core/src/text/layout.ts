@@ -522,6 +522,8 @@ interface Building {
   reachStart: number;
   reachEnd: number;
   position: number;
+  /** 項目の番号を、後ろの文につないだ行（joinEnumerators） */
+  item?: boolean;
 }
 
 function measure(glyphs: Glyph[], dir: Vector): Building {
@@ -560,35 +562,36 @@ const LOWER_WORD = /^\p{Ll}[\p{L}\p{M}'\u2019\-\u00ad\u2010\u2011]*[.,;:!?)\]\u2
 /** 箇条の印：点・四角・三角・矢印・チェックの印 */
 const BULLET = /^[\u2022\u2023\u2043\u2219\u25aa\u25ab\u25a0\u25a1\u25cf\u25cb\u25e6\u25c6\u25c7\u25b6\u25b8\u25ba\u27a2\u27a4\u2756\u2713\u2714\uf0b7\uf0a7]$/u;
 const DASH = /^[\-\u2013\u2014*]$/u;
+/**
+ * 項目の番号・記号：数字（3桁まで。点・ハイフンで続く節の番号、後ろに字1つの枝番も）、字1つ、ローマ数字に、括弧・点・
+ * コロン・ハイフン（全角も）が付いたもの。丸で囲んだ数字。箇条の印・線。年や金額（4桁から）、語（字2つから）は、
+ * そうではない
+ */
+const ENUMERATOR =
+  /^(?:[(\[\uff08\uff3b]?(?:\p{Nd}{1,3}(?:[.\-]\p{Nd}{1,3})*\p{L}?|\p{L}|[ivxlc]{2,4}|[IVXLC]{2,4})[.)\]:\-\u2236\uff09\uff3d\uff0e\uff1a\u3001]{0,2}|[\u2460-\u24ff\u3251-\u325f\u32b1-\u32bf])$/u;
+/**
+ * 行の始まりの語が、項目の番号：括弧で囲んだ・閉じる括弧の付いた番号や字、点・ハイフン・コロンの付いた数字。
+ * 字1つに点（A.）は、名前の頭文字と見分けられないので、ここには入れない（番号の後ろが広く空いていれば、行を作るときに
+ * 項目と分かる）。
+ */
+const ITEM_HEAD =
+  /^(?:[(\[\uff08\uff3b](?:\p{Nd}{1,3}|\p{L}|[ivxlc]{2,4}|[IVXLC]{2,4})[)\]\uff09\uff3d][.:]?|(?:\p{Nd}{1,3}(?:[.\-]\p{Nd}{1,3})*\p{L}?|\p{L}|[ivxlc]{2,4}|[IVXLC]{2,4})[)\uff09]|\p{Nd}{1,3}(?:\.\p{Nd}{1,3})*[.\-:\u2236\uff0e\uff1a\u3001]{1,2}|[\u2460-\u24ff\u3251-\u325f\u32b1-\u32bf])$/u;
+/** 点線で終わる片 */
+const LEADER_END = /(?:[.\u00b7\u2024\u2025_\-]\s*){3}$|[\u2026\u22ef]\s*$/u;
+/** 数だけの片（金額・数量・日付・ページ番号）：数字と、数に付く記号だけ */
+const NUMERIC = /^[\p{Nd}\p{Sc}\p{Pd}.,:;%+*/()\[\]\s]+$/u;
 
 /**
  * 同じ行にある断片（コンテンツの順では離れていても）をまとめる。隙間（空白の字の後ろの残り）が 0.5em までなら
  * つなぎ、1.5em までなら、右の断片の始まりが段の境目（近くの行の断片の始まりとそろう）でなければつなぐ。
  * リーダー（リーダーの字が 3 つ以上続く点線。2em までの断片に分かれていてもよい）は、点線どうしと、その前の
  * 断片に 2em までつなぐ。点線の上下の点はそろうので、段の境目の規則ではつながらない。
+ * まとめた後で、行の中の欄の境目で分け直し（splitColumns）、項目の番号を後ろの文につなぐ（joinEnumerators）。
  */
 function mergeLines(frags: Fragment[], chars: readonly TextChar[], ruled: RuledFor): Building[] {
   const lines = frags.map((f) => measure(f.glyphs, f.dir ?? primary(f.glyphs.find((g) => g.ink)!)));
-  const largest = Math.max(0, maxOf(lines, (l) => l.size));
   const byStart = [...lines].sort((a, b) => a.start - b.start);
-  const order = lines.map((_, i) => i).sort((a, b) => lines[a]!.position - lines[b]!.position);
-  /** 同じ行に並びうる断片の組（p が先、q が後）と、その間の隙間 */
-  const eachPair = (visit: (p: number, q: number, gap: number, em: number) => void) => {
-    for (let oi = 0; oi < order.length; oi++) {
-      const a = lines[order[oi]!]!;
-      for (let oj = oi + 1; oj < order.length; oj++) {
-        const b = lines[order[oj]!]!;
-        if (b.position - a.position > 0.5 * largest) break;
-        if (!same(a.dir, b.dir)) continue;
-        const em = Math.max(a.size, b.size);
-        if (Math.min(a.size, b.size) * 3 < em) continue;
-        if (Math.abs(b.position - a.position) > 0.5 * em) continue;
-        if (Math.min(a.end, b.end) - Math.max(a.start, b.start) > 0.3 * em) continue;
-        const [p, q] = a.start <= b.start ? [order[oi]!, order[oj]!] : [order[oj]!, order[oi]!];
-        visit(p, q, lines[q]!.start - Math.max(lines[p]!.end, lines[p]!.reachEnd), em);
-      }
-    }
-  };
+  const eachPair = (visit: (p: number, q: number, gap: number, em: number) => void) => rowPairs(lines, visit);
   const unionFind = () => {
     const parent = lines.map((_, i) => i);
     const find = (i: number): number => {
@@ -644,7 +647,244 @@ function mergeLines(frags: Fragment[], chars: readonly TextChar[], ruled: RuledF
     if (list) list.push(...l.glyphs);
     else groups.set(r, [...l.glyphs]);
   });
-  return [...groups.entries()].map(([r, glyphs]) => measure(glyphs, lines[r]!.dir));
+  const built = [...groups.entries()].map(([r, glyphs]) => measure(glyphs, lines[r]!.dir));
+  return joinEnumerators(splitColumns(built, chars), chars, ruled);
+}
+
+/** 同じ行に並びうる片の組（p が先、q が後）と、その間の隙間（空白の字の後ろから） */
+function rowPairs(lines: readonly Building[], visit: (p: number, q: number, gap: number, em: number) => void): void {
+  const largest = Math.max(0, maxOf(lines, (l) => l.size));
+  const order = lines.map((_, i) => i).sort((a, b) => lines[a]!.position - lines[b]!.position);
+  for (let oi = 0; oi < order.length; oi++) {
+    const a = lines[order[oi]!]!;
+    for (let oj = oi + 1; oj < order.length; oj++) {
+      const b = lines[order[oj]!]!;
+      if (b.position - a.position > 0.5 * largest) break;
+      if (!same(a.dir, b.dir)) continue;
+      const em = Math.max(a.size, b.size);
+      if (Math.min(a.size, b.size) * 3 < em) continue;
+      if (Math.abs(b.position - a.position) > 0.5 * em) continue;
+      if (Math.min(a.end, b.end) - Math.max(a.start, b.start) > 0.3 * em) continue;
+      const [p, q] = a.start <= b.start ? [order[oi]!, order[oj]!] : [order[oj]!, order[oi]!];
+      visit(p, q, lines[q]!.start - Math.max(lines[p]!.end, lines[p]!.reachEnd), em);
+    }
+  }
+}
+
+/** 片の字（インクのある字を行の向きの順に。空白は入れない） */
+function inkText(b: Building, chars: readonly TextChar[]): string {
+  return b.glyphs
+    .filter((g) => g.ink && !g.duplicate)
+    .sort((x, y) => extent(x, b.dir)[0] - extent(y, b.dir)[0])
+    .map((g) => chars[g.index]!.text)
+    .join("");
+}
+
+const isEnumerator = (text: string) => ENUMERATOR.test(text) || BULLET.test(text) || DASH.test(text);
+/** 番号の後ろに続く文：字があり、それ自身は番号でも数でもない */
+const isBody = (text: string) => /\p{L}/u.test(text) && !isEnumerator(text) && !NUMERIC.test(text);
+
+/**
+ * 行の中の欄の境目で、行を分ける。コンテンツの順で続いていた字（fragments がつないだもの）にも、同じ行の断片を
+ * まとめたもの（mergeLines）にも、見えている並びから同じ判断をする：
+ * - 字のない幅が 3em 以上（空白の字で埋めてあっても）：語の間ではなく、欄の間。
+ * - 語の間より広い隙間（空白の字の後ろの残りが 0.6em 以上。CJK の字どうしは 1em 以上）で、その右の字の始まりが、
+ *   近く（5em まで）のほかの行の片の始まりとそろう：そろった欄（見出しと値・線のない表・狭い段の間）。そろう相手は、
+ *   行の始まりなら 2 行、行の中の同じような隙間の右も数えるなら 3 行（組みのゆるい文で、語の始まりがたまたま
+ *   そろうのを欄にしない）。
+ * 点線の手前（点線は上下でそろう）では、分けない。項目の番号と文の間は、ここでは欄の境目（joinEnumerators がつなぐ）。
+ */
+function splitColumns(lines: Building[], chars: readonly TextChar[]): Building[] {
+  interface Cut {
+    readonly line: number;
+    /** 右の字の始まり */
+    readonly at: number;
+    readonly em: number;
+    readonly wide: boolean;
+  }
+  const cuts: Cut[] = [];
+  lines.forEach((l, li) => {
+    const at = new Map(l.glyphs.map((g) => [g, extent(g, l.dir)] as const));
+    const inks = l.glyphs.filter((g) => g.ink && !g.duplicate).sort((x, y) => at.get(x)![0] - at.get(y)![0]);
+    let blanks: Glyph[] | null = null;
+    for (let k = 1; k < inks.length; k++) {
+      const [p, q] = [inks[k - 1]!, inks[k]!];
+      // 隙間は、小さいほうの字で測る（本文の行の後ろに、大きな字の見出しが続く所：大きい字で測ると語の間に見える）
+      const em = Math.min(p.size, q.size);
+      const [a0, a1] = at.get(p)!;
+      const b0 = at.get(q)![0];
+      // CJK の字どうしは、1em まで語の中（字を均等に割り付けた行・字の表）
+      const least = (p.cjk && q.cjk ? 1 : 0.6) * em;
+      if (b0 - a1 < least) continue;
+      if (LEADER.test(chars[q.index]!.text)) continue;
+      const wide = b0 - a1 >= 3 * Math.max(p.size, q.size);
+      if (!wide) {
+        blanks ??= l.glyphs.filter((g) => !g.ink).sort((x, y) => at.get(x)![0] - at.get(y)![0]);
+        let reach = a1;
+        for (let i = lowerBound(blanks, (w) => at.get(w)![0], a0); i < blanks.length && at.get(blanks[i]!)![0] <= b0; i++) {
+          const w1 = at.get(blanks[i]!)![1];
+          if (w1 > reach && w1 <= b0 + 0.5 * em) reach = w1;
+        }
+        if (b0 - reach < least) continue;
+      }
+      cuts.push({ line: li, at: b0, em, wide });
+    }
+  });
+  if (cuts.length === 0) return lines;
+  // 片の始まり：行の始まりと、隙間の右。始まりの位置の升目（幅は、そろいの許す幅の最も広いもの）ごとに、行送りの
+  // 向きの順に持つ（そろう相手を、近くの行からだけ探す：始まりのそろった行が何千あっても、1つの隙間に見るのは近くだけ）
+  const cell = Math.max(1e-6, maxOf(cuts, (c) => 0.1 * c.em));
+  const index = (pieces: readonly { at: number; line: number }[]) => {
+    const map = new Map<number, { at: number; line: number }[]>();
+    for (const piece of pieces) {
+      const key = Math.floor(piece.at / cell);
+      const list = map.get(key);
+      if (list) list.push(piece);
+      else map.set(key, [piece]);
+    }
+    for (const list of map.values()) list.sort((x, y) => lines[x.line]!.position - lines[y.line]!.position);
+    return map;
+  };
+  const starts = index(lines.map((l, li) => ({ at: l.start, line: li })));
+  const inner = index(cuts.map((c) => ({ at: c.at, line: c.line })));
+  /** c の右の字の始まりとそろう片のある、近くのほかの行を found に足す（3 行あれば足りる） */
+  const aligned = (c: Cut, among: ReadonlyMap<number, { at: number; line: number }[]>, found: Set<number>) => {
+    const l = lines[c.line]!;
+    const tolerance = 0.1 * c.em;
+    for (let key = Math.floor((c.at - tolerance) / cell); key <= Math.floor((c.at + tolerance) / cell); key++) {
+      const list = among.get(key);
+      if (!list) continue;
+      for (let i = lowerBound(list, (piece) => lines[piece.line]!.position, l.position - 5 * c.em); i < list.length && found.size < 3; i++) {
+        const o = lines[list[i]!.line]!;
+        if (o.position > l.position + 5 * c.em) break;
+        if (list[i]!.line !== c.line && Math.abs(list[i]!.at - c.at) <= tolerance && same(o.dir, l.dir) && Math.abs(o.position - l.position) > 0.5 * c.em) found.add(list[i]!.line);
+      }
+    }
+  };
+  const chosen = new Map<number, number[]>();
+  for (const c of cuts) {
+    let cut = c.wide;
+    if (!cut) {
+      const rows = new Set<number>();
+      aligned(c, starts, rows);
+      if (rows.size >= 2) cut = true;
+      else {
+        aligned(c, inner, rows);
+        cut = rows.size >= 3;
+      }
+    }
+    if (!cut) continue;
+    const list = chosen.get(c.line);
+    if (list) list.push(c.at);
+    else chosen.set(c.line, [c.at]);
+  }
+  if (chosen.size === 0) return lines;
+  const out: Building[] = [];
+  lines.forEach((l, li) => {
+    const at = chosen.get(li);
+    if (!at) {
+      out.push(l);
+      return;
+    }
+    at.sort((a, b) => a - b);
+    const parts: Glyph[][] = at.map(() => []);
+    parts.push([]);
+    for (const g of l.glyphs) {
+      const s = extent(g, l.dir)[0];
+      let k = 0;
+      while (k < at.length && s >= at[k]! - 0.01 * g.size) k++;
+      parts[k]!.push(g);
+    }
+    for (const part of parts) out.push(measure(part, l.dir));
+  });
+  return out;
+}
+
+/**
+ * 項目の番号・記号（ENUMERATOR・箇条の印）だけの片を、すぐ後ろの文（字のある片）に 3em までつなぐ。番号の後ろの文の
+ * 始まりは上下でそろう（欄の境目に見える）が、番号は項目の最初の行の一部（読み手は、番号を項目の行に含めて読む）。
+ * つながないのは：手前の片のほうが近い（数の並ぶ表）、コンテンツの順で続いていない（左の段の終わりの数と、右の段の
+ * 文）、間に線がある、文の後ろに線で区切られた短い欄（10em 未満：番号・金額のマス）が続く（書式・表の行：番号も、
+ * 見出しも、マスの1つ。線の先が長い行なら、段の間の線）。同じ並びの番号（文の始まりがそろう）は同じに扱う：
+ * 1つでも書式の行なら、どれもつながない（2行の見出しの1行目には、マスが並ばない）。
+ *
+ * 点線（リーダーの字が 3 つ以上）で終わる片の、すぐ後ろの数だけの短い片（目次のページ番号）も、2em までつなぐ。
+ * 同じく、コンテンツの順で続いていて、間に線がないとき（書式の点線の先の番号は、線の向こうのマス）。
+ */
+function joinEnumerators(lines: Building[], chars: readonly TextChar[], ruled: RuledFor): Building[] {
+  const nearest = lines.map(() => ({ before: Infinity, after: Infinity, next: -1 }));
+  rowPairs(lines, (p, q, gap) => {
+    if (gap < nearest[p]!.after) [nearest[p]!.after, nearest[p]!.next] = [gap, q];
+    if (gap < nearest[q]!.before) nearest[q]!.before = gap;
+  });
+  /** p を描いて、すぐに q を描いている（間にほかの字を描いていない。空白の字はあってよい） */
+  const drawnNext = (p: Building, q: Building) => {
+    const from = maxOf(p.glyphs, (g) => (g.ink ? g.index : -Infinity));
+    const to = minOf(q.glyphs, (g) => (g.ink ? g.index : Infinity));
+    return to > from && to - from <= 8;
+  };
+  const band = (l: Building): [number, number] => [l.position - 0.5 * l.size, l.position + 0.5 * l.size];
+  /** 番号と文の組：cell は、文の後ろに線で区切られた短い欄が続く */
+  const items: { p: number; q: number; cell: boolean }[] = [];
+  /** 点線の後ろのページ番号：q → p */
+  const pages = new Map<number, number>();
+  lines.forEach((p, pi) => {
+    const qi = nearest[pi]!.next;
+    const q = lines[qi];
+    if (!q || q.start <= p.end) return;
+    const gap = nearest[pi]!.after;
+    const em = Math.max(p.size, q.size);
+    if (gap > 3 * em || nearest[qi]!.before < gap) return;
+    const r = ruled(p.dir);
+    if (p.end - p.start <= 6 * p.size && nearest[pi]!.before > gap) {
+      if (!isEnumerator(inkText(p, chars)) || !isBody(inkText(q, chars)) || !drawnNext(p, q)) return;
+      if (r?.crossed(p.end, q.start, ...band(q))) return;
+      let cell = false;
+      for (let i = qi, n = 0; r && n < 8; n++) {
+        const [cur, after] = [lines[i]!, lines[nearest[i]!.next]];
+        if (!after || after.start <= cur.end) break;
+        if (r.crossed(cur.end, after.start, ...band(q))) {
+          cell = after.end - after.start < 10 * after.size;
+          break;
+        }
+        i = nearest[i]!.next;
+      }
+      items.push({ p: pi, q: qi, cell });
+    } else if (gap <= 2 * em && q.end - q.start <= 4 * q.size) {
+      if (!LEADER_END.test(inkText(p, chars)) || !NUMERIC.test(inkText(q, chars)) || !drawnNext(p, q)) return;
+      if (r?.crossed(p.end, q.start, ...band(q))) return;
+      pages.set(qi, pi);
+    }
+  });
+  const into = new Map<number, number>();
+  const cells = items.filter((i) => i.cell).map((i) => lines[i.q]!).sort((a, b) => a.start - b.start);
+  for (const { p, q, cell } of items) {
+    if (cell) continue;
+    const l = lines[q]!;
+    let alike = false;
+    for (let k = lowerBound(cells, (c) => c.start, l.start - 0.1 * l.size); k < cells.length && cells[k]!.start <= l.start + 0.1 * l.size && !alike; k++) alike = same(cells[k]!.dir, l.dir);
+    if (!alike) into.set(q, p);
+  }
+  if (into.size === 0 && pages.size === 0) return lines;
+  // 行ごとに、つなぐ片を集める（番号 → 文 → ページ番号）
+  const root = lines.map((_, i) => i);
+  const find = (i: number): number => (root[i] === i ? i : (root[i] = find(root[i]!)));
+  for (const [q, p] of into) root[find(q)] = find(p);
+  for (const [q, p] of pages) root[find(q)] = find(p);
+  const groups = new Map<number, Glyph[]>();
+  lines.forEach((l, i) => {
+    const r = find(i);
+    const list = groups.get(r);
+    if (list) list.push(...l.glyphs);
+    else groups.set(r, [...l.glyphs]);
+  });
+  const numbered = new Set([...into.values()].map(find));
+  return [...groups.entries()].map(([r, glyphs]) => {
+    if (glyphs.length === lines[r]!.glyphs.length) return lines[r]!;
+    const b = measure(glyphs, lines[r]!.dir);
+    if (numbered.has(r)) b.item = true;
+    return b;
+  });
 }
 
 interface Line extends TextLine {
@@ -667,7 +907,7 @@ interface Line extends TextLine {
   readonly lower: boolean;
   /** コロンで終わる（次の行は、別の項目か値） */
   readonly colon: boolean;
-  /** 箇条の印（• など。線は、後ろに空白があるとき）で始まる */
+  /** 項目の印で始まる：箇条の印（• など。線は、後ろに空白があるとき）、項目の番号（ITEM_HEAD、番号をつないだ行） */
   readonly bullet: boolean;
   /** コンテンツで最初・最後に出る字の添字 */
   readonly first: number;
@@ -760,7 +1000,7 @@ function finish(b: Building, chars: readonly TextChar[]): Line {
     unfinished: UNFINISHED.test(tail),
     lower: inks.length > 1 && LOWER_WORD.test(text.trimStart().split(/\s/u, 1)[0]!),
     colon: /[:\uff1a]$/u.test(tail),
-    bullet: inks.length > 1 && (BULLET.test(head) || (DASH.test(head) && apartFromHead)),
+    bullet: inks.length > 1 && (BULLET.test(head) || (DASH.test(head) && apartFromHead) || b.item === true || (/\s/u.test(text.trim()) && ITEM_HEAD.test(text.trimStart().split(/\s/u, 1)[0]!))),
     first: minOf(b.glyphs, (g) => g.index),
     last: maxOf(b.glyphs, (g) => g.index),
   };

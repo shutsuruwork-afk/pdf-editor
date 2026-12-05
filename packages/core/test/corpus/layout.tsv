@@ -18,7 +18,7 @@ bug1708040.pdf	1	1	1	0	0
 bug1937438_af_from_latex.pdf	1	6	6	0	0
 bug1937438_from_word.pdf	1	1	1	0	0
 bug1937438_mml_from_latex.pdf	1	7	7	0	0
-bug1997343.pdf	2	37	30	2	6
+bug1997343.pdf	2	37	32	2	4
 bug2004951.pdf	1	2	2	0	0
 bug2009627.pdf	1	5	5	0	0
 bug2013793.pdf	1	2	2	0	0
@@ -28,7 +28,7 @@ bug793632.pdf	4	4	4	0	0
 chrome-text-selection-markedContent.pdf	1	77	77	0	0
 issue10301.pdf	1	4	4	0	0
 issue11656.pdf	1	4	0	0	4
-issue12706.pdf	1	7	6	1	0
+issue12706.pdf	1	7	4	2	2
 issue14046.pdf	1	1	1	0	0
 issue14130.pdf	1	1	0	1	0
 issue15340.pdf	1	3	3	0	0
@@ -51,7 +51,7 @@ page_with_number_and_link.pdf	17	17	17	0	0
 paragraph_and_link.pdf	2	3	3	0	0
 pdfjs_wikipedia.pdf	1	3	3	0	0
 pr20043.pdf	1	1	1	0	0
-prefilled_f1040.pdf	2	392	301	27	70
+prefilled_f1040.pdf	2	392	299	29	70
 structure_form_xobject_mcid.pdf	2	3	3	0	0
 structure_no_parent_tree.pdf	2	4	4	0	0
 structure_simple.pdf	1	4	4	0	0

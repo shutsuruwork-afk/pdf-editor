@@ -5,9 +5,9 @@ GHOSTSCRIPT-698804-1-fuzzed.pdf	1	0/0	0/0	0	-	-	-
 PDFBOX-3148-2-fuzzed.pdf	1	0/0	0/0	0	-	-	-
 PDFJS-9279-reduced.pdf	1	0/1	0/0	0	-	-	-
 S2.pdf	1	7/7	9/11	0	same	drawn	drawn
-TAMReview.pdf	3	118/118	24/29	0	same	drawn	drawn
+TAMReview.pdf	3	120/120	24/29	0	same	drawn	drawn
 TrueType_without_cmap.pdf	1	1/1	5/5	0	same	drawn	drawn
-ZapfDingbats.pdf	2	419/423	16/20	0	same	external	external
+ZapfDingbats.pdf	2	401/405	18/20	0	same	external	external
 annotation-border-styles.pdf	1	4/4	11/11	0	same	drawn	drawn
 annotation-choice-widget.pdf	1	5/24	2/2	0	same	drawn	drawn
 annotation-highlight-without-appearance.pdf	1	2/2	8/8	0	same	drawn	drawn
@@ -108,7 +108,7 @@ checkbox_no_appearance.pdf	1	0/0	0/0	0	-	-	-
 cidfont_cmap_overflow.pdf	1	0/1	0/0	0	-	-	-
 cmykjpeg.pdf	1	0/0	0/0	0	-	-	-
 colorspace_atan.pdf	1	0/0	0/0	0	-	-	-
-comments.pdf	3	334/334	29/29	0	same	drawn	drawn
+comments.pdf	3	330/330	29/29	0	same	drawn	drawn
 copy_paste_ligatures.pdf	1	1/1	5/5	0	same	drawn	drawn
 dates_save.pdf	1	0/3	0/0	0	-	-	-
 devicen.pdf	1	0/0	0/0	0	-	-	-
@@ -125,7 +125,7 @@ freetexts.pdf	1	0/7	0/0	0	-	-	-
 function_based_shading_cmyk.pdf	2	0/0	0/0	0	-	-	-
 gradientfill.pdf	1	0/0	0/0	0	-	-	-
 hidden_oc_form_cm.pdf	1	0/0	0/0	0	-	-	-
-highlights.pdf	3	334/334	29/29	0	same	drawn	drawn
+highlights.pdf	3	330/330	29/29	0	same	drawn	drawn
 images_1bit_grayscale.pdf	1	0/0	0/0	0	-	-	-
 issue1002.pdf	1	11/11	11/11	0	same	drawn	drawn
 issue10301.pdf	1	2/4	7/8	0	same	external	external
@@ -199,10 +199,10 @@ issue18693.pdf	1	4/4	11/11	0	same	drawn	drawn
 issue18768_narrow_space_font.pdf	1	1/1	5/5	0	same	external	external
 issue18768_type3.pdf	1	1/1	5/5	0	same	drawn	drawn
 issue18816.pdf	1	0/0	0/0	0	-	-	-
-issue18911.pdf	3	334/334	29/29	0	same	drawn	drawn
+issue18911.pdf	3	330/330	29/29	0	same	drawn	drawn
 issue1905.pdf	1	198/198	11/11	0	same	drawn	drawn
 issue19176.pdf	1	0/0	0/0	0	-	-	-
-issue19239.pdf	3	334/334	29/29	0	same	drawn	drawn
+issue19239.pdf	3	330/330	29/29	0	same	drawn	drawn
 issue1936_reduced.pdf	1	1/1	5/5	0	same	external	external
 issue19474.pdf	3	0/0	0/0	0	-	-	-
 issue19505.pdf	1	0/0	0/0	0	-	-	-
@@ -296,7 +296,7 @@ issue9262_reduced.pdf	1	1/1	5/5	0	same	drawn	drawn
 issue9418.pdf	0	0/0	0/0	0	-	-	-
 issue9655_reduced.pdf	1	1/1	2/3	0	-	-	-
 issue9940.pdf	1	4/4	11/11	0	same	drawn	drawn
-issue9972-2.pdf	1	45/45	11/11	0	same	drawn	drawn
+issue9972-2.pdf	1	46/46	11/11	0	same	drawn	drawn
 issue_cmap12.pdf	1	1/1	1/3	0	-	-	-
 jbig2_symbol_offset.pdf	1	0/0	0/0	0	-	-	-
 jpx_smaskindata.pdf	1	0/0	0/0	0	-	-	-
@@ -343,7 +343,7 @@ poppler-85140-0.pdf	0	0/0	0/0	0	-	-	-
 poppler-91414-0-54.pdf	1	1/1	3/3	0	skip:render	skip:render	skip:render
 postscript_type4_stack_depth.pdf	1	2/2	8/8	0	same	external	external
 pr19449.pdf	1	1/1	5/5	0	same	drawn	drawn
-prefilled_f1040.pdf	2	0/441	0/0	0	-	-	-
+prefilled_f1040.pdf	2	0/443	0/0	0	-	-	-
 radial_gradients.pdf	3	15/15	29/29	0	same	external	external
 red_stamp.pdf	1	0/0	0/0	0	-	-	-
 rotated.pdf	1	5/6	11/11	0	same	drawn	drawn
@@ -360,8 +360,8 @@ textfields.pdf	1	0/0	0/0	0	-	-	-
 tiling-pattern-fold-order.pdf	1	0/0	0/0	0	-	-	-
 tiling-pattern-tiny-steps.pdf	1	0/0	0/0	0	-	-	-
 tiling_shading_ctm.pdf	1	0/0	0/0	0	-	-	-
-tracemonkey_annotation_on_page_8.pdf	3	334/334	29/29	0	same	drawn	drawn
-tracemonkey_with_editable_annotations.pdf	3	334/334	29/29	0	same	drawn	drawn
+tracemonkey_annotation_on_page_8.pdf	3	330/330	29/29	0	same	drawn	drawn
+tracemonkey_with_editable_annotations.pdf	3	330/330	29/29	0	same	drawn	drawn
 transparent.pdf	1	0/0	0/0	0	-	-	-
 type3_advance.pdf	1	3/4	9/11	0	same	drawn	drawn
 type3_space_gap.pdf	3	3/3	10/11	0	same	drawn	drawn

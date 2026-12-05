@@ -105,11 +105,98 @@ describe("line and paragraph inference", () => {
   it("joins dot leaders to the text before them, and ends the entry there", () => {
     // 点線は文字の後でまとめて描かれる（コンテンツの順では離れる）。点は 0.92em おきで、上下の行の点とそろう。
     // 題との間は 1em 以上（段の境目の規則ではつながらない）。点線は行を右の余白の近くまで埋めるが、項目はその行で
-    // 終わる。番号は上下の番号とそろい、点線から 0.72em 離れる：書式の欄の番号のように別の行
+    // 終わる。番号は上下の番号とそろい、点線から 0.72em 離れる。点線より先に描いてある（点線に続けて描いていない）
+    // ので、点線にはつながない：書式の欄の番号のように別の行
     const dots = (y: number) => Array.from({ length: 29 }, (_, k) => at(136 + 12 * k, y, ".")).join(" ");
     const { layout } = page([at(100, 700, "Intro "), at(482, 700, "1"), at(100, 688, "Body "), at(482, 688, "2"), dots(700), dots(688)].join(" "));
     const dotted = (title: string) => [title, ...Array<string>(29).fill(".")].join(" ");
     expect(paragraphs(layout)).toEqual([[dotted("Intro")], ["1"], [dotted("Body")], ["2"]]);
+  });
+
+  it("joins the page number after a dot leader when it is drawn right after it", () => {
+    // 目次：題と点線を描いて、すぐにページ番号（点線から 1.6em。上下の番号とそろう）。番号も項目の行の一部。
+    // 題は同じ字の並べ替え（幅が同じ）：点線の終わりは 206.74
+    const entry = (y: number, title: string, n: string) => `${at(100, y, `${title} ${".".repeat(30)}`)} ${at(222.74, y, n)}`;
+    const toc = [entry(700, "Lists", "1"), entry(688, "Slits", "1"), entry(676, "Silts", "2")].join(" ");
+    const { layout } = page(toc);
+    expect(paragraphs(layout).map((p) => p.map((l) => l.replace(/\.+/u, "…")))).toEqual([["Lists … 1"], ["Slits … 1"], ["Silts … 2"]]);
+    expect(layout.breaks.map((b) => b.reason)).toEqual(["leader", "leader"]);
+    // 点線と番号の間に線があれば、番号は線の向こうのマス（書式の行）
+    const ruled = page(`214 660 m 214 720 l S ${toc}`).layout;
+    expect(ruled.lines.map((l) => l.text.replace(/\.+/u, "…")).sort()).toEqual(["1", "1", "2", "Lists …", "Silts …", "Slits …"]);
+  });
+
+  it("joins an item number to the text after it, although the text starts in line with the lines below", () => {
+    // 番号の後ろは 1.1em 空き、文の始まりは続きの行・ほかの項目の文とそろう（欄の境目に見える）。番号は項目の行の一部
+    // 項目の1行目は右の限り（ページの余白の鏡：500）まで埋まり、続きの行は文の始まりにそろう（ぶら下げ）
+    const first = ["Write the name in capital letters exactly as it is printed on the card that was officially", "Give the level of the course that you are taking now, or the certificate or diploma that"];
+    const list = [
+      at(100, 700, "1-"), at(120, 700, first[0]!), at(120, 688, "issued to you by the office."),
+      at(100, 676, "2-"), at(120, 676, first[1]!), at(120, 664, "you hold."),
+      at(100, 652, "3-"), at(120, 652, "Name the town."),
+    ];
+    const { layout } = page(list.join(" "));
+    expect(paragraphs(layout)).toEqual([[`1- ${first[0]}`, "issued to you by the office."], [`2- ${first[1]}`, "you hold."], ["3- Name the town."]]);
+    expect(layout.breaks.map((b) => b.reason)).toEqual(["full", "marker", "full", "marker"]);
+    // 数の並ぶ表（番号の後ろも数）と、年・語（番号ではない）は、つながない
+    const table = [0, 1, 2, 3].flatMap((i) => [at(100, 700 - 12 * i, "12"), at(120, 700 - 12 * i, "34"), at(140, 700 - 12 * i, "56")]);
+    expect(page(table.join(" ")).layout.lines).toHaveLength(12);
+    const year = (n: string) => page([at(100, 700, n), at(100 + 5.56 * n.length + 23, 700, "Annual report"), at(100 + 5.56 * n.length + 23, 688, "of the board")].join(" ")).layout.lines.map((l) => l.text);
+    expect(year("2010").sort()).toEqual(["2010", "Annual report", "of the board"]);
+    expect(year("20").sort()).toEqual(["20 Annual report", "of the board"]);
+  });
+
+  it("does not join a number to text that was not drawn right after it", () => {
+    // 左の段の行の終わりの数（目次のページ番号）と、その右 1.4em に始まる右の段の文。右の段は、左の段の後で描く
+    const left = [at(100, 700, "Introduction"), at(250, 700, "1"), at(100, 688, "Structures"), at(250, 688, "1"), at(100, 676, "Citations"), at(250, 676, "2")];
+    const right = [at(270, 700, "An aligned set of equations is"), at(270, 688, "shown here in the right column"), at(270, 676, "of this page.")];
+    const { layout } = page([...left, ...right].join(" "));
+    expect(layout.lines.map((l) => l.text).filter((t) => /^\d/u.test(t))).toEqual(["1", "1", "2"]);
+  });
+
+  it("keeps the number of a form row in its own cell, and treats the numbers of one list alike", () => {
+    // 番号・見出しの後ろに、線で区切られた短いマス（行番号・金額）が続く：書式の行。番号も見出しもマスの1つ
+    const row = (y: number, n: string, label: string) => `${at(100, y, n)} ${at(120, y, label)} ${at(410, y, n)}`;
+    const form = `400 640 m 400 720 l S 430 640 m 430 720 l S ${row(700, "7", "Wages, salaries and tips")} ${row(688, "8", "Taxable interest")} ${at(100, 676, "9")} ${at(120, 676, "Certain business expenses of")} ${at(120, 664, "reservists and artists")} ${at(410, 664, "9")}`;
+    const lines = page(form).layout.lines.map((l) => l.text);
+    expect(lines).toContain("Wages, salaries and tips");
+    expect(lines).toContain("Taxable interest");
+    // 9 の行にはマスが並ばない（見出しが2行で、マスは2行目）。同じ並びの番号なので、同じに扱う
+    expect(lines).toContain("Certain business expenses of");
+    expect(lines.filter((t) => /^\d$/u.test(t))).toHaveLength(6);
+  });
+
+  it("splits a line where the text after a gap starts in line with other lines", () => {
+    // 見出しと値を続けて描く（間は 0.7em：語の間より広いが、断片としてはつながる）。値の始まりが、下の行の始まりとそろう
+    const to = "BT /F1 10 Tf 100 700 Td [(To:) -700 (Orange Demo Inc.)] TJ ET";
+    const x = 100 + 14.45 + 7;
+    const { layout } = page([to, at(x, 688, "Second Street 12"), at(x, 676, "Springfield")].join(" "));
+    expect(layout.lines.map((l) => l.text)).toEqual(["To:", "Orange Demo Inc.", "Second Street 12", "Springfield"]);
+    // そろう行がなければ、語の間の広い1行
+    expect(page([to, at(100, 688, "Second Street 12"), at(100, 676, "Springfield")].join(" ")).layout.lines[0]!.text).toBe("To: Orange Demo Inc.");
+    // どの行でも値が行の中にある（行の始まりにそろう相手がいない）ときは、同じ隙間が 4 行そろえば欄
+    const rows = (n: number) => ["name:", "mane:", "amen:", "mean:"].slice(0, n).map((label, i) => `BT /F1 10 Tf 100 ${700 - 12 * i} Td [(${label}) -700 (Ann)] TJ ET`).join(" ");
+    expect(page(rows(4)).layout.lines).toHaveLength(8);
+    expect(page(rows(2)).layout.lines).toHaveLength(2);
+    // 本文の行の後ろに、大きな字の見出しが続く（狭い段の間）：隙間は小さいほうの字で測る
+    const columns = [at(100, 700, "the lists and the citation lists"), "BT /F1 14 Tf 245 700 Td (2 Structures) Tj ET", at(100, 688, "are shown on the pages below it"), at(245, 688, "The article has"), at(245, 676, "many of them.")];
+    expect(page(columns.join(" ")).layout.lines.map((l) => l.text)).toContain("2 Structures");
+  });
+
+  it("splits a line at a gap of three em or more, even when spaces fill it", () => {
+    const { layout } = page(`${at(100, 700, `Option 1${" ".repeat(15)}Option 2${" ".repeat(15)}Option 3`)} ${at(100, 688, "One.  Two spaces after a full stop.")}`);
+    expect(layout.lines.map((l) => l.text)).toEqual(["Option 1", "Option 2", "Option 3", "One. Two spaces after a full stop."]);
+  });
+
+  it("starts an item at a line that begins with an item number", () => {
+    // 行は右の限りまで埋まり、行送りも同じ：配置では1つの段落。番号で始まる行は、新しい項目
+    const items = ["1. The first item of the list fills the line up to here", "2. The second item of the list fills the line as well", "(c) The third item of the list is as long as the others"];
+    const l = page(items.map((t, i) => at(100, 700 - 12 * i, t)).join(" ")).layout;
+    expect(paragraphs(l).map((p) => p.length)).toEqual([1, 1, 1]);
+    expect(l.breaks.map((b) => b.reason)).toEqual(["marker", "marker"]);
+    // 名前の頭文字（字1つに点）と、文の途中の数は、番号ではない
+    const prose = ["This was proposed in the last century by the physicist", "A. Einstein, and it was extended by many others in the", "12 years that followed, as the reader will know by now."];
+    expect(paragraphs(page(prose.map((t, i) => at(100, 700 - 12 * i, t)).join(" ")).layout).map((p) => p.length)).toEqual([3]);
   });
 
   it("does not end an entry at dots in the middle of a sentence", () => {
