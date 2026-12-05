@@ -1,7 +1,7 @@
 // TrueType のプログラムに字形を書き足す（Phase 3：元のフォントにない字の補完）。OpenType 仕様 1.9 の glyf・loca・hmtx・
-// hhea・maxp・post・cmap・head。
+// hhea・maxp・post・cmap・head と、あれば縦書きの vhea・vmtx。
 //
-// 前からある字のデータは変えない：glyf の前からの字形のバイト列、loca の前からの位置、hmtx の前からの送り幅と左の余白は
+// 前からある字のデータは変えない：glyf の前からの字形のバイト列、loca の前からの位置、hmtx・vmtx の前からの送り幅と余白は
 // そのまま（loca の形式が短いものから長いものに変わるときも、値は同じ）。書き足した字形は末尾に置く。
 // 書き足す字形からは、字形を整える命令（ヒンティング）を除く：命令は取り寄せ元のフォントの関数表（fpgm）・値の表（cvt）を
 // 前提にしているため。PDF の表示（pdf.js・poppler）はヒンティングを使わないので、描画は変わらない。
@@ -10,20 +10,28 @@
 
 import { Bytes, FontFormatError } from "./binary";
 import { MAC_GLYPH_NAMES } from "./data/truetype";
-import { parseSfnt, type Sfnt } from "./sfnt";
+import { QUADRATIC_TOLERANCE, reversePath, scaleOutline, toQuadratic, toTrueTypeContours, type GlyphOutline } from "./outline";
+import { longLoca, parseSfnt, type Sfnt } from "./sfnt";
 
 const MAC_NAMES = MAC_GLYPH_NAMES.trim().split(/\s+/);
 
 /** 書き足す字形 */
-export interface GlyphToAdd {
-  /** 取り寄せ元のフォント（TrueType の字形を持つもの）と、そのグリフ番号 */
-  readonly source: Sfnt;
-  readonly gid: number;
+export type GlyphToAdd = (
+  | {
+      /** 取り寄せ元のフォント（TrueType の字形を持つもの）と、そのグリフ番号：字形のバイト列を写す（命令は除く） */
+      readonly source: Sfnt;
+      readonly gid: number;
+    }
+  | {
+      /** 形式によらない字形（CFF など、ほかの形式のフォントから）：2次の曲線に近づけ、単位を合わせて書く */
+      readonly outline: GlyphOutline;
+    }
+) & {
   /** post に書くグリフ名（post が名前を持つ形式のとき）。なければ書かない */
   readonly name?: string;
   /** cmap に足す対応：どの表（platform・encoding）の、どのコードか。表がなければ作る */
   readonly codes?: readonly { readonly platform: number; readonly encoding: number; readonly code: number }[];
-}
+};
 
 export interface AppendedGlyphs {
   readonly data: Uint8Array;
@@ -72,7 +80,7 @@ function glyphData(sfnt: Sfnt, gid: number): Uint8Array {
   const glyf = sfnt.table("glyf");
   const head = sfnt.table("head");
   if (!loca || !glyf || !head || head.length < 54) throw new FontFormatError("TrueType: no glyf, loca or head");
-  const long = ((head[50]! << 8) | head[51]!) === 1;
+  const long = longLoca(sfnt);
   const l = new Bytes(loca, "TrueType loca");
   const count = Math.floor(loca.length / (long ? 4 : 2)) - 1;
   if (!Number.isInteger(gid) || gid < 0 || gid >= Math.min(count, sfnt.numGlyphs)) throw new FontFormatError(`TrueType: no glyph ${gid}`);
@@ -118,6 +126,8 @@ export function trueTypeOutline(sfnt: Sfnt, gid: number): Outline {
     }
     return { kind: "composite", components, bbox };
   }
+  // 輪郭が 0 個（見出しだけのグリフ）：何も描かない
+  if (contours === 0) return { kind: "empty" };
   const ends = Array.from({ length: contours }, (_, i) => b.u16(10 + i * 2));
   const count = contours === 0 ? 0 : ends[contours - 1]! + 1;
   if (ends.some((e, i) => i > 0 && e <= ends[i - 1]!)) b.fail("contour ends are not increasing");
@@ -258,6 +268,23 @@ function writeOutline(o: Outline, scale: number, gidOf: (gid: number) => number)
   return { data: pad(w.done()), bbox };
 }
 
+/**
+ * 形式によらない字形を、単位 em の TrueType の字形に：3次の曲線は2次に近づけ（許容は QUADRATIC_TOLERANCE em）、
+ * 座標を整数に丸める。左の余白は字形の左端（ずれのない字形）
+ */
+function foreignOutline(g: GlyphOutline, em: number): { outline: Outline; advance: number } {
+  const scaled = scaleOutline(g, em);
+  const advance = Math.round(scaled.advance);
+  if (!(advance >= 0 && advance <= 0xffff)) throw new FontFormatError("TrueType: the advance is out of range");
+  const path = scaled.clockwise ? scaled.path : reversePath(scaled.path);
+  const contours = toTrueTypeContours(toQuadratic(path, QUADRATIC_TOLERANCE * em)).filter((c) => c.length >= 2);
+  if (contours.length === 0) return { outline: { kind: "empty" }, advance };
+  const all = contours.flat();
+  if (!all.every((p) => fits16(p.x) && fits16(p.y))) throw new FontFormatError("TrueType: coordinate out of range");
+  const bbox = [Math.min(...all.map((p) => p.x)), Math.min(...all.map((p) => p.y)), Math.max(...all.map((p) => p.x)), Math.max(...all.map((p) => p.y))];
+  return { outline: { kind: "simple", contours, bbox, overlap: false }, advance };
+}
+
 /** 長さを偶数に（短い loca は位置を 2 で割って持つ） */
 function pad(d: Uint8Array): Uint8Array {
   if (d.length % 2 === 0) return d;
@@ -285,15 +312,17 @@ export function appendTrueTypeGlyphs(data: Uint8Array, glyphs: readonly GlyphToA
     throw new FontFormatError("TrueType: glyf, loca, head, maxp, hhea or hmtx is missing");
   }
   const n = new Bytes(maxp, "TrueType maxp").u16(4);
-  const longLoca = ((head[50]! << 8) | head[51]!) === 1;
+  const isLong = longLoca(target);
   const lb = new Bytes(loca, "TrueType loca");
-  if (loca.length < (n + 1) * (longLoca ? 4 : 2)) throw new FontFormatError("TrueType: loca is shorter than the glyphs");
-  const offsets = Array.from({ length: n + 1 }, (_, i) => (longLoca ? lb.u32(i * 4) : lb.u16(i * 2) * 2));
+  if (loca.length < (n + 1) * (isLong ? 4 : 2)) throw new FontFormatError("TrueType: loca is shorter than the glyphs");
+  const offsets = Array.from({ length: n + 1 }, (_, i) => (isLong ? lb.u32(i * 4) : lb.u16(i * 2) * 2));
   const glyfEnd = offsets[n]!;
   if (glyfEnd > glyf.length || offsets.some((o, i) => i > 0 && o < offsets[i - 1]!)) throw new FontFormatError("TrueType: loca does not fit glyf");
 
-  // 書き足す字形（部品を含む）を、取り寄せ元ごとに番号を振る。部品は、それを使う字形より前に
-  const added: { source: Sfnt; gid: number; outline: Outline }[] = [];
+  // 書き足す字形（部品を含む）を、取り寄せ元ごとに番号を振る。部品は、それを使う字形より前に。
+  // 形式によらない字形（source が null）は、足す先の単位の輪郭にして（scale 1）、送り幅も足す先の単位で持つ
+  const unitsPerEm = target.unitsPerEm;
+  const added: { source: Sfnt | null; gid: number; outline: Outline; advance?: number }[] = [];
   const newGid = new Map<Sfnt, Map<number, number>>();
   const add = (source: Sfnt, gid: number, depth: number): number => {
     const known = newGid.get(source)?.get(gid);
@@ -306,12 +335,19 @@ export function appendTrueTypeGlyphs(data: Uint8Array, glyphs: readonly GlyphToA
     (newGid.get(source) ?? newGid.set(source, new Map()).get(source)!).set(gid, g);
     return g;
   };
-  const gids = glyphs.map((g) => add(g.source, g.gid, 0));
+  const gids = glyphs.map((g) => {
+    if ("source" in g) return add(g.source, g.gid, 0);
+    added.push({ source: null, gid: -1, ...foreignOutline(g.outline, unitsPerEm) });
+    return n + added.length - 1;
+  });
   const total = n + added.length;
   if (total > 0xffff) throw new FontFormatError("TrueType: too many glyphs");
 
-  const unitsPerEm = target.unitsPerEm;
   const written = added.map((a) => {
+    if (!a.source) {
+      const out = writeOutline(a.outline, 1, () => 0);
+      return { ...out, advance: a.advance!, lsb: out.bbox ? out.bbox[0]! : 0 };
+    }
     const scale = unitsPerEm / a.source.unitsPerEm;
     const map = newGid.get(a.source)!;
     const out = writeOutline(a.outline, scale, (gid) => map.get(gid)!);
@@ -334,7 +370,7 @@ export function appendTrueTypeGlyphs(data: Uint8Array, glyphs: readonly GlyphToA
     newGlyf.data(w.data);
     newOffsets.push(newGlyf.length);
   }
-  const useLong = longLoca || newGlyf.length > 0x1fffe;
+  const useLong = isLong || newGlyf.length > 0x1fffe;
   const newLoca = new Writer();
   for (const o of newOffsets) {
     if (useLong) newLoca.u32(o);
@@ -371,6 +407,36 @@ export function appendTrueTypeGlyphs(data: Uint8Array, glyphs: readonly GlyphToA
     hv.setInt16(12, Math.min(hv.getInt16(12), w.lsb));
     hv.setInt16(14, Math.min(hv.getInt16(14), w.advance - (w.lsb + w.bbox[2]! - w.bbox[0]!)));
     hv.setInt16(16, Math.max(hv.getInt16(16), w.lsb + w.bbox[2]! - w.bbox[0]!));
+  }
+
+  // vhea・vmtx（縦書きの寸法。あれば）：hmtx と同じに、すべての字形を寸法つきにして書き足す字形の分を足す。足す字形の
+  // 送りの高さは最後の寸法と同じ、上の余白は横書きの上端（hhea の ascender）から字形の上端まで。壊れた表は変えない
+  const vhea = target.table("vhea");
+  const vmtx = target.table("vmtx");
+  let newVhea: Uint8Array | null = null;
+  let newVmtx: Uint8Array | null = null;
+  const numberOfVMetrics = vhea && vhea.length >= 36 ? new Bytes(vhea, "TrueType vhea").u16(34) : 0;
+  if (vhea && vmtx && numberOfVMetrics > 0 && numberOfVMetrics <= n && vmtx.length >= numberOfVMetrics * 4 + (n - numberOfVMetrics) * 2) {
+    const vb = new Bytes(vmtx, "TrueType vmtx");
+    const w = new Writer();
+    const lastHeight = vb.u16((numberOfVMetrics - 1) * 4);
+    for (let g = 0; g < n; g++) {
+      if (g < numberOfVMetrics) {
+        w.u16(vb.u16(g * 4));
+        w.i16(vb.i16(g * 4 + 2));
+      } else {
+        w.u16(lastHeight);
+        w.i16(vb.i16(numberOfVMetrics * 4 + (g - numberOfVMetrics) * 2));
+      }
+    }
+    const ascender = hb.i16(4);
+    for (const x of written) {
+      w.u16(lastHeight);
+      w.i16(x.bbox ? Math.max(-32768, Math.min(32767, ascender - x.bbox[3]!)) : 0);
+    }
+    newVmtx = w.done();
+    newVhea = vhea.slice();
+    new DataView(newVhea.buffer).setUint16(34, total);
   }
 
   // maxp：字形の数と、輪郭・点・部品の最大
@@ -432,12 +498,16 @@ export function appendTrueTypeGlyphs(data: Uint8Array, glyphs: readonly GlyphToA
   tables.set("hhea", newHhea);
   tables.set("maxp", newMaxp);
   tables.set("head", newHead);
+  if (newVhea && newVmtx) {
+    tables.set("vhea", newVhea);
+    tables.set("vmtx", newVmtx);
+  }
   const post = target.table("post");
   // 名前：頼まれた名前、なければ取り寄せ元の名前、それもなければ "glyph<番号>"（同じ名前の .notdef を増やさない）
   if (post) {
     const names = new Map<number, string>();
     added.forEach((a, i) => {
-      const own = a.source.glyphNames?.[a.gid];
+      const own = a.source?.glyphNames?.[a.gid];
       names.set(n + i, own && own !== ".notdef" ? own : `glyph${n + i}`);
     });
     glyphs.forEach((g, i) => g.name && names.set(gids[i]!, g.name));

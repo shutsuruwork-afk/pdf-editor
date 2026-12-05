@@ -30,6 +30,8 @@ export interface DumpFont {
   fsType?: number | null;
   /** 輪郭の要約（--outlines のとき、CFF） */
   outlines?: Digest;
+  /** TrueType の輪郭の要約（--tt-outlines のとき） */
+  ttOutlines?: Digest;
   cff?: DumpCff;
   // cff
   name?: string | null;

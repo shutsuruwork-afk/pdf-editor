@@ -80,6 +80,19 @@ describe("appending glyphs to a TrueType program", () => {
     expect([0, 1, 2].map((g) => before.advance(g))).toEqual([500, 600, 600]);
   });
 
+  it("extends the vertical metrics too, keeping the old ones", () => {
+    // vhea（縦の寸法が2つ）と vmtx（2つの寸法と、残り1つの上の余白）
+    const vhea = [...new Array<number>(34).fill(0), 0, 2];
+    const vmtx = [0x03, 0xe8, 0, 50, 0x03, 0x84, 0, 60, 0, 70];
+    const data = font({ glyphs: [empty, simple([square(0, 0, 500, 700)]), simple([square(0, 0, 400, 600)])], advances: [500, 600, 600], extra: { vhea, vmtx, hhea: [0, 1, 0, 0, 0x03, 0x20, ...new Array<number>(28).fill(0), 0, 3] } });
+    const r = appendTrueTypeGlyphs(data, [{ source: parseSfnt(data), gid: 2 }]);
+    const out = parseSfnt(r.data);
+    const v = out.table("vmtx")!;
+    expect(new DataView(out.table("vhea")!.buffer, out.table("vhea")!.byteOffset).getUint16(34)).toBe(4);
+    // 前の寸法はそのまま（3つ目は送りの高さが最後の寸法と同じになる）、足した字形は送りの高さ 900、上の余白 800 - 600
+    expect([...v]).toEqual([0x03, 0xe8, 0, 50, 0x03, 0x84, 0, 60, 0x03, 0x84, 0, 70, 0x03, 0x84, 0, 200]);
+  });
+
   it("switches loca to the long form when the glyphs grow past its reach, keeping the offsets", () => {
     // 短い loca は 0x1FFFE までしか指せない
     // 点の間が 255 を超えるので、座標はどれも 2 バイト（書き足す字形も同じ大きさ：約 15KB）

@@ -5,24 +5,33 @@
 // 書き直すのは、位置を指す数（いつも5バイトの整数で書く）と、文字集合（charset。形式 0）と FDSelect（形式 3）。
 // 書き足す字形は、取り寄せ元でサブルーチンを展開した charstring（type2.ts）に、足す先の幅の基準で幅の数を付けたもの。
 // ヒントはそのまま。ほかの字を重ねる字形（endchar の seac）と、単位（FontMatrix）の違うフォントからは写さない。
+// ほかの形式の字形（outline.ts の GlyphOutline。TrueType の2次曲線）は、3次の曲線で書く（座標は整数に丸める。ヒントなし）。
 
 import { Bytes, FontFormatError } from "./binary";
 import { STANDARD_STRINGS } from "./data/cff";
 import { parseCff, type Cff } from "./cff";
+import { reversePath, scaleOutline, toCubic, type2Charstring, type GlyphOutline } from "./outline";
 import { runType2 } from "./type2";
 
 const STANDARD = STANDARD_STRINGS.trim().split(/\s+/);
 
 /** 書き足す字形 */
-export interface CffGlyphToAdd {
-  /** 取り寄せ元の CFF と、そのグリフ番号 */
-  readonly source: Cff;
-  readonly gid: number;
+export type CffGlyphToAdd = (
+  | {
+      /** 取り寄せ元の CFF と、そのグリフ番号：サブルーチンを展開した charstring を写す（ヒントも） */
+      readonly source: Cff;
+      readonly gid: number;
+    }
+  | {
+      /** 形式によらない字形（TrueType など、ほかの形式のフォントから）：3次の曲線にし、単位を合わせて書く（座標は整数に丸める） */
+      readonly outline: GlyphOutline;
+    }
+) & {
   /** 名前で引くフォント：グリフ名（文字集合に足す。ほかのグリフと同じ名前にしない） */
   readonly name?: string;
   /** CID-keyed のフォント：CID */
   readonly cid?: number;
-}
+};
 
 export interface AppendedCffGlyphs {
   readonly data: Uint8Array;
@@ -207,18 +216,34 @@ export function appendCffGlyphs(data: Uint8Array, glyphs: readonly CffGlyphToAdd
   const advances: number[] = [];
   const fds: number[] = [];
   const sameMatrix = (a: readonly number[], c: readonly number[]) => a.length === c.length && a.every((v, i) => Math.abs(v - c[i]!) <= 1e-9);
+  // 書き足す字形は Font DICT 0 に（CID-keyed）：単位はその FontMatrix
+  const fd = 0;
+  const tp = target.privates[fd] ?? { defaultWidthX: 0, nominalWidthX: 0, localSubrs: [] };
+  const matrix = target.fontMatrices[fd] ?? target.fontMatrix;
   for (const g of glyphs) {
-    if (!sameMatrix(g.source.fontMatrix, target.fontMatrix)) throw new FontFormatError("CFF: the source font has other units (FontMatrix)");
-    const p = g.source.privates[g.source.fdOf(g.gid)] ?? { localSubrs: [], defaultWidthX: 0, nominalWidthX: 0 };
-    const cs = g.source.charStrings[g.gid];
-    if (!cs) throw new FontFormatError(`CFF: no glyph ${g.gid} in the source`);
-    const run = runType2(cs, { localSubrs: p.localSubrs, globalSubrs: g.source.globalSubrs, nominalWidthX: p.nominalWidthX, defaultWidthX: p.defaultWidthX });
-    if (run.seac) throw new FontFormatError("CFF: the glyph is made of two other glyphs (seac)");
-    const fd = 0;
-    const tp = target.privates[fd] ?? { defaultWidthX: 0, nominalWidthX: 0, localSubrs: [] };
-    const width = run.width === tp.defaultWidthX ? [] : type2Number(run.width - tp.nominalWidthX);
-    added.push(Uint8Array.from([...width, ...run.flat]));
-    advances.push(run.width);
+    let advance: number;
+    let body: Uint8Array;
+    if ("source" in g) {
+      if (!sameMatrix(g.source.fontMatrices[g.source.fdOf(g.gid)] ?? g.source.fontMatrix, matrix)) throw new FontFormatError("CFF: the source font has other units (FontMatrix)");
+      const p = g.source.privates[g.source.fdOf(g.gid)] ?? { localSubrs: [], defaultWidthX: 0, nominalWidthX: 0 };
+      const cs = g.source.charStrings[g.gid];
+      if (!cs) throw new FontFormatError(`CFF: no glyph ${g.gid} in the source`);
+      const run = runType2(cs, { localSubrs: p.localSubrs, globalSubrs: g.source.globalSubrs, nominalWidthX: p.nominalWidthX, defaultWidthX: p.defaultWidthX });
+      if (run.seac) throw new FontFormatError("CFF: the glyph is made of two other glyphs (seac)");
+      advance = run.width;
+      body = run.flat;
+    } else {
+      if (!(matrix[0]! > 0 && matrix[1] === 0 && matrix[2] === 0 && matrix[4] === 0 && matrix[5] === 0 && Math.abs(matrix[0]! - matrix[3]!) <= 1e-12 * matrix[0]!)) {
+        throw new FontFormatError("CFF: the font matrix is not a plain scale");
+      }
+      const scaled = scaleOutline(g.outline, 1 / matrix[0]!);
+      advance = Math.round(scaled.advance);
+      if (!(advance >= 0 && advance <= 32767)) throw new FontFormatError("CFF: the advance is out of range");
+      body = type2Charstring(toCubic(scaled.clockwise ? reversePath(scaled.path) : scaled.path));
+    }
+    const width = advance === tp.defaultWidthX ? [] : type2Number(advance - tp.nominalWidthX);
+    added.push(Uint8Array.from([...width, ...body]));
+    advances.push(advance);
     fds.push(fd);
     if (cidKeyed) {
       if (g.cid === undefined || !Number.isInteger(g.cid) || g.cid < 1 || g.cid > 0xffff || charset.includes(g.cid)) throw new FontFormatError("CFF: the new glyph needs a free CID");

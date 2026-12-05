@@ -13,3 +13,4 @@ export * from "./predefined";
 export * from "./presence";
 export * from "./type2";
 export * from "./cff-write";
+export * from "./outline";

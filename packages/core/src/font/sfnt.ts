@@ -389,12 +389,12 @@ function readPost(t: Bytes, numGlyphs: number, problems: string[]): string[] | n
 }
 
 /**
- * フォントの名前（name 表）：PostScript の名前（名前 ID 6）と、ファミリーの名前（ID 16、なければ 1）。
+ * フォントの名前（name 表）：PostScript の名前（名前 ID 6）、ファミリーの名前（ID 16、なければ 1）、書体の名前（ID 4。"Arial Bold" など）。
  * Windows の Unicode（3,1・3,10）、なければ Macintosh の Roman（1,0）の記録から。なければ null
  */
-export function sfntNames(sfnt: Sfnt): { postScript: string | null; family: string | null } {
+export function sfntNames(sfnt: Sfnt): { postScript: string | null; family: string | null; full: string | null } {
   const t = sfnt.table("name");
-  if (!t || t.length < 6) return { postScript: null, family: null };
+  if (!t || t.length < 6) return { postScript: null, family: null, full: null };
   const b = new Bytes(t, "TrueType name");
   const found = new Map<number, { rank: number; text: string }>();
   try {
@@ -408,7 +408,7 @@ export function sfntNames(sfnt: Sfnt): { postScript: string | null; family: stri
       const id = b.u16(at + 6);
       const length = b.u16(at + 8);
       const offset = strings + b.u16(at + 10);
-      if (id !== 1 && id !== 6 && id !== 16) continue;
+      if (id !== 1 && id !== 4 && id !== 6 && id !== 16) continue;
       if (offset + length > t.length) continue;
       const raw = t.subarray(offset, offset + length);
       let rank: number;
@@ -427,5 +427,20 @@ export function sfntNames(sfnt: Sfnt): { postScript: string | null; family: stri
   } catch (e) {
     if (!(e instanceof FontFormatError)) throw e;
   }
-  return { postScript: found.get(6)?.text ?? null, family: found.get(16)?.text ?? found.get(1)?.text ?? null };
+  return { postScript: found.get(6)?.text ?? null, family: found.get(16)?.text ?? found.get(1)?.text ?? null, full: found.get(4)?.text ?? null };
+}
+
+/**
+ * loca の位置が4バイト（長い形式）か。head の indexToLocFormat に従うが、loca の長さがもう一方の形式にだけ合う
+ * （グリフの数 + 1 個ぶん）なら、その形式（head を書き誤ったフォントがある。fontTools も長さで直す）
+ */
+export function longLoca(sfnt: Sfnt): boolean {
+  const head = sfnt.table("head");
+  const loca = sfnt.table("loca");
+  const declared = !!head && head.length >= 52 && ((head[50]! << 8) | head[51]!) === 1;
+  if (!loca || sfnt.numGlyphs >= 0xffff) return declared;
+  const n = sfnt.numGlyphs + 1;
+  if (declared && loca.length < n * 4 && loca.length >= n * 2 && loca.length < n * 2 + 4) return false;
+  if (!declared && loca.length >= n * 4 && loca.length < n * 4 + 4 && loca.length !== n * 2) return true;
+  return declared;
 }

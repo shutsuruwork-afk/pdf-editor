@@ -1,7 +1,8 @@
 // その場での書き換え（Phase 2）：行の文字を書き換え、文字を描く命令だけを書き直す。
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { DocumentEditor, EditError, PdfDict, PdfDocument, PdfRef, TextExtractor, lineText, loadPredefined } from "../src";
+import { DocumentEditor, EditError, PdfDict, PdfDocument, PdfRef, TextExtractor, cffGlyphOutline, lineText, loadPredefined, outlineDistance, trueTypeGlyphOutline, type GlyphOutline } from "../src";
+import { cffFont, rect, type CffStep } from "./helpers/cff";
 import { PdfBuilder, enc } from "./helpers/build";
 import { empty, font as trueTypeFont, simple, square } from "./helpers/truetype";
 import { HELVETICA, build, contentOf, edit, lineOf, lines, open, placed, streamText } from "./helpers/edit";
@@ -911,6 +912,87 @@ describe("taking a missing glyph from a font installed on the computer", () => {
     // 編集可（0x0008）なら使える
     expect(e.addFontSource(installed(0x00050000, 0x0008))).toBe(1);
     expect(e.page(0).replace(0, { from: 2, to: 2, text: "Ç" })).toMatchObject({ changed: true, supplied: ["Ç"] });
+  });
+});
+
+describe("taking a missing glyph from the same typeface in another format (TrueType and CFF)", () => {
+  const str = (b: Uint8Array) => String.fromCharCode(...b);
+  // TrueType の字形（hmtx の左の余白はどれも 10：描くソフトは字形の左端を 10 にずらす）と、描かれる位置の同じ CFF の字形
+  const tt = { A: simple([square(10, 0, 600, 700)]), B: simple([square(20, 0, 560, 700)]), C: simple([square(40, -200, 560, 720)]) };
+  const cff = { A: rect(10, 0, 600, 700), B: rect(10, 0, 550, 700), C: rect(10, -200, 530, 720) };
+  const widths = { A: 667, B: 667, C: 611 };
+  const names = { A: "A", B: "B", C: "Ccedilla" };
+  const codes = { A: 65, B: 66, C: 0xc7 };
+  type Key = keyof typeof tt;
+  /** name 表（PostScript の名前、Windows の Unicode） */
+  const nameTable = (name: string) => {
+    const text = [...name].flatMap((c) => [0, c.charCodeAt(0)]);
+    return [0, 0, 0, 1, 0, 18, 0, 3, 0, 1, 0x04, 0x09, 0, 6, 0, text.length, 0, 0, ...text];
+  };
+  const trueType = (keys: Key[], o: { name?: string; revision?: number } = {}) =>
+    trueTypeFont({
+      ...(o.revision ? { revision: o.revision } : {}),
+      glyphs: [empty, ...keys.map((k) => tt[k])],
+      advances: [500, ...keys.map((k) => widths[k])],
+      cmap: [[3, 1, Object.fromEntries(keys.map((k, i) => [codes[k], i + 1]))]],
+      post: [".notdef", ...keys.map((k) => names[k])],
+      ...(o.name ? { extra: { name: nameTable(o.name) } } : {}),
+    });
+  const compact = (keys: Key[], shapes: Partial<Record<Key, CffStep[]>> = {}) =>
+    cffFont({ glyphs: [{ name: ".notdef", width: 500, path: [] }, ...keys.map((k) => ({ name: names[k], width: widths[k], path: shapes[k] ?? cff[k] }))], defaultWidthX: 500 });
+  /** 書体 Test の、format の形式の部分集合（keys の字）のフォント（番号 num、記述子 num + 2、プログラム num + 4） */
+  const fontObjects = (num: number, tag: string, format: "TrueType" | "CFF", keys: Key[], shapes: Partial<Record<Key, CffStep[]>> = {}) => {
+    const last = codes[keys.at(-1)!];
+    const w = Array.from({ length: last - 64 }, (_, i) => keys.find((k) => codes[k] === 65 + i)).map((k) => (k ? widths[k] : 0));
+    const subtype = format === "TrueType" ? "TrueType" : "Type1";
+    const file = format === "TrueType" ? "FontFile2" : "FontFile3";
+    return {
+      [num]: `<< /Type /Font /Subtype /${subtype} /BaseFont /${tag}+Test /FirstChar 65 /LastChar ${last} /Widths [${w.join(" ")}] /Encoding /WinAnsiEncoding /FontDescriptor ${num + 2} 0 R >>`,
+      [num + 2]: `<< /Type /FontDescriptor /FontName /${tag}+Test /Flags 32 /FontBBox [0 -200 700 900] /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 /${file} ${num + 4} 0 R >>`,
+      [num + 4]: [format === "CFF" ? "/Subtype /Type1C" : "", str(format === "TrueType" ? trueType(keys) : compact(keys, shapes))] as [string, string],
+    };
+  };
+  const content = "BT /F1 12 Tf 100 700 Td (AB) Tj ET BT /F2 12 Tf 100 600 Td (A\\307) Tj ET";
+  const resources = "<< /Font << /F1 10 0 R /F2 11 0 R >> >>";
+  const typeCedilla = (e: DocumentEditor) => e.page(0).replace(lineOf(e.page(0), "AB"), { from: 2, to: 2, text: "Ç" });
+
+  for (const [first, second] of [["TrueType", "CFF"], ["CFF", "TrueType"]] as const) {
+    it(`adds a glyph to a ${first} font from a ${second} font of the same typeface, where it is drawn`, () => {
+      const e = open(content, { ...fontObjects(10, "ABCDEF", first, ["A", "B"]), ...fontObjects(11, "GHIJKL", second, ["A", "C"]) }, resources);
+      expect(lines(e)).toEqual(["AB", "AÇ"]);
+      expect(typeCedilla(e)).toMatchObject({ changed: true, rejected: [], supplied: ["Ç"] });
+      expect(lines(e)).toEqual(["ABÇ", "AÇ"]);
+      const added = e.page(0).text.chars.find((c) => c.text === "Ç" && c.font.name === "ABCDEF+Test")!;
+      expect([added.glyph.code, added.font.presence(added.glyph), Math.round(added.glyph.width)]).toEqual([0xc7, "present", 611]);
+      // 足した字形は、取り寄せ元の描く字形と同じ形（TrueType に書いた2次の曲線は丸めの分まで）
+      const target = added.font;
+      const outline = target.trueType ? trueTypeGlyphOutline(target.trueType.sfnt, target.trueType.glyph(added.glyph)) : cffGlyphOutline(target.cff!.cff, target.cff!.glyph(added.glyph));
+      const source: GlyphOutline = { path: [], advance: 611, em: 1000, clockwise: false };
+      expect(outlineDistance(outline, { ...source, path: [{ op: "move", x: 10, y: -200 }, { op: "line", x: 530, y: -200 }, { op: "line", x: 530, y: 720 }, { op: "line", x: 10, y: 720 }] })).toBeLessThan(1e-6);
+      expect(e.undo()).toBe(true);
+      expect(lines(e)).toEqual(["AB", "AÇ"]);
+    });
+  }
+
+  it("does not take a glyph from another format when a common glyph differs by more than the conversion could", () => {
+    // 写しの丸め・近似は 5.3/1000 em まで：15/1000 em 違えば別の作りの書体
+    for (const first of ["TrueType", "CFF"] as const) {
+      const objects = first === "TrueType" ? { ...fontObjects(10, "ABCDEF", "TrueType", ["A", "B"]), ...fontObjects(11, "GHIJKL", "CFF", ["A", "C"], { A: rect(10, 0, 615, 700) }) } : { ...fontObjects(10, "ABCDEF", "CFF", ["A", "B"], { A: rect(10, 0, 615, 700) }), ...fontObjects(11, "GHIJKL", "TrueType", ["A", "C"]) };
+      const e = open(content, objects, resources);
+      expect(typeCedilla(e)).toMatchObject({ changed: false, rejected: ["Ç"] });
+    }
+  });
+
+  it("takes a glyph for a CFF font from an installed TrueType font of the same name", () => {
+    const e = open("BT /F1 12 Tf 100 700 Td (AB) Tj ET", fontObjects(10, "ABCDEF", "CFF", ["A", "B"]), "<< /Font << /F1 10 0 R >> >>");
+    const r = e.page(0).replace(0, { from: 2, to: 2, text: "Ç" });
+    expect(r).toMatchObject({ changed: false, rejected: ["Ç"], wantedFonts: ["Test"] });
+    // 名前の違うフォントは使わない（形が同じでも、ほかの字がその書体のものとは限らない）
+    expect(e.addFontSource(trueType(["A", "B", "C"], { name: "Other" }))).toBe(1);
+    expect(e.page(0).replace(0, { from: 2, to: 2, text: "Ç" })).toMatchObject({ changed: false, rejected: ["Ç"] });
+    expect(e.addFontSource(trueType(["A", "B", "C"], { name: "Test" }))).toBe(1);
+    expect(e.page(0).replace(0, { from: 2, to: 2, text: "Ç" })).toMatchObject({ changed: true, supplied: ["Ç"] });
+    expect(lines(e)).toEqual(["ABÇ"]);
   });
 });
 

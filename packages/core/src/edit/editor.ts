@@ -49,7 +49,7 @@ export interface EditResult {
   /** 書体に字形を足して入れた字（同じ文書の同じ書体か、パソコンの同じ書体から取った） */
   readonly supplied?: readonly string[];
   /**
-   * 入れられなかった字の書体のうち、字形を足せる（TrueType の輪郭を埋め込んだ）ものの名前（部分集合の印を除く）。
+   * 入れられなかった字の書体のうち、字形を足せる（TrueType か CFF の輪郭を埋め込んだ）ものの名前（部分集合の印を除く）。
    * 画面は、この名前のフォントをパソコンから読んで addFontSource で渡し、編集をやり直せる
    */
   readonly wantedFonts?: readonly string[];
@@ -386,8 +386,8 @@ export class PageEditor {
       }
     }
     if (plan.rejected.length > 0) {
-      // 足せる書体（TrueType の輪郭を埋め込んだもの）の名前：画面がパソコンのフォントを探す手がかり
-      const wanted = [...plan.missing.keys()].filter((f) => f.trueType).map((f) => familyOf(f.name));
+      // 足せる書体（TrueType か CFF の輪郭を埋め込んだもの）の名前：画面がパソコンのフォントを探す手がかり
+      const wanted = [...plan.missing.keys()].filter((f) => f.trueType || f.cff).map((f) => familyOf(f.name));
       if (wanted.length > 0) return { changed: false, rejected: plan.rejected, caret: PageEditor.point(line, plan.caret.position, line.baseline), index: plan.caret.index, wantedFonts: [...new Set(wanted)] };
     }
     const caret = PageEditor.point(line, plan.caret.position, line.baseline);

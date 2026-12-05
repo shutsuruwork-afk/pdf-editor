@@ -5,7 +5,7 @@
 
 import { Bytes, FontFormatError } from "./binary";
 import type { Cff } from "./cff";
-import type { Sfnt } from "./sfnt";
+import { longLoca, type Sfnt } from "./sfnt";
 import { CHARSTRING_KEY, decrypt, type Type1Program } from "./type1";
 
 /**
@@ -28,7 +28,7 @@ export function glyfPresence(sfnt: Sfnt): ((gid: number) => GlyphPresence) | nul
   const head = sfnt.table("head");
   let out: ((gid: number) => GlyphPresence) | null = null;
   if (loca && glyf && head && head.length >= 52) {
-    const long = ((head[50]! << 8) | head[51]!) === 1;
+    const long = longLoca(sfnt);
     const l = new Bytes(loca, "TrueType loca");
     const g = new Bytes(glyf, "TrueType glyf");
     const count = Math.floor(loca.length / (long ? 4 : 2)) - 1;

@@ -27,7 +27,13 @@ export interface Cff {
   readonly cids: readonly number[] | null;
   /** 組み込みのエンコーディング：コード → グリフ番号（CID-keyed では null） */
   readonly encoding: ReadonlyMap<number, number> | null;
+  /** Top DICT の FontMatrix（なければ既定の [0.001 0 0 0.001 0 0]） */
   readonly fontMatrix: readonly number[];
+  /**
+   * Private DICT ごとの、グリフの単位から文字の単位（1 em = 1）への変換。CID-keyed で Font DICT が FontMatrix を
+   * 持つと、それに Top DICT のもの（あれば）を続けたもの（FreeType と同じ）。ほかは fontMatrix
+   */
+  readonly fontMatrices: readonly (readonly number[])[];
   /** ライセンスの印（Top DICT の PostScript に書いた /FSType。OpenType の fsType を写したもの）。なければ null */
   readonly fsType: number | null;
   /** 字形の命令を実行するのに要るもの：グローバルのサブルーチン、Private DICT ごとの（CID-keyed は FDArray の順）
@@ -44,6 +50,13 @@ export interface Cff {
    */
   readonly fingerprint: string | null;
   readonly problems: readonly string[];
+}
+
+/** 2つの変換 [a b c d e f] を続けたもの：first のあとに then */
+export function concatMatrix(first: readonly number[], then: readonly number[]): number[] {
+  const [fa, fb, fc, fd, fe, ff] = first as [number, number, number, number, number, number];
+  const [ta, tb, tc, td, te, tf] = then as [number, number, number, number, number, number];
+  return [ta * fa + tc * fb, tb * fa + td * fb, ta * fc + tc * fd, tb * fc + td * fd, ta * fe + tc * ff + te, tb * fe + td * ff + tf];
 }
 
 export interface CffPrivate {
@@ -142,12 +155,23 @@ export function parseCff(data: Uint8Array): Cff {
   const version = versionSid === undefined ? null : string(versionSid);
   // Private DICT：名前で引くフォントは Top DICT の1つ、CID-keyed は FDArray の Font DICT ごと
   let privates: CffPrivate[] = [readPrivate(b, top.get(op.private), problems)];
+  const matrix = top.get(op.fontMatrix);
+  const fontMatrix = matrix && matrix.length === 6 ? matrix : [0.001, 0, 0, 0.001, 0, 0];
+  let fontMatrices: (readonly number[])[] = [fontMatrix];
   let fdSelect: Uint8Array | null = null;
   if (ros) {
     try {
       const fdArray = top.get(op.fdArray)?.[0];
       const fdSelectAt = top.get(op.fdSelect)?.[0];
-      if (fdArray !== undefined) privates = readIndex(b, fdArray).items.map((fd) => readPrivate(b, readDict(new Bytes(fd, "CFF Font DICT")).get(op.private), problems));
+      if (fdArray !== undefined) {
+        const fds = readIndex(b, fdArray).items.map((fd) => readDict(new Bytes(fd, "CFF Font DICT")));
+        privates = fds.map((fd) => readPrivate(b, fd.get(op.private), problems));
+        fontMatrices = fds.map((fd) => {
+          const own = fd.get(op.fontMatrix);
+          if (!own || own.length !== 6) return fontMatrix;
+          return matrix && matrix.length === 6 ? concatMatrix(own, matrix) : own;
+        });
+      }
       if (fdSelectAt !== undefined) fdSelect = readFdSelect(b, fdSelectAt, numGlyphs);
     } catch (e) {
       if (!(e instanceof FontFormatError)) throw e;
@@ -166,8 +190,6 @@ export function parseCff(data: Uint8Array): Cff {
   const postScript = top.get(op.postScript)?.[0];
   const fs = postScript === undefined ? undefined : /\/FSType\s+(\d+)\s+def\b/.exec(string(postScript))?.[1];
   const fsType = fs !== undefined && Number(fs) <= 0xffff ? Number(fs) : null;
-  const matrix = top.get(op.fontMatrix);
-  const fontMatrix = matrix && matrix.length === 6 ? matrix : [0.001, 0, 0, 0.001, 0, 0];
 
   // 文字集合（§13）：グリフ番号 1 からの SID（CID-keyed なら CID）。0 は .notdef
   let charset: number[];
@@ -189,6 +211,7 @@ export function parseCff(data: Uint8Array): Cff {
       cids: charset,
       encoding: null,
       fontMatrix,
+      fontMatrices,
       fsType,
       globalSubrs,
       privates,
@@ -207,7 +230,7 @@ export function parseCff(data: Uint8Array): Cff {
     if (!(e instanceof FontFormatError)) throw e;
     problems.push(e.message);
   }
-  return { name, ros: null, numGlyphs, charStrings, glyphNames, cids: null, encoding, fontMatrix, fsType, globalSubrs, privates, fdOf, version, fingerprint, problems };
+  return { name, ros: null, numGlyphs, charStrings, glyphNames, cids: null, encoding, fontMatrix, fontMatrices, fsType, globalSubrs, privates, fdOf, version, fingerprint, problems };
 }
 
 /** INDEX（§5）：数・オフセットの大きさ・オフセットの並び・中身 */

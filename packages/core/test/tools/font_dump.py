@@ -31,6 +31,7 @@ from fontTools.misc import psLib
 
 DETAIL = "--detail" in sys.argv
 OUTLINES = "--outlines" in sys.argv
+TT_OUTLINES = "--tt-outlines" in sys.argv
 logging.disable(logging.WARNING)  # fontTools warns about odd fonts on stderr; what it cannot read is in "errors"
 
 
@@ -88,6 +89,8 @@ def sfnt(data):
 
     part(out, "hmtx", hmtx)
     part(out, "OS/2", lambda: {"fsType": font["OS/2"].fsType if "OS/2" in font else None})
+    if TT_OUTLINES and "glyf" in font:
+        part(out, "glyf-outlines", lambda: {"ttOutlines": tt_outlines(font)})
     if "CFF " in font:
         part(out, "CFF", lambda: {"cff": cff_info(font["CFF "].cff)})
     return out
@@ -145,6 +148,65 @@ def outlines(top, charset):
             elif op == "curveTo":
                 ops.append("C " + " ".join(num(v) for p in args for v in p))
         lines.append(f"{gid}:{num(cs.width)}:{' '.join(ops)}")
+    return digest(lines)
+
+
+def tt_outlines(font):
+    """The TrueType outlines as single segments (fontTools' BasePen splits runs of quadratic curves at the implied
+    on-curve points): "gid:M x y L x y Q x1 y1 x y ...", numbers as round(v * 1000); composites decomposed.
+    The coordinates are those of the glyf table, without the left side bearing shift that renderers apply.
+    Composites are decomposed here as the glyf specification says (each component's outline through its 2x2
+    transform, then its offset, transformed too when SCALED_COMPONENT_OFFSET is set): fontTools' own composite
+    drawing moves components by their metrics, which is a renderer's convention, not the outline."""
+    from fontTools.pens.transformPen import TransformPen
+    from fontTools.pens.basePen import BasePen
+
+    class Segments(BasePen):
+        def __init__(self, glyphset):
+            super().__init__(glyphset)
+            self.ops = []
+
+        def num(self, v):
+            return str(round(v * 1000))
+
+        def _moveTo(self, p):
+            self.ops.append(f"M {self.num(p[0])} {self.num(p[1])}")
+
+        def _lineTo(self, p):
+            self.ops.append(f"L {self.num(p[0])} {self.num(p[1])}")
+
+        def _qCurveToOne(self, p1, p2):
+            self.ops.append("Q " + " ".join(self.num(v) for p in (p1, p2) for v in p))
+
+        def _curveToOne(self, p1, p2, p3):
+            self.ops.append("C " + " ".join(self.num(v) for p in (p1, p2, p3) for v in p))
+
+    glyphset = font.getGlyphSet()
+    glyf = font["glyf"]
+
+    def draw(name, pen, depth=0):
+        if depth > 16:
+            raise ValueError("components nested too deeply")
+        g = glyf[name]
+        if not g.isComposite():
+            g.draw(pen, glyf, 0)
+            return
+        for c in g.components:
+            if not hasattr(c, "x"):
+                raise ValueError("components placed by matching points")
+            (a, b), (cc, d) = getattr(c, "transform", [[1, 0], [0, 1]])
+            dx, dy = (a * c.x + cc * c.y, b * c.x + d * c.y) if c.flags & 0x0800 else (c.x, c.y)
+            draw(c.glyphName, TransformPen(pen, (a, b, cc, d, dx, dy)), depth + 1)
+
+    lines = []
+    for gid, name in enumerate(font.getGlyphOrder()):
+        pen = Segments(glyphset)
+        try:
+            draw(name, pen)
+        except Exception:  # noqa: BLE001
+            lines.append(f"{gid}:error")
+            continue
+        lines.append(f"{gid}:{' '.join(pen.ops)}")
     return digest(lines)
 
 

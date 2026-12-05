@@ -1,6 +1,6 @@
 // フォントに字を足す（Phase 3）：書体のプログラムに字形を書き足し、その字を書くコードを、辞書（字幅・エンコーディング・
 // ToUnicode・CIDToGIDMap・CIDSet・CharSet）に足す。書体は TrueType（単純フォント・CIDFontType2）と CFF（FontFile3 の
-// Type1C を使う単純フォント・CIDFontType0C を使う CIDFontType0）。字形は同じ形式のプログラムから写す。
+// Type1C を使う単純フォント・CIDFontType0C を使う CIDFontType0）。字形は同じ形式のプログラムから写す（形式が違えば、輪郭を写しかえる：outline.ts）。
 //
 // 前からあるコードの意味（字形・字幅・Unicode）は変えない：
 // - 使うコードは、文書のどこでもこのフォントで描かれていないもの（used）で、字形のないもの。32 は使わない
@@ -22,6 +22,7 @@ import { parseCMap } from "../font/cmap";
 import { parseSfnt, type Sfnt } from "../font/sfnt";
 import { appendTrueTypeGlyphs, type GlyphToAdd } from "../font/truetype-write";
 import { appendCffGlyphs, type CffGlyphToAdd } from "../font/cff-write";
+import { cffGlyphOutline, trueTypeGlyphOutline } from "../font/outline";
 import { parseCff, type Cff } from "../font/cff";
 import { cffEncodingNames, trueTypeGlyphOfName } from "../font/program";
 import { runType2 } from "../font/type2";
@@ -117,7 +118,7 @@ function compareFonts(before: PdfFont, after: PdfFont, added: ReadonlySet<number
       const cs = cff.charStrings[gid];
       if (!p || !cs) return null;
       try {
-        return runType2(cs, { localSubrs: p.localSubrs, globalSubrs: cff.globalSubrs, nominalWidthX: p.nominalWidthX, defaultWidthX: p.defaultWidthX }).width * cff.fontMatrix[0]! * 1000;
+        return runType2(cs, { localSubrs: p.localSubrs, globalSubrs: cff.globalSubrs, nominalWidthX: p.nominalWidthX, defaultWidthX: p.defaultWidthX }).width * (cff.fontMatrices[cff.fdOf(gid)] ?? cff.fontMatrix)[0]! * 1000;
       } catch (e) {
         if (!(e instanceof PdfError)) throw e;
         return null;
@@ -208,30 +209,33 @@ function ownWidth(prog: Program, gid: number): number {
   if (!p || !cs) throw new EditError("the glyph is not in the program");
   try {
     const w = runType2(cs, { localSubrs: p.localSubrs, globalSubrs: prog.cff.globalSubrs, nominalWidthX: p.nominalWidthX, defaultWidthX: p.defaultWidthX }).width;
-    return Math.round(w * prog.cff.fontMatrix[0]! * 1000 * 1000) / 1000;
+    return Math.round(w * (prog.cff.fontMatrices[prog.cff.fdOf(gid)] ?? prog.cff.fontMatrix)[0]! * 1000 * 1000) / 1000;
   } catch (e) {
     if (!(e instanceof PdfError)) throw e;
     throw new EditError(`the glyph cannot be read: ${e.message}`);
   }
 }
 
-/** 字形を書き足す（プログラムと同じ形式の取り寄せ元から）。返すのは新しいプログラム・グリフ番号・字の大きさ 1000 あたりの送り幅 */
+/** 字形を書き足す（取り寄せ元の形式が違えば、輪郭を写しかえて：outline.ts）。返すのは新しいプログラム・グリフ番号・字の大きさ 1000 あたりの送り幅 */
 function appendGlyphs(prog: Program, additions: readonly { readonly glyph: SourceGlyph; readonly name: string; readonly cid?: number; readonly codes?: GlyphToAdd["codes"] }[]): { data: Uint8Array; gids: readonly number[]; widths: readonly number[] } {
   try {
     if (prog.kind === "TrueType") {
-      const glyphs: GlyphToAdd[] = additions.map((a) => {
-        if (a.glyph.format !== "TrueType") throw new EditError("the glyph is not a TrueType outline");
-        return { source: a.glyph.sfnt, gid: a.glyph.gid, name: a.name, ...(a.codes ? { codes: a.codes } : {}) };
-      });
+      const glyphs: GlyphToAdd[] = additions.map((a) => ({
+        ...(a.glyph.format === "TrueType" ? { source: a.glyph.sfnt, gid: a.glyph.gid } : { outline: cffGlyphOutline(a.glyph.cff, a.glyph.gid) }),
+        name: a.name,
+        ...(a.codes ? { codes: a.codes } : {}),
+      }));
       const r = appendTrueTypeGlyphs(prog.data, glyphs);
       return { data: r.data, gids: r.gids, widths: r.advances.map((w) => Math.round(((w * 1000) / r.unitsPerEm) * 1000) / 1000) };
     }
-    const glyphs: CffGlyphToAdd[] = additions.map((a) => {
-      if (a.glyph.format !== "CFF") throw new EditError("the glyph is not a CFF outline");
-      return prog.cff.ros ? { source: a.glyph.cff, gid: a.glyph.gid, cid: a.cid! } : { source: a.glyph.cff, gid: a.glyph.gid, name: a.name };
-    });
+    const glyphs: CffGlyphToAdd[] = additions.map((a) => ({
+      ...(a.glyph.format === "CFF" ? { source: a.glyph.cff, gid: a.glyph.gid } : { outline: trueTypeGlyphOutline(a.glyph.sfnt, a.glyph.gid) }),
+      ...(prog.cff.ros ? { cid: a.cid! } : { name: a.name }),
+    }));
     const r = appendCffGlyphs(prog.data, glyphs);
-    return { data: r.data, gids: r.gids, widths: r.advances.map((w) => Math.round(w * prog.cff.fontMatrix[0]! * 1000 * 1000) / 1000) };
+    // 書き足した字形は Font DICT 0 の単位
+    const unit = (prog.cff.fontMatrices[0] ?? prog.cff.fontMatrix)[0]!;
+    return { data: r.data, gids: r.gids, widths: r.advances.map((w) => Math.round(w * unit * 1000 * 1000) / 1000) };
   } catch (e) {
     if (!(e instanceof PdfError)) throw e;
     throw e instanceof EditError ? e : new EditError(`the glyph cannot be added: ${e.message}`);

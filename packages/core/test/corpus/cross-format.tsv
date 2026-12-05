@@ -1,0 +1,26 @@
+file	program	direction	difference
+PDFBOX-3148-2-fuzzed.pdf	12 0	CFF → TrueType	not extended: TrueType: glyf, loca, head, maxp, hhea or hmtx is missing
+bug1050040.pdf	1 0	CFF → TrueType	not extended: TrueType: loca is shorter than the glyphs
+bug1186827.pdf	4 0	CFF → TrueType	not extended: TrueType: glyf, loca, head, maxp, hhea or hmtx is missing
+bug1650302_reduced.pdf	22 0	CFF → TrueType	not extended: TrueType: loca does not fit glyf
+bug868745.pdf	10 0	CFF → TrueType	not extended: TrueType: loca is shorter than the glyphs
+issue11131_reduced.pdf	19 0	CFF → TrueType	not extended: TrueType: loca does not fit glyf
+issue11651.pdf	9 0	CFF → TrueType	not extended: TrueType: glyf, loca, head, maxp, hhea or hmtx is missing
+issue1249.pdf	16 0	CFF → TrueType	not extended: TrueType: loca does not fit glyf
+issue1249.pdf	19 0	CFF → TrueType	not extended: TrueType: loca does not fit glyf
+issue13193.pdf	4 0	CFF → TrueType	not extended: TrueType: collections are not extended
+issue14618.pdf	22 0	CFF → TrueType	not extended: TrueType: loca is shorter than the glyphs
+issue215.pdf	371 0	CFF → TrueType	not extended: TrueType: glyf, loca, head, maxp, hhea or hmtx is missing
+issue4398.pdf	9 0	CFF → TrueType	not extended: TrueType: loca does not fit glyf
+issue5084.pdf	3 0	CFF → TrueType	not extended: TrueType: glyf, loca, head, maxp, hhea or hmtx is missing
+issue7074_reduced.pdf	16 0	CFF → TrueType	not extended: TrueType: loca does not fit glyf
+issue8480.pdf	12 0	CFF → TrueType	not extended: TrueType: glyf, loca, head, maxp, hhea or hmtx is missing
+issue9262_reduced.pdf	5 0	CFF → TrueType	not extended: TrueType: collections are not extended
+poppler-395-0-fuzzed.pdf	13 0	CFF → TrueType	not extended: TrueType: not a TrueType or OpenType font ("\u0000\u0000\u0000")
+bug1308536.pdf	1 0	TrueType → CFF	not extended: CFF DICT: DICT: reserved byte 25
+issue5377.pdf	7 0	TrueType → CFF	not extended: CFF: too many glyphs
+issue9278.pdf	11 0	TrueType → CFF	not extended: CFF: too many glyphs
+issue9278.pdf	12 0	TrueType → CFF	not extended: CFF: too many glyphs
+PDFJS-7562-reduced.pdf	16 0	CFF → TrueType	fontTools reads the original program differently too
+issue10402.pdf	8 0	CFF → TrueType	fontTools reads the original program differently too
+issue11768_reduced.pdf	1 0	CFF → TrueType	fontTools reads the original program differently too
