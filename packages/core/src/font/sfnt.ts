@@ -38,15 +38,24 @@ const MAX_ENTRIES = 0x110000;
 /** 読む cmap の表の数の上限（実際のフォントは多くて 10 ほど。目次を水増しした入力で時間を食わない） */
 const MAX_SUBTABLES = 64;
 
-export function parseSfnt(data: Uint8Array): Sfnt {
+/** フォントの数（TrueType Collection なら中のフォントの数、ほかは 1） */
+export function sfntFontCount(data: Uint8Array): number {
+  const b = new Bytes(data, "TrueType");
+  return b.tag(0) === "ttcf" ? b.u32(8) : 1;
+}
+
+/** sfnt を読む。TrueType Collection なら index 番目（既定は最初）のフォント */
+export function parseSfnt(data: Uint8Array, index = 0): Sfnt {
   const b = new Bytes(data, "TrueType");
   const problems: string[] = [];
   let base = 0;
   let version = b.tag(0);
   if (version === "ttcf") {
-    // TrueType Collection：最初のフォント
-    if (b.u32(8) === 0) b.fail("empty collection");
-    base = b.u32(12);
+    // TrueType Collection：index 番目のフォント
+    const count = b.u32(8);
+    if (count === 0) b.fail("empty collection");
+    if (!Number.isInteger(index) || index < 0 || index >= count) b.fail(`no font ${index} in the collection`);
+    base = b.u32(12 + index * 4);
     version = b.tag(base);
   }
   if (version !== "\x00\x01\x00\x00" && version !== "true" && version !== "OTTO" && version !== "typ1") {
@@ -377,4 +386,46 @@ function readPost(t: Bytes, numGlyphs: number, problems: string[]): string[] | n
       problems.push(`post version ${version.toString(16)} is not read`);
       return null;
   }
+}
+
+/**
+ * フォントの名前（name 表）：PostScript の名前（名前 ID 6）と、ファミリーの名前（ID 16、なければ 1）。
+ * Windows の Unicode（3,1・3,10）、なければ Macintosh の Roman（1,0）の記録から。なければ null
+ */
+export function sfntNames(sfnt: Sfnt): { postScript: string | null; family: string | null } {
+  const t = sfnt.table("name");
+  if (!t || t.length < 6) return { postScript: null, family: null };
+  const b = new Bytes(t, "TrueType name");
+  const found = new Map<number, { rank: number; text: string }>();
+  try {
+    const count = b.u16(2);
+    const strings = b.u16(4);
+    for (let i = 0; i < count; i++) {
+      const at = 6 + i * 12;
+      if (at + 12 > t.length) break;
+      const platform = b.u16(at);
+      const encoding = b.u16(at + 2);
+      const id = b.u16(at + 6);
+      const length = b.u16(at + 8);
+      const offset = strings + b.u16(at + 10);
+      if (id !== 1 && id !== 6 && id !== 16) continue;
+      if (offset + length > t.length) continue;
+      const raw = t.subarray(offset, offset + length);
+      let rank: number;
+      let text: string;
+      if (platform === 3 && (encoding === 1 || encoding === 10)) {
+        rank = 0;
+        text = "";
+        for (let k = 0; k + 1 < raw.length; k += 2) text += String.fromCharCode((raw[k]! << 8) | raw[k + 1]!);
+      } else if (platform === 1 && encoding === 0) {
+        rank = 1;
+        text = String.fromCharCode(...raw);
+      } else continue;
+      const had = found.get(id);
+      if (!had || rank < had.rank) found.set(id, { rank, text });
+    }
+  } catch (e) {
+    if (!(e instanceof FontFormatError)) throw e;
+  }
+  return { postScript: found.get(6)?.text ?? null, family: found.get(16)?.text ?? found.get(1)?.text ?? null };
 }

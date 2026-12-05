@@ -19,6 +19,10 @@
 - 編集のたびに文書の版（`revision`）が進む。`main[data-revision]` と、各ページの `data-rendered-revision`
   （その版を描き終えた）を、検査が待つのに使う。
 - 開く・保存は `src/save.ts`（File System Access API。なければ `<input type="file">` とダウンロード）。
+- 書体に字形のない字が断られ、core が字形を足せる書体の名前（`wantedFonts`）を返したら、パソコンのフォントを
+  Local Font Access（`queryLocalFonts`。許可はブラウザが求めるだけで、画面からは改めて確かめない）で探し、名前の合う
+  ものを `addFontSource` で渡してやり直す。同じ名前では1度だけ探す。同じ書体か（版）を確かめるのは core。
+  フォントのデータは画面の中だけで使い、外に送らない。検査は `queryLocalFonts` を差し込んで行う。
 
 ## 検査
 - 画面の検査は `test/*.gate.test.ts`（gate だけ。表示は `view`、編集は `edit`。共通の道具は `test/helpers/app.ts`）。本番と同じ `/pdf-editor/` 配下にビルドし、Chromium（Playwright）で開いて

@@ -22,7 +22,7 @@ import { TextExtractor, inherited, type PageText, type TextExecution, type TextR
 import { formatName } from "../writer";
 import { layoutText, type TextLayout, type Vector } from "../text/layout";
 import { FontEncoders } from "./encode";
-import { GlyphSources } from "./sources";
+import { GlyphSources, familyOf } from "./sources";
 import { extendTrueTypeFont, type FontAddition } from "./supplement";
 import type { PdfFont } from "../font/font";
 import { editableLine, inferAnchor, planLineEdit, withTrailing, type Anchor, type EditableLine, type LineChange } from "./line";
@@ -46,8 +46,13 @@ export interface EditResult {
   readonly caret: Vector;
   /** 編集後の行の要素での、キャレットの境目の番号（行が、決めた並びのとおりに読み直されたときに合う） */
   readonly index: number;
-  /** 書体に字形を足して入れた字（同じ文書の同じ書体から取った） */
+  /** 書体に字形を足して入れた字（同じ文書の同じ書体か、パソコンの同じ書体から取った） */
   readonly supplied?: readonly string[];
+  /**
+   * 入れられなかった字の書体のうち、字形を足せる（TrueType の輪郭を埋め込んだ）ものの名前（部分集合の印を除く）。
+   * 画面は、この名前のフォントをパソコンから読んで addFontSource で渡し、編集をやり直せる
+   */
+  readonly wantedFonts?: readonly string[];
 }
 
 /** 文書を編集する。ページごとの PageEditor を作り、取り消しの履歴を持つ */
@@ -58,6 +63,8 @@ export class DocumentEditor {
   private sources: GlyphSources;
   /** 直前に字形を足せなかった理由（足せたら null） */
   supplementProblem: string | null = null;
+  /** 外から渡されたフォント（取り寄せ元を作り直すときに渡し直す） */
+  private readonly external: Uint8Array[] = [];
   /** 版ごとの、フォントで描かれているコード */
   private used: { revision: number; byFont: Map<PdfFont, Set<number>> } | null = null;
   /** 版：文書が変わる（編集・取り消し・やり直し）たびに増える */
@@ -185,6 +192,16 @@ export class DocumentEditor {
     return plans.flatMap((p) => p.additions.map((a) => a.text));
   }
 
+  /**
+   * パソコンに入っているフォントのファイル（TrueType・OpenType・Collection）を、字形の取り寄せ元に加える。
+   * 使えるフォントの数を返す（輪郭が TrueType でないもの・ライセンスが埋め込みを許さないものは数えない）
+   */
+  addFontSource(data: Uint8Array): number {
+    const n = this.sources.addFont(data, "installed");
+    if (n > 0) this.external.push(data);
+    return n;
+  }
+
   /** 文書の中で、このフォントで描かれているコード（すべてのページ・フォーム・注釈の外観） */
   private codesInUse(font: PdfFont): Set<number> {
     if (!this.used || this.used.revision !== this.revision) {
@@ -234,6 +251,7 @@ export class DocumentEditor {
       this.extractor = new TextExtractor(this.doc);
       this.encoders = new FontEncoders();
       this.sources = new GlyphSources(this.doc, this.extractor.fonts, this.encoders);
+      for (const data of this.external) this.sources.addFont(data, "installed");
     }
     this.revision++;
     this.pages = this.doc.getPages();
@@ -366,6 +384,11 @@ export class PageEditor {
         editor.joinLast();
         return { ...result, supplied };
       }
+    }
+    if (plan.rejected.length > 0) {
+      // 足せる書体（TrueType の輪郭を埋め込んだもの）の名前：画面がパソコンのフォントを探す手がかり
+      const wanted = [...plan.missing.keys()].filter((f) => f.trueType).map((f) => familyOf(f.name));
+      if (wanted.length > 0) return { changed: false, rejected: plan.rejected, caret: PageEditor.point(line, plan.caret.position, line.baseline), index: plan.caret.index, wantedFonts: [...new Set(wanted)] };
     }
     const caret = PageEditor.point(line, plan.caret.position, line.baseline);
     const index = plan.caret.index;

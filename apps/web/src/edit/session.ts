@@ -67,6 +67,8 @@ export class EditSession {
   private readonly done: Step[] = [];
   private readonly undone: Step[] = [];
   private notices = 0;
+  /** パソコンのフォントを探した書体の名前（同じ名前で何度も探さない） */
+  private readonly asked = new Set<string>();
   /**
    * 続けて打っている・消している途中：次の同じ操作が、この選択（前の操作の結果そのもの）から始まるなら、
    * 取り消しの同じ単位にまとめる。語の区切り（空白のあとの字）で改める。
@@ -260,7 +262,23 @@ export class EditSession {
       if (!(e instanceof EditError)) throw e;
       return this.set({ notice: this.say(line.locked ? LOCKED[line.locked] : "この箇所は、ほかを変えずに書き換えることができないため、編集しませんでした。") });
     }
-    if (result.rejected.length > 0) return this.set({ notice: this.say(missing(result.rejected)) });
+    if (result.rejected.length > 0) {
+      // 書体に字形を足せる書体なら、パソコンに入っている同じ書体を探し、見つかればもう一度
+      const names = (result.wantedFonts ?? []).filter((n) => !this.asked.has(n));
+      if (names.length > 0 && hasLocalFonts()) {
+        for (const n of names) this.asked.add(n);
+        const revision = this.editor.revision;
+        void this.addLocalFonts(names).then(
+          (added) => {
+            if (added > 0 && this.editor.revision === revision && this.snapshot.selection === sel) this.replace(sel, from, to, text, kind);
+            else if (this.snapshot.selection === sel) this.set({ notice: this.say(missing(result.rejected)) });
+          },
+          () => this.set({ notice: this.say(missing(result.rejected)) }),
+        );
+        return;
+      }
+      return this.set({ notice: this.say(missing(result.rejected)) });
+    }
     if (!result.changed) {
       // 文書は変わらない：同じ字への置き換えか、行の終わりの（あとに字がなく、文書に書けない）空白。
       // キャレットは、編集器の決めた境目へ（行の終わりの空白は、編集器が行の要素として覚えている）
@@ -342,6 +360,24 @@ export class EditSession {
     if (this.editor.revision === revision) this.set({ dirty: false });
   }
 
+  /**
+   * パソコンに入っているフォント（Local Font Access。最初の1回はブラウザが許可を求める）のうち、名前が書体の名前と
+   * 合うものを読み、字形の取り寄せ元に加える。使えるフォントの数を返す。同じ書体かどうか（版）は、core が確かめる。
+   */
+  private async addLocalFonts(names: readonly string[]): Promise<number> {
+    const query = (globalThis as { queryLocalFonts?: (options?: { postscriptNames?: string[] }) => Promise<LocalFont[]> }).queryLocalFonts;
+    if (!query) return 0;
+    let fonts = await query.call(globalThis, { postscriptNames: [...names] });
+    if (fonts.length === 0) {
+      // PostScript の名前が書体の名前と違う（空白・記号を落としたなど）：すべてのフォントの名前で比べる
+      const wanted = new Set(names.map(normalize));
+      fonts = (await query.call(globalThis)).filter((f) => [f.postscriptName, f.fullName, f.family].some((n) => wanted.has(normalize(n))));
+    }
+    let added = 0;
+    for (const f of fonts.slice(0, 16)) added += this.editor.addFontSource(new Uint8Array(await (await f.blob()).arrayBuffer()));
+    return added;
+  }
+
   private valid(sel: Selection | null): Selection | null {
     const line = sel && this.line(sel);
     if (!sel || !line || line.locked) return null;
@@ -350,7 +386,19 @@ export class EditSession {
   }
 }
 
+/** Local Font Access のフォント（使う分だけ） */
+interface LocalFont {
+  readonly postscriptName: string;
+  readonly fullName: string;
+  readonly family: string;
+  blob(): Promise<Blob>;
+}
+
+const hasLocalFonts = () => typeof (globalThis as { queryLocalFonts?: unknown }).queryLocalFonts === "function";
+/** 名前の比べ方：英数字だけ、小文字で */
+const normalize = (name: string) => name.replace(/[^A-Za-z0-9]/g, "").toLowerCase();
+
 function missing(chars: readonly string[]): string {
   const shown = chars.slice(0, 8).map((c) => `「${c}」`).join("");
-  return `この行の書体には${shown}${chars.length > 8 ? "など" : ""}の字形がないため、入力できません（書体にない字の入力は、今後対応します）。`;
+  return `この行の書体には${shown}${chars.length > 8 ? "など" : ""}の字形がないため、入力できません（同じ書体のフォントが、文書の中にもこのパソコンにも見つかりませんでした）。`;
 }

@@ -1,4 +1,5 @@
-// 足す字形の取り寄せ元（Phase 3）。今は、同じ文書の中の同じ書体の別の埋め込み（兄弟）。
+// 足す字形の取り寄せ元（Phase 3）：同じ文書の中の同じ書体の別の埋め込み（兄弟）と、外から渡されたフォント
+// （パソコンに入っているフォント。画面がブラウザの許可を得て読み、addFont で渡す）。
 //
 // 同じ書体とみなすのは、名前（/BaseFont から部分集合の印 "ABCDEF+" と "-Identity-H" などを除いたもの）が同じで、
 // 字形の単位（unitsPerEm）が同じで、同じ版（head の版・作った日時・直した日時がすべて同じ）で、どちらにもある字の
@@ -11,8 +12,9 @@
 import type { PdfDocument } from "../document";
 import { PdfError } from "../errors";
 import type { FontLoader, PdfFont } from "../font/font";
+import { programPermission } from "../font/license";
 import { glyfPresence } from "../font/presence";
-import type { Sfnt } from "../font/sfnt";
+import { parseSfnt, sfntFontCount, type Sfnt } from "../font/sfnt";
 import { trueTypeOutline } from "../font/truetype-write";
 import { PdfDict, PdfName, PdfRef, type PdfObject } from "../objects";
 import type { FontEncoders } from "./encode";
@@ -21,9 +23,15 @@ import type { FontEncoders } from "./encode";
 export interface GlyphSource {
   readonly sfnt: Sfnt;
   readonly gid: number;
-  /** どこから：同じ文書の同じ書体 */
-  readonly kind: "document";
+  /** どこから：同じ文書の同じ書体・パソコンに入っている同じ書体 */
+  readonly kind: "document" | "installed";
 }
+
+/** 外から渡されたフォントの、版の印（head の版・作った日時・直した日時と unitsPerEm） */
+const fingerprint = (s: Sfnt): string | null => {
+  const h = s.table("head");
+  return h && h.length >= 36 ? `${s.unitsPerEm}:${[...h.subarray(4, 8), ...h.subarray(20, 36)].join(",")}` : null;
+};
 
 /** 書体の名前：部分集合の印と、合成フォントの名前に付くエンコーディングを除く */
 export const familyOf = (name: string) => name.replace(/^[A-Z]{6}\+/, "").replace(/-Identity-[HV]$/, "");
@@ -33,6 +41,36 @@ const asDict = (o: PdfObject | undefined | null): PdfDict | null => (o instanceo
 export class GlyphSources {
   private refs: PdfRef[] | null = null;
   private readonly verdicts = new Map<Sfnt, Map<Sfnt, boolean>>();
+  private readonly externals: { readonly sfnt: Sfnt; readonly kind: "installed" }[] = [];
+
+  /**
+   * 外のフォント（TrueType・OpenType・TrueType Collection のファイル）を取り寄せ元に加える。使えるのは、TrueType の
+   * 輪郭を持ち、ライセンスの印が埋め込みと編集を許すもの（制限なし・編集可。部分の埋め込み禁止・画像のみは除く）。
+   * 加えたフォントの数を返す。どの書体の代わりになるかは、名前でなく版の印と字形で確かめる（find）。
+   */
+  addFont(data: Uint8Array, kind: "installed"): number {
+    let added = 0;
+    let count: number;
+    try {
+      count = sfntFontCount(data);
+    } catch (e) {
+      if (!(e instanceof PdfError)) throw e;
+      return 0;
+    }
+    for (let i = 0; i < Math.min(count, 64); i++) {
+      try {
+        const sfnt = parseSfnt(data, i);
+        if (sfnt.version === "OTTO" || !sfnt.table("glyf") || !glyfPresence(sfnt)) continue;
+        const permission = programPermission({ format: "TrueType", sfnt, cff: null });
+        if (permission && ((permission.usage !== "installable" && permission.usage !== "editable") || permission.noSubsetting || permission.bitmapOnly)) continue;
+        this.externals.push({ sfnt, kind });
+        added++;
+      } catch (e) {
+        if (!(e instanceof PdfError)) throw e;
+      }
+    }
+    return added;
+  }
 
   constructor(
     private readonly doc: PdfDocument,
@@ -53,10 +91,25 @@ export class GlyphSources {
       if (!encoded) continue;
       const gid = tt.glyph(encoded.glyph);
       if (gid <= 0 || glyfPresence(tt.sfnt)?.(gid) !== "present") continue;
-      if (!this.sameDesign(target, other)) continue;
+      if (!this.sameDesign(target, tt.sfnt, (c) => this.codeGlyph(other, c))) continue;
       return { sfnt: tt.sfnt, gid, kind: "document" };
     }
+    // 外のフォント：版の印が同じもの
+    const mark = fingerprint(target.trueType.sfnt);
+    for (const e of this.externals) {
+      if (!mark || fingerprint(e.sfnt) !== mark) continue;
+      const gid = unicodeGlyph(e.sfnt, ch);
+      if (gid <= 0 || glyfPresence(e.sfnt)?.(gid) !== "present") continue;
+      if (!this.sameDesign(target, e.sfnt, (c) => unicodeGlyph(e.sfnt, c))) continue;
+      return { sfnt: e.sfnt, gid, kind: e.kind };
+    }
     return null;
+  }
+
+  /** 書体のフォントで、字を描くグリフ（書けなければ 0） */
+  private codeGlyph(font: PdfFont, ch: string): number {
+    const encoded = this.encoders.of(font).encode(ch);
+    return encoded && font.trueType ? font.trueType.glyph(encoded.glyph) : 0;
   }
 
   /** 文書から辿れるフォントの辞書（間接オブジェクト） */
@@ -74,10 +127,9 @@ export class GlyphSources {
     return out;
   }
 
-  /** 同じ版の書体か：単位が同じで、どちらにもある字の輪郭と送り幅がすべて同じ（そういう字が1つ以上ある） */
-  private sameDesign(a: PdfFont, b: PdfFont): boolean {
+  /** 同じ版の書体か：単位・版の印が同じで、どちらにもある字の輪郭と送り幅がすべて同じ。glyphOf は b で字を描くグリフ */
+  private sameDesign(a: PdfFont, sb: Sfnt, glyphOf: (ch: string) => number): boolean {
     const sa = a.trueType!.sfnt;
-    const sb = b.trueType!.sfnt;
     const known = this.verdicts.get(sa)?.get(sb);
     if (known !== undefined) return known;
     // 版：head の fontRevision（4〜8）・created・modified（20〜36）
@@ -87,16 +139,14 @@ export class GlyphSources {
     for (const [from, to] of [[4, 8], [20, 36]] as const) for (let i = from; verdict && i < to; i++) verdict = ha![i] === hb![i];
     if (verdict) {
       const ea = this.encoders.of(a);
-      const eb = this.encoders.of(b);
       const presentA = glyfPresence(sa);
       const presentB = glyfPresence(sb);
       for (const ch of ea.characters()) {
         if (!verdict) break;
         const x = ea.encode(ch);
-        const y = eb.encode(ch);
-        if (!x || !y) continue;
+        if (!x) continue;
         const ga = a.trueType!.glyph(x.glyph);
-        const gb = b.trueType!.glyph(y.glyph);
+        const gb = glyphOf(ch);
         if (presentA?.(ga) !== "present" || presentB?.(gb) !== "present") continue;
         try {
           verdict = sa.advance(ga) === sb.advance(gb) && sameOutline(sa, ga, sb, gb);
@@ -133,4 +183,16 @@ function sameOutline(a: Sfnt, ga: number, b: Sfnt, gb: number, depth = 0): boole
     });
   }
   return false;
+}
+
+/** 字のグリフ番号を、フォントの Unicode の cmap（3,10・3,1・0,*）で引く。なければ 0 */
+function unicodeGlyph(sfnt: Sfnt, ch: string): number {
+  const point = ch.codePointAt(0)!;
+  for (const c of sfnt.cmaps) {
+    if (c.platform === 0 || (c.platform === 3 && (c.encoding === 1 || c.encoding === 10))) {
+      const g = c.glyph(point);
+      if (g > 0 && g < sfnt.numGlyphs) return g;
+    }
+  }
+  return 0;
 }

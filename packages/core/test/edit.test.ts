@@ -838,3 +838,78 @@ describe("typing a character the line's font lacks, taking its glyph from the sa
     expect(lines(e)).toEqual(["AB", "AÇ"]);
   });
 });
+
+describe("taking a missing glyph from a font installed on the computer", () => {
+  const str = (b: Uint8Array) => String.fromCharCode(...b);
+  const A = simple([square(10, 0, 600, 700)]);
+  const B = simple([square(20, 0, 560, 700)]);
+  const C = simple([square(40, -200, 560, 720)]);
+  /** 文書：部分集合 A・B だけ（兄弟なし） */
+  const objects = {
+    10: "<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+Test /FirstChar 65 /LastChar 66 /Widths [667 667] /Encoding /WinAnsiEncoding /FontDescriptor 12 0 R >>",
+    12: "<< /Type /FontDescriptor /FontName /ABCDEF+Test /Flags 32 /FontBBox [0 -200 700 900] /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 /FontFile2 14 0 R >>",
+    14: ["", str(trueTypeFont({ revision: 0x00050000, glyphs: [empty, A, B], advances: [500, 667, 667], cmap: [[3, 1, { 65: 1, 66: 2 }]], post: [".notdef", "A", "B"] }))] as [string, string],
+  };
+  /** パソコンのフォント：同じ書体の全体（A・B・Ç）。revision は版、fsType はライセンスの印 */
+  const installed = (revision = 0x00050000, fsType?: number) =>
+    trueTypeFont({
+      revision,
+      glyphs: [empty, A, B, C],
+      advances: [500, 667, 667, 611],
+      cmap: [[3, 1, { 65: 1, 66: 2, 0xc7: 3 }]],
+      ...(fsType === undefined ? {} : { extra: { "OS/2": [0, 0, 0, 0, 0, 0, 0, 0, fsType >> 8, fsType & 255, ...new Array<number>(68).fill(0)] } }),
+    });
+  /** TrueType Collection：フォントを並べ、各フォントの表の位置をファイルの先頭からにする */
+  const collection = (fonts: Uint8Array[]) => {
+    const head = 12 + 4 * fonts.length;
+    const bases: number[] = [];
+    let at = head;
+    for (const f of fonts) {
+      bases.push(at);
+      at += (f.length + 3) & ~3;
+    }
+    const out = new Uint8Array(at);
+    const v = new DataView(out.buffer);
+    out.set([0x74, 0x74, 0x63, 0x66]);
+    v.setUint32(4, 0x00010000);
+    v.setUint32(8, fonts.length);
+    fonts.forEach((f, i) => {
+      v.setUint32(12 + i * 4, bases[i]!);
+      out.set(f, bases[i]!);
+      const tables = (f[4]! << 8) | f[5]!;
+      for (let t = 0; t < tables; t++) v.setUint32(bases[i]! + 12 + t * 16 + 8, v.getUint32(bases[i]! + 12 + t * 16 + 8) + bases[i]!);
+    });
+    return out;
+  };
+  const content = "BT /F1 12 Tf 100 700 Td (AB) Tj ET";
+
+  it("names the fonts it lacks a glyph in, and takes the glyph once the same version is given", () => {
+    const e = open(content, objects, "<< /Font << /F1 10 0 R >> >>");
+    const r = e.page(0).replace(0, { from: 2, to: 2, text: "Ç" });
+    expect(r).toMatchObject({ changed: false, rejected: ["Ç"], wantedFonts: ["Test"] });
+    expect(e.addFontSource(installed())).toBe(1);
+    expect(e.page(0).replace(0, { from: 2, to: 2, text: "Ç" })).toMatchObject({ changed: true, supplied: ["Ç"] });
+    expect(lines(e)).toEqual(["ABÇ"]);
+    // 取り消しても、渡したフォントは覚えている（字形を足してからフォントを読み直しても）
+    e.undo();
+    expect(e.page(0).replace(0, { from: 2, to: 2, text: "Ç" })).toMatchObject({ changed: true, supplied: ["Ç"] });
+  });
+
+  it("finds the font inside a collection", () => {
+    const e = open(content, objects, "<< /Font << /F1 10 0 R >> >>");
+    expect(e.addFontSource(collection([installed(0x00010000), installed()]))).toBe(2);
+    expect(e.page(0).replace(0, { from: 2, to: 2, text: "Ç" })).toMatchObject({ changed: true, supplied: ["Ç"] });
+  });
+
+  it("does not use another version, nor a font whose license does not allow embedding for editing", () => {
+    const e = open(content, objects, "<< /Font << /F1 10 0 R >> >>");
+    expect(e.addFontSource(installed(0x00060000))).toBe(1);
+    expect(e.addFontSource(installed(0x00050000, 0x0004))).toBe(0);
+    expect(e.addFontSource(installed(0x00050000, 0x0100))).toBe(0);
+    expect(e.addFontSource(Uint8Array.of(1, 2, 3))).toBe(0);
+    expect(e.page(0).replace(0, { from: 2, to: 2, text: "Ç" })).toMatchObject({ changed: false, rejected: ["Ç"] });
+    // 編集可（0x0008）なら使える
+    expect(e.addFontSource(installed(0x00050000, 0x0008))).toBe(1);
+    expect(e.page(0).replace(0, { from: 2, to: 2, text: "Ç" })).toMatchObject({ changed: true, supplied: ["Ç"] });
+  });
+});

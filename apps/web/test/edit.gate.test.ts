@@ -12,6 +12,7 @@ import type { Page } from "playwright";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { DocumentEditor, PdfDocument, lineText, loadPredefined, predefinedResources } from "@pdf-editor/core";
 import { makePdf, openApp, slot, startApp, upload, waitRendered, type App, type OpenOptions, type Session } from "./helpers/app";
+import { empty, font as trueTypeFont, simple, square } from "../../../packages/core/test/helpers/truetype";
 
 let app: App;
 
@@ -371,6 +372,63 @@ describe("editing text in place in a real browser", () => {
     expect(s.problems).toEqual([]);
     await s.context.close();
   }, 90_000);
+
+  it("takes a glyph the line's font lacks from the same typeface installed on the computer", async () => {
+    // 文書の書体は部分集合（A・B）。パソコンには同じ版の全体（A・B・Ç）がある（Local Font Access の代わりに差し込む）
+    const A = simple([square(10, 0, 600, 700)]);
+    const B = simple([square(20, 0, 560, 700)]);
+    const C = simple([square(40, -200, 560, 720)]);
+    const subset = trueTypeFont({ revision: 0x00050000, glyphs: [empty, A, B], advances: [500, 667, 667], cmap: [[3, 1, { 65: 1, 66: 2 }]], post: [".notdef", "A", "B"] });
+    const full = trueTypeFont({ revision: 0x00050000, glyphs: [empty, A, B, C], advances: [500, 667, 667, 611], cmap: [[3, 1, { 65: 1, 66: 2, 0xc7: 3 }]] });
+    const latin1 = (b: Uint8Array) => String.fromCharCode(...b);
+    const pdf = makePdf([
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+      { dict: "", stream: "BT /F1 24 Tf 20 100 Td (AB) Tj ET" },
+      "<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+Test /FirstChar 65 /LastChar 66 /Widths [667 667] /Encoding /WinAnsiEncoding /FontDescriptor 6 0 R >>",
+      "<< /Type /FontDescriptor /FontName /ABCDEF+Test /Flags 32 /FontBBox [0 -200 700 900] /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 /FontFile2 7 0 R >>",
+      { dict: "", stream: latin1(subset) },
+    ]);
+    const stub = (fonts: boolean) => `
+      window.__asked = [];
+      window.queryLocalFonts = async (options) => {
+        window.__asked.push(options?.postscriptNames ?? null);
+        const bytes = Uint8Array.from(atob(${JSON.stringify(Buffer.from(full).toString("base64"))}), (c) => c.charCodeAt(0));
+        const all = ${fonts} ? [{ postscriptName: "Test", fullName: "Test", family: "Test", blob: async () => new Blob([bytes]) }] : [];
+        return options?.postscriptNames ? all.filter((f) => options.postscriptNames.includes(f.postscriptName)) : all;
+      };`;
+    for (const fonts of [true, false]) {
+      const s = await openApp(app, { width: 900, height: 1000, init: `${NO_PICKER}${stub(fonts)}` });
+      const { page } = s;
+      await upload(page, "fonts.pdf", pdf);
+      await waitRendered(page, 1);
+      await page.mouse.click(...(await at(page, 1, 30, 108)));
+      await page.keyboard.press("End");
+      if (fonts) {
+        // 字形を足すことと書き換えで、文書の版は2つ進む（取り消しは1つの単位）
+        await page.keyboard.type("Ç");
+        await settled(page, 1, 2);
+        expect(await page.evaluate(() => (window as unknown as { __asked: unknown[] }).__asked)).toEqual([["Test"]]);
+        const saved = await download(page);
+        expect(await linesOf(saved.data)).toEqual([["ABÇ"]]);
+        // 続けて打てる（もう字形がある。探し直さない）。続けて打った字は1つの取り消しの単位で、字形を足したことごと戻る
+        await type(page, 1, "Ç");
+        expect(await linesOf((await download(page)).data)).toEqual([["ABÇÇ"]]);
+        await page.getByRole("button", { name: "元に戻す" }).click();
+        await page.waitForSelector('main[data-revision="4"]');
+        expect(await linesOf((await download(page)).data)).toEqual([["AB"]]);
+        expect(await page.getByRole("button", { name: "元に戻す" }).isDisabled()).toBe(true);
+        expect(await page.evaluate(() => (window as unknown as { __asked: unknown[] }).__asked)).toHaveLength(1);
+      } else {
+        await page.keyboard.insertText("Ç");
+        await notice(page).filter({ hasText: "「Ç」の字形がないため、入力できません" }).waitFor();
+        expect(await revision(page)).toBe(0);
+      }
+      expect(s.problems).toEqual([]);
+      await s.context.close();
+    }
+  }, 120_000);
 
   it("types spaces in a font that has no space glyph, one key at a time", async () => {
     // 字は A〜z だけ（幅 500）で、空白の字のない書体。語の間は位置で空けてある（TeX の組版など）
