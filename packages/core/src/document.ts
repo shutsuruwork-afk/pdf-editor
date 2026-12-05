@@ -294,9 +294,12 @@ export class PdfDocument {
     return o instanceof PdfRef ? null : o;
   }
 
-  /** ストリームを（暗号化されていれば復号してから）展開する。 */
-  decodeStream(stream: PdfStream): Uint8Array {
-    return decodeStreamData(stream.dict, this.plainRaw(stream), (o) => this.resolve(o), this.maxOutput);
+  /**
+   * ストリームを（暗号化されていれば復号してから）展開する。壊れたデータは寛容に読む。形式に合わないところを
+   * 推測で読んだら notes に書く（読み方は実装ごとに違う：結果を書き直すと、ほかの実装での見え方が変わりうる）。
+   */
+  decodeStream(stream: PdfStream, notes?: string[]): Uint8Array {
+    return decodeStreamData(stream.dict, this.plainRaw(stream), (o) => this.resolve(o), this.maxOutput, notes);
   }
 
   /** ストリームが暗号化されずに置かれるもの（xref ストリーム・平文のメタデータ）か（§7.6.2・§7.6.3）。 */

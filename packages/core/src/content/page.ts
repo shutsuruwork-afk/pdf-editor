@@ -13,6 +13,8 @@ export interface ContentPart {
   readonly end: number;
   /** 展開できなかったときの理由（中身は空として扱う） */
   readonly error?: string;
+  /** 形式に合わないデータを推測で読んだときの理由（中身は「こちらの読み方」でしかない） */
+  readonly guessed?: string;
 }
 
 export interface PageContent {
@@ -38,15 +40,16 @@ export function pageContent(doc: PdfDocument, page: PdfDict): PageContent {
     }
     let data: Uint8Array;
     let error: string | undefined;
+    const notes: string[] = [];
     try {
-      data = doc.decodeStream(stream);
+      data = doc.decodeStream(stream, notes);
     } catch (e) {
       if (!(e instanceof PdfError)) throw e;
       data = new Uint8Array(0);
       error = e.message;
     }
     chunks.push(data);
-    parts.push({ ref, start: length, end: length + data.length, ...(error === undefined ? {} : { error }) });
+    parts.push({ ref, start: length, end: length + data.length, ...(error === undefined ? {} : { error }), ...(notes.length === 0 ? {} : { guessed: notes[0]! }) });
     length += data.length;
   }
   const data = new Uint8Array(length);

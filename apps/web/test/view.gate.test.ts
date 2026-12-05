@@ -5,54 +5,28 @@
 // - 暗号化された文書は、正しいパスワードを入れるまで描かず、入れたら描く。
 // - 通信は配信元への読み込み（GET）だけで、失敗しない。ファイルの中身は外に出ない。
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
-import { build, preview, type PreviewServer } from "vite";
+import type { Page } from "playwright";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { makePdf, openApp, slot, startApp, upload, waitRendered, type App, type OpenOptions } from "./helpers/app";
 
-const root = fileURLToPath(new URL("..", import.meta.url));
-const BASE = "/pdf-editor/";
-const tmp = mkdtempSync(join(tmpdir(), "pdf-editor-web-"));
-let server: PreviewServer;
-let browser: Browser;
+let app: App;
+let tmp: string;
 let url: string;
 
 beforeAll(async () => {
-  const outDir = join(tmp, "dist");
-  await build({ root, base: BASE, logLevel: "silent", build: { outDir, emptyOutDir: true } });
-  server = await preview({ root, base: BASE, logLevel: "silent", build: { outDir }, preview: { host: "127.0.0.1", port: 0 } });
-  url = server.resolvedUrls!.local[0]!;
-  browser = await chromium.launch();
+  app = await startApp();
+  ({ tmp, url } = app);
 }, 120_000);
 
 afterAll(async () => {
-  await browser?.close();
-  await server?.close();
-  rmSync(tmp, { recursive: true, force: true });
+  await app?.close();
 });
 
+const open = (options: OpenOptions = {}) => openApp(app, options);
+
 // ---- 検査用のPDFを作る ----
-
-type Obj = string | { dict: string; stream: string };
-
-/** オブジェクト 1, 2, … を並べ、xref 表をつけたPDF。1 はカタログ。 */
-function makePdf(objects: Obj[]): Buffer {
-  let out = "%PDF-1.7\n%\xe2\xe3\xcf\xd3\n";
-  const offsets: number[] = [];
-  objects.forEach((o, i) => {
-    offsets.push(out.length);
-    const body = typeof o === "string" ? o : `<< ${o.dict} /Length ${o.stream.length} >>\nstream\n${o.stream}\nendstream`;
-    out += `${i + 1} 0 obj\n${body}\nendobj\n`;
-  });
-  const xref = out.length;
-  out += `xref\n0 ${objects.length + 1}\n0000000000 65535 f\r\n`;
-  out += offsets.map((o) => `${String(o).padStart(10, "0")} 00000 n\r\n`).join("");
-  out += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
-  return Buffer.from(out, "latin1");
-}
 
 /**
  * 3ページ：
@@ -117,52 +91,6 @@ function qpdfEncrypt(data: Buffer, args: string[]): Buffer {
 }
 
 // ---- ブラウザの操作 ----
-
-interface Session {
-  context: BrowserContext;
-  page: Page;
-  /** 配信元以外への通信・GET 以外の通信・失敗した読み込み・エラーの記録（空であるべき） */
-  problems: string[];
-  /** 読み込んだ URL（配信元からの相対） */
-  fetched: string[];
-}
-
-async function open(options: { width?: number; height?: number; scale?: number } = {}): Promise<Session> {
-  const context = await browser.newContext({
-    viewport: { width: options.width ?? 800, height: options.height ?? 600 },
-    deviceScaleFactor: options.scale ?? 1,
-  });
-  const page = await context.newPage();
-  const problems: string[] = [];
-  const fetched: string[] = [];
-  const origin = new URL(url).origin;
-  page.on("request", (r) => {
-    if (r.url().startsWith("data:") || r.url().startsWith("blob:")) return;
-    if (new URL(r.url()).origin !== origin) problems.push(`request to another origin: ${r.url()}`);
-    else if (r.method() !== "GET") problems.push(`${r.method()} ${r.url()}`);
-    else fetched.push(r.url().slice(url.length));
-  });
-  page.on("response", (r) => {
-    if (r.status() >= 400) problems.push(`${r.status()} ${r.url()}`);
-  });
-  page.on("requestfailed", (r) => problems.push(`failed: ${r.url()} ${r.failure()?.errorText}`));
-  page.on("pageerror", (e) => problems.push(`page error: ${e.message}`));
-  page.on("console", (m) => {
-    if (m.type() === "error") problems.push(`console error: ${m.text()}`);
-  });
-  await page.goto(url);
-  return { context, page, problems, fetched };
-}
-
-async function upload(page: Page, name: string, data: Buffer) {
-  await page.setInputFiles('input[type="file"]', { name, mimeType: "application/pdf", buffer: data });
-}
-
-const slot = (page: Page, n: number) => page.locator(`[data-page="${n}"]`);
-
-async function waitRendered(page: Page, n: number) {
-  await page.waitForSelector(`[data-page="${n}"][data-state="rendered"]`, { timeout: 20_000 });
-}
 
 /** ページ n の、左上からの割合 (fx, fy) の位置の色 */
 async function color(page: Page, n: number, fx: number, fy: number): Promise<[number, number, number]> {

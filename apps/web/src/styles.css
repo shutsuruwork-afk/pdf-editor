@@ -1,0 +1,181 @@
+/* 画面全体の見た目。ページの中身（PDF の描画）には触れない。 */
+:root {
+  --accent: #1a66d9;
+  --border: #d5d5d5;
+  --toolbar: #fafafa;
+}
+
+html,
+body {
+  margin: 0;
+}
+
+body {
+  font-family: system-ui, sans-serif;
+  color: #1c1c1c;
+}
+
+.app {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.app > header {
+  padding: 12px 24px;
+  border-bottom: 1px solid var(--border);
+}
+
+.app > header h1 {
+  font-size: 20px;
+  margin: 0 0 8px;
+}
+
+.app > header dl {
+  margin: 8px 0 0;
+}
+
+.app > main {
+  flex: 1;
+  background: #e8e8e8;
+  padding: 0 16px 16px;
+}
+
+.app > footer {
+  padding: 8px 24px;
+  font-size: 12px;
+  color: #555;
+}
+
+/* 編集の道具：上に貼りつく */
+.toolbar {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0 -16px 16px;
+  padding: 8px 16px;
+  background: var(--toolbar);
+  border-bottom: 1px solid var(--border);
+  font-size: 14px;
+}
+
+.toolbar button {
+  font: inherit;
+  padding: 4px 12px;
+  border: 1px solid #b5b5b5;
+  border-radius: 4px;
+  background: #fff;
+  cursor: pointer;
+}
+
+.toolbar button:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+.toolbar button:disabled {
+  color: #9a9a9a;
+  cursor: default;
+}
+
+.toolbar .state {
+  color: #555;
+}
+
+.toolbar .state.dirty {
+  color: #9a5b00;
+}
+
+/* 知らせ：道具のすぐ下に浮かべる（出ても消えても、ページの位置を動かさない） */
+.toolbar .notice {
+  position: absolute;
+  top: 100%;
+  left: 16px;
+  right: 16px;
+  margin: 8px 0 0;
+  padding: 6px 10px;
+  border-radius: 4px;
+  background: #fff4d6;
+  border: 1px solid #e6c56a;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
+}
+
+/* ページの上の編集の層 */
+.line-hover {
+  fill: rgba(26, 102, 217, 0.06);
+  stroke: rgba(26, 102, 217, 0.45);
+  stroke-width: 1;
+}
+
+.line-hover.locked {
+  fill: rgba(0, 0, 0, 0.04);
+  stroke: rgba(0, 0, 0, 0.3);
+  stroke-dasharray: 3 3;
+}
+
+.line-active {
+  fill: none;
+  stroke: rgba(26, 102, 217, 0.55);
+  stroke-width: 1;
+}
+
+.selection {
+  fill: rgba(26, 102, 217, 0.3);
+}
+
+.caret {
+  stroke: #000;
+  stroke-width: 1.5;
+}
+
+.caret.blinking {
+  animation: caret-blink 1.06s steps(1) infinite;
+}
+
+@keyframes caret-blink {
+  50% {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .caret.blinking {
+    animation: none;
+  }
+}
+
+/* 入力を受ける textarea：キャレットの位置に置き、ふだんは見せない。変換中だけ、変換中の文字列を見せる */
+.edit-input {
+  position: absolute;
+  box-sizing: border-box;
+  width: 2px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  resize: none;
+  overflow: hidden;
+  white-space: pre;
+  background: transparent;
+  color: transparent;
+  caret-color: transparent;
+  opacity: 0;
+  transform-origin: 0 0;
+  font-family: inherit;
+  /* 上の道具の下に隠れない位置まで動かす */
+  scroll-margin: 96px 24px 24px;
+}
+
+.edit-input.composing {
+  width: auto;
+  min-width: 1em;
+  field-sizing: content;
+  opacity: 1;
+  color: #000;
+  caret-color: auto;
+  background: #fff;
+  box-shadow: 0 0 0 1px var(--accent);
+}

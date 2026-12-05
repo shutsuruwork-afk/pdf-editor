@@ -8,3 +8,4 @@ export * from "./program";
 export * from "./sfnt";
 export * from "./type1";
 export * from "./predefined";
+export * from "./presence";

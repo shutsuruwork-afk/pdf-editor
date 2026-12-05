@@ -54,6 +54,8 @@ class Inflater {
   private bitCnt = 0;
   out: Uint8Array;
   outLen = 0;
+  /** 形式に合わないデータに当たって止まった */
+  invalid = false;
 
   constructor(
     private readonly input: Uint8Array,
@@ -191,19 +193,27 @@ class Inflater {
     } catch (e) {
       // 途中で切れた・壊れたデータ：ここまでの出力を使う（寛容に読む）。
       if (!(e instanceof EndOfInput || e instanceof BadData)) throw e;
+      // 壊れたデータの読み方は実装ごとに違う（切れただけなら、どの実装もここまでを同じに読む）
+      if (e instanceof BadData) this.invalid = true;
     }
   }
 }
 
-/** zlib 形式（先頭2バイトのヘッダーあり）または生の deflate を展開する。 */
-export function inflate(input: Uint8Array, maxOutput = DEFAULT_MAX_OUTPUT): Uint8Array {
+/**
+ * zlib 形式（先頭2バイトのヘッダーあり）または生の deflate を展開する。形式に合わないデータに当たったら
+ * （そこまでの出力を返し）notes に書く。
+ */
+export function inflate(input: Uint8Array, maxOutput = DEFAULT_MAX_OUTPUT, notes?: string[]): Uint8Array {
   let start = 0;
   if (input.length >= 2) {
     const cmf = input[0]!;
     const flg = input[1]!;
     if ((cmf & 0x0f) === 8 && ((cmf << 8) | flg) % 31 === 0) start = flg & 0x20 ? 6 : 2;
   }
+  // ヘッダーがない：生の deflate として読む（読まない実装もある）
+  if (start === 0 && input.length > 0) notes?.push("FlateDecode: no zlib header");
   const inf = new Inflater(input, start, maxOutput);
   inf.run();
+  if (inf.invalid) notes?.push("FlateDecode: invalid data");
   return inf.out.slice(0, inf.outLen);
 }

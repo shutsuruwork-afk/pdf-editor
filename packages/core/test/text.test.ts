@@ -245,6 +245,6 @@ describe("TextExtractor", () => {
     const doc = PdfDocument.load(b.bytes());
     const x = new TextExtractor(doc);
     const stream = doc.getObject(5, 0);
-    expect(x.formOps(new PdfRef(5, 0), stream as never)).toBe(x.formOps(new PdfRef(5, 0), stream as never));
+    expect(x.formOps(stream as never)).toBe(x.formOps(stream as never));
   });
 });

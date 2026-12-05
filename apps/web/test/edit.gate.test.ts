@@ -1,0 +1,546 @@
+// その場での書き換えを、本番と同じビルドで、本物のブラウザの操作から確かめる。gate だけで走る。Chromium（Playwright）が必要。
+// - 行をクリックするとキャレットが字の位置に立ち、打った字が入り、画面は保存されるバイト列と同じ画になる。
+// - 選択（ダブルクリック・Shift+矢印・ドラッグ）、消す、行の全体を打ち直す、取り消す・やり直す。
+// - 入れられない字・編集できない行は、理由を伝えて、文書を変えない。
+// - 空白の字のない書体でも、空白を1字ずつ打てる（行の終わりの空白は、次の字が来るまで編集器が覚えている）。
+// - IME の変換は、確定したときに1つの編集として入る。
+// - 回転したページでも、キャレットと矢印キーは画面の字の向きに従う。
+// - 保存は端末のファイルに書くだけ（開いたファイルへの上書き・別名で保存。File System Access API がなければダウンロード）。
+//   通信は配信元への GET だけ。
+import { readFileSync } from "node:fs";
+import type { Page } from "playwright";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { DocumentEditor, PdfDocument, lineText, loadPredefined, predefinedResources } from "@pdf-editor/core";
+import { makePdf, openApp, slot, startApp, upload, waitRendered, type App, type OpenOptions, type Session } from "./helpers/app";
+
+let app: App;
+
+beforeAll(async () => {
+  app = await startApp();
+}, 120_000);
+
+afterAll(async () => {
+  await app?.close();
+});
+
+/** CSS px / pt（実寸で表示される幅の窓で開く） */
+const PX = 96 / 72;
+
+/**
+ * 3ページ（どれも 300×200pt）：
+ * 1. Helvetica 14pt の "Hello World"（20, 150）と "Second line"（20, 120）、見えない字 "ghost"（20, 90）、右下に赤い四角
+ * 2. /Rotate 90。"Turned"（20, 150）
+ * 3. 明朝（埋め込みなし、UniJIS-UCS2-H）24pt の「日本」（20, 40）
+ */
+function sample(): Buffer {
+  const page = (contents: number, extra = "") =>
+    `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents ${contents} 0 R /Resources << /Font << /F1 9 0 R /F2 10 0 R >> >> ${extra}>>`;
+  return makePdf([
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>",
+    page(6),
+    page(7, "/Rotate 90 "),
+    page(8),
+    {
+      dict: "",
+      stream: "1 0 0 rg 220 20 60 60 re f 0 g BT /F1 14 Tf 20 150 Td (Hello World) Tj ET BT /F1 14 Tf 20 120 Td (Second line) Tj ET BT /F1 14 Tf 3 Tr 20 90 Td (ghost) Tj ET",
+    },
+    { dict: "", stream: "BT /F1 14 Tf 20 150 Td (Turned) Tj ET" },
+    { dict: "", stream: "BT /F2 24 Tf 20 40 Td <65e5672c> Tj ET" },
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    "<< /Type /Font /Subtype /Type0 /BaseFont /KozMinPr6N-Regular /Encoding /UniJIS-UCS2-H /DescendantFonts [11 0 R] >>",
+    "<< /Type /Font /Subtype /CIDFontType0 /BaseFont /KozMinPr6N-Regular /CIDSystemInfo << /Registry (Adobe) /Ordering (Japan1) /Supplement 6 >> /FontDescriptor 12 0 R >>",
+    "<< /Type /FontDescriptor /FontName /KozMinPr6N-Regular /Flags 6 /FontBBox [0 -120 1000 880] /ItalicAngle 0 /Ascent 880 /Descent -120 /CapHeight 700 /StemV 80 >>",
+  ]);
+}
+
+/** Helvetica の字幅（1000 分率） */
+const WIDTH: Record<string, number> = { H: 722, e: 556, l: 222, o: 556, " ": 278, W: 944, r: 333, d: 556, "!": 278, T: 611, h: 556, y: 500, u: 556, i: 222, S: 667, c: 500, n: 556 };
+function widthOf(text: string, size = 14): number {
+  let width = 0;
+  for (const c of text) {
+    if (WIDTH[c] === undefined) throw new Error(`no width for ${JSON.stringify(c)}`);
+    width += WIDTH[c];
+  }
+  return (width * size) / 1000;
+}
+
+/** 保存先を選ぶ窓（File System Access API）のないブラウザにする：保存はダウンロードになる */
+const NO_PICKER = "delete window.showSaveFilePicker;";
+
+/** 保存先を選ぶ窓の代わり：選んだことにして、書かれたバイト列を覚える */
+const FAKE_PICKER = `
+  window.__pickers = [];
+  window.__saves = [];
+  window.__cancel = false;
+  window.showSaveFilePicker = async (options) => {
+    window.__pickers.push(options);
+    if (window.__cancel) throw new DOMException("The user aborted a request.", "AbortError");
+    return {
+      name: "chosen.pdf",
+      createWritable: async () => {
+        const chunks = [];
+        return {
+          write: async (data) => void chunks.push(...new Uint8Array(data.buffer ?? data)),
+          close: async () => void window.__saves.push(chunks),
+          abort: async () => {},
+        };
+      },
+    };
+  };
+`;
+
+/** ファイルを選ぶ窓の代わり：window.__source のバイト列の original.pdf を選んだことにして、そこに書かれたバイト列を覚える */
+const FAKE_OPEN = `
+  window.__overwrites = [];
+  window.__refuse = false;
+  window.showOpenFilePicker = async () => [{
+    name: "original.pdf",
+    getFile: async () => new File([new Uint8Array(window.__source)], "original.pdf", { type: "application/pdf" }),
+    createWritable: async () => {
+      if (window.__refuse) throw new DOMException("The request is not allowed.", "NotAllowedError");
+      const chunks = [];
+      return {
+        write: async (data) => void chunks.push(...new Uint8Array(data.buffer ?? data)),
+        close: async () => void window.__overwrites.push(chunks),
+        abort: async () => {},
+      };
+    },
+  }];
+`;
+
+async function openEditor(options: OpenOptions = {}, data = sample(), pages = 3): Promise<Session> {
+  const s = await openApp(app, { width: 900, height: 1000, ...options });
+  await upload(s.page, "sample.pdf", data);
+  for (let n = 1; n <= pages; n++) await waitRendered(s.page, n);
+  await s.page.getByText("文字をクリックすると、その行を書き換えられます").waitFor();
+  return s;
+}
+
+/** ページ n の、PDF の座標 (x, y)（回転していないページ）を押す位置 */
+async function at(page: Page, n: number, x: number, y: number): Promise<[number, number]> {
+  await slot(page, n).scrollIntoViewIfNeeded();
+  const box = (await slot(page, n).boundingBox())!;
+  return [box.x + x * PX, box.y + (200 - y) * PX];
+}
+
+/** キャレットの線（ページの枠の左上からの CSS px）。なければ null */
+const caret = (page: Page, n: number) =>
+  page.evaluate((n) => {
+    const c = document.querySelector(`[data-overlay="${n}"] [data-caret]`);
+    return c ? (["x1", "y1", "x2", "y2"].map((k) => Number(c.getAttribute(k))) as [number, number, number, number]) : null;
+  }, n);
+
+/** 選択の枠（ページの枠の左上からの CSS px の、左・上・右・下）。なければ null */
+const selection = (page: Page, n: number) =>
+  page.evaluate((n) => {
+    const p = document.querySelector(`[data-overlay="${n}"] [data-selection]`);
+    if (!p) return null;
+    const points = p.getAttribute("points")!.split(" ").map((q) => q.split(",").map(Number));
+    const xs = points.map((q) => q[0]!);
+    const ys = points.map((q) => q[1]!);
+    return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)] as [number, number, number, number];
+  }, n);
+
+/** 文書の版 revision を、ページ n に描き終えるまで待つ */
+async function settled(page: Page, n: number, revision: number) {
+  await page.waitForSelector(`main[data-revision="${revision}"]`, { timeout: 20_000 });
+  await page.waitForSelector(`[data-page="${n}"][data-rendered-revision="${revision}"]`, { timeout: 20_000 });
+}
+
+const revision = (page: Page) => page.evaluate(() => Number(document.querySelector("main")!.getAttribute("data-revision")));
+
+/** 文字列を1字ずつ打ち、ページ n に描き終えるまで待つ（1字ごとに文書の版が進む） */
+async function type(page: Page, n: number, text: string) {
+  const from = await revision(page);
+  await page.keyboard.type(text);
+  await settled(page, n, from + [...text].length);
+}
+
+/** 文書を変えるキーを1つ押し、ページ n に描き終えるまで待つ */
+async function press(page: Page, n: number, key: string) {
+  const from = await revision(page);
+  await page.keyboard.press(key);
+  await settled(page, n, from + 1);
+}
+
+/** ページ n の画（canvas の全画素） */
+const picture = (page: Page, n: number) => page.evaluate((n) => document.querySelector<HTMLCanvasElement>(`[data-page="${n}"] canvas`)!.toDataURL(), n);
+
+/** ページ n の、PDF の座標の矩形の中の、暗い画素の数 */
+const dark = (page: Page, n: number, x0: number, y0: number, x1: number, y1: number) =>
+  page.evaluate(
+    ([n, x0, y0, x1, y1]) => {
+      const c = document.querySelector<HTMLCanvasElement>(`[data-page="${n}"] canvas`)!;
+      const k = c.width / 300;
+      const d = c.getContext("2d")!.getImageData(x0 * k, (200 - y1) * k, (x1 - x0) * k, (y1 - y0) * k).data;
+      let count = 0;
+      for (let i = 0; i < d.length; i += 4) if (d[i]! < 100 && d[i + 1]! < 100 && d[i + 2]! < 100) count++;
+      return count;
+    },
+    [n, x0, y0, x1, y1] as const,
+  );
+
+/** 「保存」を押して、ダウンロードされたバイト列を受け取る */
+async function download(page: Page): Promise<{ name: string; data: Buffer }> {
+  const [d] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "保存", exact: true }).click()]);
+  return { name: d.suggestedFilename(), data: readFileSync(await d.path()) };
+}
+
+/** 保存されたPDFの、ページごとの行 */
+async function linesOf(data: Uint8Array): Promise<string[][]> {
+  const doc = PdfDocument.load(new Uint8Array(data));
+  await loadPredefined(predefinedResources(doc));
+  const editor = new DocumentEditor(doc);
+  return Array.from({ length: editor.pageCount }, (_, i) => editor.page(i).lines.map(lineText));
+}
+
+const near = (a: number, b: number, tolerance = 1) => Math.abs(a - b) <= tolerance;
+const notice = (page: Page) => page.getByRole("status");
+const mod = process.platform === "darwin" ? "Meta" : "Control";
+
+describe("editing text in place in a real browser", () => {
+  it("puts the caret where a line is clicked, types into it, and shows exactly what it saves", async () => {
+    const s = await openEditor({ init: NO_PICKER });
+    const { page } = s;
+    const original = await picture(page, 1);
+    await page.mouse.click(...(await at(page, 1, 60, 154)));
+    // キャレットは行の上端から下端まで（書体の高さ：ベースラインの上 0.8、下 0.2）の縦の線
+    await page.keyboard.press("Home");
+    let c = (await caret(page, 1))!;
+    expect(near(c[0], 20 * PX, 0.75) && near(c[2], 20 * PX, 0.75), `caret at the start: ${c}`).toBe(true);
+    expect(near(c[1], (200 - 150 - 0.8 * 14) * PX) && near(c[3], (200 - 150 + 0.2 * 14) * PX), `caret height: ${c}`).toBe(true);
+    await page.keyboard.press("End");
+    c = (await caret(page, 1))!;
+    expect(near(c[0], (20 + widthOf("Hello World")) * PX), `caret at the end: ${c}`).toBe(true);
+    // 押した位置にいちばん近い字の境目に立つ：x = 60pt は、"Hello " の後（54.9）と "W" の後（68.1）のうち前者に近い
+    await page.mouse.click(...(await at(page, 1, 60, 124)));
+    await page.mouse.click(...(await at(page, 1, 60, 154)));
+    c = (await caret(page, 1))!;
+    expect(near(c[0], (20 + widthOf("Hello ")) * PX), `caret where clicked: ${c}`).toBe(true);
+
+    await page.keyboard.press("End");
+    await type(page, 1, "!");
+    c = (await caret(page, 1))!;
+    expect(near(c[0], (20 + widthOf("Hello World!")) * PX), `caret after typing: ${c}`).toBe(true);
+    const edited = await picture(page, 1);
+    expect(edited).not.toBe(original);
+    // 入れた字が、元の行の終わりの先に描かれている。ほかのページは描き直しても同じ画
+    expect(await dark(page, 1, 20 + widthOf("Hello World"), 148, 20 + widthOf("Hello World!") + 1, 162)).toBeGreaterThan(5);
+    await page.getByText("保存していない変更があります").waitFor();
+
+    // 保存したファイルは、打ったとおりの文字を持ち、開き直すと画面と同じ画になる
+    const saved = await download(page);
+    expect(saved.name).toBe("sample.pdf");
+    expect(await linesOf(saved.data)).toEqual([["Hello World!", "Second line", "ghost"], ["Turned"], ["日本"]]);
+    await page.getByText("保存していない変更があります").waitFor({ state: "detached" });
+    const again = await openEditor({}, saved.data);
+    expect(await picture(again.page, 1)).toBe(edited);
+    expect(again.problems).toEqual([]);
+    await again.context.close();
+
+    // 取り消すと元の画に戻り、やり直すと編集後の画に戻る（道具のボタンでも、キーでも）
+    await page.getByRole("button", { name: "元に戻す" }).click();
+    await settled(page, 1, 2);
+    expect(await picture(page, 1)).toBe(original);
+    expect(await page.getByRole("button", { name: "元に戻す" }).isDisabled()).toBe(true);
+    await press(page, 1, `${mod}+y`);
+    expect(await picture(page, 1)).toBe(edited);
+    await press(page, 1, `${mod}+z`);
+    await press(page, 1, `${mod}+Shift+z`);
+    expect(await picture(page, 1)).toBe(edited);
+    // 続けて打った字は語ごとに、続けて消した字はまとめて、1回で取り消せる
+    await type(page, 1, "oh you");
+    await press(page, 1, `${mod}+z`);
+    expect((await linesOf((await download(page)).data))[0]![0]).toBe("Hello World!oh ");
+    await press(page, 1, `${mod}+z`);
+    expect(await picture(page, 1)).toBe(edited);
+    for (let i = 0; i < 3; i++) await press(page, 1, "Backspace");
+    expect((await linesOf((await download(page)).data))[0]![0]).toBe("Hello Wor");
+    await press(page, 1, `${mod}+z`);
+    expect(await picture(page, 1)).toBe(edited);
+    expect(s.problems).toEqual([]);
+    await s.context.close();
+  }, 90_000);
+
+  it("selects by double click, shift+arrows and dragging, and replaces, deletes and retypes", async () => {
+    const s = await openEditor({ init: NO_PICKER });
+    const { page } = s;
+    // ダブルクリック：語を選ぶ
+    await page.mouse.dblclick(...(await at(page, 1, 20 + widthOf("Hello Wo"), 154)));
+    let sel = (await selection(page, 1))!;
+    expect(near(sel[0], (20 + widthOf("Hello ")) * PX) && near(sel[2], (20 + widthOf("Hello World")) * PX), `word selection: ${sel}`).toBe(true);
+    expect(await caret(page, 1)).toBeNull();
+    await type(page, 1, "There");
+    // Shift+矢印で選んで消す
+    for (let i = 0; i < 5; i++) await page.keyboard.press("Shift+ArrowLeft");
+    sel = (await selection(page, 1))!;
+    expect(near(sel[0], (20 + widthOf("Hello ")) * PX) && near(sel[2], (20 + widthOf("Hello There")) * PX), `shift selection: ${sel}`).toBe(true);
+    await press(page, 1, "Backspace");
+    await type(page, 1, "you");
+    // 行の始まりで Delete、行の全体を選んで打ち直す
+    await page.keyboard.press("Home");
+    await press(page, 1, "Delete");
+    await page.keyboard.press(`${mod}+a`);
+    sel = (await selection(page, 1))!;
+    expect(near(sel[0], 20 * PX) && near(sel[2], (20 + widthOf("ello you")) * PX), `line selection: ${sel}`).toBe(true);
+    await type(page, 1, "Hi");
+    let c = (await caret(page, 1))!;
+    expect(near(c[0], (20 + widthOf("Hi")) * PX), `caret after retyping the line: ${c}`).toBe(true);
+
+    // ドラッグ：2行目の全体を選んで消す。行はなくなるが、キャレットは残り、続けて打てる
+    const [x0, y] = await at(page, 1, 18, 124);
+    const [x1] = await at(page, 1, 20 + widthOf("Second line") + 6, 124);
+    await page.mouse.move(x0, y);
+    await page.mouse.down();
+    await page.mouse.move((x0 + x1) / 2, y, { steps: 3 });
+    await page.mouse.move(x1, y, { steps: 3 });
+    await page.mouse.up();
+    sel = (await selection(page, 1))!;
+    expect(near(sel[0], 20 * PX) && near(sel[2], (20 + widthOf("Second line")) * PX), `drag selection: ${sel}`).toBe(true);
+    await press(page, 1, "Delete");
+    expect(await dark(page, 1, 15, 115, 150, 135)).toBe(0);
+    c = (await caret(page, 1))!;
+    expect(near(c[0], 20 * PX) && near(c[1], (200 - 120 - 0.8 * 14) * PX), `caret of the emptied line: ${c}`).toBe(true);
+    // 最初の1字は「消したのを取り消して、行の全体を置き換える」ので、版が2つ進む
+    const emptied = await revision(page);
+    await page.keyboard.type("Why");
+    await settled(page, 1, emptied + 4);
+    c = (await caret(page, 1))!;
+    expect(near(c[0], (20 + widthOf("Why")) * PX), `caret after typing into the emptied line: ${c}`).toBe(true);
+    // ↑ で上の行へ：同じ横の位置にいちばん近い境目
+    await page.keyboard.press("ArrowUp");
+    c = (await caret(page, 1))!;
+    expect(near(c[1], (200 - 150 - 0.8 * 14) * PX), `caret on the line above: ${c}`).toBe(true);
+
+    expect((await linesOf((await download(page)).data))[0]).toEqual(["Hi", "Why", "ghost"]);
+    expect(s.problems).toEqual([]);
+    await s.context.close();
+  }, 90_000);
+
+  it("says why a character or a line cannot be edited, and changes nothing", async () => {
+    const s = await openEditor({ init: NO_PICKER });
+    const { page } = s;
+    const original = await picture(page, 1);
+    await page.mouse.click(...(await at(page, 1, 60, 154)));
+    // Helvetica にない字
+    await page.keyboard.insertText("あ");
+    await notice(page).filter({ hasText: "「あ」の字形がないため、入力できません" }).waitFor();
+    // 1字でも入れられなければ、全部を入れない
+    await page.keyboard.insertText("aあb");
+    await notice(page).filter({ hasText: "「あ」の字形がないため、入力できません" }).waitFor();
+    await page.keyboard.press("Enter");
+    await notice(page).filter({ hasText: "改行は、まだ入れられません" }).waitFor();
+    expect(await caret(page, 1)).not.toBeNull();
+    // 見えない字の行
+    await page.mouse.click(...(await at(page, 1, 30, 94)));
+    await notice(page).filter({ hasText: "見えない文字" }).waitFor();
+    expect(await caret(page, 1)).toBeNull();
+    // 何もないところを押すと、選択をやめる
+    await page.mouse.click(...(await at(page, 1, 60, 154)));
+    expect(await caret(page, 1)).not.toBeNull();
+    await page.mouse.click(...(await at(page, 1, 150, 60)));
+    expect(await caret(page, 1)).toBeNull();
+    expect(await revision(page)).toBe(0);
+    expect(await picture(page, 1)).toBe(original);
+    expect(await page.getByRole("button", { name: "元に戻す" }).isDisabled()).toBe(true);
+    expect(s.problems).toEqual([]);
+    await s.context.close();
+  }, 90_000);
+
+  it("types spaces in a font that has no space glyph, one key at a time", async () => {
+    // 字は A〜z だけ（幅 500）で、空白の字のない書体。語の間は位置で空けてある（TeX の組版など）
+    const widths = Array(58).fill(500).join(" ");
+    const data = makePdf([
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+      { dict: "", stream: "BT /F1 10 Tf 20 150 Td [(Some)-300(words)] TJ ET" },
+      `<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman /FirstChar 65 /LastChar 122 /Widths [${widths}] >>`,
+    ]);
+    const s = await openEditor({ init: NO_PICKER }, data, 1);
+    const { page } = s;
+    const caretAt = (x: number) =>
+      page.waitForFunction((x) => Math.abs(Number(document.querySelector('[data-overlay="1"] [data-caret]')?.getAttribute("x1")) - x) < 0.1, x * PX);
+    await page.mouse.click(...(await at(page, 1, 60, 152)));
+    await page.keyboard.press("End");
+    // 行の終わり：20 + 20 + 3 + 25
+    await caretAt(68);
+    // 空白：文書は変わらない（あとに字がないので書けない）が、キャレットは語の間隔だけ先へ進む
+    await page.keyboard.type(" ");
+    await caretAt(71);
+    expect(await revision(page)).toBe(0);
+    expect(await page.getByText("保存していない変更があります").count()).toBe(0);
+    // 続けて打った字は、空白の先に入る。語の途中の空白も、1字ずつ打てる
+    await type(page, 1, "to");
+    await page.keyboard.type(" ");
+    await caretAt(84);
+    await type(page, 1, "say");
+    await caretAt(68 + 3 + 10 + 3 + 15);
+    expect((await linesOf((await download(page)).data))[0]).toEqual(["Some words to say"]);
+    // 空白を消す：行の終わりの空白は、消しても文書を変えない
+    for (let i = 0; i < 3; i++) await press(page, 1, "Backspace");
+    await caretAt(84);
+    await page.keyboard.press("Backspace");
+    await caretAt(81);
+    expect(await revision(page)).toBe(8);
+    expect((await linesOf((await download(page)).data))[0]).toEqual(["Some words to"]);
+    expect(s.problems).toEqual([]);
+    await s.context.close();
+  }, 90_000);
+
+  it("takes an IME composition as one edit when it is committed", async () => {
+    const s = await openEditor({ init: NO_PICKER });
+    const { page } = s;
+    await page.mouse.click(...(await at(page, 3, 60, 50)));
+    await page.keyboard.press("End");
+    const c = (await caret(page, 3))!;
+    expect(near(c[0], (20 + 48) * PX), `caret after the two characters: ${c}`).toBe(true);
+    const client = await s.context.newCDPSession(page);
+    await client.send("Input.imeSetComposition", { text: "ご", selectionStart: 1, selectionEnd: 1 });
+    // 変換中：文字列は入力欄に見えていて、文書はまだ変わらない
+    await page.waitForSelector(".edit-input.composing");
+    expect(await page.locator(".edit-input").inputValue()).toBe("ご");
+    expect(await revision(page)).toBe(0);
+    await client.send("Input.insertText", { text: "語" });
+    await settled(page, 3, 1);
+    expect(await revision(page)).toBe(1);
+    expect(await page.locator(".edit-input.composing").count()).toBe(0);
+    expect(await page.locator(".edit-input").inputValue()).toBe("");
+    expect(near((await caret(page, 3))![0], (20 + 72) * PX)).toBe(true);
+    expect((await linesOf((await download(page)).data))[2]).toEqual(["日本語"]);
+    // 日本語の字を読むための表（CMap・文字集合）は、配信元から読んでいる
+    expect(s.problems).toEqual([]);
+    await s.context.close();
+  }, 90_000);
+
+  it("follows the text on a rotated page", async () => {
+    const s = await openEditor({ init: NO_PICKER });
+    const { page } = s;
+    // 時計回りに90度：PDF の (x, y) は、表示の左上から (y, x)。字は上から下へ進み、字の上は右
+    await slot(page, 2).scrollIntoViewIfNeeded();
+    const box = (await slot(page, 2).boundingBox())!;
+    expect(near(box.width, 200 * PX) && near(box.height, 300 * PX)).toBe(true);
+    await page.mouse.click(box.x + 154 * PX, box.y + 40 * PX);
+    await page.keyboard.press("Home");
+    let c = (await caret(page, 2))!;
+    // キャレットは横の線：字の下（左）から上（右）へ
+    expect(near(c[1], 20 * PX, 0.75) && near(c[3], 20 * PX, 0.75), `caret across the rotated line: ${c}`).toBe(true);
+    expect(near(Math.min(c[0], c[2]), (150 - 0.2 * 14) * PX) && near(Math.max(c[0], c[2]), (150 + 0.8 * 14) * PX), `caret extent: ${c}`).toBe(true);
+    // 字の進む向き（下）の矢印で進む
+    await page.keyboard.press("ArrowDown");
+    c = (await caret(page, 2))!;
+    expect(near(c[1], (20 + widthOf("T")) * PX), `caret after one character: ${c}`).toBe(true);
+    await page.keyboard.press("ArrowUp");
+    expect(near((await caret(page, 2))![1], 20 * PX, 0.75)).toBe(true);
+    await page.keyboard.press("End");
+    await type(page, 2, "!");
+    expect(near((await caret(page, 2))![1], (20 + widthOf("Turned!")) * PX)).toBe(true);
+    expect((await linesOf((await download(page)).data))[1]).toEqual(["Turned!"]);
+    expect(s.problems).toEqual([]);
+    await s.context.close();
+  }, 90_000);
+
+  it("copies, cuts and pastes through the clipboard", async () => {
+    const s = await openEditor({ init: NO_PICKER, permissions: ["clipboard-read", "clipboard-write"] });
+    const { page } = s;
+    await page.mouse.dblclick(...(await at(page, 1, 20 + widthOf("Hello Wo"), 154)));
+    await page.keyboard.press(`${mod}+c`);
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("World");
+    await page.mouse.click(...(await at(page, 1, 60, 124)));
+    await page.keyboard.press("End");
+    await press(page, 1, `${mod}+v`);
+    // 切り取り：選んだ語が消えて、クリップボードに入る
+    await page.mouse.dblclick(...(await at(page, 1, 30, 154)));
+    await press(page, 1, `${mod}+x`);
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("Hello");
+    // 改行を含む文字列は、空白にして1行に入れる
+    await page.evaluate(() => navigator.clipboard.writeText("o\nH"));
+    await press(page, 1, `${mod}+v`);
+    expect((await linesOf((await download(page)).data))[0]).toEqual(["o H World", "Second lineWorld", "ghost"]);
+    expect(s.problems).toEqual([]);
+    await s.context.close();
+  }, 90_000);
+
+  it("saves to a file the user chooses, overwrites it afterwards, and warns before unsaved changes are lost", async () => {
+    const s = await openEditor({ init: FAKE_PICKER });
+    const { page } = s;
+    const leaving = () => page.evaluate(() => !window.dispatchEvent(new Event("beforeunload", { cancelable: true })));
+    const saves = () => page.evaluate(() => (window as unknown as { __saves: number[][] }).__saves);
+    const pickers = () => page.evaluate(() => (window as unknown as { __pickers: { suggestedName: string }[] }).__pickers);
+    expect(await leaving()).toBe(false);
+    await page.mouse.click(...(await at(page, 1, 60, 154)));
+    await page.keyboard.press("End");
+    await type(page, 1, "!");
+    await page.getByText("保存していない変更があります").waitFor();
+    expect(await leaving()).toBe(true);
+    // 保存先を選ぶのをやめた：何も書かず、変更は保存されていないまま
+    await page.evaluate(() => void ((window as unknown as { __cancel: boolean }).__cancel = true));
+    await page.getByRole("button", { name: "保存", exact: true }).click();
+    await page.waitForFunction(() => (window as unknown as { __pickers: unknown[] }).__pickers.length === 1);
+    expect(await saves()).toEqual([]);
+    expect(await leaving()).toBe(true);
+    // 保存先を選んだ：元のファイル名を勧め、そこに書く
+    await page.evaluate(() => void ((window as unknown as { __cancel: boolean }).__cancel = false));
+    await page.getByRole("button", { name: "保存", exact: true }).click();
+    await notice(page).filter({ hasText: "「chosen.pdf」に保存しました" }).waitFor();
+    expect((await pickers()).map((p) => p.suggestedName)).toEqual(["sample.pdf", "sample.pdf"]);
+    expect((await linesOf(Uint8Array.from((await saves())[0]!)))[0]).toEqual(["Hello World!", "Second line", "ghost"]);
+    expect(await leaving()).toBe(false);
+    // 次からは、聞かずに同じファイルへ（Ctrl+S でも）
+    await type(page, 1, "!");
+    expect(await leaving()).toBe(true);
+    await page.keyboard.press(`${mod}+s`);
+    await page.waitForFunction(() => (window as unknown as { __saves: unknown[] }).__saves.length === 2);
+    expect((await pickers()).length).toBe(2);
+    expect((await linesOf(Uint8Array.from((await saves())[1]!)))[0]).toEqual(["Hello World!!", "Second line", "ghost"]);
+    await page.getByText("保存していない変更があります").waitFor({ state: "detached" });
+    expect(await leaving()).toBe(false);
+    expect(s.problems).toEqual([]);
+    await s.context.close();
+  }, 90_000);
+
+  it("overwrites the file it opened, and saves under another name on request", async () => {
+    const s = await openApp(app, { width: 900, height: 1000, init: FAKE_PICKER + FAKE_OPEN });
+    const { page } = s;
+    type Fake = { __source: number[]; __overwrites: number[][]; __saves: number[][]; __pickers: unknown[]; __refuse: boolean };
+    const fake = <K extends keyof Fake>(key: K) => page.evaluate((key) => (window as unknown as Fake)[key], key) as Promise<Fake[K]>;
+    const leaving = () => page.evaluate(() => !window.dispatchEvent(new Event("beforeunload", { cancelable: true })));
+    await page.evaluate((bytes) => void ((window as unknown as Fake).__source = bytes), [...sample()]);
+    await page.getByRole("button", { name: "ファイルを選ぶ" }).click();
+    for (const n of [1, 2, 3]) await waitRendered(page, n);
+    await page.getByText("original.pdf").waitFor();
+    await page.getByText("文字をクリックすると、その行を書き換えられます").waitFor();
+    await page.mouse.click(...(await at(page, 1, 60, 154)));
+    await page.keyboard.press("End");
+    await type(page, 1, "!");
+    // 書くのを断られた：何も書かず、保存先も聞かず、変更は保存されていないまま
+    await page.evaluate(() => void ((window as unknown as Fake).__refuse = true));
+    await page.keyboard.press(`${mod}+s`);
+    await page.getByRole("button", { name: "保存", exact: true }).and(page.locator(":enabled")).waitFor();
+    expect(await fake("__overwrites")).toEqual([]);
+    expect(await fake("__pickers")).toEqual([]);
+    expect(await leaving()).toBe(true);
+    // 保存：開いたファイルそのものに上書きする（保存先は聞かない）
+    await page.evaluate(() => void ((window as unknown as Fake).__refuse = false));
+    await page.getByRole("button", { name: "保存", exact: true }).click();
+    await notice(page).filter({ hasText: "「original.pdf」に保存しました" }).waitFor();
+    expect(await fake("__pickers")).toEqual([]);
+    expect((await linesOf(Uint8Array.from((await fake("__overwrites"))[0]!)))[0]).toEqual(["Hello World!", "Second line", "ghost"]);
+    expect(await leaving()).toBe(false);
+    // 別名で保存：保存先を選び、次からの保存はそこへ。開いたファイルには、もう書かない
+    await type(page, 1, "?");
+    await page.getByRole("button", { name: "別名で保存" }).click();
+    await notice(page).filter({ hasText: "「chosen.pdf」に保存しました" }).waitFor();
+    expect((await fake("__pickers")).length).toBe(1);
+    expect((await linesOf(Uint8Array.from((await fake("__saves"))[0]!)))[0]).toEqual(["Hello World!?", "Second line", "ghost"]);
+    await type(page, 1, "!");
+    await page.keyboard.press(`${mod}+s`);
+    await page.waitForFunction(() => (window as unknown as { __saves: unknown[] }).__saves.length === 2);
+    expect((await linesOf(Uint8Array.from((await fake("__saves"))[1]!)))[0]).toEqual(["Hello World!?!", "Second line", "ghost"]);
+    expect((await fake("__overwrites")).length).toBe(1);
+    expect((await fake("__pickers")).length).toBe(1);
+    expect(s.problems).toEqual([]);
+    await s.context.close();
+  }, 90_000);
+});

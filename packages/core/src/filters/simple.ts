@@ -35,13 +35,21 @@ function hexValue(c: number): number {
   return -1;
 }
 
-export function asciiHexDecode(data: Uint8Array, max: number): Uint8Array {
+// どのフィルタも寛容に読む。形式に合わないデータ（読み方が実装ごとに違う）に当たったら notes に書く。
+// 終わりの印がなくデータが尽きただけなら書かない（どの実装も、そこまでを同じに読む）。
+
+export function asciiHexDecode(data: Uint8Array, max: number, notes?: string[]): Uint8Array {
   const out = new Output(max);
   let high = -1;
+  let invalid = false;
   for (const c of data) {
     if (c === 0x3e) break; // '>' で終わり
     const v = hexValue(c);
-    if (v < 0) continue; // 空白などは無視
+    if (v < 0) {
+      // 空白は無視する。ほかの字は誤り（§7.4.2）：飛ばして続ける
+      if (!isWhitespace(c)) invalid = true;
+      continue;
+    }
     if (high < 0) high = v;
     else {
       out.push(high * 16 + v);
@@ -49,12 +57,14 @@ export function asciiHexDecode(data: Uint8Array, max: number): Uint8Array {
     }
   }
   if (high >= 0) out.push(high * 16);
+  if (invalid) notes?.push("ASCIIHexDecode: invalid character");
   return out.result();
 }
 
-export function ascii85Decode(data: Uint8Array, max: number): Uint8Array {
+export function ascii85Decode(data: Uint8Array, max: number, notes?: string[]): Uint8Array {
   const out = new Output(max);
   const group: number[] = [];
+  let invalid = false;
   const flush = (n: number) => {
     // n 文字のグループ（n < 5 なら 'u' で埋める）から n-1 バイトを出す
     let v = 0;
@@ -69,14 +79,22 @@ export function ascii85Decode(data: Uint8Array, max: number): Uint8Array {
       out.pushAll(new Uint8Array(4)); // 'z' は 0 が4つ
       continue;
     }
-    if (c < 0x21 || c > 0x75) continue; // 範囲外の文字は無視
+    if (c < 0x21 || c > 0x75) {
+      // 範囲外の文字（グループの途中の 'z' も）は誤り（§7.4.3）：飛ばして続ける
+      invalid = true;
+      continue;
+    }
     group.push(c - 0x21);
     if (group.length === 5) {
+      // 2^32 − 1 を超えるグループは誤り
+      if (group.reduce((v, x) => v * 85 + x, 0) > 0xffffffff) invalid = true;
       flush(5);
       group.length = 0;
     }
   }
   if (group.length > 1) flush(group.length);
+  else if (group.length === 1) invalid = true; // 1字だけのグループは誤り
+  if (invalid) notes?.push("ASCII85Decode: invalid data");
   return out.result();
 }
 
@@ -99,7 +117,7 @@ export function runLengthDecode(data: Uint8Array, max: number): Uint8Array {
   return out.result();
 }
 
-export function lzwDecode(data: Uint8Array, earlyChange: number, max: number): Uint8Array {
+export function lzwDecode(data: Uint8Array, earlyChange: number, max: number, notes?: string[]): Uint8Array {
   const out = new Output(max);
   let dict: Uint8Array[] = [];
   const reset = () => {
@@ -135,7 +153,11 @@ export function lzwDecode(data: Uint8Array, earlyChange: number, max: number): U
       entry = new Uint8Array(prev.length + 1);
       entry.set(prev);
       entry[prev.length] = prev[0]!;
-    } else break; // 不正な符号
+    } else {
+      // 不正な符号：ここまでの出力を使う
+      notes?.push("LZWDecode: invalid code");
+      break;
+    }
     out.pushAll(entry);
     if (prev && dict.length < 4096) {
       const added = new Uint8Array(prev.length + 1);

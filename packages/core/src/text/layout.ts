@@ -22,6 +22,8 @@ export interface TextLine {
   readonly end: number;
   /** 行送りの向き（direction を時計回りに 90°。横書きは下、縦書きは左）への、行の中心の射影 */
   readonly position: number;
+  /** 語の区切りと推定した、空白の字のない隙間：この字（chars にある添字）の前 */
+  readonly gaps: readonly number[];
 }
 
 export interface TextParagraph {
@@ -33,6 +35,8 @@ export interface TextLayout {
   readonly lines: readonly TextLine[];
   /** 読む順（コンテンツで最初の字が出る順） */
   readonly paragraphs: readonly TextParagraph[];
+  /** 重ね書き（太字に見せるなど、同じ字を同じ場所にもう一度描いたもの）：重ねた字の添字 → 先に描いた字の添字 */
+  readonly duplicates: ReadonlyMap<number, number>;
 }
 
 /** 字の形。em は字の大きさ（ユーザー空間） */
@@ -50,6 +54,8 @@ interface Glyph {
   readonly center: Vector;
   /** 前に描いた字と同じ字・同じ場所（太字に見せる重ね書き）。行には入るが、文字列と範囲には数えない */
   duplicate: boolean;
+  /** 重ね書きなら、先に描いた字の添字 */
+  duplicateOf: number | null;
 }
 
 const WHITESPACE = /^\s+$/u;
@@ -92,12 +98,15 @@ const unit = (x: number, y: number): Vector => {
 function glyphOf(c: TextChar, index: number): Glyph | null {
   const m = c.matrix;
   if (!m.every(Number.isFinite)) return null;
-  const size = Math.hypot(m[2], m[3]);
+  // 字の大きさ：字の枠の高さ（Type 3 のほかは、字の大きさ 1 がそのまま高さ。Type 3 は書体の上下の範囲から）
+  const tall = c.font.vertical ? 1 : c.font.ascent - c.font.descent;
+  const size = Math.hypot(m[2], m[3]) * tall;
   const xl = Math.hypot(m[0], m[1]);
   if (!(size > 1e-6) || !(xl > 1e-6)) return null;
   const w = Math.max(0, c.glyph.width * (c.font.fontMatrix[0] ?? 0.001));
-  // 字の枠（文字空間）：横書きは原点から送り幅・ベースラインの下 0.2 から上 0.8。縦書きは原点（上の中央）から下へ送りの分
-  const [x0, x1, y0, y1] = c.font.vertical ? [-w / 2, w / 2, Math.min(0, (c.glyph.vertical?.w1 ?? -1000) / 1000), 0] : [0, w, -0.2, 0.8];
+  // 字の枠（文字空間）：横書きは原点から送り幅・書体の下端から上端（ふつうはベースラインの下 0.2 から上 0.8）。
+  // 縦書きは原点（上の中央）から下へ送りの分
+  const [x0, x1, y0, y1] = c.font.vertical ? [-w / 2, w / 2, Math.min(0, (c.glyph.vertical?.w1 ?? -1000) / 1000), 0] : [0, w, c.font.descent, c.font.ascent];
   const corners: Vector[] = [
     [x0, y0],
     [x1, y0],
@@ -117,6 +126,7 @@ function glyphOf(c: TextChar, index: number): Glyph | null {
     corners,
     center: [cx * m[0] + cy * m[2] + m[4], cx * m[1] + cy * m[3] + m[5]],
     duplicate: false,
+    duplicateOf: null,
   };
 }
 
@@ -176,7 +186,7 @@ function markDuplicates(chars: readonly TextChar[], glyphs: readonly Glyph[]): v
     const cell = g.size * 0.5;
     const kx = Math.floor(g.center[0] / cell);
     const ky = Math.floor(g.center[1] / cell);
-    let dup = false;
+    let dup: Glyph | null = null;
     for (let dx = -1; dx <= 1 && !dup; dx++)
       for (let dy = -1; dy <= 1 && !dup; dy++)
         for (const o of cells.get(`${kx + dx},${ky + dy}`) ?? [])
@@ -187,11 +197,13 @@ function markDuplicates(chars: readonly TextChar[], glyphs: readonly Glyph[]): v
             same(o.x, g.x) &&
             same(o.y, g.y)
           ) {
-            dup = true;
+            dup = o;
             break;
           }
-    if (dup) g.duplicate = true;
-    else {
+    if (dup) {
+      g.duplicate = true;
+      g.duplicateOf = dup.index;
+    } else {
       const key = `${kx},${ky}`;
       const list = cells.get(key);
       if (list) list.push(g);
@@ -209,14 +221,15 @@ function fragments(glyphs: readonly Glyph[], gapLimit: number): Fragment[] {
   let k = 0;
   for (const g of glyphs) {
     if (!g.ink || g.duplicate) {
-      if (cur) pending.push(g);
+      pending.push(g);
       continue;
     }
     const next = inks[k + 1];
     k++;
     let ok = false;
     // 空白の字と重ね書きの字は、断片の行の高さにあるものだけ断片に入れる（ほかの行の空白を間に挟まない）
-    if (cur) pending = pending.filter((p) => onLine(cur!, p));
+    const all = pending;
+    pending = cur ? pending.filter((p) => onLine(cur!, p)) : [];
     if (cur) {
       const spaced = pending.filter((p) => !p.ink);
       if (cur.dir) ok = follows(cur.last, g, cur.dir, spaced, gapLimit);
@@ -237,12 +250,32 @@ function fragments(glyphs: readonly Glyph[], gapLimit: number): Fragment[] {
       cur.last = g;
     } else {
       if (cur) cur.glyphs.push(...pending);
-      cur = { glyphs: [g], dir: null, last: g };
+      // 行の始まりの空白：前の断片に入らなかった空白の字のうち、この字の直前まで切れ目なく続くもの
+      // （行の字として持つ。持たないと、行の前に取り残されて編集できない）
+      cur = { glyphs: [...leading(all.filter((p) => !pending.includes(p)), g), g], dir: null, last: g };
       out.push(cur);
     }
     pending = [];
   }
   if (cur) cur.glyphs.push(...pending.filter((p) => onLine(cur!, p)));
+  return out;
+}
+
+/** before（コンテンツの順）の終わりのほうの空白の字のうち、g の向きに、g の直前まで隙間なく続くもの */
+function leading(before: readonly Glyph[], g: Glyph): Glyph[] {
+  const d = primary(g);
+  const n = clockwise(d);
+  const out: Glyph[] = [];
+  let next = g;
+  for (let i = before.length - 1; i >= 0; i--) {
+    const p = before[i]!;
+    if (p.ink || p.duplicate || !same(primary(p), d)) break;
+    const reach = 0.25 * Math.max(p.size, next.size);
+    if (Math.abs(dot(p.center, n) - dot(next.center, n)) > 2 * reach) break;
+    if (Math.abs(extent(next, d)[0] - extent(p, d)[1]) > reach) break;
+    out.unshift(p);
+    next = p;
+  }
   return out;
 }
 
@@ -411,6 +444,7 @@ function finish(b: Building, chars: readonly TextChar[]): Line {
   let prev: Glyph | null = null;
   let firstWordEnd: number | null = null;
   let breakable = false;
+  const implied: number[] = [];
   for (const g of sorted) {
     if (g.duplicate) continue;
     if (!g.ink) {
@@ -425,6 +459,7 @@ function finish(b: Building, chars: readonly TextChar[]): Line {
       if (space || prev.cjk || g.cjk) breakable = true;
       if (firstWordEnd === null && (space || prev.cjk || g.cjk)) firstWordEnd = at.get(prev)![1];
       if (space) text += " ";
+      if (space && !spaced) implied.push(g.index);
     }
     text += chars[g.index]!.text;
     prev = g;
@@ -452,6 +487,7 @@ function finish(b: Building, chars: readonly TextChar[]): Line {
     start: b.start,
     end: b.end,
     position: b.position,
+    gaps: implied,
     firstWord: firstWordEnd - b.start,
     cjkStart: inks[0]?.cjk ?? false,
     breakable,
@@ -683,9 +719,11 @@ export function layoutText(chars: readonly TextChar[], options: LayoutOptions = 
     }
   }
   paragraphs.sort((a, b) => a.first - b.first);
-  const strip = (l: Line): TextLine => ({ chars: l.chars, text: l.text, direction: l.direction, size: l.size, start: l.start, end: l.end, position: l.position });
+  const strip = (l: Line): TextLine => ({ chars: l.chars, text: l.text, direction: l.direction, size: l.size, start: l.start, end: l.end, position: l.position, gaps: l.gaps });
   const result = paragraphs.map((p) => ({ lines: p.lines.map(strip) }));
-  return { lines: result.flatMap((p) => p.lines), paragraphs: result };
+  const duplicates = new Map<number, number>();
+  for (const g of glyphs) if (g.duplicateOf !== null) duplicates.set(g.index, g.duplicateOf);
+  return { lines: result.flatMap((p) => p.lines), paragraphs: result, duplicates };
 }
 
 /**

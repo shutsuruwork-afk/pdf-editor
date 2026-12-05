@@ -1,6 +1,6 @@
 // CFF のフォントのプログラム（Adobe Technical Note #5176）。PDF の FontFile3 の Type1C・CIDFontType0C と、
 // OpenType の 'CFF ' 表。名前・Top DICT・文字集合（グリフ番号 → グリフ名、CID-keyed なら CID）・組み込みの
-// エンコーディング（コード → グリフ番号）を読む。字形（CharStrings）は、まだ数だけ。
+// エンコーディング（コード → グリフ番号）を読む。字形（CharStrings）は、命令のバイト列のまま持つ（字形の有無は presence.ts）。
 
 import { Bytes, FontFormatError } from "./binary";
 import { EXPERT_CHARSET, EXPERT_ENCODING, EXPERT_SUBSET_CHARSET, STANDARD_ENCODING, STANDARD_STRINGS } from "./data/cff";
@@ -19,6 +19,8 @@ export interface Cff {
   /** CID-keyed のフォント（Top DICT に ROS がある）なら、その Registry・Ordering・Supplement */
   readonly ros: { readonly registry: string; readonly ordering: string; readonly supplement: number } | null;
   readonly numGlyphs: number;
+  /** グリフ番号 → 字形の命令（Type 2 の charstring） */
+  readonly charStrings: readonly Uint8Array[];
   /** グリフ番号 → グリフ名（CID-keyed では null） */
   readonly glyphNames: readonly string[] | null;
   /** グリフ番号 → CID（CID-keyed のときだけ） */
@@ -62,7 +64,8 @@ export function parseCff(data: Uint8Array): Cff {
 
   const at = top.get(op.charStrings)?.[0];
   if (at === undefined) return b.fail("no CharStrings");
-  const numGlyphs = readIndex(b, at).items.length;
+  const charStrings = readIndex(b, at).items;
+  const numGlyphs = charStrings.length;
 
   const ros = top.get(op.ros);
   const matrix = top.get(op.fontMatrix);
@@ -83,6 +86,7 @@ export function parseCff(data: Uint8Array): Cff {
       name,
       ros: { registry: string(ros[0] ?? 0), ordering: string(ros[1] ?? 0), supplement: ros[2] ?? 0 },
       numGlyphs,
+      charStrings,
       glyphNames: null,
       cids: charset,
       encoding: null,
@@ -99,7 +103,7 @@ export function parseCff(data: Uint8Array): Cff {
     if (!(e instanceof FontFormatError)) throw e;
     problems.push(e.message);
   }
-  return { name, ros: null, numGlyphs, glyphNames, cids: null, encoding, fontMatrix, problems };
+  return { name, ros: null, numGlyphs, charStrings, glyphNames, cids: null, encoding, fontMatrix, problems };
 }
 
 /** INDEX（§5）：数・オフセットの大きさ・オフセットの並び・中身 */

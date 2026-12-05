@@ -6,6 +6,7 @@ import { PdfError } from "../errors";
 import { PdfDict, PdfName, PdfRef, PdfStream } from "../objects";
 import { FontFormatError } from "./binary";
 import { parseCff, type Cff } from "./cff";
+import { encodingTable } from "./encodings";
 import { glyphUnicode } from "./glyphs";
 import { parseSfnt, type CmapSubtable, type Sfnt } from "./sfnt";
 import { parseType1, type Type1Program } from "./type1";
@@ -142,6 +143,34 @@ export function symbolicTrueTypeGlyph(sfnt: Sfnt): ((code: number) => number) | 
     return c10?.glyph(code) ?? 0;
   };
 }
+
+/**
+ * 記号でない TrueType で、グリフ名からグリフ番号（§9.6.5.4）：(3,1) の cmap を名前の Unicode で、なければ (1,0) の cmap を
+ * 名前の MacRoman のコードで引く。どちらにもなければ post のグリフ名。なければ 0。
+ */
+export function trueTypeGlyphOfName(sfnt: Sfnt, glyphName: string): number {
+  const unicode = glyphUnicode(glyphName);
+  const point = unicode.codePointAt(0);
+  if (point !== undefined && unicode.length === (point > 0xffff ? 2 : 1)) {
+    for (const c of sfnt.cmaps) {
+      if (c.platform === 0 || (c.platform === 3 && (c.encoding === 1 || c.encoding === 10))) {
+        const g = c.glyph(point);
+        if (g) return g;
+      }
+    }
+  }
+  const c10 = sfnt.cmaps.find((c) => c.platform === 1 && c.encoding === 0);
+  if (c10) {
+    macRomanCodes ??= new Map(encodingTable("MacRoman").map((n, code) => [n, code] as const).filter(([n]) => n !== ""));
+    const code = macRomanCodes.get(glyphName);
+    const g = code === undefined ? 0 : c10.glyph(code);
+    if (g) return g;
+  }
+  const byName = sfnt.glyphNames?.indexOf(glyphName) ?? -1;
+  return byName > 0 ? byName : 0;
+}
+
+let macRomanCodes: Map<string, number> | null = null;
 
 /** CFF の組み込みのエンコーディングを、256 個のグリフ名に（CID-keyed なら null） */
 export function cffEncodingNames(cff: Cff): string[] | null {
