@@ -14,11 +14,11 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { PdfDocument, TextExtractor, layoutText, loadPredefined } from "../src";
 import { passwords, pdfDir, pdfjs, sources } from "./helpers/corpus";
-import { digestOf, indices, labelName, labelsDir, score, type PageLabels } from "./helpers/reading";
+import { breakScore, digestOf, indices, labelName, labelsDir, score, type PageLabels } from "./helpers/reading";
 import { pageBounds } from "./helpers/structure";
 
 const baselinePath = fileURLToPath(new URL("./corpus/layout-reading.tsv", import.meta.url));
-const HEADER = "file\tpage\tread\tparagraphs\topen-breaks\texact\topen\tsplit\tmerged\tlines\tline-exact";
+const HEADER = "file\tpage\tread\tparagraphs\topen-breaks\texact\topen\tsplit\tmerged\tlines\tline-exact\tbreaks\twrong\tflagged\tflagged-wrong\treach\treach-all";
 
 describe("line and paragraph inference against what a reader of the page sees", () => {
   it("matches the readers' paragraphs and lines as recorded", async () => {
@@ -45,8 +45,12 @@ describe("line and paragraph inference against what a reader of the page sees", 
           }
       expect(seen.size, name).toBe(labels.covered[0]);
       for (const [a, b, votes] of labels.links) expect(a < b && b < labels.paragraphs.length && votes.length === labels.readers.length, `${name}: link ${a}-${b}`).toBe(true);
-      const s = score(layoutText(chars, { bounds: pageBounds(doc, page.dict), shapes }), labels);
-      rows.push([labels.file, labels.page, `${labels.covered[0]}/${labels.covered[1]}`, s.paragraphs, labels.links.length, s.exact, s.open, s.split, s.merged, s.lines, s.lineExact].join("\t"));
+      const layout = layoutText(chars, { bounds: pageBounds(doc, page.dict), shapes });
+      const s = score(layout, labels);
+      const b = breakScore(layout, labels);
+      rows.push(
+        [labels.file, labels.page, `${labels.covered[0]}/${labels.covered[1]}`, s.paragraphs, labels.links.length, s.exact, s.open, s.split, s.merged, s.lines, s.lineExact, b.breaks, b.wrong, b.flagged, b.flaggedWrong, b.reach, b.reachAll].join("\t"),
+      );
       total.paragraphs += s.paragraphs;
       total.right += s.exact + s.open;
     }

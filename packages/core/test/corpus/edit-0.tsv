@@ -334,7 +334,7 @@ perf_structure_optional_content.pdf	1	0/0	0/0	0	-	-	-
 perf_text_cff.pdf	1	225/225	11/11	0	same	drawn	drawn
 perf_text_cjk_nonembedded.pdf	1	56/56	11/11	0	same	external	external
 perf_text_office_nonembedded.pdf	1	225/225	11/11	0	same	external	external
-perf_text_transformed.pdf	1	882/882	11/11	0	same	external	external
+perf_text_transformed.pdf	1	882/882	11/11	0	same	drawn	drawn
 perf_text_type3_bitmap.pdf	1	198/198	6/9	0	-	-	-
 perf_transparency_blend_modes.pdf	1	0/0	0/0	0	-	-	-
 perf_transparency_soft_masks.pdf	1	0/0	0/0	0	-	-	-

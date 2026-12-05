@@ -10,11 +10,12 @@
 //    - 絵として描かれた字（ロゴなど）は結び付かない。同じ言葉が本文にあっても、本文の行の字を取らせない。
 // 2. 複数の読み手の読み取りを1つにまとめる（combine）：全員が読んだ字を、全員の段落の分け方の共通の細分（piece）に
 //    分ける。読み手の誰かがつないだ・迷った切れ目は「どちらとも言える切れ目」（link）として残す。
-// 3. 推定の結果と比べる（score）。答えの分かっているページで、読み手の確かさを測る（calibrate）。
+// 3. 推定の結果と比べる（score）。切れ目ごとの判断と「どちらとも言える」の印も比べる（breakScore）。
+//    答えの分かっているページで、読み手の確かさを測る（calibrate）。
 // コーパスのPDFの文章は配れないので、正解には字の番号（抽出の添字）だけを残す（labels）。
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import type { TextChar, TextLayout } from "../../src";
+import { rebreakText, type TextChar, type TextLayout } from "../../src";
 
 /** 読み手の答え。段落ごとの、見たままの行。prev: "maybe" は「前の段落とつながっているかもしれない」 */
 export interface ReadParagraph {
@@ -859,5 +860,68 @@ export function score(layout: TextLayout, labels: PageLabels): Score {
       if (ls.size === 1 && !ls.has(-1) && lineSizes.get([...ls][0]!) === l.length) out.lineExact++;
     }
   });
+  return out;
+}
+
+export interface BreakScore {
+  /** 正解と比べられる切れ目（前後の行が、どちらも正解の段落の字を持つ）の数 */
+  breaks: number;
+  /** 判断が正解と食い違う切れ目（正解でどちらとも言える切れ目は、どちらでも合っている） */
+  wrong: number;
+  /** 推定が「どちらとも言える」とした切れ目（TextBreak.open）と、そのうち判断が正解と食い違うもの */
+  flagged: number;
+  flaggedWrong: number;
+  /**
+   * 切り替えて届く一致（score の exact + open）：推定が「どちらとも言える」とした切れ目のうち、食い違うものだけを
+   * 切り替えた読み方（rebreakText）と、食い違う切れ目をすべて切り替えた読み方
+   */
+  reach: number;
+  reachAll: number;
+}
+
+/**
+ * 切れ目ごとの判断を、正解と比べる。行は、その字の最も多くが入る正解の段落のものとする。2行が同じ段落なら
+ * つなぐのが正解、別の段落なら分けるのが正解、どちらとも言える切れ目でつながる別の段落なら、どちらでも合っている
+ */
+export function breakScore(layout: TextLayout, labels: PageLabels): BreakScore {
+  const owner = new Map<number, number>();
+  labels.paragraphs.forEach((p, i) => {
+    for (const l of p.lines) for (const c of indices(l)) owner.set(c, i);
+  });
+  const group = labels.paragraphs.map((_, i) => i);
+  const find = (i: number): number => (group[i] === i ? i : (group[i] = find(group[i]!)));
+  for (const [a, b] of labels.links) group[find(a)] = find(b);
+  const of = (line: number): number | null => {
+    const count = new Map<number, number>();
+    for (const c of layout.lines[line]!.chars) {
+      const o = owner.get(c);
+      if (o !== undefined) count.set(o, (count.get(o) ?? 0) + 1);
+    }
+    let best: number | null = null;
+    for (const [o, n] of count) if (best === null || n > count.get(best)! || (n === count.get(best)! && o < best)) best = o;
+    return best;
+  };
+  const out: BreakScore = { breaks: 0, wrong: 0, flagged: 0, flaggedWrong: 0, reach: 0, reachAll: 0 };
+  const flagged = new Map<number, boolean>();
+  const all = new Map<number, boolean>();
+  layout.breaks.forEach((b, k) => {
+    const [pa, pb] = [of(b.after), of(b.before)];
+    if (pa === null || pb === null) return;
+    out.breaks++;
+    if (b.open) out.flagged++;
+    if (pa !== pb && find(pa) === find(pb)) return;
+    if ((pa !== pb) === b.split) return;
+    out.wrong++;
+    all.set(k, !b.split);
+    if (!b.open) return;
+    out.flaggedWrong++;
+    flagged.set(k, !b.split);
+  });
+  const right = (l: TextLayout) => {
+    const s = score(l, labels);
+    return s.exact + s.open;
+  };
+  out.reach = right(rebreakText(layout, flagged));
+  out.reachAll = right(rebreakText(layout, all));
   return out;
 }

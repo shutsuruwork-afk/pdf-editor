@@ -7,9 +7,9 @@
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { PdfDocument, TextExtractor, layoutText, type PageText, type TextLayout } from "../src";
+import { PdfDocument, TextExtractor, layoutText, rebreakText, type PageText, type TextBreak, type TextLayout, type TextLine } from "../src";
 import { PdfBuilder, enc } from "./helpers/build";
-import { align, combine, labelsOf, score, type Reading } from "./helpers/reading";
+import { align, breakScore, combine, labelsOf, score, type Reading } from "./helpers/reading";
 import { pageBounds } from "./helpers/structure";
 
 const HELVETICA = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>";
@@ -39,7 +39,7 @@ const at = (x: number, y: number, s: string) => `BT /F1 10 Tf ${x} ${y} Td (${s}
 describe("line and paragraph inference", () => {
   const dir = fileURLToPath(new URL("./fixtures/layout/", import.meta.url));
   const names = readdirSync(dir).filter((f) => f.endsWith(".json")).map((f) => f.slice(0, -5)).sort();
-  const HEADER = "name\tparagraphs\texact\topen\tsplit\tmerged\tlines\tlineExact\ttext";
+  const HEADER = "name\tparagraphs\texact\topen\tsplit\tmerged\tlines\tlineExact\ttext\tbreaks\twrong\tflagged\tflagged-wrong\treach\treach-all";
   const baseline = readFileSync(`${dir}results.tsv`, "utf8");
   // 合字（ﬂ）と全角の括弧は、PDF の ToUnicode のとおりに読むので、比べる前にそろえる
   const norm = (ps: readonly (readonly string[])[]) => ps.map((lines) => lines.map((l) => l.normalize("NFKC")));
@@ -57,9 +57,11 @@ describe("line and paragraph inference", () => {
       // 正解の行（文字列）をページの字に結び付けて、字の集まりで比べる（test/helpers/reading.ts）
       const truth = align(chars, want, bounds);
       expect(truth.missed, name).toEqual([]);
-      const s = score(layout, labelsOf(name, 1, chars, ["chromium"], truth.inks, combine([truth])));
+      const labels = labelsOf(name, 1, chars, ["chromium"], truth.inks, combine([truth]));
+      const s = score(layout, labels);
+      const b = breakScore(layout, labels);
       const same = JSON.stringify(norm(paragraphs(layout))) === JSON.stringify(norm(want.paragraphs.map((x) => x.lines)));
-      return [name, s.paragraphs, s.exact, s.open, s.split, s.merged, s.lines, s.lineExact, same ? "same" : "differs"].join("\t");
+      return [name, s.paragraphs, s.exact, s.open, s.split, s.merged, s.lines, s.lineExact, same ? "same" : "differs", b.breaks, b.wrong, b.flagged, b.flaggedWrong, b.reach, b.reachAll].join("\t");
     });
     const text = `${[HEADER, ...rows].join("\n")}\n`;
     if (process.env.UPDATE_LAYOUT_BASELINE === "1") writeFileSync(`${dir}results.tsv`, text);
@@ -108,6 +110,17 @@ describe("line and paragraph inference", () => {
     const { layout } = page([at(100, 700, "Intro "), at(482, 700, "1"), at(100, 688, "Body "), at(482, 688, "2"), dots(700), dots(688)].join(" "));
     const dotted = (title: string) => [title, ...Array<string>(29).fill(".")].join(" ");
     expect(paragraphs(layout)).toEqual([[dotted("Intro")], ["1"], [dotted("Body")], ["2"]]);
+  });
+
+  it("does not end an entry at dots in the middle of a sentence", () => {
+    // 記入欄の点線が文の途中にある。行は右の限りまで埋まり、点線の後ろに文が続く：項目の終わりではない
+    const filled = ["The undersigned ............ born in the town of", "............ and living at number ............ declares", "that all of this is true and that the form was filled", "in by the undersigned."];
+    expect(paragraphs(page(filled.map((l, i) => at(100, 700 - 12 * i, l)).join(" ")).layout).map((p) => p.length)).toEqual([4]);
+    // 点線で終わる行・点線の後ろが番号だけの行は、そこで項目が終わる
+    const ended = [at(100, 700, "The undersigned was born in the town ......"), at(100, 688, "The undersigned is living in the town ....."), at(100, 676, "The undersigned declares all of this .... 12"), at(100, 664, "The undersigned was born in the town of X")].join(" ");
+    const l = page(ended).layout;
+    expect(paragraphs(l).map((p) => p.length)).toEqual([1, 1, 1, 1]);
+    expect(l.breaks.map((b) => b.reason)).toEqual(["leader", "leader", "leader"]);
   });
 
   it("follows the direction the glyphs are set in", () => {
@@ -160,6 +173,52 @@ describe("line and paragraph inference", () => {
     ]);
   });
 
+  it("joins a line broken early when the sentence goes on, and not when a new one starts", () => {
+    const why = (l: TextLayout) => l.breaks.map((b) => `${b.split ? "split" : "join"}, ${b.reason}`);
+    // 1行目の後ろに、ページの余白まで次の語の入る場所がある。2行目が小文字で始まり、1行目が文の途中で終わる：
+    // 同じ文の続き（狭い欄・図の中のことば・題を折ったもの）
+    const flow = page(`${at(100, 700, "Total amount of")} ${at(100, 688, "income received")}`).layout;
+    expect(paragraphs(flow)).toEqual([["Total amount of", "income received"]]);
+    expect(why(flow)).toEqual(["join, sentence"]);
+    expect(paragraphs(page(`${at(100, 700, "Total amount,")} ${at(100, 688, "income received")}`).layout)).toHaveLength(1);
+    expect(paragraphs(page(`${at(100, 700, "Total amount re-")} ${at(100, 688, "ceived this year")}`).layout)).toHaveLength(1);
+    // 大文字で始まる・文が終わっている・コロンや数字で終わる：意図した改行
+    for (const [a, b] of [
+      ["Total amount of", "Income received"],
+      ["Total amount paid.", "income received"],
+      ["Total amount:", "income received"],
+      ["Total amount 12", "income received"],
+      // 小文字でも、字だけの語でないもの（メールアドレス）・1字だけの行（項目の記号）は、文の続きではない
+      ["Total amount of", "income@example.com received"],
+      ["Total amount of", "b"],
+    ]) {
+      const l = page(`${at(100, 700, a!)} ${at(100, 688, b!)}`).layout;
+      expect(paragraphs(l)).toEqual([[a], [b]]);
+      expect(why(l)).toEqual(["split, room"]);
+    }
+    // 1語だけの行・同じ言葉のくり返しは、小文字で始まっても別の項目
+    expect(paragraphs(page(`${at(100, 700, "yes")} ${at(100, 688, "no thanks")}`).layout)).toHaveLength(2);
+    expect(paragraphs(page(`${at(100, 700, "not on file")} ${at(100, 688, "not on file")}`).layout)).toHaveLength(2);
+    // 始まりも終わりもそろわず、中央寄せでもない2行（図の中に散らばることば）は、続きではない
+    expect(paragraphs(page(`${at(100, 700, "Total amount of")} ${at(150, 688, "income received this year")}`).layout)).toHaveLength(2);
+    // 中央寄せ・右寄せの2行は続き
+    expect(paragraphs(page(`${at(100, 700, "Total amount of the")} ${at(110, 688, "income received")}`).layout)).toHaveLength(1);
+    // 行送りが広い・大きさが違うなど、ほかの理由で分かれる所は、文が続いて見えても分ける
+    expect(paragraphs(page(`${at(100, 700, "Total amount of")} ${at(100, 688, "income received")} ${at(100, 664, "and paid")}`).layout)).toHaveLength(2);
+  });
+
+  it("starts an item at a bullet", () => {
+    // 行は右の限りまで埋まっていて、行送りも字下げも変わらない。箇条の印だけが項目の始まりを示す
+    const bullet = "\\225"; // WinAnsi の •
+    const lines = ["Reactivate the checker of the notices", `${bullet} Protect the privacy of every member`, `${bullet} Reactivate the checker of the notice`, "- Refuse the cookies of the other sites"];
+    const { layout } = page(lines.map((l, i) => at(100, 700 - 12 * i, l)).join(" "), { 10: "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>" });
+    expect(paragraphs(layout).map((p) => p.length)).toEqual([1, 1, 1, 1]);
+    expect(layout.breaks.map((b) => b.reason)).toEqual(["marker", "marker", "marker"]);
+    // 線の後ろに空白がなければ、印ではない（負の数・語の続き）
+    const minus = page(["Reactivate the checker of the notices", "-12 is the lowest value of the checker"].map((l, i) => at(100, 700 - 12 * i, l)).join(" ")).layout;
+    expect(paragraphs(minus)).toHaveLength(1);
+  });
+
   it("says why it split or joined each pair of neighbouring lines", () => {
     const { layout } = page(
       [
@@ -191,6 +250,136 @@ describe("line and paragraph inference", () => {
     expect(last.width).toBe("block");
     expect(last.slack).toBeGreaterThan(10);
     expect(layout.breaks[1]!.slack).toBeLessThan(0);
+  });
+});
+
+// どちらとも言える切れ目と、別の読み方（docs/layout.md の「別の読み方を返す」）
+describe("breaks that could be read either way", () => {
+  const stack = (x: number, y: number, lines: readonly string[]) => lines.map((l, i) => at(x, y - 12 * i, l)).join(" ");
+  const breaks = (l: TextLayout) => l.breaks.map((b) => `${l.lines[b.after]!.text} | ${l.lines[b.before]!.text}: ${b.split ? "split" : "join"}, ${b.reason}${b.open ? ", open" : ""}`);
+
+  it("marks a break open when the width it was judged against is only a guess", () => {
+    // 見出しと値の並び（線はない）。左の行の幅の限りは、右の欄の手前までという見立て。短い行の後ろに次の語が
+    // 収まるが、余りは数 em：狭い欄の折り返しかもしれない。行が見立ての限りまで埋まっていて、次が大文字で始まる所も
+    // 同じ（長さのそろった別々の行かもしれない）。コロンで終わる行の次は、別の項目で確か
+    const { layout } = page(`${stack(100, 700, ["Customer", "Invoice Number", "Payment received today", "Thursday", "Notes:", "Paid in full"])} ${at(240, 700, "Bayside Wholesale")}`);
+    expect(breaks(layout)).toEqual([
+      "Customer | Invoice Number: split, room, open",
+      "Invoice Number | Payment received today: split, room, open",
+      "Payment received today | Thursday: join, full, open",
+      "Thursday | Notes:: split, room, open",
+      "Notes: | Paid in full: split, room",
+    ]);
+    // 余りが大きければ（ページの余白まで 8em 以上）、短い行は別々の項目で確か
+    const wide = page(stack(100, 700, ["Customer", "Invoice Number", "Amount Due"])).layout;
+    expect(wide.breaks.map((b) => [b.reason, b.width, b.open])).toEqual([["room", "frame", false], ["room", "frame", false]]);
+  });
+
+  it("marks a break open after a line of one word, and where a paragraph goes on in the next column", () => {
+    // 1語だけの行の後：次の語が入らなかったのか、意図した改行か、見た目では決まらない
+    const body = stack(100, 700, ["Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et", "dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip"]);
+    const word = page(`${body} ${stack(470, 650, ["Subtotal", "Reimbursements"])}`).layout;
+    expect(breaks(word).slice(1)).toEqual(["Subtotal | Reimbursements: split, word, open"]);
+    // 段をまたぐ続き
+    const left = ["Lorem ipsum dolor sit amet, consectetur", "adipiscing elit, sed do eiusmod tempor in", "cididunt ut labore et dolore magna aliqua"];
+    const right = ["ut enim ad minim veniam, quis nostrud exer", "citation ullamco laboris nisi ut aliquip ex", "ea commodo consequat."];
+    const columns = page(`${stack(100, 700, left)} ${stack(320, 700, right)}`).layout;
+    expect(paragraphs(columns)).toEqual([[...left, ...right]]);
+    expect(columns.breaks.map((b) => `${b.reason}${b.open ? ", open" : ""}`)).toEqual(["full", "full", "continued, open", "full", "sentence"]);
+  });
+
+  it("marks a join after a colon open: what follows may be the value, or the next heading", () => {
+    const lines = [
+      "Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do",
+      "eiusmod tempor incididunt ut labore et dolore magna aliqua as:",
+      "Enim ad minim veniam, quis nostrud exercitation ullamco laboris",
+      "nisi ut aliquip.",
+    ];
+    const { layout } = page(stack(100, 715, lines));
+    expect(paragraphs(layout)).toEqual([lines]);
+    expect(layout.breaks.map((b) => [b.reason, b.open])).toEqual([["full", false], ["full", true], ["full", false]]);
+  });
+
+  it("is sure where it saw the reason: a rule, a change of size, extra spacing, lines of the same block", () => {
+    const { layout } = page(
+      [
+        "BT /F1 16 Tf 100 740 Td (Heading) Tj ET",
+        at(100, 715, "Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do"),
+        at(100, 703, "eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut"),
+        at(100, 691, "nisi ut aliquip."),
+        at(100, 668, "Duis aute irure dolor in reprehenderit in voluptate velit esse"),
+        at(100, 656, "cillum dolore."),
+        at(100, 644, "Excepteur sint occaecat."),
+        // 行送りは同じで、間に行の幅を超える線
+        "90 641.5 m 500 641.5 l S",
+        at(100, 632, "Below the rule."),
+      ].join(" "),
+    );
+    expect(layout.breaks.map((b) => b.reason)).toEqual(["size", "full", "full", "spacing", "full", "room", "rule"]);
+    expect(layout.breaks.some((b) => b.open)).toBe(false);
+  });
+
+  it("switches a break to the other reading and leaves the rest as it was", () => {
+    const { layout } = page(`${stack(100, 700, ["Customer", "Invoice Number", "Payment received today", "Thursday", "Notes:", "Paid in full"])} ${at(240, 700, "Bayside Wholesale")}`);
+    const before = [["Customer"], ["Invoice Number"], ["Payment received today", "Thursday"], ["Notes:"], ["Paid in full"], ["Bayside Wholesale"]];
+    expect(paragraphs(layout)).toEqual(before);
+    // 何も変えなければ、同じ読み方（行は同じもの）
+    const same = rebreakText(layout, new Map());
+    expect(paragraphs(same)).toEqual(before);
+    expect(same.lines.every((l, i) => l === layout.lines[i])).toBe(true);
+    expect(same.breaks).toEqual(layout.breaks);
+    // つないだ所を分ける（切れ目 2）・分けた所をつなぐ（切れ目 0）
+    const apart = rebreakText(layout, new Map([[2, true]]));
+    expect(paragraphs(apart)).toEqual([["Customer"], ["Invoice Number"], ["Payment received today"], ["Thursday"], ["Notes:"], ["Paid in full"], ["Bayside Wholesale"]]);
+    const joined = rebreakText(layout, new Map([[0, false]]));
+    expect(paragraphs(joined)).toEqual([["Customer", "Invoice Number"], ["Payment received today", "Thursday"], ["Notes:"], ["Paid in full"], ["Bayside Wholesale"]]);
+    // 切れ目の並びと添字は元のまま：変えた所の split だけが違い、理由・印はそのまま。行の添字は新しい並びのもの
+    expect(joined.breaks.map((b) => b.split)).toEqual([false, true, false, true, true]);
+    expect(joined.breaks.map((b) => [b.reason, b.open])).toEqual(layout.breaks.map((b) => [b.reason, b.open]));
+    expect(breaks(joined)[0]).toBe("Customer | Invoice Number: join, room, open");
+    // 続けて別の切れ目を変える。戻せば元どおり
+    const both = rebreakText(joined, new Map([[1, false], [2, true]]));
+    expect(paragraphs(both)).toEqual([["Customer", "Invoice Number", "Payment received today"], ["Thursday"], ["Notes:"], ["Paid in full"], ["Bayside Wholesale"]]);
+    const back = rebreakText(both, new Map([[0, true], [1, true], [2, false]]));
+    expect(paragraphs(back)).toEqual(before);
+    expect(back.breaks).toEqual(layout.breaks);
+    // 範囲の外の添字・今と同じ判断は、何も変えない
+    expect(paragraphs(rebreakText(layout, new Map([[99, true], [-1, false], [0, true]])))).toEqual(before);
+  });
+
+  it("keeps lines joined by a break in one paragraph, whatever the breaks are", () => {
+    // 手で作った読み方：行 2 は、行 0 からも行 1 からも続きうる（別々の段の終わりから、同じ行へ）
+    const line = (text: string, chars: number[]): TextLine => ({ chars, text, direction: [1, 0], size: 10, start: 0, end: 10, position: 0, gaps: [] });
+    const lines = [line("a", [0]), line("b", [1]), line("c", [2]), line("d", [3])];
+    const between = (after: number, before: number): TextBreak => ({ after, before, split: true, reason: "room", width: "frame", slack: 1, open: true });
+    const layout: TextLayout = { lines, paragraphs: lines.map((l) => ({ lines: [l] })), breaks: [between(0, 2), between(1, 2), between(2, 3), between(3, 0)], duplicates: new Map() };
+    const texts = (l: TextLayout) => l.paragraphs.map((p) => p.lines.map((x) => x.text));
+    expect(texts(rebreakText(layout, new Map()))).toEqual([["a"], ["b"], ["c"], ["d"]]);
+    // 両方からつなぐ：3行で1つの段落（つないだ切れ目の両側は、必ず同じ段落）
+    const both = rebreakText(layout, new Map([[0, false], [1, false]]));
+    expect(texts(both)).toEqual([["a", "c", "b"], ["d"]]);
+    const para = new Map(both.paragraphs.flatMap((p, i) => p.lines.map((l) => [l, i] as const)));
+    for (const b of both.breaks) expect(para.get(both.lines[b.after]!) === para.get(both.lines[b.before]!) || b.split).toBe(true);
+    // ひと回りにつないでも、行を落とさない・くり返さない
+    const round = rebreakText(layout, new Map([[0, false], [2, false], [3, false]]));
+    expect(texts(round)).toEqual([["a", "c", "d"], ["b"]]);
+    expect(new Set(round.lines).size).toBe(4);
+  });
+
+  it("orders the paragraphs of another reading by where their first character is drawn", () => {
+    // 右の段、左の段の最後の行、左の段の残りの順に描く。左の段は最後の行までつながる（行が埋まっている）
+    const left = ["Lorem ipsum dolor sit amet, consectetur", "adipiscing elit, sed do eiusmod tempor in", "cididunt ut labore et dolore magna aliqua"];
+    const right = ["Ut enim ad minim veniam, quis nostrud exer", "citation ullamco laboris nisi ut aliquip ex", "ea commodo consequat."];
+    const { layout } = page(`${stack(320, 700, right)} ${at(100, 664, "Footer")} ${stack(100, 700, left)}`);
+    expect(paragraphs(layout)).toEqual([right, [...left, "Footer"]]);
+    // 最後の行を分けると、先に描いたその行が、左の段の残りより前の段落になる
+    const k = layout.breaks.findIndex((b) => layout.lines[b.before]!.text === "Footer");
+    expect(layout.breaks[k]!.split).toBe(false);
+    const other = rebreakText(layout, new Map([[k, true]]));
+    expect(paragraphs(other)).toEqual([right, ["Footer"], left]);
+    expect(other.lines.map((l) => l.text)).toEqual([...right, "Footer", ...left]);
+    expect(other.breaks[k]).toMatchObject({ split: true, after: 6, before: 3 });
+    expect(other.duplicates).toBe(layout.duplicates);
   });
 });
 
@@ -240,17 +429,18 @@ describe("line and paragraph inference with rules and boxes", () => {
   });
 
   it("takes the width of a cell as the width its lines were set to", () => {
-    const text = `${at(100, 700, "Total amount of")} ${at(100, 688, "income received")}`;
+    // 2行目は大文字で始まる（文の続き方からは決まらない）
+    const text = `${at(100, 700, "Total amount due")} ${at(100, 688, "Income received")}`;
     // 罫線がなければ、1行目の後ろに、ページの余白まで次の語の入る場所がある：意図した改行
-    expect(paragraphs(page(text).layout)).toEqual([["Total amount of"], ["income received"]]);
+    expect(paragraphs(page(text).layout)).toEqual([["Total amount due"], ["Income received"]]);
     // 両脇に線のあるマス：右の線の手前（左と同じ余白）までに次の語は入らない。折り返し
-    const joined = [["Total amount of", "income received"]];
+    const joined = [["Total amount due", "Income received"]];
     expect(paragraphs(page(`${text} 95 680 m 95 715 l S 200 680 m 200 715 l S`).layout)).toEqual(joined);
     // 右の線だけでも、行の幅はそこまで。地の色のマスの端も同じ
     expect(paragraphs(page(`${text} 200 680 m 200 715 l S`).layout)).toEqual(joined);
     expect(paragraphs(page(`0.9 g 95 680 105 35 re f 0 g ${text}`).layout)).toEqual(joined);
     // マスが広ければ、次の語は入る
-    expect(paragraphs(page(`${text} 95 680 m 95 715 l S 260 680 m 260 715 l S`).layout)).toEqual([["Total amount of"], ["income received"]]);
+    expect(paragraphs(page(`${text} 95 680 m 95 715 l S 260 680 m 260 715 l S`).layout)).toEqual([["Total amount due"], ["Income received"]]);
   });
 
   it("separates the labels of fields whose boxes are drawn row by row", () => {

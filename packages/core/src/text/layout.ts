@@ -36,12 +36,13 @@ export interface TextParagraph {
 
 /**
  * 隣り合う2行の間を、分けた・つないだ理由。
- * 分けた：size（字の大きさが変わる）・spacing（行送りが前後より広い）・rule（間に罫線、閉じたマス）・marker（チェックの
- * 枠の後から始まる）・branches（行ごとの枠）・room（次の行の最初の語が、この行に収まった）・column（表の欄）・
- * leader（点線で埋めた行）・word（改行できる所のない行）・indent（字下げが変わる）。
- * つないだ：full（行が埋まっていて、分ける理由がない）・continued（段をまたいで続く）。
+ * 分けた：size（字の大きさが変わる）・spacing（行送りが前後より広い）・rule（間に罫線、閉じたマス）・marker（項目の印：
+ * チェックの枠・箇条の点から始まる）・branches（行ごとの枠）・room（次の行の最初の語が、この行に収まった）・
+ * column（表の欄）・leader（点線で終わる行）・word（改行できる所のない行）・indent（字下げが変わる）。
+ * つないだ：full（行が埋まっていて、分ける理由がない）・sentence（次の語が収まった・表の欄に見えるが、文が続いている）・
+ * continued（段をまたいで続く）。
  */
-export type BreakReason = "size" | "spacing" | "rule" | "marker" | "branches" | "room" | "column" | "leader" | "word" | "indent" | "full" | "continued";
+export type BreakReason = "size" | "spacing" | "rule" | "marker" | "branches" | "room" | "column" | "leader" | "word" | "indent" | "full" | "sentence" | "continued";
 
 /**
  * 行の幅の限り（次の語が収まるかを測る相手）を、何から決めたか：lines（近くの行の終わり）・block（同じ組みの長い行の
@@ -63,6 +64,17 @@ export interface TextBreak {
    * 幅の限りが分からないときは null
    */
   readonly slack: number | null;
+  /**
+   * どちらとも言える切れ目：見えているものからは決まらない（判断の元が弱い）。使う側は、ここで別の読み方
+   * （分ける ↔ つなぐ。rebreakText）にひと手間で切り替えられるようにする。そうなるのは：
+   * - 次の語が収まったから分けたが、行の幅の限りが見立て（ページの余白・隣の段・隣の字まで、中央寄せの塊の幅）で、
+   *   余りも 8em 未満：狭い欄の折り返しかもしれない（前の行がコロンで終わるなら、次は別の項目なので確か）
+   * - 行が埋まっているからつないだが、幅の限りが同じ見立てで、文が続いているとも分からない：長さのそろった別々の
+   *   行（住所・項目の並び）かもしれない。前の行がコロンで終わるときも（続くのが値か、次の見出しか）
+   * - 1語だけの行の後で分けた
+   * - 段をまたいでつないだ
+   */
+  readonly open: boolean;
 }
 
 export interface TextLayout {
@@ -541,6 +553,13 @@ function measure(glyphs: Glyph[], dir: Vector): Building {
 
 /** リーダー（目次・書式の点線）の字 */
 const LEADER = /^[.\u00b7\u2024\u2025\u2026\u22ef_\-]$/u;
+/** 文の途中で終わる行の、最後の字：字（結合する印も）・読点・語をつなぐ印（ハイフン・行末で切った語の印） */
+const UNFINISHED = /[\p{L}\p{M},\u3001\uff0c\-\u00ad\u2010\u2011]$/u;
+/** 小文字で始まる、字だけの語（中にアポストロフィ・ハイフン、後ろに句読点や閉じる括弧が付いてもよい） */
+const LOWER_WORD = /^\p{Ll}[\p{L}\p{M}'\u2019\-\u00ad\u2010\u2011]*[.,;:!?)\]\u201d\u2019"]*$/u;
+/** 箇条の印：点・四角・三角・矢印・チェックの印 */
+const BULLET = /^[\u2022\u2023\u2043\u2219\u25aa\u25ab\u25a0\u25a1\u25cf\u25cb\u25e6\u25c6\u25c7\u25b6\u25b8\u25ba\u27a2\u27a4\u2756\u2713\u2714\uf0b7\uf0a7]$/u;
+const DASH = /^[\-\u2013\u2014*]$/u;
 
 /**
  * 同じ行にある断片（コンテンツの順では離れていても）をまとめる。隙間（空白の字の後ろの残り）が 0.5em までなら
@@ -634,8 +653,22 @@ interface Line extends TextLine {
   readonly cjkStart: boolean;
   /** 改行できる所（語の区切りと、CJK の字の間）があるか */
   readonly breakable: boolean;
-  /** 点線（リーダー）がある：行を次の字（番号や欄）まで埋めたので、行はそこで終わる */
+  /**
+   * 点線（リーダー）で終わる：行を次の字（番号や欄）まで埋めたので、項目はそこで終わる。点線の後ろは、何もないか、
+   * 数字のある1語（目次のページ番号・金額）だけ。点線の後ろに文が続く行（文の途中の記入欄）は、そうではない
+   */
   readonly leader: boolean;
+  /** 文の途中で終わっている（最後の字が、字・読点・語をつなぐ印）。文の終わりの印・コロン・数字・記号では終わらない */
+  readonly unfinished: boolean;
+  /**
+   * 小文字の語で始まる（文の途中から始まっている）。字だけの語：メールアドレス・URL・式・コードは、そうではない。
+   * 1字だけの行（項目の記号 a・b）も、そうではない
+   */
+  readonly lower: boolean;
+  /** コロンで終わる（次の行は、別の項目か値） */
+  readonly colon: boolean;
+  /** 箇条の印（• など。線は、後ろに空白があるとき）で始まる */
+  readonly bullet: boolean;
   /** コンテンツで最初・最後に出る字の添字 */
   readonly first: number;
   readonly last: number;
@@ -664,6 +697,8 @@ function finish(b: Building, chars: readonly TextChar[]): Line {
   let prev: Glyph | null = null;
   let firstWordEnd: number | null = null;
   let breakable = false;
+  /** 最初の字の後ろに、語の区切りがある */
+  let apartFromHead = false;
   const implied: number[] = [];
   for (const g of sorted) {
     if (g.duplicate) continue;
@@ -679,6 +714,7 @@ function finish(b: Building, chars: readonly TextChar[]): Line {
       if (space || prev.cjk || g.cjk) breakable = true;
       if (firstWordEnd === null && (space || prev.cjk || g.cjk)) firstWordEnd = at.get(prev)![1];
       if (space) text += " ";
+      if (space && prev === inks[0]) apartFromHead = true;
       if (space && !spaced) implied.push(g.index);
     }
     text += chars[g.index]!.text;
@@ -686,9 +722,10 @@ function finish(b: Building, chars: readonly TextChar[]): Line {
     spaced = false;
   }
   if (firstWordEnd === null) firstWordEnd = b.end;
-  // 点線：同じリーダーの字が 4 つ以上、または間を空けて 3 つ以上続く（詰めた "..." は省略の記号）
-  let leader = false;
-  for (let i = 0, n = 0, apart = true; i < inks.length && !leader; i++) {
+  // 点線：同じリーダーの字が 4 つ以上、または間を空けて 3 つ以上続く（詰めた "..." は省略の記号）。
+  // 行の最後の点線の後ろが、何もないか、数字のある1語だけなら、行は点線で終わる
+  let dotted = -1;
+  for (let i = 0, n = 0, apart = true; i < inks.length; i++) {
     const g = inks[i]!;
     const t = chars[g.index]!.text;
     const p = inks[i - 1];
@@ -697,8 +734,16 @@ function finish(b: Building, chars: readonly TextChar[]): Line {
       n++;
       apart &&= (at.get(g)![0] - at.get(p)![1]) / Math.max(p.size, g.size) >= 0.1;
     } else [n, apart] = [1, true];
-    if (n >= 4 || (n >= 3 && apart)) leader = true;
+    if (n >= 4 || (n >= 3 && apart)) dotted = i;
   }
+  let leader = false;
+  if (dotted >= 0) {
+    const rest = inks.slice(dotted + 1).filter((r) => !LEADER.test(chars[r.index]!.text));
+    const one = rest.every((r, k) => k === 0 || (at.get(r)![0] - at.get(rest[k - 1]!)![1]) / Math.max(r.size, rest[k - 1]!.size) <= 0.6);
+    leader = rest.length === 0 || (one && rest.some((r) => /\p{Nd}/u.test(chars[r.index]!.text)));
+  }
+  const head = inks[0] ? chars[inks[0].index]!.text : "";
+  const tail = inks.length > 0 ? chars[inks[inks.length - 1]!.index]!.text : "";
   return {
     chars: sorted.map((g) => g.index),
     text: text.replace(/\s+/gu, " ").trim(),
@@ -712,6 +757,10 @@ function finish(b: Building, chars: readonly TextChar[]): Line {
     cjkStart: inks[0]?.cjk ?? false,
     breakable,
     leader,
+    unfinished: UNFINISHED.test(tail),
+    lower: inks.length > 1 && LOWER_WORD.test(text.trimStart().split(/\s/u, 1)[0]!),
+    colon: /[:\uff1a]$/u.test(tail),
+    bullet: inks.length > 1 && (BULLET.test(head) || (DASH.test(head) && apartFromHead)),
     first: minOf(b.glyphs, (g) => g.index),
     last: maxOf(b.glyphs, (g) => g.index),
   };
@@ -765,6 +814,7 @@ interface Decision {
   readonly reason: BreakReason;
   readonly width: WidthSource;
   readonly slack: number | null;
+  readonly open: boolean;
 }
 
 /**
@@ -853,6 +903,8 @@ function paragraphsOf(
     const boxed = near(ca.left, cb.left) && near(ca.right, cb.right);
     // 小さな枠（チェックの枠）のすぐ後から始まる行は、新しい項目
     if (!why && ruled && cb.left !== null && b.start - cb.left < 1.5 * b.size && ruled.marker(b, cb.left)) why = "marker";
+    // 箇条の印から始まる行も、新しい項目
+    if (!why && b.bullet) why = "marker";
     // 2行の脇の線が、2行の間で枝分かれしている：脇が行ごとの枠（記入欄・チェックの枠）に分かれた、短い行どうし
     if (!why && ruled && a.end - a.start < 10 * a.size && b.end - b.start < 10 * b.size) {
       if (near(ca.right, cb.right) && ruled.branches(a, b, ca.right!, true)) why = "branches";
@@ -880,10 +932,26 @@ function paragraphsOf(
     if (centered) width = "centered";
     const room = centered ? maxOf(scope, (l) => l.end - l.start) - (a.end - a.start) : right - a.end;
     const slack = (room - need(a, b) - 0.1 * em) / em;
-    if (!why && need(a, b) + 0.1 * em <= room) why = "room";
+    // ただし、文が続いている（前の行が文の途中で終わり、次の行が小文字で始まる）なら、収まったのに改行したのは
+    // 作者が行を折った（題・図の中のことば・狭い欄）か、幅の限りの見立てが広すぎたか。どちらも同じ段落
+    // 分けないのは、2行が折り返した行らしく並んでいるとき（始まりか終わりがそろう・中央寄せ）だけ：図の中に
+    // 散らばることばは、小文字で始まっても続きではない
+    const flows = a.breakable && a.unfinished && b.lower && a.text !== b.text;
+    const sentence = flows && (startsAligned || endsAligned || centered);
+    const roomy = need(a, b) + 0.1 * em <= room;
+    /** 文が続いているので、分けなかった */
+    let held = false;
+    if (!why && roomy) {
+      if (sentence) held = true;
+      else why = "room";
+    }
     // 表の欄：同じ高さに離れて短い行が並ぶ、短い（10em 未満の）行どうし。罫線で囲まれた同じマスの2行は、並ぶ行も
     // そのマスの中にあるときだけ（隣のマスの行が並ぶのは、マスの中の折り返しでも同じ）
-    if (!why && beside.has(a) && beside.has(b) && (!boxed || (within.has(a) && within.has(b))) && a.end - a.start < 10 * a.size && b.end - b.start < 10 * b.size) why = "column";
+    // （文が続いていれば、欄の中の折り返し）
+    if (!why && beside.has(a) && beside.has(b) && (!boxed || (within.has(a) && within.has(b))) && a.end - a.start < 10 * a.size && b.end - b.start < 10 * b.size) {
+      if (sentence) held = true;
+      else why = "column";
+    }
     // 点線で埋めた行（目次・書式の項目の最後の行）
     if (!why && a.leader) why = "leader";
     // 改行できる所のない行（1語だけ）の後の改行は、次の語が入らなかったと分かるのでなければ、意図した改行。
@@ -899,7 +967,13 @@ function paragraphsOf(
     }
     // 字下げ：本文の行（2行目から）の次が、字下げ・字上げしている（最初の行の字下げとぶら下げは段落の中）
     if (!why && para.length >= 2 && !startsAligned && !centered && !rightAligned) why = "indent";
-    decisions.push({ a, b, split: why !== null, reason: why ?? "full", width, slack });
+    // どちらとも言える切れ目（TextBreak.open）：幅の限りが見立てのときの「収まった」「埋まっている」、1語だけの行、
+    // コロンで終わる行の後ろをつないだ所（続くのが値か、次の見出しか）
+    const source = width as WidthSource;
+    const guessed = source === "frame" || source === "centered";
+    const open =
+      why === "room" ? guessed && slack < 8 && !a.colon : why === "word" ? true : why === null && !held ? (guessed && !flows) || a.colon : false;
+    decisions.push({ a, b, split: why !== null, reason: why ?? (held ? "sentence" : "full"), width: source, slack, open });
     if (why) {
       out.push(para);
       para = [b];
@@ -1032,10 +1106,13 @@ export function layoutText(chars: readonly TextChar[], options: LayoutOptions = 
     }
     // 段落ごとに：連なりの最初の段落か、最後の段落なら最後の行の幅の限り
     const found: { lines: Line[]; head: boolean; end: number | null | undefined; first: number; last: number }[] = [];
+    /** 行 → その連なり（最初の行の番号） */
+    const chainOf = new Map<Line, number>();
     lines.forEach((l, i) => {
       if (prev[i]) return;
       const chain = [l];
       for (let n = next[i]; n; n = next[index.get(n)!]) chain.push(n);
+      for (const c of chain) chainOf.set(c, i);
       const { paragraphs: parts, end, decisions: made } = paragraphsOf(chain, frameOf(chain, lines, options.bounds, margins), beside, within, neighbours, ruled(l.direction));
       decisions.push(...made);
       parts.forEach((p, k) =>
@@ -1072,8 +1149,10 @@ export function layoutText(chars: readonly TextChar[], options: LayoutOptions = 
         const indented = q.lines.length >= 2 && b.start - q.lines[1]!.start > 0.5 * em;
         const elsewhere = b.position < a.position || b.start >= a.end;
         if (p.end === undefined || p.end === null || !q.head || q.first < p.last || indented || !elsewhere || a.leader || !same(a.direction, b.direction)) break;
+        // 同じ連なりの上の行へは続かない（連なりの中で、もう分けると決めている）
+        if (chainOf.get(a) === chainOf.get(b)) break;
         const slack = (p.end - a.end - need(a, b) - 0.1 * em) / em;
-        const decide = (split: boolean, reason: BreakReason) => decisions.push({ a, b, split, reason, width: "block", slack });
+        const decide = (split: boolean, reason: BreakReason) => decisions.push({ a, b, split, reason, width: "block", slack, open: reason === "continued" });
         // 罫線で閉じたマス（両脇と、行の先に線があり、線までに字がない）の中の字は、マスの外へ続かない
         if (closed(a, true) || closed(b, false)) {
           decide(true, "rule");
@@ -1097,7 +1176,7 @@ export function layoutText(chars: readonly TextChar[], options: LayoutOptions = 
   const result = paragraphs.map((p) => ({ lines: p.lines.map(strip) }));
   const order = new Map(paragraphs.flatMap((p) => p.lines).map((l, i) => [l, i]));
   const breaks = decisions
-    .map((d): TextBreak => ({ after: order.get(d.a)!, before: order.get(d.b)!, split: d.split, reason: d.reason, width: d.width, slack: d.slack }))
+    .map((d): TextBreak => ({ after: order.get(d.a)!, before: order.get(d.b)!, split: d.split, reason: d.reason, width: d.width, slack: d.slack, open: d.open }))
     .sort((x, y) => x.before - y.before || x.after - y.after);
   const duplicates = new Map<number, number>();
   for (const g of glyphs) if (g.duplicateOf !== null) duplicates.set(g.index, g.duplicateOf);
@@ -1129,4 +1208,66 @@ function frameOf(chain: readonly Line[], lines: readonly Line[], bounds: LayoutO
     const mirror = hi - (start - lo);
     return mirror > right ? mirror : hi - margin;
   };
+}
+
+/**
+ * 別の読み方：切れ目の判断を changes（breaks の添字 → 分けるか）のとおりに変えたときの、行と段落。
+ * 推定し直さない：変えた切れ目だけが変わり、ほかの切れ目はそのまま（ユーザーがひと手間で切り替えたとき、ほかの所が
+ * 動かない）。行（TextLine）は同じもので、順は新しい段落の順。breaks は並びも添字も元のままで、行の添字
+ * （after・before）と split だけが新しい読み方のもの（続けて別の切れ目を変えるときも、同じ添字が使える）。
+ * 範囲の外の添字・今と同じ判断は、何も変えない。
+ */
+export function rebreakText(layout: TextLayout, changes: ReadonlyMap<number, boolean>): TextLayout {
+  const lines = layout.lines;
+  const split = layout.breaks.map((b, k) => changes.get(k) ?? b.split);
+  // つないだ切れ目でつながる行の集まりが段落。その中の行の順は、前から続いていない行から、続く行をたどった順
+  // （行 → 続く行は breaks の順。どの行にも前の行があるひと回りは、最初の行から）
+  const parent = lines.map((_, i) => i);
+  const find = (i: number): number => {
+    while (parent[i] !== i) i = parent[i] = parent[parent[i]!]!;
+    return i;
+  };
+  const next = new Map<number, number[]>();
+  const continued = new Set<number>();
+  layout.breaks.forEach((b, k) => {
+    if (split[k] || b.after === b.before || b.after < 0 || b.before < 0 || b.after >= lines.length || b.before >= lines.length) return;
+    const list = next.get(b.after);
+    if (list) list.push(b.before);
+    else next.set(b.after, [b.before]);
+    continued.add(b.before);
+    parent[find(b.before)] = find(b.after);
+  });
+  const seen = new Uint8Array(lines.length);
+  const byGroup = new Map<number, number[]>();
+  const walk = (start: number) => {
+    if (seen[start]) return;
+    const root = find(start);
+    let group = byGroup.get(root);
+    if (!group) byGroup.set(root, (group = []));
+    const stack = [start];
+    while (stack.length > 0) {
+      const i = stack.pop()!;
+      if (seen[i]) continue;
+      seen[i] = 1;
+      group.push(i);
+      const after = next.get(i);
+      if (after) for (let k = after.length - 1; k >= 0; k--) stack.push(after[k]!);
+    }
+  };
+  for (let i = 0; i < lines.length; i++) if (!continued.has(i)) walk(i);
+  for (let i = 0; i < lines.length; i++) walk(i);
+  const groups = [...byGroup.values()];
+  // 段落の順は、コンテンツで最初の字が出る順（layoutText と同じ）
+  const first = lines.map((l) => {
+    let min = Infinity;
+    for (const c of l.chars) if (c < min) min = c;
+    return min;
+  });
+  const keyed = groups.map((g) => ({ lines: g, first: g.reduce((m, i) => Math.min(m, first[i]!), Infinity) }));
+  keyed.sort((a, b) => a.first - b.first);
+  const place = new Map<number, number>();
+  for (const g of keyed) for (const i of g.lines) place.set(i, place.size);
+  const paragraphs = keyed.map((g) => ({ lines: g.lines.map((i) => lines[i]!) }));
+  const breaks = layout.breaks.map((b, k): TextBreak => ({ ...b, after: place.get(b.after) ?? b.after, before: place.get(b.before) ?? b.before, split: split[k]! }));
+  return { lines: paragraphs.flatMap((p) => p.lines), paragraphs, breaks, duplicates: layout.duplicates };
 }

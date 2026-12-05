@@ -1,20 +1,20 @@
-name	paragraphs	exact	open	split	merged	lines	lineExact	text
-align-en	4	4	0	0	0	7	7	same
-basic-en	4	4	0	0	0	8	8	same
-basic-ja	4	4	0	0	0	10	10	same
-book-en	5	5	0	0	0	11	11	same
-columns-en	7	7	0	0	0	33	33	same
-fields-en	38	38	0	0	0	40	40	same
-flush-en	8	4	2	0	2	17	17	differs
-form-en	53	53	0	0	0	57	57	same
-grid-en	28	28	0	0	0	40	40	same
-inline-en	4	4	0	0	0	4	4	same
-letter-ja	14	12	0	0	2	18	18	differs
-narrow-en	18	17	0	1	0	62	62	differs
-rtl-ar	5	4	0	1	0	10	10	differs
-rtl-he	5	5	0	0	0	10	10	differs
-spacing-en	3	3	0	0	0	6	6	same
-structure-en	10	10	0	0	0	14	14	same
-table-en	13	13	0	0	0	14	14	same
-title-en	12	9	0	1	2	25	25	differs
-vertical-ja	4	4	0	0	0	7	7	same
+name	paragraphs	exact	open	split	merged	lines	lineExact	text	breaks	wrong	flagged	flagged-wrong	reach	reach-all
+align-en	4	4	0	0	0	7	7	same	5	0	0	0	4	4
+basic-en	4	4	0	0	0	8	8	same	7	0	0	0	4	4
+basic-ja	4	4	0	0	0	10	10	same	9	0	0	0	4	4
+book-en	5	5	0	0	0	11	11	same	10	0	0	0	5	5
+columns-en	7	7	0	0	0	33	33	same	32	0	0	0	7	7
+fields-en	38	38	0	0	0	40	40	same	36	0	0	0	38	38
+flush-en	8	4	2	0	2	17	17	differs	16	1	0	0	6	8
+form-en	53	53	0	0	0	57	57	same	42	0	0	0	53	53
+grid-en	28	28	0	0	0	40	40	same	27	0	0	0	28	28
+inline-en	4	4	0	0	0	4	4	same	3	0	1	0	4	4
+letter-ja	14	12	0	0	2	18	18	differs	11	1	2	1	14	14
+narrow-en	18	17	0	1	0	62	62	differs	60	0	0	0	17	17
+rtl-ar	5	4	0	1	0	10	10	differs	9	1	0	0	4	5
+rtl-he	5	5	0	0	0	10	10	differs	9	0	0	0	5	5
+spacing-en	3	3	0	0	0	6	6	same	5	0	0	0	3	3
+structure-en	10	10	0	0	0	14	14	same	13	0	0	0	10	10
+table-en	13	13	0	0	0	14	14	same	9	0	0	0	13	13
+title-en	12	9	0	1	2	25	25	differs	22	2	2	1	11	12
+vertical-ja	4	4	0	0	0	7	7	same	6	0	0	0	4	4
