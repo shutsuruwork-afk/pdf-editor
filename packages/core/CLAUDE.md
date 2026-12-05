@@ -35,11 +35,13 @@
   何を見せるか・どう並べるかは使う側が決める。各字は元の命令と文字列の中のバイトを `source` に持つ（Phase 2 の書き戻し）。
   印つきコンテンツ（§14.6。フォームの中の字は呼んだ側の印も）を `marks` に持ち、構造（§14.7）とは MCID で結ぶ。
 - 行・段落の推定（`src/text/layout.ts`）は、字の位置・大きさとコンテンツの順だけから決める（構造タグには頼らない：
-  多くのPDFにはなく、あっても正しいとは限らない）。正解は2つで、両方を gate が確かめる：Chromium で HTML から作った
-  構造タグ付きのPDF（`test/fixtures/layout/`。作り方は `make.mjs`、正解はブラウザの組版から取った JSON）と、
-  コーパスの構造タグの段落（`test/helpers/structure.ts`・`layout-corpus.gate.test.ts`、基準 `test/corpus/layout.tsv`）。
-  規則を足すときは両方の数を見る。1つの文書に合わせ込まない（コーパスの段落の半分は IRS の書式1つ）。
-  経緯・食い違いの見立て・研究の課題は `docs/layout.md`。
+  多くのPDFにはなく、あっても正しいとは限らない）。正解は3つで、どれも gate が確かめる：見ている人の読み取り
+  （コーパスのページの画を読み手が書き起こしたもの。`test/corpus/reading/`・`layout-reading.gate.test.ts`、基準
+  `test/corpus/layout-reading.tsv`。作り方は `test/reading/CLAUDE.md`）、Chromium で HTML から作った構造タグ付きのPDF
+  （`test/fixtures/layout/`。作り方は `make.mjs`、正解はブラウザの組版から取った JSON。合わない文書も、結果を
+  `results.tsv` に基準として残す）、コーパスの構造タグの段落（`test/helpers/structure.ts`・`layout-corpus.gate.test.ts`、
+  基準 `test/corpus/layout.tsv`）。規則を足すときは3つの数を見る。1つの文書に合わせ込まない（コーパスのタグの段落の
+  半分は IRS の書式1つ）。経緯・食い違いの見立て・研究の課題は `docs/layout.md`。
 - 抽出は gate でコーパスの全ページを pdf.js（getTextContent）・poppler（pdftotext -raw）と比べる
   （`test/helpers/text-compare.ts`）。比べる前に、各実装の決まり（どの字を捨てるか・並べ替えるか）をこちらの側で
   まねる。実装の癖で合わないページは、別の実装がこちらと合うことを確かめてから基準に残す。
