@@ -6,6 +6,7 @@ import { DEFAULT_MAX_OUTPUT, inflate } from "./inflate";
 import { unpredict } from "./predictor";
 import { ascii85Decode, asciiHexDecode, lzwDecode, runLengthDecode } from "./simple";
 
+export { deflate } from "./deflate";
 export { DEFAULT_MAX_OUTPUT, inflate } from "./inflate";
 export { unpredict, type PredictorParams } from "./predictor";
 export { ascii85Decode, asciiHexDecode, lzwDecode, runLengthDecode } from "./simple";

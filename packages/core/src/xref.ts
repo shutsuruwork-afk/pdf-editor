@@ -113,7 +113,8 @@ function readStream(data: Uint8Array, offset: number): XrefSection {
     const first = index[s]!;
     const count = index[s + 1]!;
     for (let i = 0; i < count; i++, pos += width) {
-      if (pos + width > rows.length) return { entries, trailer: dict, kind: "stream" };
+      // データが /Index の項目数に足りない：xref ストリームが壊れている（qpdf・pdf.js と同じく、使わずに組み立て直す）
+      if (pos + width > rows.length) throw new PdfSyntaxError("xref stream data is shorter than its /Index", offset);
       const num = first + i;
       const type = w[0] === 0 ? 1 : field(pos, w[0]!);
       const f2 = field(pos + w[0]!, w[1]!);

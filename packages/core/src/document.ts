@@ -9,7 +9,7 @@ import { Lexer } from "./lexer";
 import { PdfDict, PdfName, PdfRef, PdfStream, PdfString, type PdfObject } from "./objects";
 import { Parser } from "./parser";
 import { SecurityHandler, saslprep } from "./security";
-import { ByteWriter, writeIndirect, writeXrefStream, writeXrefTable, type XrefRow } from "./writer";
+import { ByteWriter, objectStream, writeIndirect, writeXrefStream, writeXrefTable, type XrefRow } from "./writer";
 import { findStartxref, readXrefSection, type XrefEntry } from "./xref";
 
 export interface PageEntry {
@@ -35,6 +35,8 @@ const MAX_XREF_SECTIONS = 10_000;
 const MAX_REF_CHAIN = 32;
 /** オブジェクト番号の上限（PDF 1.7 の実装上の限界）。これを超える /Size は信用しない。 */
 const MAX_OBJECT_NUMBER = 8_388_607;
+/** 書き直しで、1つのオブジェクトストリームに入れるオブジェクトの数（qpdf と同じ） */
+const OBJECTS_PER_STREAM = 100;
 
 export class PdfDocument {
   /** オブジェクト番号 → xref 項目（新しい節が優先） */
@@ -558,6 +560,138 @@ export class PdfDocument {
     out.set(this.data);
     out.set(appendix, this.data.length);
     return out;
+  }
+
+  /**
+   * 前の版を残さずに、ファイル全体を書き直したバイト列を返す（アプリの保存はこれを使う）。
+   * 今の版で trailer の /Root・/Info・/Encrypt から辿れる間接オブジェクトだけを、同じ番号・世代で書く。
+   * 書かないもの：過去の版の値、どこからも使われていないオブジェクト、オブジェクトストリームと xref ストリーム
+   * （中身は1つずつの間接オブジェクトとして書く）、線形化の情報、コメントやオブジェクトの間のゴミ。
+   * 存在しないオブジェクトへの参照は null にする（§7.3.10 で同じ意味。後で番号が使われて意味が変わるのを防ぐ）。
+   * ストリームのデータは元のまま写す（暗号化された文書では、同じ鍵で暗号化し直す）。
+   * 元のファイルがオブジェクトストリームを使っていれば、ストリーム以外のオブジェクトを新しいオブジェクトストリームに
+   * まとめて圧縮し、xref もストリームで書く（使っていなければ使わない。PDF/A-1 などは禁じているため、形を変えない）。
+   * 文書そのもの（この PdfDocument）は変えない。
+   */
+  rewrite(options: SaveOptions = {}): Uint8Array {
+    if (this.isEncrypted && !this.security) {
+      throw new PdfError(this.securityError ?? "password required to save an encrypted document");
+    }
+    const random = options.randomBytes ?? ((n: number) => crypto.getRandomValues(new Uint8Array(n)));
+    const wasRecovered = this.recovered;
+    const live = this.liveObjects();
+    const root = this.withoutDanglingRefs(this.trailer.get("Root") ?? null, live);
+    if (!(root instanceof PdfRef) && !(root instanceof PdfDict)) throw new PdfError("document catalog not found");
+
+    const pack = [...this.entries.values()].some((e) => e.type === 2);
+    const w = new ByteWriter();
+    // 2行目のコメントは、ファイルがバイナリを含むことを示す（§7.5.2）
+    w.text(`%PDF-${this.version ?? "2.0"}\n%\xe2\xe3\xcf\xd3\n`);
+    const rows = new Map<number, XrefRow>([[0, { type: 0, next: 0, gen: 65535 }]]);
+    let size = 1;
+    const packed: [number, PdfObject][] = [];
+    for (const [num, gen] of live) {
+      size = Math.max(size, num + 1);
+      const value = this.withoutDanglingRefs(this.getObject(num, gen), live);
+      // オブジェクトストリームに入れられないもの：ストリーム、世代が0でないもの、暗号化の辞書（§7.5.7）
+      if (pack && gen === 0 && num !== this.encryptNum && !(value instanceof PdfStream)) {
+        packed.push([num, value]);
+        continue;
+      }
+      rows.set(num, { type: 1, offset: w.position, gen });
+      // 暗号化の辞書そのものは暗号化しない（§7.6.2）
+      writeIndirect(w, num, gen, value, num === this.encryptNum ? {} : this.encryptionHooks(num, gen, value, random));
+    }
+    // 読む途中で xref の誤りに気づいて組み立て直した：組み立て直した内容で最初からやり直す
+    if (this.recovered !== wasRecovered) return this.rewrite(options);
+
+    for (let k = 0; k < packed.length; k += OBJECTS_PER_STREAM) {
+      const group = packed.slice(k, k + OBJECTS_PER_STREAM);
+      const num = size++;
+      const stream = objectStream(group);
+      group.forEach(([n], index) => rows.set(n, { type: 2, stream: num, index }));
+      rows.set(num, { type: 1, offset: w.position, gen: 0 });
+      writeIndirect(w, num, 0, stream, this.encryptionHooks(num, 0, stream, random));
+    }
+    const xrefNum = size;
+    if (pack) size++;
+    const trailer = new PdfDict();
+    trailer.map.set("Size", size);
+    trailer.map.set("Root", root);
+    for (const key of ["Info", "Encrypt"]) {
+      const v = this.withoutDanglingRefs(this.trailer.get(key) ?? null, live);
+      if (v !== null) trailer.map.set(key, v);
+    }
+    const id = this.nextId(random);
+    if (id) trailer.map.set("ID", id);
+    if (pack) writeXrefStream(w, xrefNum, rows, trailer, true);
+    else writeXrefTable(w, rows, trailer);
+    return w.toBytes();
+  }
+
+  /** 今の版で trailer から辿れる間接オブジェクト（番号 → 世代、番号順）。オブジェクトストリームと xref ストリームは除く。 */
+  private liveObjects(): Map<number, number> {
+    const live = new Map<number, number>();
+    const stack: PdfObject[] = [];
+    for (const key of ["Root", "Info", "Encrypt"]) {
+      const v = this.trailer.get(key);
+      if (v !== undefined) stack.push(v);
+    }
+    while (stack.length > 0) {
+      const o = stack.pop()!;
+      if (o instanceof PdfRef) {
+        if (live.has(o.num)) continue;
+        const v = this.getObject(o.num, o.gen);
+        if (v === null || this.isContainer(v)) continue;
+        live.set(o.num, o.gen);
+        stack.push(v);
+      } else if (Array.isArray(o)) {
+        for (const x of o) stack.push(x);
+      } else if (o instanceof PdfDict) {
+        for (const x of o.map.values()) stack.push(x);
+      } else if (o instanceof PdfStream) {
+        // /Length は書くときに実際の長さを直接書くので、/Length が指すオブジェクトは要らない
+        for (const [k, x] of o.dict.map) if (k !== "Length") stack.push(x);
+      }
+    }
+    return new Map([...live].sort((a, b) => a[0] - b[0]));
+  }
+
+  /** オブジェクトを入れておく容れ物（オブジェクトストリーム・xref ストリーム）か。書き直しでは書かない。 */
+  private isContainer(v: PdfObject): boolean {
+    if (!(v instanceof PdfStream)) return false;
+    const type = this.resolve(v.dict.get("Type"));
+    return type instanceof PdfName && (type.name === "ObjStm" || type.name === "XRef");
+  }
+
+  /** 書き直しで書かないオブジェクトへの参照を null にした値（変わらない部分は同じオブジェクトのまま）。 */
+  private withoutDanglingRefs(o: PdfObject, live: Map<number, number>): PdfObject {
+    if (o instanceof PdfRef) return live.get(o.num) === o.gen ? o : null;
+    if (Array.isArray(o)) {
+      let out: PdfObject[] | null = null;
+      o.forEach((x, i) => {
+        const y = this.withoutDanglingRefs(x, live);
+        if (y !== x) (out ??= [...o])[i] = y;
+      });
+      return out ?? o;
+    }
+    if (o instanceof PdfDict) {
+      let out: Map<string, PdfObject> | null = null;
+      for (const [k, x] of o.map) {
+        const y = this.withoutDanglingRefs(x, live);
+        if (y !== x) (out ??= new Map(o.map)).set(k, y);
+      }
+      return out ? new PdfDict(out) : o;
+    }
+    if (o instanceof PdfStream) {
+      const dict = this.withoutDanglingRefs(o.dict, live) as PdfDict;
+      if (dict === o.dict) return o;
+      const s = new PdfStream(dict, o.raw, o.offset);
+      const owner = this.streamOwner.get(o);
+      if (owner) this.streamOwner.set(s, owner); // 暗号化の鍵を決める持ち主を引き継ぐ
+      return s;
+    }
+    return o;
   }
 
   /** 保存する版の文書 ID（§14.4）。1つ目は変えず、2つ目は版ごとに新しくする。 */

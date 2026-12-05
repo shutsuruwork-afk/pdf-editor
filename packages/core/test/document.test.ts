@@ -254,6 +254,19 @@ describe("PdfDocument: damage found in real files", () => {
     expect(pages.map((p) => p.ref?.num)).toEqual([3]);
   });
 
+  it("rebuilds when an xref stream holds fewer entries than its /Index declares (like qpdf and pdf.js)", () => {
+    // 壊れた ASCII85 などでデータが欠けた xref ストリーム：読めた分だけ使うと、ページ木（2番以降）が消える
+    const b = basicObjects(new PdfBuilder("%PDF-1.5\n"));
+    const at = b.length;
+    const entry = (type: number, f2: number) => [type, (f2 >>> 8) & 0xff, f2 & 0xff, 0];
+    const rows = [entry(0, 0), entry(1, b.offsets.get(1)!)].flat(); // 0〜5 番のうち、2つ分しかない
+    b.stream(5, "/Type /XRef /Size 6 /Index [0 6] /W [1 2 1] /Root 1 0 R", Uint8Array.from(rows));
+    b.write(`startxref\n${at}\n%%EOF\n`);
+    const doc = PdfDocument.load(b.bytes());
+    expect(doc.recovered).toBe(true);
+    expect(doc.getPages()).toHaveLength(2);
+  });
+
   it("does not rebuild when an object stream exists but cannot be decoded", () => {
     const b = new PdfBuilder("%PDF-1.5\n");
     b.obj(1, "<< /Type /Catalog /Pages 2 0 R >>");

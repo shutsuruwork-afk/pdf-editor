@@ -10,7 +10,12 @@
 //    - 元が組み立て直しなしで読めたなら、保存後も組み立て直しなしで読める。
 //    - qpdf --check の判定が元より悪くならない。
 //    - 元が組み立て直しなしで読め、poppler の描画が揺らがないなら、描画が1画素も変わらない。
-// さらに、ファイルごとの結果（状態・ページ数・組み立て直し・オブジェクト数・展開できないストリーム数）を
+// 4. 編集せずに書き直すと（rewrite）：
+//    - 組み立て直しなしで読め、xref に載るのは文書から辿れるオブジェクトだけで、どれも元と同じ値（ページも同じ）。
+//    - 書き直したものを書き直しても、同じバイト列になる。
+//    - qpdf --check の判定が元より悪くならない。
+//    - 元が組み立て直しなしで読め、poppler の描画が揺らがないなら、描画が1画素も変わらない。
+// さらに、ファイルごとの結果（状態・ページ数・組み立て直し・オブジェクト数・展開できないストリーム数・書き直しで残る数）を
 // test/corpus/ の基準と比べる。変わったら（改善でも）基準を更新して差分をコミットする：
 //   UPDATE_CORPUS_BASELINE=1 GATE=1 pnpm --filter @pdf-editor/core test corpus
 import { spawnSync } from "node:child_process";
@@ -20,6 +25,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 import { PdfDocument, PdfError, PdfRef, PdfStream, type PdfObject } from "../../src";
+import { listed, live, valueKey } from "./live";
+import { randomBytesFrom, rng } from "./random";
 
 const sources = JSON.parse(readFileSync(new URL("../corpus/sources.json", import.meta.url), "utf8")) as {
   pdfjs: { commit: string };
@@ -66,9 +73,11 @@ interface Row {
   recovered: boolean;
   objects: number;
   undecodable: number;
+  /** 書き直しで残るオブジェクトの数（書き直せないときは -） */
+  kept: number | "-";
 }
 
-const rowText = (file: string, r: Row) => [file, r.status, r.pages, r.recovered, r.objects, r.undecodable].join("\t");
+const rowText = (file: string, r: Row) => [file, r.status, r.pages, r.recovered, r.objects, r.undecodable, r.kept].join("\t");
 
 export function corpusShard(shard: number, shards: number): void {
   const baselinePath = fileURLToPath(new URL(`../corpus/pdfjs-${shard}.tsv`, import.meta.url));
@@ -112,7 +121,7 @@ export function corpusShard(shard: number, shards: number): void {
         const fail = (what: string) => failures.push(`${file}: ${what}`);
         const data = new Uint8Array(readFileSync(join(pdfDir, file)));
         const password = pw.get(file) ?? "";
-        const row: Row = { status: "ok", pages: 0, recovered: false, objects: 0, undecodable: 0 };
+        const row: Row = { status: "ok", pages: 0, recovered: false, objects: 0, undecodable: 0, kept: "-" };
         let doc: PdfDocument | null = null;
         try {
           doc = PdfDocument.load(data, { password });
@@ -138,12 +147,59 @@ export function corpusShard(shard: number, shards: number): void {
           if (err instanceof PdfError) row.status = "load-error";
           else fail(`crashed while reading: ${(err as Error)?.stack ?? err}`);
         }
-        rows.push(rowText(file, row));
-        if (!doc) continue;
+        if (!doc) {
+          rows.push(rowText(file, row));
+          continue;
+        }
 
         // 2. 編集なし
         if (!Buffer.from(doc.save()).equals(Buffer.from(data))) fail("saving without changes changed the bytes");
-        if (row.status !== "ok") continue;
+        if (row.status !== "ok") {
+          rows.push(rowText(file, row));
+          continue;
+        }
+
+        // 4. 書き直す（3 は文書を編集するので、その前に編集していない文書で行う）
+        const originalPath = write(data);
+        const before = qpdf(originalPath, password);
+        const original = doc.recovered ? null : render(originalPath, password);
+        const checkRewrite = (doc: PdfDocument) => {
+          const deterministic = () => ({ randomBytes: randomBytesFrom(rng(file.length)) });
+          if (!doc.catalog) {
+            // 文書の本体（カタログ）がない：書き直すものがないので、PdfError で断る
+            expect(() => doc.rewrite(deterministic())).toThrow(PdfError);
+            return;
+          }
+          const want = live(doc);
+          row.kept = want.size;
+          const rewritten = doc.rewrite(deterministic());
+          const again = PdfDocument.load(rewritten, { password });
+          if (again.recovered) fail("the rewritten file needed reconstruction");
+          if ([...listed(again)].join() !== [...want].join()) fail("the rewritten file lists other objects than the reachable ones");
+          const got = live(again);
+          const diffs = [...want].filter(([num, gen]) => valueKey(again, again.getObject(num, gen), got) !== valueKey(doc, doc.getObject(num, gen), want));
+          if (diffs.length > 0) fail(`rewritten objects read back differently: ${diffs.slice(0, 10).map(([n]) => n).join(", ")}`);
+          const pagesOf = (d: PdfDocument) => d.getPages().map((p) => (p.ref ? `${p.ref.num} ${p.ref.gen}` : "-")).join();
+          if (pagesOf(again) !== pagesOf(doc)) fail("the rewritten file has other pages");
+          if (!Buffer.from(again.rewrite(deterministic())).equals(Buffer.from(rewritten))) fail("rewriting the rewritten file changed it");
+          const rewrittenPath = write(rewritten);
+          const q = qpdf(rewrittenPath, password);
+          if (q > before) fail(`qpdf --check got worse after rewriting (${before} → ${q})`);
+          if (original) {
+            const b = render(rewrittenPath, password);
+            if (!b) fail("poppler renders the original but not the rewritten file");
+            else if (!same(original, b)) {
+              const a2 = render(originalPath, password);
+              if (a2 && same(original, a2)) fail("rendering changed after rewriting");
+            }
+          }
+        };
+        try {
+          checkRewrite(doc);
+        } catch (err) {
+          fail(`could not rewrite: ${(err as Error)?.stack ?? err}`);
+        }
+        rows.push(rowText(file, row));
 
         // 3. 全オブジェクトを書き直す
         const encrypt = doc.trailer.get("Encrypt");
@@ -184,14 +240,12 @@ export function corpusShard(shard: number, shards: number): void {
         if (diffs.length > 0) fail(`objects read back differently: ${diffs.slice(0, 10).join(", ")}`);
         if (!doc.recovered && again.recovered) fail("the saved file needed reconstruction");
 
-        const originalPath = write(data);
         const savedPath = write(saved);
-        const before = qpdf(originalPath, password);
         const after = qpdf(savedPath, password);
         if (after > before) fail(`qpdf --check got worse (${before} → ${after})`);
 
         if (!doc.recovered) {
-          const a = render(originalPath, password);
+          const a = original;
           if (a) {
             const b = render(savedPath, password);
             if (!b) fail("poppler renders the original but not the saved file");

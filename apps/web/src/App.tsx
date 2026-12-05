@@ -38,11 +38,17 @@ export function App() {
     if (ok) setOpened({ doc: file.doc, password });
   }
 
-  // 画面は保存したバイト列から描く（見えているもの＝保存されるもの）
-  const view = useMemo(
-    () => opened && { data: opened.doc.save(), pages: opened.doc.getPages().map((p) => ({ ref: p.ref })) },
-    [opened],
-  );
+  // 画面は保存するバイト列（前の版を残さない書き直し）から描く。見えているもの＝保存されるもの
+  const view = useMemo(() => {
+    if (!opened) return null;
+    try {
+      return { data: opened.doc.rewrite(), pages: opened.doc.getPages().map((p) => ({ ref: p.ref })) };
+    } catch (err) {
+      // 書き出せない文書（カタログがないなど）は、描くものもない
+      if (!(err instanceof PdfError)) throw err;
+      return { error: err.message };
+    }
+  }, [opened]);
 
   return (
     <div style={{ fontFamily: "system-ui, sans-serif", minHeight: "100vh", display: "flex", flexDirection: "column" }}>
@@ -99,7 +105,12 @@ export function App() {
         )}
       </header>
       <main style={{ flex: 1, background: "#e8e8e8", padding: 16 }}>
-        {view && <PdfView data={view.data} password={opened!.password} pages={view.pages} />}
+        {view &&
+          ("error" in view ? (
+            <p role="alert">この文書は書き出せないため、表示できません：{view.error}</p>
+          ) : (
+            <PdfView data={view.data} password={opened!.password} pages={view.pages} />
+          ))}
       </main>
       <footer style={{ padding: "8px 24px", fontSize: 12, color: "#555" }}>
         ページの描画に pdf.js（

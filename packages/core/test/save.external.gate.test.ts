@@ -2,6 +2,7 @@
 // - qpdf --check：構造とストリームに誤りがない。
 // - qpdf で読んだ値：自分で暗号化した文字列・ストリームを、別の実装が同じ値に戻せる。
 // - pdftoppm（poppler）で描画：編集していないページは、保存の前後で1画素も変わらない。
+// - 書き直し保存（rewrite）：qpdf が見るオブジェクトは文書から辿れるものだけで、過去の版で消したものは qpdf にも見えない。
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -9,6 +10,7 @@ import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { PdfDict, PdfDocument, PdfRef, PdfStream, PdfString, type PdfObject } from "../src";
 import { PdfBuilder, enc } from "./helpers/build";
+import { listed } from "./helpers/live";
 import { randomBytesFrom, rng } from "./helpers/random";
 
 const dir = mkdtempSync(join(tmpdir(), "pdf-editor-save-"));
@@ -150,6 +152,72 @@ describe("saved files checked by independent implementations", () => {
     expect(execFileSync("qpdf", ["--version"], { encoding: "utf8" })).toMatch(/qpdf version/);
     expect(spawnSync("pdftoppm", ["-v"], { encoding: "utf8" }).stderr).toMatch(/pdftoppm version/);
   });
+});
+
+/** 1ページ目の内容の後ろにストリームを足した値（ページ辞書の新しい値と、足したストリームの参照） */
+function drawOnFirstPage(doc: PdfDocument, drawing: string) {
+  const page = doc.getPages()[0]!;
+  const added = doc.createObject(new PdfStream(new PdfDict(), enc(drawing), 0));
+  const contents = doc.resolve(page.dict.get("Contents"));
+  const list: PdfObject[] = Array.isArray(contents) ? [...contents] : [page.dict.get("Contents")!];
+  const pd = new PdfDict(new Map(page.dict.map));
+  pd.map.set("Contents", [...list, added]);
+  doc.setObject(page.ref!, pd);
+  return { page, added };
+}
+
+/** qpdf が見るオブジェクト（番号 → 世代）。容れ物（オブジェクトストリーム・xref ストリーム）は除く。 */
+function qpdfObjects(path: string, password: string): Map<number, number> {
+  const out = new Map<number, number>();
+  for (const [k, v] of Object.entries(qpdfJson(path, password).qpdf[1])) {
+    const m = /^obj:(\d+) (\d+) R$/.exec(k);
+    const type = (v.stream as { dict?: Record<string, string> } | undefined)?.dict?.["/Type"];
+    if (m && type !== "/ObjStm" && type !== "/XRef") out.set(Number(m[1]), Number(m[2]));
+  }
+  return new Map([...out].sort((a, b) => a[0] - b[0]));
+}
+
+describe("rewritten files checked by independent implementations", () => {
+  for (const [name, make, password] of corpus) {
+    it(name, () => {
+      const random = randomBytesFrom(rng(name.length + 7));
+      const original = make();
+      const before = render(file(original), password);
+
+      // 1. 編集せずに書き直す：構造に誤りがなく、全ページが1画素も変わらない。qpdf が見るのは文書から辿れるものだけ。
+      const r1 = PdfDocument.load(original, { password }).rewrite({ randomBytes: random });
+      const r1Path = file(r1);
+      expectQpdfClean(r1Path, password);
+      expect(render(r1Path, password)).toEqual(before);
+      expect([...qpdfObjects(r1Path, password)]).toEqual([...listed(PdfDocument.load(r1, { password }))]);
+
+      // 2. 描き足して書き直す：1ページ目だけが変わり、足した内容を qpdf が読める
+      const doc2 = PdfDocument.load(original, { password });
+      const drawing = "% added before rewriting\n0 0.4 0.9 rg 0 0 50 50 re f";
+      const { added } = drawOnFirstPage(doc2, drawing);
+      const r2 = doc2.rewrite({ randomBytes: random });
+      const r2Path = file(r2);
+      expectQpdfClean(r2Path, password);
+      const after = render(r2Path, password);
+      expect(after[0]).not.toEqual(before[0]);
+      for (let i = 1; i < before.length; i++) expect(after[i]).toEqual(before[i]);
+      expect(qpdfStreamData(r2Path, password, added.num).toString("latin1")).toBe(drawing);
+
+      // 3. 増分保存で描き足した版の上で、描き足しを外して書き直す：見た目は元どおりで、足したものは qpdf にも見えない
+      const doc3 = PdfDocument.load(original, { password });
+      const { page, added: secret } = drawOnFirstPage(doc3, "% a secret drawing\n1 0 0 rg 0 0 80 80 re f");
+      const withHistory = doc3.save({ randomBytes: random });
+      expect(qpdfObjects(file(withHistory), password).has(secret.num)).toBe(true);
+      const doc4 = PdfDocument.load(withHistory, { password });
+      doc4.setObject(page.ref!, page.dict);
+      const r3 = doc4.rewrite({ randomBytes: random });
+      const r3Path = file(r3);
+      expectQpdfClean(r3Path, password);
+      expect(render(r3Path, password)).toEqual(before);
+      expect(qpdfObjects(r3Path, password).has(secret.num)).toBe(false);
+      if (!password && !PdfDocument.load(original).isEncrypted) expect(Buffer.from(r3).includes("a secret drawing")).toBe(false);
+    }, 60_000);
+  }
 });
 
 describe("render comparison sanity", () => {

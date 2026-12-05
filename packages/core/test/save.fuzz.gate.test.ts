@@ -1,6 +1,7 @@
 // 書き出しの乱数検査（決まった種で再現できる）。
 // 1. 乱数で作ったオブジェクトを書いて読み直すと、同じものに戻る。
 // 2. 乱数の編集を保存して読み直すと、編集したものは新しい値、それ以外は元の値で読める。
+// 3. 乱数の編集をして書き直すと（rewrite）、文書から辿れるオブジェクトだけが同じ値で残り、書き直しを繰り返しても同じになる。
 import { readFileSync } from "node:fs";
 import { deflateSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
@@ -16,6 +17,7 @@ import {
   type PdfObject,
 } from "../src";
 import { PdfBuilder, basicObjects, enc } from "./helpers/build";
+import { listed, live, valueKey } from "./helpers/live";
 import { randomBytesFrom, randomObject, rng } from "./helpers/random";
 
 describe("writer fuzz", () => {
@@ -153,6 +155,58 @@ describe("incremental save fuzz", () => {
           expect(again.recovered).toBe(false);
           for (const [ref, want] of expected.values()) expectSame(again, ref, want);
           current = out;
+        }
+      }
+    }, 300_000);
+  }
+});
+
+describe("rewrite fuzz", () => {
+  for (const [name, data, password, rounds] of seeds()) {
+    it(`${name}: after random edits, exactly the reachable objects are written, with their values`, () => {
+      const r = rng(name.length * 104729 + rounds);
+      for (let round = 0; round < rounds; round++) {
+        // 半分は、増分保存で過去の版を作ってから書き直す
+        let current = data;
+        if (r() < 0.5) {
+          const d = PdfDocument.load(current, { password });
+          const targets = editable(d);
+          if (targets.length > 0) d.setObject(targets[Math.floor(r() * targets.length)]!, new PdfDict(new Map([["Old", randomObject(r)]])));
+          current = d.save({ randomBytes: randomBytesFrom(r) });
+        }
+        const doc = PdfDocument.load(current, { password });
+        const targets = editable(doc);
+        const edits = 1 + Math.floor(r() * 4);
+        for (let i = 0; i < edits; i++) {
+          const k = r();
+          const value =
+            k < 0.3
+              ? new PdfStream(new PdfDict(new Map([["Note", randomObject(r)]])), Uint8Array.from({ length: Math.floor(r() * 100) }, () => Math.floor(r() * 256)), 0)
+              : new PdfDict(new Map([["Value", randomObject(r)]]));
+          if (k < 0.6 && targets.length > 0) doc.setObject(targets[Math.floor(r() * targets.length)]!, value);
+          else doc.createObject(value);
+        }
+
+        const seed = Math.floor(r() * 2 ** 31);
+        const out = doc.rewrite({ randomBytes: randomBytesFrom(rng(seed)) });
+        const again = PdfDocument.load(out, { password });
+        expect(again.recovered).toBe(false);
+        const want = live(doc);
+        expect([...listed(again)]).toEqual([...want]);
+        const got = live(again);
+        for (const [num, gen] of want) {
+          expect(valueKey(again, again.getObject(num, gen), got), `object ${num}`).toBe(valueKey(doc, doc.getObject(num, gen), want));
+        }
+        // 書き直しを書き直すと同じ。暗号化された文書では、新しいストリームを暗号化する1回目だけ乱数を多く使うので、
+        // 初期化ベクトルと ID がずれる。そのときはバイト列ではなく中身を比べる。
+        const twice = again.rewrite({ randomBytes: randomBytesFrom(rng(seed)) });
+        if (!doc.isEncrypted) expect(Buffer.from(twice).equals(Buffer.from(out))).toBe(true);
+        else {
+          const third = PdfDocument.load(twice, { password });
+          expect([...listed(third)]).toEqual([...want]);
+          for (const [num, gen] of want) {
+            expect(valueKey(third, third.getObject(num, gen), got)).toBe(valueKey(again, again.getObject(num, gen), got));
+          }
         }
       }
     }, 300_000);

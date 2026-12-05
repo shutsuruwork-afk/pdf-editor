@@ -2,6 +2,7 @@
 // 増分保存の組み立ては document.ts の save() が行う。
 
 import { PdfError } from "./errors";
+import { deflate } from "./filters/deflate";
 import { PdfDict, PdfName, PdfRef, PdfStream, PdfString, type PdfObject } from "./objects";
 
 /** 推奨される1行の長さ（§7.5.1：255バイトを超えない）より余裕を持って改行する目安 */
@@ -80,9 +81,13 @@ export function formatNumber(n: number): string {
 }
 
 const HEX = "0123456789abcdef";
+/** そのまま書ける文字（0x21〜0x7e のうち、区切り文字と # を除く） */
+const PLAIN_NAME = /^[!"$&'*+,\-.0-9:;=?@A-Z\\^_`a-z|~]*$/;
 
 /** 名前を書く（§7.3.5）。範囲外のバイト・区切り文字・# は #xx で書く。 */
 export function formatName(name: string): string {
+  // ほとんどの名前は、そのまま書ける文字だけでできている
+  if (PLAIN_NAME.test(name)) return `/${name}`;
   let bytes: ArrayLike<number>;
   if ([...name].some((c) => c.codePointAt(0)! > 0xff)) {
     bytes = new TextEncoder().encode(name); // コードで作った名前（読んだ名前は1文字=1バイト）
@@ -226,10 +231,10 @@ function byteWidth(v: number): number {
 
 /**
  * ストリーム形式の xref を書く（§7.5.8）。num は xref ストリーム自身の番号で、自身の行も含める。
- * dict には /Size・/Root・/Prev などを入れておく（/Type・/W・/Index・/Length はここで足す）。
- * 戻り値は xref の位置。xref ストリームは暗号化しない。
+ * dict には /Size・/Root・/Prev などを入れておく（/Type・/W・/Index・/Length・/Filter はここで決める）。
+ * compress なら Flate で圧縮する。戻り値は xref の位置。xref ストリームは暗号化しない。
  */
-export function writeXrefStream(w: ByteWriter, num: number, rows: Map<number, XrefRow>, dict: PdfDict): number {
+export function writeXrefStream(w: ByteWriter, num: number, rows: Map<number, XrefRow>, dict: PdfDict, compress = false): number {
   const at = w.position;
   const all = new Map(rows);
   all.set(num, { type: 1, offset: at, gen: 0 });
@@ -259,7 +264,35 @@ export function writeXrefStream(w: ByteWriter, num: number, rows: Map<number, Xr
   d.map.set("Index", parts.flat());
   d.map.delete("Filter");
   d.map.delete("DecodeParms");
-  writeIndirect(w, num, 0, new PdfStream(d, data, 0));
+  if (compress) d.map.set("Filter", new PdfName("FlateDecode"));
+  writeIndirect(w, num, 0, new PdfStream(d, compress ? deflate(data) : data, 0));
   w.text(`startxref\n${at}\n%%EOF\n`);
   return at;
+}
+
+/**
+ * オブジェクトストリーム（§7.5.7）を作る。objects は [番号, 値] の並びで、値はストリーム以外・世代0のもの。
+ * 中の文字列は個別には暗号化しない（暗号化された文書では、ストリームごと暗号化する）。Flate で圧縮する。
+ */
+export function objectStream(objects: [number, PdfObject][]): PdfStream {
+  const body = new ByteWriter();
+  const offsets: number[] = [];
+  for (const [, value] of objects) {
+    offsets.push(body.position);
+    writeObject(body, value);
+    body.text("\n");
+  }
+  const header = objects.map(([num], i) => `${num} ${offsets[i]}`).join(" ") + "\n";
+  const data = new Uint8Array(header.length + body.position);
+  for (let i = 0; i < header.length; i++) data[i] = header.charCodeAt(i);
+  data.set(body.toBytes(), header.length);
+  const dict = new PdfDict(
+    new Map<string, PdfObject>([
+      ["Type", new PdfName("ObjStm")],
+      ["N", objects.length],
+      ["First", header.length],
+      ["Filter", new PdfName("FlateDecode")],
+    ]),
+  );
+  return new PdfStream(dict, deflate(data), 0);
 }

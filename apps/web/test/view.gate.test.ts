@@ -354,6 +354,17 @@ describe("page display in a real browser", () => {
     await s.context.close();
   }, 60_000);
 
+  it("says so, instead of breaking, for a document it cannot write out", async () => {
+    // trailer の /Root が存在しないオブジェクトを指し、ファイルのどこにもカタログがない：ページもない
+    const data = Buffer.from(makePdf(["<< /Note (no catalog) >>"]).toString("latin1").replace("/Root 1 0 R", "/Root 99 0 R"), "latin1");
+    const s = await open();
+    await upload(s.page, "no-catalog.pdf", data);
+    await s.page.getByRole("alert").filter({ hasText: "この文書は書き出せないため、表示できません" }).waitFor();
+    expect(await s.page.locator("[data-page]").count()).toBe(0);
+    expect(s.problems).toEqual([]);
+    await s.context.close();
+  }, 60_000);
+
   it("ships the pdf.js licence with the app", async () => {
     const s = await open();
     const href = await s.page.getByRole("link", { name: "Apache License 2.0" }).getAttribute("href");
