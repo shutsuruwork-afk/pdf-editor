@@ -1,0 +1,184 @@
+{
+ "paragraphs": [
+  {
+   "tag": "p",
+   "lines": [
+    "Tables put short phrases side by side, and each cell wraps on its own without regard to its neighbours. Forms repeat the same short",
+    "labels many times, with ruled boxes that show where each answer belongs."
+   ]
+  },
+  {
+   "tag": "p",
+   "lines": [
+    "Table 2. Cover by type of contract and by the age of the insured person"
+   ]
+  },
+  {
+   "tag": "th",
+   "lines": [
+    "Contract"
+   ]
+  },
+  {
+   "tag": "th",
+   "lines": [
+    "Age of the insured",
+    "person at signing"
+   ]
+  },
+  {
+   "tag": "th",
+   "lines": [
+    "Amount of",
+    "credit"
+   ]
+  },
+  {
+   "tag": "th",
+   "lines": [
+    "Events that are covered"
+   ]
+  },
+  {
+   "tag": "th",
+   "lines": [
+    "Premium per",
+    "month"
+   ]
+  },
+  {
+   "tag": "td",
+   "lines": [
+    "Standard cover for a",
+    "single borrower"
+   ]
+  },
+  {
+   "tag": "td",
+   "lines": [
+    "Under 61"
+   ]
+  },
+  {
+   "tag": "td",
+   "lines": [
+    "Up to 21,500",
+    "euros"
+   ]
+  },
+  {
+   "tag": "td",
+   "lines": [
+    "Death, and total and irreversible loss of autonomy"
+   ]
+  },
+  {
+   "tag": "td",
+   "lines": [
+    "12.40"
+   ]
+  },
+  {
+   "tag": "td",
+   "lines": [
+    "Standard cover for a",
+    "single borrower"
+   ]
+  },
+  {
+   "tag": "td",
+   "lines": [
+    "Under 61"
+   ]
+  },
+  {
+   "tag": "td",
+   "lines": [
+    "More than",
+    "21,500 euros"
+   ]
+  },
+  {
+   "tag": "td",
+   "lines": [
+    "Death, total and irreversible loss of autonomy, and",
+    "temporary incapacity for work lasting more than ninety",
+    "days"
+   ]
+  },
+  {
+   "tag": "td",
+   "lines": [
+    "19.85"
+   ]
+  },
+  {
+   "tag": "td",
+   "lines": [
+    "Senior cover"
+   ]
+  },
+  {
+   "tag": "td",
+   "lines": [
+    "61 to 64"
+   ]
+  },
+  {
+   "tag": "td",
+   "lines": [
+    "Any amount"
+   ]
+  },
+  {
+   "tag": "td",
+   "lines": [
+    "Death, and total and irreversible loss of autonomy"
+   ]
+  },
+  {
+   "tag": "td",
+   "lines": [
+    "27.10"
+   ]
+  },
+  {
+   "tag": "td",
+   "lines": [
+    "Senior cover with a",
+    "reduced benefit"
+   ]
+  },
+  {
+   "tag": "td",
+   "lines": [
+    "65 to 74"
+   ]
+  },
+  {
+   "tag": "td",
+   "lines": [
+    "Any amount"
+   ]
+  },
+  {
+   "tag": "td",
+   "lines": [
+    "Death"
+   ]
+  },
+  {
+   "tag": "td",
+   "lines": [
+    "31.00"
+   ]
+  },
+  {
+   "tag": "p",
+   "lines": [
+    "Justified text hides the natural width of each line, because the spaces stretch to fill the measure. Captions sit close to the figure they",
+    "describe and are often centred beneath it."
+   ]
+  }
+ ]
+}

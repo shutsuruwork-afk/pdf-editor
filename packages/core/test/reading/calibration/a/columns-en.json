@@ -1,0 +1,11 @@
+{
+ "paragraphs": [
+  {"lines": ["Typesetting systems decide where to break lines by", "measuring the width of every word, the space between", "words, and the room that is left on the line. Justified", "text stretches those spaces so that both edges are", "straight. A document is more than a picture of text. It", "has paragraphs, lines and words, and each of them", "has a shape that a careful reader notices immediately", "when it changes."]},
+  {"lines": ["When a paragraph is edited, the lines after the change", "should flow again, but nothing else on the page may", "move by even a single pixel."]},
+  {"lines": ["Columns, tables, lists and headings all change how a", "reader moves through the page, and an editor that", "understands them can keep their structure intact. The", "quick brown fox jumps over the lazy dog while the", "editor keeps every line exactly where the author placed", "it."]},
+  {"lines": ["A document is more than a picture of text. It has", "paragraphs, lines and words, and each of them has a", "shape that a careful reader notices immediately when it", "changes."]},
+  {"lines": ["Typesetting systems decide where to break lines by", "measuring the width of every word, the space between", "words, and the room that is left on the line. Justified", "text stretches those spaces so that both edges are", "straight."]},
+  {"lines": ["Short paragraph."]},
+  {"lines": ["When a paragraph is edited, the lines after the change", "should flow again, but nothing else on the page may", "move by even a single pixel. Columns, tables, lists and", "headings all change how a reader moves through the", "page, and an editor that understands them can keep", "their structure intact."]}
+ ]
+}

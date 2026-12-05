@@ -1,0 +1,32 @@
+{
+ "paragraphs": [
+  {"lines": ["Tables put short phrases side by side, and each cell wraps on its own without regard to its neighbours. Forms repeat the same short", "labels many times, with ruled boxes that show where each answer belongs."]},
+  {"lines": ["Table 2. Cover by type of contract and by the age of the insured person"]},
+  {"lines": ["Contract"]},
+  {"lines": ["Age of the insured", "person at signing"]},
+  {"lines": ["Amount of", "credit"]},
+  {"lines": ["Events that are covered"]},
+  {"lines": ["Premium per", "month"]},
+  {"lines": ["Standard cover for a", "single borrower"]},
+  {"lines": ["Under 61"]},
+  {"lines": ["Up to 21,500", "euros"]},
+  {"lines": ["Death, and total and irreversible loss of autonomy"]},
+  {"lines": ["12.40"]},
+  {"lines": ["Standard cover for a", "single borrower"]},
+  {"lines": ["Under 61"]},
+  {"lines": ["More than", "21,500 euros"]},
+  {"lines": ["Death, total and irreversible loss of autonomy, and", "temporary incapacity for work lasting more than ninety", "days"]},
+  {"lines": ["19.85"]},
+  {"lines": ["Senior cover"]},
+  {"lines": ["61 to 64"]},
+  {"lines": ["Any amount"]},
+  {"lines": ["Death, and total and irreversible loss of autonomy"]},
+  {"lines": ["27.10"]},
+  {"lines": ["Senior cover with a", "reduced benefit"]},
+  {"lines": ["65 to 74"]},
+  {"lines": ["Any amount"]},
+  {"lines": ["Death"]},
+  {"lines": ["31.00"]},
+  {"lines": ["Justified text hides the natural width of each line, because the spaces stretch to fill the measure. Captions sit close to the figure they", "describe and are often centred beneath it."]}
+ ]
+}

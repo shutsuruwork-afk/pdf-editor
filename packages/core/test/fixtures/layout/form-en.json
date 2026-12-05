@@ -1,0 +1,326 @@
+{
+ "paragraphs": [
+  {
+   "tag": "h1",
+   "lines": [
+    "Form 20-A Annual Household Statement"
+   ]
+  },
+  {
+   "tag": "p",
+   "lines": [
+    "Complete every line that applies to you. If a line does not apply, leave it blank; do not enter zero. Keep a copy of this statement and of every",
+    "attachment with your records for at least three years."
+   ]
+  },
+  {
+   "tag": "div",
+   "lines": [
+    "Your first name and middle initial"
+   ]
+  },
+  {
+   "tag": "div",
+   "lines": [
+    "Alex J."
+   ]
+  },
+  {
+   "tag": "div",
+   "lines": [
+    "Last name"
+   ]
+  },
+  {
+   "tag": "div",
+   "lines": [
+    "Morgan"
+   ]
+  },
+  {
+   "tag": "div",
+   "lines": [
+    "Identification number"
+   ]
+  },
+  {
+   "tag": "div",
+   "lines": [
+    "123-45-6789"
+   ]
+  },
+  {
+   "tag": "div",
+   "lines": [
+    "Home address (number and street). If you have a P.O. box, see the instructions."
+   ]
+  },
+  {
+   "tag": "div",
+   "lines": [
+    "742 Evergreen Terrace"
+   ]
+  },
+  {
+   "tag": "div",
+   "lines": [
+    "Apt. no."
+   ]
+  },
+  {
+   "tag": "div",
+   "lines": [
+    "4B"
+   ]
+  },
+  {
+   "tag": "div",
+   "lines": [
+    "Daytime phone"
+   ]
+  },
+  {
+   "tag": "div",
+   "lines": [
+    "555-0142"
+   ]
+  },
+  {
+   "tag": "div",
+   "lines": [
+    "City, town, or post office"
+   ]
+  },
+  {
+   "tag": "div",
+   "lines": [
+    "Springfield"
+   ]
+  },
+  {
+   "tag": "div",
+   "lines": [
+    "State"
+   ]
+  },
+  {
+   "tag": "div",
+   "lines": [
+    "OR"
+   ]
+  },
+  {
+   "tag": "div",
+   "lines": [
+    "ZIP code"
+   ]
+  },
+  {
+   "tag": "div",
+   "lines": [
+    "97477"
+   ]
+  },
+  {
+   "tag": "div",
+   "lines": [
+    "Country"
+   ]
+  },
+  {
+   "tag": "h2",
+   "lines": [
+    "Part I Income"
+   ]
+  },
+  {
+   "tag": "div",
+   "lines": [
+    "1 Wages, salaries, tips, and other compensation. Attach every statement that you received from an",
+    "employer during the year"
+   ]
+  },
+  {
+   "tag": "div",
+   "lines": [
+    "1"
+   ]
+  },
+  {
+   "tag": "div",
+   "lines": [
+    "52,340.00"
+   ]
+  },
+  {
+   "tag": "div",
+   "lines": [
+    "2 Taxable interest"
+   ]
+  },
+  {
+   "tag": "div",
+   "lines": [
+    "2"
+   ]
+  },
+  {
+   "tag": "div",
+   "lines": [
+    "118.25"
+   ]
+  },
+  {
+   "tag": "div",
+   "lines": [
+    "3 Ordinary dividends"
+   ]
+  },
+  {
+   "tag": "div",
+   "lines": [
+    "3"
+   ]
+  },
+  {
+   "tag": "div",
+   "lines": [
+    "64.10"
+   ]
+  },
+  {
+   "tag": "div",
+   "lines": [
+    "4 Other income from the attached schedule, including amounts that were reported to you after the end of",
+    "the year and amounts that were paid to you in a foreign currency"
+   ]
+  },
+  {
+   "tag": "div",
+   "lines": [
+    "4"
+   ]
+  },
+  {
+   "tag": "div",
+   "lines": [
+    "1,200.00"
+   ]
+  },
+  {
+   "tag": "div",
+   "lines": [
+    "5 Add lines 1 through 4. This is your total income"
+   ]
+  },
+  {
+   "tag": "div",
+   "lines": [
+    "5"
+   ]
+  },
+  {
+   "tag": "div",
+   "lines": [
+    "53,722.35"
+   ]
+  },
+  {
+   "tag": "h2",
+   "lines": [
+    "Part II Adjustments"
+   ]
+  },
+  {
+   "tag": "div",
+   "lines": [
+    "6 Contributions to a retirement plan"
+   ]
+  },
+  {
+   "tag": "div",
+   "lines": [
+    "6"
+   ]
+  },
+  {
+   "tag": "div",
+   "lines": [
+    "3,000.00"
+   ]
+  },
+  {
+   "tag": "div",
+   "lines": [
+    "7 Educator expenses"
+   ]
+  },
+  {
+   "tag": "div",
+   "lines": [
+    "7"
+   ]
+  },
+  {
+   "tag": "div",
+   "lines": [
+    "8 Subtract the total of lines 6 and 7 from line 5. This is your adjusted income"
+   ]
+  },
+  {
+   "tag": "div",
+   "lines": [
+    "8"
+   ]
+  },
+  {
+   "tag": "div",
+   "lines": [
+    "50,722.35"
+   ]
+  },
+  {
+   "tag": "h2",
+   "lines": [
+    "Sign here"
+   ]
+  },
+  {
+   "tag": "p",
+   "lines": [
+    "Under penalties of perjury, I declare that I have examined this statement and the accompanying schedules, and that to the best of my knowledge and",
+    "belief they are true, correct, and complete."
+   ]
+  },
+  {
+   "tag": "div",
+   "lines": [
+    "Your signature"
+   ]
+  },
+  {
+   "tag": "div",
+   "lines": [
+    "Date"
+   ]
+  },
+  {
+   "tag": "div",
+   "lines": [
+    "04/12/2026"
+   ]
+  },
+  {
+   "tag": "div",
+   "lines": [
+    "Your occupation"
+   ]
+  },
+  {
+   "tag": "div",
+   "lines": [
+    "Typesetter"
+   ]
+  }
+ ]
+}

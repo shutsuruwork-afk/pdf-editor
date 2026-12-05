@@ -1,0 +1,11 @@
+{
+ "paragraphs": [
+  {"lines": ["Notes on breaking lines"]},
+  {"lines": ["Narrow gutters save paper, but they leave less room to tell one column from the next. Headings are usually set apart", "by size or weight, and by the space that surrounds them. A list item hangs from its marker, and its later lines align with", "the first word rather than with the marker."]},
+  {"lines": ["Footnotes are smaller than the body and are separated from it by a short rule. When the last line of a paragraph", "happens to be full, only the sense of the words shows where it ends."]},
+  {"lines": ["A page is a fixed arrangement of marks, and the reader rebuilds its structure from spacing, alignment and meaning.", "Line breaks carry no record of why they were made, so a wrapped line and a deliberate break look the same on paper."]},
+  {"lines": ["An editor must decide which lines move together before it can change a single word safely. Justified text hides the", "natural width of each line, because the spaces stretch to fill the measure."]},
+  {"lines": ["Tables put short phrases side by side, and each cell wraps on its own without regard to its neighbours. Forms repeat", "the same short labels many times, with ruled boxes that show where each answer belongs on the page that is filled in.", "Captions sit close to the figure they describe and are often centred beneath it. Running heads and page numbers repeat", "on every page and never join the text of the body. The first line of a paragraph is often indented, and that small offset", "is the only sign of a new start. A careful reader notices at once when the rhythm of the lines is disturbed by a clumsy", "correction."]},
+  {"lines": ["Nothing outside the edited paragraph may move, not even by the width of a hair."]}
+ ]
+}

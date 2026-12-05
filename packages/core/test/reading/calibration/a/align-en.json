@@ -1,0 +1,8 @@
+{
+ "paragraphs": [
+  {"lines": ["The quick brown fox jumps over the lazy dog while the editor keeps every line exactly where the author", "placed it."]},
+  {"lines": ["When a paragraph is edited, the lines after the change should flow again, but nothing else on the page may", "move by even a single pixel."]},
+  {"lines": ["Short paragraph."]},
+  {"lines": ["A document is more than a picture of text. It has paragraphs, lines and words, and each of them has a shape", "that a careful reader notices immediately when it changes."]}
+ ]
+}

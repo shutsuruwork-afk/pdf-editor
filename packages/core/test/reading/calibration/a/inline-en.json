@@ -1,0 +1,8 @@
+{
+ "paragraphs": [
+  {"lines": ["Some words are bold, some are italic, and some are monospaced() within the same line of text."]},
+  {"lines": ["Water is H2O and the area is 3 m2; a footnote mark follows this sentence.1 Then the text continues normally."]},
+  {"lines": ["A larger word and a smaller word change the size inside a paragraph."]},
+  {"lines": ["Letter spaced words sit next to normal words."]}
+ ]
+}

@@ -1,10 +1,15 @@
 // 行・段落の推定（§9.4 の字の位置から）。正解つきのPDF（test/fixtures/layout、Chromium の組版）と、組み立てたページ。
-// コーパスの構造タグとの比較は layout-corpus.gate.test.ts。
-import { readFileSync, readdirSync } from "node:fs";
+// Chromium の文書ごとの結果（正解の段落のうち一致・別の読み方として一致・分けすぎ・まとめすぎ、行の一致、行の文字列まで
+// 同じか）は fixtures/layout/results.tsv が基準。すべて合う文書は、行の文字列と段落の順まで厳密に確かめる。苦手な類の
+// 文書（docs/layout.md）は合わない数を基準に残し、変わったら（改善でも）基準を更新して差分をコミットする：
+//   UPDATE_LAYOUT_BASELINE=1 npx vitest run layout.test
+// コーパスの構造タグとの比較は layout-corpus.gate.test.ts、読み取りの正解との比較は layout-reading.gate.test.ts。
+import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { PdfDocument, TextExtractor, layoutText, type PageText, type TextLayout } from "../src";
 import { PdfBuilder, enc } from "./helpers/build";
+import { align, combine, labelsOf, score, type Reading } from "./helpers/reading";
 import { pageBounds } from "./helpers/structure";
 
 const HELVETICA = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>";
@@ -33,15 +38,40 @@ const at = (x: number, y: number, s: string) => `BT /F1 10 Tf ${x} ${y} Td (${s}
 
 describe("line and paragraph inference", () => {
   const dir = fileURLToPath(new URL("./fixtures/layout/", import.meta.url));
-  for (const name of readdirSync(dir).filter((f) => f.endsWith(".json")).map((f) => f.slice(0, -5)).sort()) {
+  const names = readdirSync(dir).filter((f) => f.endsWith(".json")).map((f) => f.slice(0, -5)).sort();
+  const HEADER = "name\tparagraphs\texact\topen\tsplit\tmerged\tlines\tlineExact\ttext";
+  const baseline = readFileSync(`${dir}results.tsv`, "utf8");
+  // 合字（ﬂ）と全角の括弧は、PDF の ToUnicode のとおりに読むので、比べる前にそろえる
+  const norm = (ps: readonly (readonly string[])[]) => ps.map((lines) => lines.map((l) => l.normalize("NFKC")));
+  const load = (name: string) => {
+    const doc = PdfDocument.load(new Uint8Array(readFileSync(`${dir}${name}.pdf`)));
+    const p = doc.getPages()[0]!.dict;
+    const bounds = pageBounds(doc, p);
+    const chars = new TextExtractor(doc).page(p).chars;
+    return { chars, bounds, layout: layoutText(chars, { bounds }), want: JSON.parse(readFileSync(`${dir}${name}.json`, "utf8")) as Reading };
+  };
+
+  it("matches what Chromium set, document by document, as recorded", () => {
+    const rows = names.map((name) => {
+      const { chars, bounds, layout, want } = load(name);
+      // 正解の行（文字列）をページの字に結び付けて、字の集まりで比べる（test/helpers/reading.ts）
+      const truth = align(chars, want, bounds);
+      expect(truth.missed, name).toEqual([]);
+      const s = score(layout, labelsOf(name, 1, chars, ["chromium"], truth.inks, combine([truth])));
+      const same = JSON.stringify(norm(paragraphs(layout))) === JSON.stringify(norm(want.paragraphs.map((x) => x.lines)));
+      return [name, s.paragraphs, s.exact, s.open, s.split, s.merged, s.lines, s.lineExact, same ? "same" : "differs"].join("\t");
+    });
+    const text = `${[HEADER, ...rows].join("\n")}\n`;
+    if (process.env.UPDATE_LAYOUT_BASELINE === "1") writeFileSync(`${dir}results.tsv`, text);
+    else expect(text).toBe(baseline);
+  });
+
+  for (const row of baseline.split("\n").slice(1)) {
+    const [name, total, exact, , , , , , text] = row.split("\t");
+    if (!name || total !== exact || text !== "same") continue;
     it(`finds the lines and paragraphs Chromium set in ${name}`, () => {
-      const doc = PdfDocument.load(new Uint8Array(readFileSync(`${dir}${name}.pdf`)));
-      const p = doc.getPages()[0]!.dict;
-      const layout = layoutText(new TextExtractor(doc).page(p).chars, { bounds: pageBounds(doc, p) });
-      const want = (JSON.parse(readFileSync(`${dir}${name}.json`, "utf8")) as { paragraphs: { lines: string[] }[] }).paragraphs;
-      // 合字（ﬂ）と全角の括弧は、PDF の ToUnicode のとおりに読むので、比べる前にそろえる
-      const norm = (ps: string[][]) => ps.map((lines) => lines.map((l) => l.normalize("NFKC")));
-      expect(norm(paragraphs(layout))).toEqual(norm(want.map((x) => x.lines)));
+      const { layout, want } = load(name);
+      expect(norm(paragraphs(layout))).toEqual(norm(want.paragraphs.map((x) => x.lines)));
     });
   }
 
