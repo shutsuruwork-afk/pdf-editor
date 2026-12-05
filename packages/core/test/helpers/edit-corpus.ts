@@ -16,6 +16,9 @@
 //    - qpdf --check の判定が元より悪くならない。
 //    - 入れた字に、poppler が何かを描く（描かなければ、字形のない字を「書ける」と判定している）。消した字は描かれて
 //      いたのに、ページの中に入れた字が描かれないなら失敗。字の側の理由でないと確かめたものだけ NO_INK に残す。
+//      これを確かめるのは、字形がファイルの中にある書体（埋め込みのプログラム・Type 3）だけ。埋め込まれていない書体の
+//      字は、poppler がその機械に入っている代わりの書体で描くので、描かれるかどうかは機械によって変わる
+//      （基準には external と残す。帯の外が変わらないこと・qpdf の判定は、どの書体でも確かめる）。
 // ファイルごとの結果（調べたページ数・編集できる行の数/行の数・変わった編集の数/試した数・断った数・
 // 書き直しの描画・消したときの描画・入れたときの描画）を test/corpus/edit-N.tsv の基準と比べる。
 // 変わったら（改善でも）基準を更新して差分をコミットする：
@@ -28,7 +31,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 import {
   DocumentEditor, EditError, PageEditor, PdfDict, PdfDocument, PdfError, PdfName, PdfStream, deflate, inherited, loadPredefined, originalGlyphs,
-  pageContent, parseContent, patchContent, type EditableLine, type LineCell, type PageText, type PdfObject, type TextChar,
+  pageContent, parseContent, patchContent, type EditableLine, type LineCell, type PageText, type PdfFont, type PdfObject, type TextChar,
 } from "../../src";
 import { passwords, pdfDir, pdfjs, sources } from "./corpus";
 import { randomBytesFrom, rng } from "./random";
@@ -44,12 +47,14 @@ const NO_INK: Record<string, string> = {
   "ShowText-ShadingPattern.pdf": "outside the extent of the shading pattern that paints the text",
   "pattern_text_embedded_font.pdf": "outside the extent of the pattern that paints the text",
   "perf_shadings_axial_radial.pdf": "outside the extent of the shading pattern that paints the text",
-  // 埋め込まれていない書体（Identity-H）。poppler の代わりの書体に、その字（U+1D79）がない
-  "issue12418_reduced.pdf": "the font is not embedded, and poppler's substitute has no glyph for the character",
   // /W の範囲が重なっている（32 [719] 0 180 719 …）。poppler は CID 33 以上の幅を既定の 1000 と読み、行が
   // ページの右端を越える（字形はフォントにある：fontTools で確かめた）
   "issue9915_reduced.pdf": "poppler reads overlapping /W ranges differently and advances the line off the page",
 };
+/** 字形がファイルの中にある書体か。そうでない書体の字は、poppler がその機械の代わりの書体で描く */
+const inFile = (font: PdfFont) => font.embedded || font.kind === "Type3";
+/** 描かれたか（drawn・nothing）を基準に残すのは、字形がファイルの中にあるときだけ。ほかは external */
+const ink = (result: string, fonts: readonly PdfFont[]) => ((result === "drawn" || result === "nothing") && !fonts.every(inFile) ? "external" : result);
 const DPI = 72;
 const RENDER_TIMEOUT = 20_000;
 const qpdfBadness = (status: number | null) => (status === 0 ? 0 : status === 3 ? 1 : 2);
@@ -432,7 +437,10 @@ export function editCorpusShard(shard: number, shards: number): void {
           // 消す：見える字（空白でない字）のうち、行の中ほどのもの
           const visible = line.elements.map((e, i) => (isCell(e) && e.text.trim() !== "" ? i : -1)).filter((i) => i >= 0);
           const victim = visible[visible.length >> 1];
-          if (victim !== undefined) row.deleted = check("deleting a character", victim, victim + 1, "");
+          if (victim !== undefined) {
+            const erased = (line.elements[victim] as LineCell).chars.map((c) => page.text.chars[c]!.font);
+            row.deleted = ink(check("deleting a character", victim, victim + 1, ""), erased);
+          }
           if (row.deleted === "drawn") total.deleted++;
           // 入れる：行の終わりに、終わりの字の書体で書ける字（空白でないもの。文書で使われていない字も選ぶ）
           const last = cells[cells.length - 1]!;
@@ -445,7 +453,7 @@ export function editCorpusShard(shard: number, shards: number): void {
           const glyph = writable[Math.floor(random() * writable.length)];
           if (glyph !== undefined) {
             const n = line.elements.length;
-            row.inserted = check(`inserting ${JSON.stringify(glyph)} (U+${glyph.codePointAt(0)!.toString(16)})`, n, n, glyph);
+            row.inserted = ink(check(`inserting ${JSON.stringify(glyph)} (U+${glyph.codePointAt(0)!.toString(16)})`, n, n, glyph), fonts);
             if (row.inserted === "drawn") total.inked++;
             else if (row.inserted === "nothing") {
               row.inserted = `nothing:U+${glyph.codePointAt(0)!.toString(16)}`;
