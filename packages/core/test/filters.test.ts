@@ -117,3 +117,52 @@ describe("simple filters", () => {
     expect(() => decodeStreamData(dict, new Uint8Array(4))).toThrow(PdfFilterError);
   });
 });
+
+// 形式に合わないデータは寛容に読むが、読み方は実装ごとに違う：推測で読んだことを notes に残す（編集はそれを書き直さない）。
+describe("data that does not follow its format", () => {
+  const notesOf = (decode: (notes: string[]) => unknown): string[] => {
+    const notes: string[] = [];
+    decode(notes);
+    return notes;
+  };
+  const max = 1 << 20;
+
+  it("says nothing about well-formed data, or data that merely ends early", () => {
+    const z = deflateSync(sample(20000, 7));
+    expect(notesOf((n) => inflate(z, max, n))).toEqual([]);
+    expect(notesOf((n) => inflate(z.subarray(0, z.length >> 1), max, n))).toEqual([]);
+    expect(notesOf((n) => inflate(z.subarray(0, z.length - 4), max, n))).toEqual([]); // チェックサムがない
+    expect(notesOf((n) => asciiHexDecode(enc("48 65\n6c6C 6f7"), max, n))).toEqual([]);
+    expect(notesOf((n) => ascii85Decode(enc("9jqo^ F*2M7"), max, n))).toEqual([]);
+    expect(notesOf((n) => lzwDecode(Uint8Array.of(0x80, 0x0b, 0x60, 0x50, 0x22, 0x0c), 1, max, n))).toEqual([]);
+  });
+
+  it("notes Flate data with an impossible code, and data without a zlib header", () => {
+    // 固定ハフマンのブロックで、まだ何も出力していないのに「1つ前から3バイト写す」
+    expect(notesOf((n) => expect(inflate(Uint8Array.of(0x78, 0x9c, 0x03, 0x02, 0x00, 0x00), max, n)).toEqual(new Uint8Array(0)))).toEqual(["FlateDecode: invalid data"]);
+    const data = sample(500, 3);
+    expect(notesOf((n) => expect(inflate(deflateRawSync(data), max, n)).toEqual(data))).toEqual(["FlateDecode: no zlib header"]);
+  });
+
+  it("notes characters that ASCIIHexDecode and ASCII85Decode do not allow", () => {
+    expect(notesOf((n) => expect(asciiHexDecode(enc("48!65>"), max, n)).toEqual(enc("He")))).toEqual(["ASCIIHexDecode: invalid character"]);
+    expect(notesOf((n) => ascii85Decode(enc("9jq\x7fo^~>"), max, n))).toEqual(["ASCII85Decode: invalid data"]);
+    expect(notesOf((n) => ascii85Decode(enc("9jzqo^~>"), max, n))).toEqual(["ASCII85Decode: invalid data"]); // グループの途中の z
+    expect(notesOf((n) => ascii85Decode(enc("9jqo^F~>"), max, n))).toEqual(["ASCII85Decode: invalid data"]); // 1字だけのグループ
+    expect(notesOf((n) => ascii85Decode(enc("uuuuu~>"), max, n))).toEqual(["ASCII85Decode: invalid data"]); // 2^32 を超える
+  });
+
+  it("notes an LZW code that is not in the table yet", () => {
+    // 9ビットの符号：256（クリア）、300（まだない）
+    expect(notesOf((n) => lzwDecode(Uint8Array.of(0x80, 0x4b, 0x00), 1, max, n))).toEqual(["LZWDecode: invalid code"]);
+  });
+
+  it("passes the notes of every filter of a chain", () => {
+    const dict = new PdfDict(new Map<string, PdfName[]>([["Filter", [new PdfName("ASCIIHexDecode"), new PdfName("FlateDecode")]]]));
+    const hex = Buffer.from(deflateRawSync(enc("hello"))).toString("hex");
+    expect(notesOf((n) => expect(decodeStreamData(dict, enc(`${hex.slice(0, 4)}?${hex.slice(4)}>`), undefined, undefined, n)).toEqual(enc("hello")))).toEqual([
+      "ASCIIHexDecode: invalid character",
+      "FlateDecode: no zlib header",
+    ]);
+  });
+});

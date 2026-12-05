@@ -10,7 +10,8 @@ import { CMap, identityCMap, parseCMap } from "./cmap";
 import { encodingTable, namedEncoding, standard14, type Standard14 } from "./encodings";
 import { glyphUnicode } from "./glyphs";
 import { collectionUnicode, predefinedCMap, predefinedCMapCollection, systemInfo } from "./predefined";
-import { FontProgramCache, cffEncodingNames, sfntUnicodes, symbolicTrueTypeGlyph, type FontProgram } from "./program";
+import { cffPresence, glyfPresence, type1Presence, type GlyphPresence } from "./presence";
+import { FontProgramCache, cffEncodingNames, sfntUnicodes, symbolicTrueTypeGlyph, trueTypeGlyphOfName, type FontProgram } from "./program";
 
 export interface FontGlyph {
   /** 文字コード */
@@ -37,6 +38,13 @@ export interface PdfFont {
   readonly name: string;
   /** グリフ空間から文字空間への行列 */
   readonly fontMatrix: readonly number[];
+  /**
+   * 字の上下の範囲（文字空間：字の大きさ 1 あたり。ベースラインが 0）。字の枠・行の高さ・キャレットに使う。
+   * Type 3 のほかは、どの書体も上 0.8・下 -0.2（書体ごとの値は当てにならない）。Type 3 はグリフ空間が自由なので
+   * （FontMatrix が 0.001 倍とは限らず、字の大きさ 1 が字の高さを表さない）、/FontBBox か字幅から求める。
+   */
+  readonly ascent: number;
+  readonly descent: number;
   readonly vertical: boolean;
   /** フォントのプログラムが埋め込まれているか */
   readonly embedded: boolean;
@@ -46,6 +54,13 @@ export interface PdfFont {
   readonly problems: readonly string[];
   /** 文字列を、コードごとのグリフに分ける */
   decode(bytes: Uint8Array): FontGlyph[];
+  /** このグリフの字形が、フォントにあるか（編集で新しく書く字は、字形のあるものに限る） */
+  presence(glyph: FontGlyph): GlyphPresence;
+  /**
+   * このグリフの字幅が、フォントの辞書に書かれているか（/Widths の範囲・/W・標準14書体の表）。書かれていない
+   * コードの幅は MissingWidth・/DW で、字形の本当の幅とは限らない（部分集合のフォントは、使った字の幅しか書かない）。
+   */
+  widthDeclared(glyph: FontGlyph): boolean;
 }
 
 const DEFAULT_MATRIX = [0.001, 0, 0, 0.001, 0, 0] as const;
@@ -164,15 +179,46 @@ function simpleFont(doc: PdfDocument, dict: PdfDict, subtype: string | null, pro
   };
   const glyphs = Array.from({ length: 256 }, (_, c): FontGlyph => ({ code: c, length: 1, unicode: unicode(c), width: widths[c]!, space: c === 32 }));
 
+  // 字形の有無。コードからグリフへの道筋は、表示するソフトと同じ（§9.6.5）：Type 1・CFF はグリフ名、
+  // TrueType は名前（エンコーディングがあるとき）か、コード（記号のフォント）で cmap を引く
+  const charProcs = kind === "Type3" ? asDict(doc.resolve(dict.get("CharProcs"))) : null;
+  const cffGids = program && program.format !== "Type1" && program.cff?.glyphNames ? new Map(program.cff.glyphNames.map((n, gid) => [n, gid] as const)) : null;
+  const presence = (g: FontGlyph): GlyphPresence => {
+    const c = g.code;
+    const glyphName = names[c] ?? "";
+    if (kind === "Type3") return charProcs && glyphName ? (charProcs.get(glyphName) !== undefined ? "present" : "missing") : "unknown";
+    if (!embedded) return glyphName || unicode(c) ? "external" : "unknown";
+    if (!program) return "unknown";
+    if (program.format === "Type1") return glyphName ? type1Presence(program.type1)(glyphName) : "missing";
+    if (program.format === "CFF" || (program.cff && !glyfPresence(program.sfnt))) {
+      const cff = program.cff!;
+      if (!cffGids) return "unknown"; // CID-keyed の CFF を単純フォントに使ったもの
+      return glyphName ? cffPresence(cff)(cffGids.get(glyphName) ?? 0) : "missing";
+    }
+    const glyf = glyfPresence(program.sfnt);
+    if (!glyf) return "unknown";
+    const gid = glyphOfCode ? glyphOfCode(c) : glyphName ? trueTypeGlyphOfName(program.sfnt, glyphName) || symbolicTrueTypeGlyph(program.sfnt)?.(c) || 0 : 0;
+    return glyf(gid);
+  };
+  const matrix = kind === "Type3" ? fontMatrix(doc, dict, problems) : DEFAULT_MATRIX;
+  const firstChar = first !== null && Number.isInteger(first) ? first : 0;
+  const declared = (c: number) => {
+    if (Array.isArray(list)) return c >= firstChar && c < firstChar + list.length && num(doc.resolve(list[c - firstChar]!)) !== null;
+    return usedStandard && std!.widths.has(names[c] ?? "");
+  };
+
   return {
     kind,
     name: baseFont,
-    fontMatrix: kind === "Type3" ? fontMatrix(doc, dict, problems) : DEFAULT_MATRIX,
+    fontMatrix: matrix,
+    ...(kind === "Type3" ? type3Extent(doc, dict, matrix, widths) : NOMINAL_EXTENT),
     vertical: false,
     embedded,
     standard14: usedStandard ? std!.name : null,
     problems,
     decode: (bytes) => Array.from(bytes, (b) => glyphs[b]!),
+    presence,
+    widthDeclared: (g) => declared(g.code),
   };
 }
 
@@ -209,6 +255,43 @@ function fontMatrix(doc: PdfDocument, dict: PdfDict, problems: string[]): readon
   return DEFAULT_MATRIX;
 }
 
+const NOMINAL_EXTENT = { ascent: 0.8, descent: -0.2 } as const;
+
+/**
+ * Type 3 の字の上下の範囲（文字空間）。/FontBBox（§9.6.4。グリフ空間）を FontMatrix で移したもの。FontBBox が
+ * ない・つぶれている・字幅とかけ離れている（[0 0 0 0] や [0 0 1 1] のような形だけのものが多い）ときは、字幅から見積もる：
+ * 字の高さ（em）は平均の字幅のおよそ 2 倍で、グリフ空間は上が正、ベースラインの上 0.8・下 0.2 とみなす。
+ */
+function type3Extent(doc: PdfDocument, dict: PdfDict, m: readonly number[], widths: readonly number[]): { ascent: number; descent: number } {
+  const [, b, , d, , f] = m as [number, number, number, number, number, number];
+  let sum = 0;
+  let count = 0;
+  for (const w of widths) {
+    if (w > 0 && Number.isFinite(w)) {
+      sum += w;
+      count++;
+    }
+  }
+  const em = count > 0 ? (2 * sum) / count : 0; // グリフ空間
+  const estimated = em > 0 && d !== 0 ? [-0.2 * em * d + f, 0.8 * em * d + f] : null;
+  const box = doc.resolve(dict.get("FontBBox"));
+  const n = Array.isArray(box) ? box.slice(0, 4).map((x) => num(doc.resolve(x))) : [];
+  let declared: number[] | null = null;
+  if (n.length === 4 && n.every((x): x is number => x !== null && Number.isFinite(x))) {
+    const [x0, y0, x1, y1] = n as [number, number, number, number];
+    declared = [x0 * b + y0 * d + f, x1 * b + y0 * d + f, x0 * b + y1 * d + f, x1 * b + y1 * d + f];
+  }
+  const range = (ys: readonly number[]) => ({ ascent: Math.max(...ys), descent: Math.min(...ys) });
+  const height = (ys: readonly number[]) => Math.max(...ys) - Math.min(...ys);
+  if (declared && height(declared) > 0) {
+    if (!estimated) return range(declared);
+    const ratio = height(declared) / height(estimated);
+    if (ratio > 0.4 && ratio < 4) return range(declared);
+  }
+  if (estimated && height(estimated) > 0) return range(estimated);
+  return NOMINAL_EXTENT;
+}
+
 // ---- 合成フォント（§9.7） --------------------------------------------------
 
 function compositeFont(doc: PdfDocument, dict: PdfDict, programs: FontProgramCache): PdfFont {
@@ -226,12 +309,13 @@ function compositeFont(doc: PdfDocument, dict: PdfDict, programs: FontProgramCac
   const w = new Map<number, number>();
   const wRanges: [number, number, number][] = [];
   if (cidFont) readW(doc, doc.resolve(cidFont.get("W")), 1, (cid, v) => w.set(cid, v[0]!), (lo, hi, v) => wRanges.push([lo, hi, v[0]!]));
-  const widthOf = (cid: number) => {
+  const listedWidth = (cid: number): number | undefined => {
     const v = w.get(cid);
     if (v !== undefined) return v;
     for (let i = wRanges.length - 1; i >= 0; i--) if (cid >= wRanges[i]![0] && cid <= wRanges[i]![1]) return wRanges[i]![2];
-    return dw;
+    return undefined;
   };
+  const widthOf = (cid: number) => listedWidth(cid) ?? dw;
   let verticalOf: ((cid: number, w0: number) => FontGlyph["vertical"]) | null = null;
   if (cmap.vertical) {
     const dw2 = cidFont ? doc.resolve(cidFont.get("DW2")) : null;
@@ -259,7 +343,8 @@ function compositeFont(doc: PdfDocument, dict: PdfDict, programs: FontProgramCac
   // その ROS、次に CMap の文字集合（cmapCollection）、なければ CIDFont の /CIDSystemInfo。最後に CFF のグリフ名。
   const toUnicode = loadToUnicode(doc, dict, problems);
   const program = embedded && cidFont ? programs.load(descriptor, problems) : null;
-  const fromProgram = program && cidFont ? cidUnicodes(doc, cidFont, program, problems) : null;
+  const gidOf = program && cidFont ? cidToGid(doc, cidFont, program, problems) : null;
+  const fromProgram = program && gidOf ? cidUnicodes(program, gidOf) : null;
   const cff = program && program.format !== "Type1" ? program.cff : null;
   const collection = cff?.ros
     ? `${cff.ros.registry}-${cff.ros.ordering}`
@@ -277,10 +362,33 @@ function compositeFont(doc: PdfDocument, dict: PdfDict, programs: FontProgramCac
     return "";
   };
 
+  // 字形の有無：CID からグリフ番号（CIDFontType2 は /CIDToGIDMap、CID-keyed の CFF は文字集合）を引いて、字形を見る
+  const presence = (g: FontGlyph): GlyphPresence => {
+    if (g.cid === undefined) return "unknown";
+    // CID 0 は .notdef（CMap が対応を持たないコードもここに来る）
+    if (g.cid === 0) return "missing";
+    if (!embedded) return cidFont ? "external" : "unknown";
+    if (!program || !gidOf || program.format === "Type1") return "unknown";
+    const gid = gidOf(g.cid);
+    const glyf = program.format === "CFF" ? null : glyfPresence(program.sfnt);
+    if (glyf) return glyf(gid);
+    return program.cff ? cffPresence(program.cff)(gid) : "unknown";
+  };
+  // 字幅：/W にあるか、プログラム（TrueType・OpenType の hmtx）の送り幅が辞書の幅（/DW）と合う
+  const sfnt = program && (program.format === "TrueType" || program.format === "OpenType") ? program.sfnt : null;
+  const widthDeclared = (g: FontGlyph): boolean => {
+    if (g.cid === undefined) return false;
+    if (listedWidth(g.cid) !== undefined) return true;
+    if (!embedded) return cidFont !== null && cidFont.get("W") === undefined; // 幅を書いていないフォント：すべて /DW
+    const advance = sfnt && gidOf ? sfnt.advance(gidOf(g.cid)) : null;
+    return advance !== null && Math.abs((advance * 1000) / sfnt!.unitsPerEm - dw) <= 1;
+  };
+
   return {
     kind: "Type0",
     name: baseFont,
     fontMatrix: DEFAULT_MATRIX,
+    ...NOMINAL_EXTENT,
     vertical: cmap.vertical,
     embedded,
     standard14: null,
@@ -306,6 +414,8 @@ function compositeFont(doc: PdfDocument, dict: PdfDict, programs: FontProgramCac
       }
       return out;
     },
+    presence,
+    widthDeclared,
   };
 }
 
@@ -314,29 +424,8 @@ function compositeFont(doc: PdfDocument, dict: PdfDict, programs: FontProgramCac
  * /CIDToGIDMap、CID-keyed の CFF は文字集合）を引いて cmap を逆に、名前で引く CFF はグリフ名から。
  * CID-keyed の CFF だけなら null（CID の文字集合の表が要る）。
  */
-function cidUnicodes(doc: PdfDocument, cidFont: PdfDict, program: FontProgram, problems: string[]): ((cid: number) => string) | null {
+function cidUnicodes(program: FontProgram, gidOf: (cid: number) => number): ((cid: number) => string) | null {
   const cff = program.format === "Type1" ? null : program.cff;
-  // CID → グリフ番号
-  let gidOf: (cid: number) => number = (cid) => cid;
-  if (cff?.cids) {
-    const byCid = new Map<number, number>();
-    cff.cids.forEach((cid, gid) => {
-      if (!byCid.has(cid)) byCid.set(cid, gid);
-    });
-    gidOf = (cid) => byCid.get(cid) ?? 0;
-  } else if (name(doc.resolve(cidFont.get("Subtype"))) === "CIDFontType2") {
-    const map = doc.resolve(cidFont.get("CIDToGIDMap"));
-    if (map instanceof PdfStream) {
-      let bytes: Uint8Array | null = null;
-      try {
-        bytes = doc.decodeStream(map);
-      } catch (e) {
-        if (!(e instanceof PdfError)) throw e;
-        problems.push(`/CIDToGIDMap cannot be decoded: ${e.message}`);
-      }
-      gidOf = (cid) => (bytes && cid * 2 + 1 < bytes.length ? (bytes[cid * 2]! << 8) | bytes[cid * 2 + 1]! : 0);
-    }
-  }
   if (program.format === "TrueType" || program.format === "OpenType") {
     const unicodes = sfntUnicodes(program.sfnt);
     return (cid) => {
@@ -352,6 +441,32 @@ function cidUnicodes(doc: PdfDocument, cidFont: PdfDict, program: FontProgram, p
     };
   }
   return null;
+}
+
+/** CID → グリフ番号：CID-keyed の CFF は文字集合、CIDFontType2 は /CIDToGIDMap（なければ CID のまま）。§9.7.4.2 */
+function cidToGid(doc: PdfDocument, cidFont: PdfDict, program: FontProgram, problems: string[]): (cid: number) => number {
+  const cff = program.format === "Type1" ? null : program.cff;
+  if (cff?.cids) {
+    const byCid = new Map<number, number>();
+    cff.cids.forEach((cid, gid) => {
+      if (!byCid.has(cid)) byCid.set(cid, gid);
+    });
+    return (cid) => byCid.get(cid) ?? 0;
+  }
+  if (name(doc.resolve(cidFont.get("Subtype"))) === "CIDFontType2") {
+    const map = doc.resolve(cidFont.get("CIDToGIDMap"));
+    if (map instanceof PdfStream) {
+      let bytes: Uint8Array | null = null;
+      try {
+        bytes = doc.decodeStream(map);
+      } catch (e) {
+        if (!(e instanceof PdfError)) throw e;
+        problems.push(`/CIDToGIDMap cannot be decoded: ${e.message}`);
+      }
+      return (cid) => (bytes && cid * 2 + 1 < bytes.length ? (bytes[cid * 2]! << 8) | bytes[cid * 2 + 1]! : 0);
+    }
+  }
+  return (cid) => cid;
 }
 
 /**
@@ -496,17 +611,31 @@ function known(u: string | undefined): string | undefined {
 
 // ---- 小物 --------------------------------------------------------------------
 
+const fallbacks = new WeakSet<PdfFont>();
+
+/** 読めないフォントの代わり（fallbackFont）か */
+export const isFallbackFont = (font: PdfFont): boolean => fallbacks.has(font);
+
 /** 読めないフォントの代わり：1バイトのコード、字幅 0、Unicode なし。 */
 export function fallbackFont(problem: string): PdfFont {
+  const font = makeFallback(problem);
+  fallbacks.add(font);
+  return font;
+}
+
+function makeFallback(problem: string): PdfFont {
   return {
     kind: "Type1",
     name: "",
     fontMatrix: DEFAULT_MATRIX,
+    ...NOMINAL_EXTENT,
     vertical: false,
     embedded: false,
     standard14: null,
     problems: [problem],
     decode: (bytes) => Array.from(bytes, (b) => ({ code: b, length: 1, unicode: "", width: 0, space: b === 32 })),
+    presence: () => "unknown",
+    widthDeclared: () => false,
   };
 }
 

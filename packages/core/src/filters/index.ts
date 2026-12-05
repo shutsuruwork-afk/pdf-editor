@@ -39,17 +39,18 @@ function predicted(data: Uint8Array, parms: PdfDict | null): Uint8Array {
 /**
  * 1つのフィルタを適用する。parms の中の値は参照を解決済みであること。
  * 画像用のフィルタ（DCT・JPX・CCITT・JBIG2）は展開しない（呼び出し側が扱う）。
+ * 形式に合わないデータを寛容に読んだら、notes に書く（読み方が実装ごとに違うので、結果は「こちらの読み方」でしかない）。
  */
-export function applyFilter(name: string, data: Uint8Array, parms: PdfDict | null, max = DEFAULT_MAX_OUTPUT): Uint8Array {
+export function applyFilter(name: string, data: Uint8Array, parms: PdfDict | null, max = DEFAULT_MAX_OUTPUT, notes?: string[]): Uint8Array {
   switch (ABBREVIATIONS[name] ?? name) {
     case "FlateDecode":
-      return predicted(inflate(data, max), parms);
+      return predicted(inflate(data, max, notes), parms);
     case "LZWDecode":
-      return predicted(lzwDecode(data, intParam(parms, "EarlyChange", 1), max), parms);
+      return predicted(lzwDecode(data, intParam(parms, "EarlyChange", 1), max, notes), parms);
     case "ASCIIHexDecode":
-      return asciiHexDecode(data, max);
+      return asciiHexDecode(data, max, notes);
     case "ASCII85Decode":
-      return ascii85Decode(data, max);
+      return ascii85Decode(data, max, notes);
     case "RunLengthDecode":
       return runLengthDecode(data, max);
     case "Crypt":
@@ -66,6 +67,7 @@ export function decodeStreamData(
   raw: Uint8Array,
   resolve: (o: PdfObject | undefined) => PdfObject | undefined = (o) => o,
   max = DEFAULT_MAX_OUTPUT,
+  notes?: string[],
 ): Uint8Array {
   const f = resolve(dict.get("Filter"));
   const p = resolve(dict.get("DecodeParms"));
@@ -75,7 +77,7 @@ export function decodeStreamData(
   filters.forEach((name, i) => {
     if (!(name instanceof PdfName)) throw new PdfFilterError("filter name is not a name");
     const pi = parms[i];
-    data = applyFilter(name.name, data, pi instanceof PdfDict ? pi : null, max);
+    data = applyFilter(name.name, data, pi instanceof PdfDict ? pi : null, max, notes);
   });
   return data;
 }
