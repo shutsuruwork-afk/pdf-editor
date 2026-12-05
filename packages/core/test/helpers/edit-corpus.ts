@@ -57,6 +57,8 @@ const inFile = (font: PdfFont) => font.embedded || font.kind === "Type3";
 const ink = (result: string, fonts: readonly PdfFont[]) => ((result === "drawn" || result === "nothing") && !fonts.every(inFile) ? "external" : result);
 const DPI = 72;
 const RENDER_TIMEOUT = 20_000;
+/** 時間切れのときに描き直す時間。これを超える描画は、ほかの理由（終わらない描画）として扱う */
+const RENDER_TIMEOUT_LONG = 180_000;
 const qpdfBadness = (status: number | null) => (status === 0 ? 0 : status === 3 ? 1 : 2);
 
 interface Image {
@@ -164,13 +166,20 @@ export function editCorpusShard(shard: number, shards: number): void {
     if (r.error) throw r.error;
     return qpdfBadness(r.status);
   };
-  /** ページ（0 から）を描いた画素。描けない・時間切れなら null */
-  const render = (path: string, pw: string, page: number): Image | null => {
+  /**
+   * ページ（0 から）を描いた画素。描けなければ null。時間切れは結果を時間に左右させない（機械の速さで合否が揺れる）
+   * ため、長い時間でもう一度描く。それでも時間切れなら null
+   */
+  const render = (path: string, pw: string, page: number, timeout = RENDER_TIMEOUT): Image | null => {
     const prefix = join(tmp, `r${counter++}`);
     const n = String(page + 1);
-    const r = spawnSync("pdftoppm", ["-r", String(DPI), "-f", n, "-l", n, "-cropbox", "-singlefile", ...(pw ? ["-upw", pw] : []), path, prefix], { timeout: RENDER_TIMEOUT });
+    const r = spawnSync("pdftoppm", ["-r", String(DPI), "-f", n, "-l", n, "-cropbox", "-singlefile", ...(pw ? ["-upw", pw] : []), path, prefix], { timeout });
     if (r.error && (r.error as NodeJS.ErrnoException).code === "ENOENT") throw r.error;
     const file = `${prefix}.ppm`;
+    if (r.error && (r.error as NodeJS.ErrnoException).code === "ETIMEDOUT" && timeout < RENDER_TIMEOUT_LONG) {
+      rmSync(file, { force: true });
+      return render(path, pw, page, RENDER_TIMEOUT_LONG);
+    }
     if (r.status !== 0 || !existsSync(file)) {
       rmSync(file, { force: true });
       return null;

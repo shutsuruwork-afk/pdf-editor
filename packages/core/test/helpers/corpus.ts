@@ -62,6 +62,8 @@ export const pdfDir = join(pdfjs, "test", "pdfs");
 /** qpdf --check の終了コードの悪さ（0 = 問題なし、3 = 警告、2 = 誤り） */
 const qpdfBadness = (status: number | null) => (status === 0 ? 0 : status === 3 ? 1 : 2);
 const RENDER_TIMEOUT = 10_000;
+/** 時間切れのときに描き直す時間。これを超える描画は、ほかの理由（終わらない描画）として扱う */
+const RENDER_TIMEOUT_LONG = 180_000;
 
 export function passwords(): Map<string, string> {
   const manifest = JSON.parse(readFileSync(join(pdfjs, "test", "test_manifest.json"), "utf8")) as { file: string; password?: string }[];
@@ -148,11 +150,18 @@ export function corpusShard(shard: number, shards: number): void {
     if (r.error) throw r.error;
     return qpdfBadness(r.status);
   };
-  /** 最初の3ページを描いた画素。描けない・時間切れなら null。 */
-  const render = (path: string, pw: string): Buffer[] | null => {
+  /**
+   * 最初の3ページを描いた画素。描けなければ null。時間切れは結果を時間に左右させない（機械の速さで合否が揺れる）
+   * ため、長い時間でもう一度描く。それでも時間切れなら null。
+   */
+  const render = (path: string, pw: string, timeout = RENDER_TIMEOUT): Buffer[] | null => {
     const prefix = join(tmp, `r${counter++}`);
-    const r = spawnSync("pdftoppm", ["-r", "20", "-l", "3", ...(pw ? ["-upw", pw] : []), path, prefix], { timeout: RENDER_TIMEOUT });
+    const r = spawnSync("pdftoppm", ["-r", "20", "-l", "3", ...(pw ? ["-upw", pw] : []), path, prefix], { timeout });
     if (r.error && (r.error as NodeJS.ErrnoException).code === "ENOENT") throw r.error;
+    if (r.error && (r.error as NodeJS.ErrnoException).code === "ETIMEDOUT" && timeout < RENDER_TIMEOUT_LONG) {
+      for (const f of readdirSync(tmp).filter((f) => f.startsWith(`${prefix.slice(tmp.length + 1)}-`))) rmSync(join(tmp, f));
+      return render(path, pw, RENDER_TIMEOUT_LONG);
+    }
     const base = prefix.slice(tmp.length + 1);
     const files = readdirSync(tmp).filter((f) => f.startsWith(`${base}-`)).sort();
     const out = files.map((f) => readFileSync(join(tmp, f)));
