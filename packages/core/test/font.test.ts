@@ -193,7 +193,7 @@ describe("composite fonts", () => {
     expect(g.map((x) => x.cid)).toEqual([1, 634, 0, 0, 7]);
     expect(g.map((x) => x.space)).toEqual([true, false, false, false, false]);
     expect(g[0]!.width).toBe(500);
-    expect(f.problems).toContain("no /ToUnicode; Unicode from the CID is not read yet");
+    expect(f.problems).toContain("no /ToUnicode, and no Unicode for the CIDs"); // 文字集合が分からない
   });
 
   it("read vertical metrics for Identity-V", () => {

@@ -12,7 +12,7 @@
 - 作業中・作業ブランチ：`pnpm check`（変わったパッケージと、それに依存するものだけ）。
 - main への入口：`pnpm gate`（全型検査・全テスト・`*.gate.test.ts`・ビルド）。
 - 重い検査（ファジング、PDFコーパスの往復、描画の比較）は `*.gate.test.ts` に置く。
-- gate は qpdf と poppler-utils、pikepdf（`packages/core/test/tools/requirements.txt`、版とハッシュで固定）、
+- gate は qpdf と poppler-utils・poppler-data（CJK の CMap の突き合わせ）、pikepdf（`packages/core/test/tools/requirements.txt`、版とハッシュで固定）、
   画面の検査用の Chromium（Playwright）を入れてから走る（`promote.yml`）。
   外部ツールがなければ、その検査は飛ばさず失敗させる。
 - gate のジョブは `ubuntu-24.04` で走らせる（手元の環境と同じ qpdf・poppler の版）。コーパスの基準（文字の比較など）は

@@ -1,6 +1,6 @@
 // フォント（§9.5〜§9.10）。文字列を文字コードに区切り、コードごとの字幅と Unicode を返す。
 // 埋め込みフォントのプログラムからは、組み込みのエンコーディングと、グリフの Unicode（TrueType・OpenType の cmap、
-// グリフ名）を読む。定義済みの CMap と、CID からの Unicode はまだ読まない。
+// グリフ名）を読む。定義済みの CMap と文字集合の CID → Unicode は src/font/predefined.ts（読み込んだものだけ使う）。
 // 分からなかったことは problems に残し、例外にはしない。
 
 import type { PdfDocument } from "../document";
@@ -9,6 +9,7 @@ import { PdfDict, PdfName, PdfRef, PdfStream, type PdfObject } from "../objects"
 import { CMap, identityCMap, parseCMap } from "./cmap";
 import { encodingTable, namedEncoding, standard14, type Standard14 } from "./encodings";
 import { glyphUnicode } from "./glyphs";
+import { collectionUnicode, predefinedCMap, predefinedCMapCollection, systemInfo } from "./predefined";
 import { FontProgramCache, cffEncodingNames, sfntUnicodes, symbolicTrueTypeGlyph, type FontProgram } from "./program";
 
 export interface FontGlyph {
@@ -154,7 +155,7 @@ function simpleFont(doc: PdfDocument, dict: PdfDict, subtype: string | null, pro
   const toUnicode = loadToUnicode(doc, dict, problems);
   const ofGlyph = sfnt && glyphOfCode ? sfntUnicodes(sfnt) : null;
   const unicode = (c: number) => {
-    const mapped = known(toUnicode?.unicode.get(c));
+    const mapped = known(toUnicode?.get(c));
     if (mapped !== undefined) return mapped;
     const byName = names[c] ? glyphUnicode(names[c]!, dingbats) : "";
     if (byName || !ofGlyph || !glyphOfCode) return byName;
@@ -247,14 +248,34 @@ function compositeFont(doc: PdfDocument, dict: PdfDict, programs: FontProgramCac
     };
   }
 
-  // Unicode：ToUnicode、なければ埋め込まれたプログラムがグリフに与えるもの（cmap・グリフ名）
+  // Unicode（§9.10.2）：ToUnicode、なければ CID から。ただし Unicode の CMap（Uni*-UCS2・-UTF16）のコードは、
+  // 書き手が書いた Unicode そのもの：CID を経ると、CMap にないコード（.notdef）の字や、同じ字形を使う別の字
+  // （U+0300 と U+0060 など）が失われるので、コードを字にする（制御文字・対にならないサロゲートなどは CID から）。
+  // 私用領域のコードは意味が決まっていない（HKSCS などの古い割り当て）ので CID の字を先にし、なければコードの字。
+  const unicodeCodes = cmap.name !== null && UNICODE_CMAP.test(cmap.name);
+  // CID からは：TrueType・OpenType のプログラムがあれば、描くグリフに
+  // フォント自身が与える Unicode（cmap）を先に（/CIDSystemInfo が文字集合を名乗っても、CID がグリフ番号のままの
+  // フォントが多い）。次に文字集合の CID → Unicode（Adobe-Japan1-UCS2 など）。文字集合は、CID-keyed の CFF なら
+  // その ROS、次に CMap の文字集合（cmapCollection）、なければ CIDFont の /CIDSystemInfo。最後に CFF のグリフ名。
   const toUnicode = loadToUnicode(doc, dict, problems);
   const program = embedded && cidFont ? programs.load(descriptor, problems) : null;
   const fromProgram = program && cidFont ? cidUnicodes(doc, cidFont, program, problems) : null;
-  if (!toUnicode && !fromProgram) {
-    const ordering = program?.format === "CFF" && program.cff.ros ? ` (${program.cff.ros.registry}-${program.cff.ros.ordering})` : "";
-    problems.push(`no /ToUnicode; Unicode from the CID${ordering} is not read yet`);
-  }
+  const cff = program && program.format !== "Type1" ? program.cff : null;
+  const collection = cff?.ros
+    ? `${cff.ros.registry}-${cff.ros.ordering}`
+    : cmapCollection(doc, dict.get("Encoding"), 0) ?? (cidFont ? systemInfo(doc, cidFont.get("CIDSystemInfo")) : null);
+  const fromCollection = collection ? collectionUnicode(collection) : null;
+  if (fromCollection === undefined) problems.push(`CID → Unicode of ${collection} is not loaded`);
+  const sources = (program?.format === "TrueType" || program?.format === "OpenType" ? [fromProgram, fromCollection] : [fromCollection, fromProgram])
+    .filter((f): f is (cid: number) => string => typeof f === "function");
+  if (!toUnicode && sources.length === 0) problems.push(`no /ToUnicode, and no Unicode for the CIDs${collection ? ` of ${collection}` : ""}`);
+  const cidUnicode = (cid: number) => {
+    for (const f of sources) {
+      const u = f(cid);
+      if (u) return u;
+    }
+    return "";
+  };
 
   return {
     kind: "Type0",
@@ -271,10 +292,11 @@ function compositeFont(doc: PdfDocument, dict: PdfDict, programs: FontProgramCac
         i += c.length;
         const cid = c.invalid ? cmap.notdef.get(c.code) ?? 0 : cmap.cid(c.code);
         const width = widthOf(cid);
+        const written = unicodeCodes && !c.invalid ? codeText(c.code, c.length) : null;
         const glyph: FontGlyph = {
           code: c.code,
           length: c.length,
-          unicode: known(toUnicode?.unicode.get(c.code)) ?? fromProgram?.(cid) ?? "",
+          unicode: known(toUnicode?.get(c.code)) ?? (written && !PRIVATE_USE.test(written) ? written : cidUnicode(cid) || written || ""),
           width,
           space: c.length === 1 && c.code === 32,
           cid,
@@ -366,12 +388,33 @@ function readW(
   }
 }
 
-/** 合成フォントの /Encoding：Identity-H・Identity-V か、埋め込みの CMap（§9.7.5）。 */
+/** 合成フォントの /Encoding：Identity-H・Identity-V、定義済みの CMap（表 116）か、埋め込みの CMap（§9.7.5）。 */
+/** 表 116 の、コードが Unicode（UCS-2・UTF-16BE）の CMap */
+const UNICODE_CMAP = /^Uni(?:GB|CNS|JIS|KS)-(?:UCS2|UTF16)(?:-HW)?-[HV]$/;
+const CODE_TEXT = /^[^\p{Cc}\p{Cs}\p{Noncharacter_Code_Point}]$/u;
+const PRIVATE_USE = /^\p{Co}$/u;
+
+/** Unicode の CMap のコード（2バイトか、4バイトのサロゲート対）の字。字にならなければ null */
+function codeText(code: number, length: number): string | null {
+  const s = length === 2 ? String.fromCharCode(code) : length === 4 ? String.fromCharCode(Math.floor(code / 0x10000), code % 0x10000) : "";
+  return CODE_TEXT.test(s) ? s : null;
+}
+
+/** CMap の文字集合（§9.10.2）：定義済みならその文字集合、埋め込みなら /CIDSystemInfo、なければ /UseCMap の先の */
+function cmapCollection(doc: PdfDocument, obj: PdfObject | undefined, depth: number): string | null {
+  const value = doc.resolve(obj);
+  if (value instanceof PdfName) return predefinedCMapCollection(value.name);
+  if (value instanceof PdfStream && depth < 8) return systemInfo(doc, value.dict.get("CIDSystemInfo")) ?? cmapCollection(doc, value.dict.get("UseCMap"), depth + 1);
+  return null;
+}
+
 function encodingCMap(doc: PdfDocument, obj: PdfObject | undefined, problems: string[], depth: number): CMap {
   const value = doc.resolve(obj);
   if (value instanceof PdfName) {
     if (value.name === "Identity-H" || value.name === "Identity-V") return identityCMap(value.name === "Identity-V");
-    problems.push(`predefined CMap ${value.name} is not read yet; read as Identity`);
+    const cmap = predefinedCMap(value.name);
+    if (cmap) return cmap;
+    problems.push(cmap === undefined ? `predefined CMap ${value.name} is not loaded; read as Identity` : `unknown CMap ${value.name}; read as Identity`);
     return identityCMap(value.name.endsWith("-V"));
   }
   if (value instanceof PdfStream && depth < 8) {
@@ -399,25 +442,41 @@ function encodingCMap(doc: PdfDocument, obj: PdfObject | undefined, problems: st
 
 // ---- ToUnicode（§9.10.3） ----------------------------------------------------
 
-function loadToUnicode(doc: PdfDocument, dict: PdfDict, problems: string[]): CMap | null {
+/** コード → Unicode（ToUnicode の対応） */
+interface ToUnicode {
+  get(code: number): string | undefined;
+}
+
+/** ToUnicode の usecmap で使われる、文字集合の CID → Unicode の CMap（Adobe-Japan1-UCS2 など） */
+const TO_UNICODE_PARENT = /^(Adobe-(?:GB1|CNS1|Japan1|Korea1))-UCS2$/;
+
+function loadToUnicode(doc: PdfDocument, dict: PdfDict, problems: string[]): ToUnicode | null {
   const value = doc.resolve(dict.get("ToUnicode"));
   if (value instanceof PdfStream) {
+    let cmap: CMap;
     try {
-      const cmap = parseCMap(doc.decodeStream(value));
-      if (cmap.unicode.size === 0) problems.push("/ToUnicode maps nothing");
-      return cmap;
+      cmap = parseCMap(doc.decodeStream(value));
     } catch (e) {
       if (!(e instanceof PdfError)) throw e;
       problems.push(`/ToUnicode cannot be decoded: ${e.message}`);
       return null;
     }
+    // usecmap で文字集合の表を引き継ぐもの（コードを CID として引く）。書いていない対応をそこから補う
+    let parent: ((cid: number) => string) | null = null;
+    if (cmap.useCMap) {
+      const collection = TO_UNICODE_PARENT.exec(cmap.useCMap)?.[1];
+      const u = collection ? collectionUnicode(collection) : null;
+      if (u === undefined) problems.push(`CID → Unicode of ${collection} is not loaded`);
+      else if (u === null) problems.push(`/ToUnicode uses ${cmap.useCMap}, which is not read`);
+      else parent = u;
+    }
+    if (cmap.unicode.size === 0 && !parent) problems.push("/ToUnicode maps nothing");
+    return { get: (code) => cmap.unicode.get(code) ?? (parent?.(code) || undefined) };
   }
   if (value instanceof PdfName && (value.name === "Identity-H" || value.name === "Identity-V")) {
     // 仕様の値ではないが、2バイトのコードをそのまま UTF-16 と読む意味で書くソフトがある
-    const cmap = new CMap();
-    cmap.unicode.setRange(0, 0xffff, (c) => String.fromCharCode(c));
     problems.push(`/ToUnicode is the name ${value.name}; codes read as UTF-16`);
-    return cmap;
+    return { get: (code) => (code <= 0xffff ? String.fromCharCode(code) : undefined) };
   }
   return null;
 }

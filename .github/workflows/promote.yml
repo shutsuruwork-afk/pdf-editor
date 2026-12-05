@@ -23,7 +23,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       # 独立した実装による検査に使う（qpdf：構造・暗号、poppler：描画の比較）。ないと gate は失敗する。
       - name: 検査用の外部ツールを入れる
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qpdf poppler-utils
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qpdf poppler-utils poppler-data
       # コンテンツストリームの命令列の比較に使う pikepdf（libqpdf 同梱）。版とハッシュで固定し、wheel だけを入れる。
       - name: 検査用の Python ライブラリを入れる
         run: |

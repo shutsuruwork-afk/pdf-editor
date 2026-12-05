@@ -54,7 +54,7 @@ bug1627427_reduced.pdf	ok	1	false	9	0	9	0/1	0/1	0/1	0/0/0/1	0/0/1
 bug1671312_ArialNarrow.pdf	ok	1	false	6	0	6	0/1	0/1	0/0	0/0/0/1	0/0/1
 bug1708040.pdf	ok	1	false	33	1	25	0/1	0/1	0/1	0/0/0/1	0/0/1
 bug1727053.pdf	ok	1	false	12	0	10	0/1	0/1	0/1	0/0/0/1	0/0/1
-bug1771477.pdf	ok	1	false	153	0	153	0/1	2/8	0/8	0/1/0/1	0/1/1
+bug1771477.pdf	ok	1	false	153	0	153	0/1	1/8	0/8	0/1/0/1	0/1/1
 bug1796741.pdf	ok	1	false	22	0	16	0/1	0/2	0/0	0/0/0/1	1/0/1
 bug1811510.pdf	ok	1	false	45	0	43	0/1	0/5	0/2	0/0/0/1	0/0/1
 bug1820909.1.pdf	ok	1	false	48	0	41	0/1	0/4	0/4	0/0/0/1	0/0/1
@@ -114,18 +114,18 @@ issue12823.pdf	ok	1	false	23	0	21	0/1	1/3	0/2	1/0/0/1	0/0/1
 issue13003.pdf	ok	1	false	40	0	31	0/1	0/2	0/0	0/0/0/1	0/0/1
 issue13201.pdf	ok	1	false	35	0	35	0/1	0/7	0/7	0/0/0/1	0/0/1
 issue13269.pdf	ok	1	false	29	0	20	0/1	0/2	0/0	0/0/0/1	0/0/1
-issue13343.pdf	ok	2	false	13	0	13	0/2	3/3	0/0	0/2/0/2	0/0/2
-issue13520.pdf	ok	1	false	210	0	118	0/1	1/4	0/4	0/0/0/1	0/0/1
+issue13343.pdf	ok	2	false	13	0	13	0/2	0/3	0/0	0/0/0/2	0/0/2
+issue13520.pdf	ok	1	false	210	0	118	0/1	0/4	0/4	0/0/0/1	0/0/1
 issue14023.pdf	ok	5	false	69	0	57	0/5	0/2	0/0	0/0/0/5	0/0/5
 issue14130.pdf	ok	1	false	42	0	33	0/1	0/3	0/1	0/0/0/1	0/0/1
 issue14267.pdf	ok	1	false	12	0	8	0/1	0/0	0/0	0/0/0/1	0/0/1
-issue14438.pdf	ok	1	false	137	0	137	0/1	2/15	0/0	0/1/0/1	0/0/1
+issue14438.pdf	ok	1	false	137	0	137	0/1	0/15	0/0	0/1/0/1	0/0/1
 issue1453.pdf	ok	1	false	34	0	22	0/1	0/3	0/1	0/0/0/1	0/0/1
 issue14705.pdf	ok	1	false	31	0	22	0/1	0/2	0/0	0/0/0/1	0/0/1
 issue14821.pdf	ok	1	false	123	1	80	0/1	0/7	0/4	0/0/0/1	0/0/1
 issue14953.pdf	ok	1	false	26	0	26	0/1	0/1	0/0	0/0/0/1	0/0/1
 issue15092.pdf	ok	1	false	75	0	62	0/1	0/8	0/1	0/0/0/1	0/0/1
-issue15262.pdf	ok	1	false	63	0	54	0/1	1/5	0/0	0/0/0/1	0/0/1
+issue15262.pdf	ok	1	false	63	0	54	0/1	0/5	0/0	0/0/0/1	0/0/1
 issue15441.pdf	ok	1	false	7	0	7	0/1	1/1	0/0	0/1/0/1	0/1/1
 issue15590.pdf	ok	1	true	2	0	2	-	0/0	-	0/0/0/1	-
 issue15690.pdf	ok	1	false	28	0	28	0/1	0/5	0/5	0/0/0/1	0/0/1
@@ -134,7 +134,7 @@ issue15910.pdf	ok	1	false	34	0	26	0/1	0/3	0/3	0/0/0/1	0/0/1
 issue16063.pdf	ok	1	false	39	0	17	0/1	0/2	0/2	0/0/0/1	0/0/1
 issue16221.pdf	ok	1	false	25	0	17	0/1	0/1	0/1	0/0/0/1	0/0/1
 issue16287.pdf	ok	1	false	49	4	49	0/1	0/1	0/1	0/0/0/1	0/0/1
-issue16538.pdf	ok	1	false	18	0	16	0/1	1/2	0/2	0/1/0/1	0/0/1
+issue16538.pdf	ok	1	false	18	0	16	0/1	0/2	0/2	0/0/0/1	0/0/1
 issue16742.pdf	ok	1	false	8	0	8	0/1	0/0	0/0	0/0/0/1	0/0/1
 issue17056.pdf	ok	1	false	84	0	82	0/1	0/1	0/1	0/0/0/1	0/0/1
 issue17147.pdf	ok	1	true	26	0	22	0/1	0/1	0/1	0/0/0/1	0/0/1
@@ -159,7 +159,7 @@ issue19802.pdf	ok	1	false	10	0	10	0/1	1/1	0/1	1/0/0/1	1/0/1
 issue19971.pdf	ok	6	false	239	2	239	0/6	0/32	0/24	0/0/0/6	1/0/6
 issue2017r.pdf	ok	1	false	8	0	8	0/1	0/1	0/1	0/1/0/1	0/1/1
 issue20319_1.pdf	ok	1	false	17	0	17	0/1	0/1	0/1	0/0/0/1	0/0/1
-issue20453.pdf	ok	1	true	20	0	17	0/1	3/5	0/0	0/1/0/1	0/1/1
+issue20453.pdf	ok	1	true	20	0	17	0/1	2/5	0/0	0/1/0/1	0/1/1
 issue20513.pdf	ok	1	false	44	0	25	0/1	0/2	0/2	0/0/0/1	0/0/1
 issue2099-1.pdf	ok	1	false	11	0	11	0/1	0/1	0/0	0/0/0/1	0/0/1
 issue21346.pdf	ok	1	false	20	0	20	0/1	0/0	0/0	0/0/0/1	0/0/1
@@ -196,7 +196,7 @@ issue6010_1.pdf	ok	1	false	6	0	6	0/1	0/1	0/0	0/0/0/1	0/0/1
 issue6069.pdf	ok	1	true	4	0	4	0/1	0/0	0/0	0/0/0/1	0/0/1
 issue6108.pdf	ok	1	false	4	0	4	0/1	0/0	0/0	0/0/0/1	0/0/1
 issue6151.pdf	ok	1	false	5	0	5	0/1	0/1	0/0	0/0/0/1	0/0/1
-issue6286.pdf	ok	1	false	14	0	14	0/1	1/2	0/1	0/1/0/1	0/0/1
+issue6286.pdf	ok	1	false	14	0	14	0/1	0/2	0/1	0/0/0/1	0/0/1
 issue6342.pdf	ok	1	false	8	0	8	0/1	0/1	0/0	0/0/0/1	0/0/1
 issue6541.pdf	ok	1	false	15	0	15	0/1	0/1	0/0	0/0/0/1	0/0/1
 issue6652.pdf	ok	1	false	6	0	6	0/1	0/0	0/0	0/0/0/1	0/0/1
@@ -207,7 +207,7 @@ issue7180.pdf	ok	1	false	9	0	9	0/1	0/1	0/0	0/0/0/1	0/0/1
 issue7403.pdf	ok	2	false	46	0	46	0/2	0/0	0/10	0/0/0/2	0/0/2
 issue7446.pdf	ok	1	false	6	0	6	0/1	0/1	0/0	0/0/0/1	0/0/1
 issue7544.pdf	ok	1	false	15	0	11	0/1	0/1	0/1	0/0/0/1	0/0/1
-issue7696.pdf	ok	1	false	11	0	11	0/1	1/1	0/1	0/1/0/1	0/0/1
+issue7696.pdf	ok	1	false	11	0	11	0/1	1/1	0/1	0/0/0/1	0/0/1
 issue7847_radial.pdf	ok	1	false	12	0	12	0/1	0/0	0/0	0/0/0/1	0/0/1
 issue7891_bc0.pdf	ok	1	false	23	0	15	0/1	0/0	0/0	0/0/0/1	0/0/1
 issue8088.pdf	ok	3	false	13	0	13	0/3	0/1	0/0	0/0/0/3	0/0/3
@@ -231,7 +231,7 @@ large_jpeg_downscale.pdf	ok	1	false	5	1	5	0/1	0/0	0/0	0/0/0/1	0/0/1
 mesh_shading_empty.pdf	ok	1	true	8	0	8	0/1	0/0	0/0	0/0/0/1	0/0/1
 multiline_inferred_links.pdf	ok	1	false	5	0	5	0/1	0/1	0/0	0/0/0/1	0/0/1
 nested_outline.pdf	ok	9	false	42	0	42	0/9	0/2	0/0	0/0/0/9	0/0/9
-noembed-jis7.pdf	ok	1	false	18	0	18	0/1	1/2	0/1	0/1/0/1	0/0/1
+noembed-jis7.pdf	ok	1	false	18	0	18	0/1	0/2	0/1	0/0/0/1	0/0/1
 nonisolated_blend_group_alpha.pdf	ok	1	false	5	0	5	0/1	0/0	0/0	0/0/0/1	0/0/1
 operator_list_cycle.pdf	ok	1	true	8	0	8	0/1	0/0	0/0	0/0/0/1	0/0/1
 outlines_se.pdf	ok	2	false	52	0	44	0/2	0/3	0/2	0/0/0/2	0/0/2
@@ -274,6 +274,6 @@ tracemonkey_annotation_on_page_8.pdf	ok	14	false	1000	1	652	0/14	3/24	0/9	0/4/0/
 transfer_maps.pdf	ok	1	false	22	0	22	0/1	0/0	0/0	0/0/0/1	0/0/1
 two_paragraphs.pdf	ok	1	false	35	0	27	0/1	0/2	0/2	0/0/0/1	0/0/1
 type3_space_gap.pdf	ok	10	false	25	0	25	0/10	0/1	0/0	0/0/0/10	0/0/10
-vertical_rotated_fallback_glyphs.pdf	ok	1	false	32	0	32	0/1	9/10	0/0	0/1/0/1	0/0/1
+vertical_rotated_fallback_glyphs.pdf	ok	1	false	32	0	32	0/1	0/10	0/0	0/0/0/1	1/0/1
 xfa_issue14315.pdf	ok	1	false	39	0	30	0/1	0/2	0/0	0/0/0/1	0/0/1
 xref_command_missing.pdf	ok	1	true	5	0	5	0/1	0/1	0/0	0/0/0/1	0/0/1

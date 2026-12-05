@@ -1,4 +1,4 @@
-90ms_rksj_h_sample.pdf	ok	1	false	7	0	7	0/1	1/2	0/0	0/1/0/1	0/0/1
+90ms_rksj_h_sample.pdf	ok	1	false	7	0	7	0/1	0/2	0/0	0/0/0/1	0/0/1
 ContentStreamNoCycleType3insideType3.pdf	ok	1	false	12	0	12	0/1	0/3	0/0	0/1/0/1	0/1/1
 IndexedCS_negative_and_high.pdf	ok	1	false	5	0	5	0/1	0/0	0/0	0/0/0/1	0/0/1
 PDFJS-9279-reduced.pdf	ok	1	false	10	0	10	0/1	0/1	0/1	0/0/0/1	0/0/1
@@ -13,7 +13,7 @@ annotation-squiggly-without-appearance.pdf	ok	1	false	15	0	13	0/1	0/1	0/1	0/0/0/
 annotation-strikeout.pdf	ok	1	false	21	0	19	0/1	0/1	0/1	0/0/0/1	0/0/1
 annotation-tx2.pdf	ok	1	false	46	0	27	0/1	0/2	0/0	0/0/0/1	0/0/1
 annotation_hidden_noview.pdf	ok	1	false	29	0	21	0/1	0/3	0/0	0/0/0/1	0/0/1
-arial_unicode_en_cidfont.pdf	ok	1	false	16	0	13	0/1	0/1	0/1	0/1/0/1	0/0/1
+arial_unicode_en_cidfont.pdf	ok	1	false	16	0	13	0/1	0/1	0/1	0/0/0/1	0/0/1
 autoprint.pdf	ok	1	false	22	0	11	0/1	0/0	0/0	0/0/0/1	0/0/1
 bad-PageLabels.pdf	ok	1	false	7	0	7	0/1	0/1	0/0	0/0/0/1	0/0/1
 bitmap-composite-and-xnor-refine.pdf	ok	1	false	5	1	5	0/1	0/0	0/0	0/0/0/1	0/0/1
@@ -86,7 +86,7 @@ devicen.pdf	ok	1	false	22	0	17	0/1	0/2	0/0	0/0/0/1	0/0/1
 doc_actions.pdf	ok	3	false	54	0	41	0/3	0/2	0/0	0/0/0/3	0/0/3
 encrypted-attachment.pdf	ok	1	true	12	1	12	-	0/1	-	-	0/0/1
 extractPages_null_in_array.pdf	ok	1	false	3	0	3	0/1	0/0	0/0	0/0/0/1	0/0/1
-file_pdfjs_test.pdf	ok	5	false	168	0	143	0/5	1/11	0/6	0/0/0/5	0/0/5
+file_pdfjs_test.pdf	ok	5	false	168	0	143	0/5	0/11	0/6	0/0/0/5	0/0/5
 firefox_logo.pdf	ok	1	false	21	1	13	0/1	0/0	0/0	0/0/0/1	0/0/1
 form_unbalanced_restore.pdf	ok	1	false	5	0	5	0/1	0/0	0/0	0/0/0/1	0/0/1
 freeculture.pdf	ok	352	false	1480	21	1478	0/352	0/18	0/11	0/0/0/352	0/0/352
@@ -111,7 +111,7 @@ issue12337.pdf	ok	14	false	998	0	650	0/14	3/24	0/9	0/4/0/14	0/3/14
 issue12504.pdf	ok	1	false	39	0	22	0/1	0/5	0/3	0/0/0/1	0/0/1
 issue12798_page1_reduced.pdf	ok	1	false	74	4	67	0/1	0/1	0/1	0/0/0/1	0/0/1
 issue1293r.pdf	ok	1	false	5	0	5	0/1	0/1	0/0	0/0/0/1	0/0/1
-issue13147.pdf	ok	1	false	10	0	10	0/1	1/1	0/1	0/1/0/1	0/0/1
+issue13147.pdf	ok	1	false	10	0	10	0/1	0/1	0/1	0/0/0/1	0/0/1
 issue13226.pdf	ok	1	false	6	0	6	0/1	0/1	0/0	0/0/0/1	0/0/1
 issue13316_reduced.pdf	ok	1	false	11	0	11	0/1	0/1	0/1	0/0/0/1	0/0/1
 issue13447.pdf	ok	1	false	43	0	43	0/1	0/3	0/0	0/0/0/1	0/0/1
@@ -230,7 +230,7 @@ knockout_smask.pdf	ok	1	false	7	0	7	0/1	0/0	0/0	0/0/0/1	0/0/1
 many_inferred_links.pdf	ok	1	false	5	0	5	0/1	0/1	0/0	0/0/0/1	0/0/1
 mmtype1.pdf	ok	1	false	9	0	9	0/1	0/1	0/1	0/0/0/1	0/0/1
 multiple-filters-length-zero.pdf	ok	1	false	9	1	9	0/1	0/1	0/0	0/0/0/1	0/0/1
-noembed-identity-2.pdf	ok	1	false	9	0	9	0/1	1/1	0/0	0/1/0/1	0/0/1
+noembed-identity-2.pdf	ok	1	false	9	0	9	0/1	0/1	0/0	0/0/0/1	0/0/1
 non-embedded-NuptialScript.pdf	ok	1	false	6	0	6	0/1	0/1	0/0	0/0/0/1	0/0/1
 openoffice.pdf	ok	1	false	10	0	10	0/1	0/1	0/1	0/0/0/1	0/0/1
 outline_goto_action.pdf	ok	2	true	10	0	10	0/2	0/0	0/0	0/0/0/2	0/0/2
@@ -248,7 +248,7 @@ perf_shadings_colorspaces.pdf	ok	1	false	34	0	33	0/1	0/0	0/0	0/0/0/1	0/0/1
 perf_structure_annotations.pdf	ok	1	false	248	0	248	0/1	0/1	0/1	0/0/0/1	0/0/1
 perf_structure_forms.pdf	ok	1	false	12	0	12	0/1	0/1	0/1	1/0/0/1	0/0/1
 perf_structure_transfer_functions.pdf	ok	1	false	12	0	12	0/1	0/0	0/0	0/0/0/1	0/0/1
-perf_text_cjk_nonembedded.pdf	ok	1	false	10	0	10	0/1	2/2	0/0	0/1/0/1	0/0/1
+perf_text_cjk_nonembedded.pdf	ok	1	false	10	0	10	0/1	0/2	0/0	0/1/0/1	1/0/1
 perf_text_render_modes.pdf	ok	1	false	15	0	15	0/1	0/3	0/3	0/0/0/1	0/0/1
 perf_text_type1.pdf	ok	1	false	10	0	10	0/1	0/2	0/2	0/0/0/1	0/0/1
 perf_transparency_blend_modes.pdf	ok	1	false	21	1	21	0/1	0/0	0/0	0/0/0/1	0/0/1

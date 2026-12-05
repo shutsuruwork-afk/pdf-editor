@@ -60,7 +60,20 @@ Phase 2 で「直した命令だけを書き換える」ために、1字ずつ�
       向こうの癖は、ToUnicode が空か無い合成フォントで CID の番号をそのまま Unicode にする・記号の TrueType を
       MacRoman や WinAnsi の字と見る・CIDToGIDMap を使わない（poppler）・フォームの外観を自分で作る（poppler）。
       字形（輪郭）は、使うところ（Phase 2 の字形の補完・切り出し）で読む。
-- [ ] CID フォント（日本語など。定義済みの CMap、CID から Unicode への対応）
+- [x] CID フォント（日本語など。定義済みの CMap、CID から Unicode への対応）
+      表 116 の 59 の CMap と、4つの文字集合（GB1・CNS1・Japan1・Korea1）の CID → Unicode を、固定した版の Adobe の
+      元データ（cmap-resources・mapping-resources-pdf）から生成し、文書が使う分だけ読み込む。gate で元データの全対応
+      （コード 45 万・全 CID）を引き直し、字を1つずつ升目に置いたPDFで pdf.js・poppler（poppler-data）と突き合わせる：
+      すべてのコードで、どちらかの実装が同じ CID を引くか、poppler-data の CMap が古い版（GBK2K の4バイトのコードなど 182 個）。
+      決めたこと：Unicode の CMap（Uni*-UCS2・-UTF16）のコードは、書き手が書いた Unicode そのものとして字にする（CMap に
+      ないコードの字も残る。私用領域のコードは CID の字を先に）。Adobe-*-UCS2 の U+FFFD は「字がない」。UCS2 にない CID は、
+      Unicode の CMap がちょうど1つのコードポイントから引くならそれ（GB1 Supplement 6 の 288 字など）。ToUnicode が
+      usecmap で Adobe-*-UCS2 を引き継ぐものは、その表で補う。
+      コーパス：読めなかったことのある書体は 156 → 111（残りは Unicode の手がかりがないもの：空の ToUnicode、
+      Adobe-Identity で ToUnicode なし など）。Unicode の分からない字のあるページは pdf.js と 152 → 127。並びの違うページは
+      poppler と 45 → 49 に増えたが、増えた分はどれも pdf.js がこちらと合う（poppler は CMap にないコードの字を捨てる・
+      古い表で別の字にする）。向こうの癖：pdf.js は縦書きのフォントの字を縦書き用の形（U+FE11 など）に変え、
+      4バイトのコードを読み誤る。
 - [ ] 行・段落の推定
 検証：命令の列は qpdf の正規化した内容と、文字列と位置は pdf.js（getTextContent）・poppler（pdftotext）と、
 コーパスで突き合わせる。段落の正解は、構造タグ付きのPDF（読み上げ用の構造にある段落）から取る。

@@ -102,7 +102,7 @@ issue10665_reduced.pdf	ok	1	false	9	0	9	0/1	0/2	0/1	0/0/0/1	0/0/1
 issue11124.pdf	ok	1	false	5	0	5	1/1	0/0	0/0	0/0/0/1	0/0/1
 issue11242_reduced.pdf	ok	1	false	10	0	10	0/1	2/2	0/0	0/1/0/1	0/1/1
 issue11442_reduced.pdf	ok	1	false	5	0	5	0/1	0/1	0/0	0/0/0/1	0/0/1
-issue11555.pdf	ok	1	false	7	0	7	0/1	0/0	0/0	0/1/0/1	0/0/1
+issue11555.pdf	ok	1	false	7	0	7	0/1	0/0	0/0	0/0/0/1	0/0/1
 issue11656.pdf	ok	1	false	39	0	36	0/1	0/2	0/2	0/0/0/1	0/0/1
 issue11718_reduced.pdf	ok	1	false	10	0	10	0/1	0/1	0/1	0/0/0/1	0/0/1
 issue11913.pdf	ok	1	false	29	0	29	0/1	0/3	0/3	0/0/0/1	0/0/1
@@ -150,8 +150,8 @@ issue18768_narrow_space_font.pdf	ok	1	false	5	0	5	0/1	0/1	0/0	0/0/0/1	0/0/1
 issue18768_type3_wide_glyph.pdf	ok	1	false	8	0	8	0/1	0/1	0/0	0/0/0/1	0/0/1
 issue18894.pdf	ok	1	false	11	0	9	0/1	0/0	0/0	0/0/0/1	0/0/1
 issue1905.pdf	ok	1	false	74	5	55	0/1	0/7	0/7	0/0/0/1	0/0/1
-issue19182.pdf	ok	1	false	37	0	34	0/1	1/7	0/2	0/1/0/1	0/0/1
-issue19360.pdf	ok	1	false	139	3	122	0/1	1/13	0/10	0/0/0/1	0/0/1
+issue19182.pdf	ok	1	false	37	0	34	0/1	0/7	0/2	0/0/0/1	0/0/1
+issue19360.pdf	ok	1	false	139	3	122	0/1	0/13	0/10	0/0/0/1	0/0/1
 issue19474.pdf	ok	4	false	20	0	20	0/4	0/1	0/0	0/0/0/4	0/0/4
 issue19517.pdf	ok	1	false	19	2	11	0/1	0/0	0/0	0/0/0/1	0/0/1
 issue19634.pdf	ok	1	false	145	30	145	0/1	0/6	0/0	0/0/0/1	0/0/1
@@ -212,7 +212,7 @@ issue7855.pdf	ok	1	false	16	0	16	0/1	0/2	0/2	0/0/1/1	0/0/1
 issue7891_bc1.pdf	ok	1	false	23	0	15	0/1	0/0	0/0	0/0/0/1	0/0/1
 issue8092.pdf	ok	1	false	18	0	17	0/1	0/1	0/0	0/0/0/1	0/0/1
 issue8187.pdf	ok	1	false	7	0	7	0/1	0/1	0/1	0/1/0/1	0/1/1
-issue8372.pdf	ok	1	false	8	0	8	0/1	1/1	0/0	0/1/0/1	0/0/1
+issue8372.pdf	ok	1	false	8	0	8	0/1	0/1	0/0	0/0/0/1	0/0/1
 issue8480.pdf	ok	1	false	18	0	18	0/1	2/2	0/2	0/0/0/1	0/0/1
 issue8697.pdf	ok	1	false	7	0	7	0/1	0/1	0/0	0/0/0/1	0/0/1
 issue8798r.pdf	ok	1	false	5	0	5	0/1	0/0	0/0	0/0/0/1	0/0/1
@@ -228,10 +228,10 @@ js-buttons.pdf	ok	1	false	120	0	111	0/1	0/5	0/1	0/0/0/1	0/0/1
 knockout_inner_backdrop.pdf	ok	1	false	7	0	7	0/1	0/0	0/0	0/0/0/1	0/0/1
 knockout_nonisolated_sparse.pdf	ok	1	false	6	0	6	0/1	0/0	0/0	0/0/0/1	0/0/1
 listbox_actions.pdf	ok	1	false	45	0	36	0/1	0/3	0/0	0/0/0/1	0/0/1
-mixedfonts.pdf	ok	1	false	21	0	21	0/1	1/5	0/1	0/1/0/1	0/0/1
+mixedfonts.pdf	ok	1	false	21	0	21	0/1	0/5	0/1	0/0/0/1	0/0/1
 multimedia_annotations.pdf	ok	1	false	34	0	34	0/1	0/1	0/0	0/0/0/1	0/0/1
-noembed-eucjp.pdf	ok	1	false	9	0	9	0/1	1/1	0/0	0/1/0/1	0/0/1
-noembed-sjis.pdf	ok	1	false	9	0	9	0/1	1/1	0/0	0/1/0/1	0/0/1
+noembed-eucjp.pdf	ok	1	false	9	0	9	0/1	0/1	0/0	0/0/0/1	0/0/1
+noembed-sjis.pdf	ok	1	false	9	0	9	0/1	0/1	0/0	0/0/0/1	0/0/1
 nonisolated_blend_smask.pdf	ok	1	false	15	0	15	0/1	0/1	0/0	0/0/0/1	0/0/1
 opt_demo.pdf	ok	1	false	23	0	23	0/1	0/1	0/0	0/0/0/1	0/0/1
 page_with_number.pdf	ok	17	false	93	0	85	0/17	0/1	0/1	0/0/0/17	0/0/17

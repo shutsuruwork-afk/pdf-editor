@@ -41,7 +41,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 import {
-  FontLoader, PdfDict, PdfDocument, PdfError, PdfName, PdfRef, PdfStream, TextExtractor, pageContent, parseContent,
+  FontLoader, PdfDict, PdfDocument, PdfError, PdfName, PdfRef, PdfStream, TextExtractor, loadPredefined, pageContent, parseContent,
   writeContent, type PageText, type PdfFont, type PdfObject, type TextChar,
 } from "../../src";
 import {
@@ -162,7 +162,8 @@ export function corpusShard(shard: number, shards: number): void {
   const same = (a: Buffer[], b: Buffer[]) => a.length === b.length && a.every((x, i) => x.equals(b[i]!));
 
   describe(`pdf.js corpus, shard ${shard + 1}/${shards}`, () => {
-    it("reads, saves and re-saves every file faithfully", () => {
+    it("reads, saves and re-saves every file faithfully", async () => {
+      await loadPredefined("all"); // CJK の定義済みの CMap と CID → Unicode（アプリでは文書が使う分だけ読み込む）
       expect(existsSync(join(pdfjs, ".commit")), "コーパスがない：bash scripts/corpus.sh").toBe(true);
       expect(readFileSync(join(pdfjs, ".commit"), "utf8").split(" ")[0]!.trim()).toBe(sources.pdfjs.commit);
       const pw = passwords();

@@ -11,13 +11,18 @@
 - 振る舞いは必ずテストで固定する（`test/`、vitest）。重い検査は `*.gate.test.ts`。
 - 独立した実装（qpdf など）で作ったテスト用PDFは `test/fixtures/`（作り方は `make.mjs`）。自作の組み立ては `test/helpers/build.ts`。
 - 編集は `setObject`・`createObject` を通す。読んだオブジェクト（辞書の map・配列）を直接書き換えない（保存されず、表示と食い違う）。
-- `*.external.gate.test.ts` は独立した実装（qpdf・poppler の pdftoppm）で結果を確かめる。手元で gate を回すにはこの2つと、
+- `*.external.gate.test.ts` は独立した実装（qpdf・poppler の pdftoppm）で結果を確かめる。手元で gate を回すにはこの2つ（と poppler-data）と、
   コーパスの命令列の比較に使う pikepdf（`test/tools/requirements.txt`。Python は `PDF_EDITOR_PYTHON`、既定は python3）が要る。
 - コンテンツストリーム（`src/content/`）の命令は元のバイト範囲を持つ。範囲だけを読み直しても、書き出して読み直しても
   同じ命令になること（インライン画像の終わりの決め方も、これが崩れないように決めてある）。
 - 暗号化辞書（/Encrypt）から辿れるオブジェクトは暗号化されていない（§7.6）。復号せずに読み、編集させない。
 - フォントの表（`src/font/data/`）は `scripts/font-data.ts` が固定した元データ（版とハッシュ）から作る。手で直さない。
   元データは `scripts/corpus.sh` が取り、gate が「作り直すと同じ」と「pdf.js の表と食い違わない」を確かめる。
+- CJK の定義済みの CMap と文字集合の CID → Unicode（`src/font/data/cjk/`）は `scripts/cmap-data.ts` が Adobe の元データ
+  （版とハッシュ）から作る。手で直さない。大きいので使う分だけ読み込む：文書を開いたら `predefinedResources(doc)` を
+  `loadPredefined()` で待ってから字を読む（読み込んでいない表は `problems` に残る）。gate が元データの全対応を引き直し
+  （`cjk-data.gate.test.ts`）、pdf.js・poppler（poppler-data）と字を1つずつ突き合わせる（`cjk.external.gate.test.ts`、
+  基準は `test/corpus/cjk.tsv`）。
 - フォントで読めなかったこと・推測したことは例外にせず `problems` に残す（コーパスの基準に書体ごとの数が残る）。
 - 埋め込みフォントのプログラム（`src/font/{sfnt,cff,type1}.ts`）は、宣言（FontFile の鍵・/Subtype）より中身で形式を
   見分ける。gate がコーパスの全プログラムの読み取りを fontTools（`test/tools/font_dump.py`）と比べ、食い違えば失敗。

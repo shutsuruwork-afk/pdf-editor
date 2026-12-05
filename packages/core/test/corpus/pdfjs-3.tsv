@@ -123,7 +123,7 @@ issue14502.pdf	ok	1	false	31	0	22	0/1	0/2	0/0	0/0/0/1	0/0/1
 issue14627.pdf	ok	1	false	36	0	30	0/1	0/2	0/2	0/0/0/1	0/0/1
 issue14814.pdf	ok	2	false	22	0	21	0/2	0/1	0/1	0/0/0/2	0/0/2
 issue14881.pdf	ok	1	false	7	0	7	0/1	0/1	0/1	0/0/0/1	0/0/1
-issue15053.pdf	ok	1	false	60	0	41	0/1	1/6	0/3	0/0/0/1	0/0/1
+issue15053.pdf	ok	1	false	60	0	41	0/1	0/6	0/3	0/0/0/1	0/0/1
 issue15150.pdf	ok	1	false	4	0	4	0/1	0/0	0/0	0/0/0/1	0/0/1
 issue15372.pdf	ok	1	false	57	0	48	0/1	0/5	0/3	0/0/0/1	0/0/1
 issue15557.pdf	ok	1	false	21	0	16	0/1	0/2	0/2	0/0/0/1	0/0/1
@@ -131,7 +131,7 @@ issue15629.pdf	ok	1	false	141	1	44	0/1	0/12	0/10	0/0/0/1	0/0/1
 issue15759.pdf	ok	1	false	25	0	17	0/1	0/1	0/1	0/0/0/1	0/0/1
 issue15893_reduced.pdf	ok	1	true	6	0	6	0/1	0/1	0/0	0/0/0/1	1/0/1
 issue16038.pdf	ok	1	false	13	0	11	0/1	0/0	0/0	0/0/0/1	0/0/1
-issue16176.pdf	ok	1	false	48	0	34	0/1	1/1	0/1	0/1/0/1	0/0/1
+issue16176.pdf	ok	1	false	48	0	34	0/1	0/1	0/1	0/0/0/1	0/0/1
 issue16278.pdf	ok	1	false	15	0	8	0/1	0/0	0/0	0/0/0/1	0/0/1
 issue16500.pdf	ok	1	false	85	0	82	0/1	0/4	0/4	0/0/0/1	0/0/1
 issue16633.pdf	ok	1	false	45	0	44	0/1	0/7	0/2	0/0/0/1	0/0/1
@@ -161,7 +161,7 @@ issue20294_reduced.pdf	ok	1	false	5	0	5	0/1	0/1	0/0	0/0/0/1	0/0/1
 issue20439.pdf	ok	1	false	5	1	5	0/1	0/0	0/0	0/0/0/1	0/0/1
 issue20504_skia.pdf	ok	1	false	25	0	16	0/1	0/2	0/1	0/0/0/1	0/0/1
 issue20930.pdf	ok	1	false	9	0	9	0/1	0/1	0/1	0/0/0/1	0/0/1
-issue2128r.pdf	ok	1	false	7	0	7	0/1	1/1	0/0	0/1/0/1	0/0/1
+issue2128r.pdf	ok	1	false	7	0	7	0/1	0/1	0/0	0/0/0/1	0/0/1
 issue21570.pdf	ok	1	false	18	1	15	0/1	0/0	0/0	0/0/0/1	0/0/1
 issue21878.pdf	ok	1	false	25	0	25	0/1	0/0	0/0	0/0/0/1	0/0/1
 issue22124.pdf	ok	1	false	6	0	6	0/1	0/1	0/0	0/0/0/1	0/0/1
@@ -169,11 +169,11 @@ issue22486.pdf	ok	1	false	8	2	8	0/1	0/0	0/0	0/0/0/1	0/0/1
 issue22630.pdf	ok	1	false	6	0	6	0/1	0/1	0/0	0/0/0/1	0/0/1
 issue2391-2.pdf	ok	1	false	10	0	10	0/1	1/1	0/0	0/0/0/1	0/0/1
 issue269_2.pdf	ok	1	false	154	4	152	0/1	0/2	0/2	0/0/0/1	1/0/1
-issue2884_reduced.pdf	ok	1	false	21	0	14	0/1	1/1	0/1	0/1/0/1	0/0/1
+issue2884_reduced.pdf	ok	1	false	21	0	14	0/1	1/1	0/1	0/0/0/1	1/0/1
 issue3025.pdf	ok	1	false	8	0	8	0/1	1/1	0/1	0/0/0/1	0/0/1
 issue3207r.pdf	ok	1	false	7	0	7	0/1	0/1	0/1	0/0/0/1	0/0/1
 issue3371.pdf	ok	1	false	23	6	16	0/1	0/0	0/0	0/0/0/1	0/0/1
-issue3521.pdf	ok	1	false	18	0	18	0/1	4/4	0/0	0/1/0/1	0/0/1
+issue3521.pdf	ok	1	false	18	0	18	0/1	0/4	0/0	0/0/0/1	0/0/1
 issue3879r.pdf	ok	1	false	6	0	6	0/1	0/1	0/0	0/0/0/1	0/0/1
 issue4246.pdf	ok	1	false	7	0	7	0/1	0/0	0/0	0/0/0/1	0/0/1
 issue4398.pdf	ok	1	false	12	0	11	0/1	0/1	0/1	0/0/0/1	0/0/1
@@ -181,7 +181,7 @@ issue4550.pdf	ok	2	false	15	0	15	0/2	1/2	0/2	0/2/0/2	0/2/2
 issue4650.pdf	ok	1	false	11	0	11	0/1	0/1	0/1	0/1/0/1	0/1/1
 issue4706.pdf	ok	1	false	16	0	13	0/1	0/1	0/1	0/0/0/1	0/0/1
 issue4875.pdf	ok	1	false	9	0	9	0/1	0/1	0/1	0/0/0/1	0/0/1
-issue5010.pdf	ok	1	false	10	0	10	0/1	0/1	0/1	0/1/0/1	0/0/1
+issue5010.pdf	ok	1	false	10	0	10	0/1	0/1	0/1	0/0/0/1	0/0/1
 issue5084.pdf	ok	1	false	10	0	10	0/1	1/1	0/1	0/0/0/1	0/0/1
 issue5244.pdf	ok	1	false	8	0	8	0/1	0/1	0/0	0/0/0/1	0/0/1
 issue5334.pdf	ok	1	false	11	0	11	0/1	0/1	0/1	0/0/0/1	0/0/1
@@ -230,12 +230,12 @@ labelled_pages.pdf	ok	11	false	53	0	45	0/11	0/0	0/0	0/0/0/11	0/0/11
 marked_content_letter_spacing.pdf	ok	1	false	5	0	5	0/1	0/1	0/0	0/0/0/1	0/0/1
 multiline.pdf	ok	1	false	25	0	16	0/1	0/2	0/0	0/0/0/1	0/0/1
 named_dest_collision_for_editor.pdf	ok	1	true	7	0	7	0/1	0/0	0/0	0/0/0/1	0/0/1
-noembed-identity.pdf	ok	1	false	13	0	13	0/1	1/2	0/1	0/1/0/1	0/0/1
+noembed-identity.pdf	ok	1	false	13	0	13	0/1	0/2	0/1	0/0/0/1	0/0/1
 nonembedded_type1_tounicode.pdf	ok	1	false	6	0	6	0/1	0/1	0/0	0/0/0/1	0/0/1
 operator-in-TJ-array.pdf	ok	1	false	7	0	7	1/1	0/1	0/0	0/0/0/1	0/0/1
 outlines_for_editor.pdf	ok	5	true	22	0	22	0/5	0/0	0/0	0/0/0/5	0/0/5
 paragraph_and_link.pdf	ok	2	false	49	0	41	0/2	0/3	0/3	0/0/0/2	0/0/2
-pattern_text_rotated_fallback_glyphs.pdf	ok	1	false	19	0	19	0/1	4/5	0/0	0/1/0/1	0/0/1
+pattern_text_rotated_fallback_glyphs.pdf	ok	1	false	19	0	19	0/1	0/5	0/0	0/0/0/1	1/0/1
 pdkids.pdf	ok	55	false	248	10	183	0/55	0/9	0/9	0/0/0/55	0/0/55
 perf_codecs_jpeg_gray_progressive.pdf	ok	1	false	6	2	6	0/1	0/0	0/0	0/0/0/1	0/0/1
 perf_images_cmyk.pdf	ok	1	false	5	0	5	0/1	0/0	0/0	0/0/0/1	0/0/1
@@ -273,6 +273,6 @@ tracemonkey_a11y.pdf	ok	1	false	72	0	71	0/1	0/13	0/0	0/1/0/1	0/0/1
 tracemonkey_with_editable_annotations.pdf	ok	14	false	686	1	679	0/14	3/27	0/9	0/4/0/14	0/3/14
 two_pages.pdf	ok	2	false	41	2	33	0/2	0/1	0/1	0/0/0/2	0/0/2
 type3_glyph_error.pdf	ok	1	false	7	0	7	0/1	0/1	0/0	0/0/0/1	0/0/1
-vertical.pdf	ok	3	false	25	0	24	0/3	0/1	0/1	0/1/0/3	0/0/3
+vertical.pdf	ok	3	false	25	0	24	0/3	0/1	0/1	0/0/0/3	0/0/3
 xfa_filled_imm1344e.pdf	ok	1	false	98	0	89	0/1	0/8	0/0	0/0/0/1	0/0/1
 xobject-image.pdf	ok	1	false	5	1	5	0/1	0/0	0/0	0/0/0/1	0/0/1
