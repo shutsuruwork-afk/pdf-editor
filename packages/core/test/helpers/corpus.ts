@@ -22,8 +22,12 @@
 //      （食い違いには、こちらが pdf.js に合わせて読むもの・長さの分かるインライン画像を正しく区切るものがある）。
 // 6. 文書の中のフォント（/Type /Font の辞書）をすべて読み込み、文字列を区切る（PdfError 以外の例外を出さない）。
 //    読めなかったこと（problems）のあるフォントの数を記録する。
+// 7. 各ページの文字を取り出し（PdfError 以外の例外を出さない）、pdf.js（getTextContent）と poppler（pdftotext -raw）が
+//    取り出したものと比べる（test/helpers/text-compare.ts）。文字の並びが違うページ・こちらで Unicode の分からない字の
+//    ほかは同じページの数と、pdf.js とは並びが同じで位置の違うページの数を記録する。
 // さらに、ファイルごとの結果（状態・ページ数・組み立て直し・オブジェクト数・展開できないストリーム数・書き直しで残る数・
-// 命令の列が qpdf と食い違うページ数/比べたページ数・読めなかったことのあるフォント数/フォント数）を
+// 命令の列が qpdf と食い違うページ数/比べたページ数・読めなかったことのあるフォント数/フォント数・
+// 文字が pdf.js・poppler と並びの違うページ数/分からない字のほかは同じページ数/（pdf.js は位置の違うページ数/）比べたページ数）を
 // test/corpus/ の基準と比べる。変わったら（改善でも）基準を更新して差分をコミットする：
 //   UPDATE_CORPUS_BASELINE=1 GATE=1 pnpm --filter @pdf-editor/core test corpus
 import { spawnSync } from "node:child_process";
@@ -34,9 +38,12 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 import {
-  FontLoader, PdfDict, PdfDocument, PdfError, PdfName, PdfRef, PdfStream, pageContent, parseContent, writeContent,
-  type PdfFont, type PdfObject,
+  FontLoader, PdfDict, PdfDocument, PdfError, PdfName, PdfRef, PdfStream, TextExtractor, pageContent, parseContent,
+  writeContent, type PageText, type PdfFont, type PdfObject, type TextChar,
 } from "../../src";
+import {
+  compareWithPdfjs, compareWithPoppler, insidePdfjsView, insidePopplerPage, pageBoxes, pdfjsText, popplerText,
+} from "./text-compare";
 import { canonicalOp, opKey, writtenKey } from "./content";
 import { listed, live, valueKey } from "./live";
 import { randomBytesFrom, rng } from "./random";
@@ -92,10 +99,14 @@ interface Row {
   ops: string;
   /** 読めなかったことのあるフォントの数/フォントの数 */
   fonts: string;
+  /** 文字が pdf.js と並びの違うページ数/分からない字のほかは同じページ数/位置の違うページ数/比べたページ数 */
+  pdfjs: string;
+  /** 文字が poppler と並びの違うページ数/分からない字のほかは同じページ数/比べたページ数 */
+  poppler: string;
 }
 
 const rowText = (file: string, r: Row) =>
-  [file, r.status, r.pages, r.recovered, r.objects, r.undecodable, r.kept, r.ops, r.fonts].join("\t");
+  [file, r.status, r.pages, r.recovered, r.objects, r.undecodable, r.kept, r.ops, r.fonts, r.pdfjs, r.poppler].join("\t");
 
 const sha1 = (b: Uint8Array | string) => createHash("sha1").update(b).digest("hex");
 
@@ -155,11 +166,13 @@ export function corpusShard(shard: number, shards: number): void {
       const failures: string[] = [];
       const rows: string[] = [];
       const theirOps = qpdfContentOps(files, pw);
+      const theirText = pdfjsText(files.map((f) => join(pdfDir, f)), (p) => pw.get(p.slice(pdfDir.length + 1)) ?? "");
+      const textReport: string[] = [];
       for (const file of files) {
         const fail = (what: string) => failures.push(`${file}: ${what}`);
         const data = new Uint8Array(readFileSync(join(pdfDir, file)));
         const password = pw.get(file) ?? "";
-        const row: Row = { status: "ok", pages: 0, recovered: false, objects: 0, undecodable: 0, kept: "-", ops: "-", fonts: "-" };
+        const row: Row = { status: "ok", pages: 0, recovered: false, objects: 0, undecodable: 0, kept: "-", ops: "-", fonts: "-", pdfjs: "-", poppler: "-" };
         let doc: PdfDocument | null = null;
         try {
           doc = PdfDocument.load(data, { password });
@@ -307,6 +320,49 @@ export function corpusShard(shard: number, shards: number): void {
         } catch (err) {
           fail(`could not read the fonts: ${(err as Error)?.stack ?? err}`);
         }
+
+        // 7. 文字の抽出
+        try {
+          const extractor = new TextExtractor(doc);
+          const pages = doc.getPages();
+          const texts = pages.map((p) => extractor.page(p.dict));
+          const boxes = pages.map((p) => pageBoxes(doc, p.dict));
+          const only = (t: PageText, keep: (c: TextChar) => boolean): PageText => ({ ...t, chars: t.chars.filter(keep) });
+          const fromPdfjs = theirText.get(join(pdfDir, file));
+          if (fromPdfjs && fromPdfjs.length === texts.length) {
+            let differ = 0;
+            let unknown = 0;
+            let misplaced = 0;
+            let compared = 0;
+            fromPdfjs.forEach((page, i) => {
+              if (!page.items) return;
+              compared++;
+              // pdf.js の getTextContent は注釈の外観を含まない
+              const c = compareWithPdfjs(only(texts[i]!, (ch) => !ch.source.fromAnnotation && insidePdfjsView(ch, boxes[i]!.view)), page.items);
+              if (c.unknown) unknown++;
+              else if (!c.same) differ++;
+              else if (c.misplaced > 0) misplaced++;
+              if (c.detail) textReport.push(`${file}\tpage ${i + 1}\tpdf.js\t${c.same ? "position" : "text"}\t${c.detail}`);
+            });
+            row.pdfjs = `${differ}/${unknown}/${misplaced}/${compared}`;
+          }
+          const fromPoppler = popplerText(join(pdfDir, file), password);
+          if (fromPoppler && fromPoppler.length === texts.length) {
+            let differ = 0;
+            let unknown = 0;
+            fromPoppler.forEach((page, i) => {
+              const c = compareWithPoppler(only(texts[i]!, (ch) => insidePopplerPage(ch, boxes[i]!.media)), page);
+              if (c.unknown) unknown++;
+              else if (!c.same) {
+                differ++;
+                textReport.push(`${file}\tpage ${i + 1}\tpoppler\ttext\t${c.detail}`);
+              }
+            });
+            row.poppler = `${differ}/${unknown}/${fromPoppler.length}`;
+          }
+        } catch (err) {
+          fail(`could not extract the text: ${(err as Error)?.stack ?? err}`);
+        }
         rows.push(rowText(file, row));
 
         // 3. 全オブジェクトを書き直す
@@ -366,7 +422,10 @@ export function corpusShard(shard: number, shards: number): void {
       }
 
       // 全件の一覧が欲しいとき：CORPUS_REPORT=<ファイル> で失敗をすべて書き出す
-      if (process.env.CORPUS_REPORT) writeFileSync(`${process.env.CORPUS_REPORT}.${shard}`, `${failures.join("\n")}\n`);
+      if (process.env.CORPUS_REPORT) {
+        writeFileSync(`${process.env.CORPUS_REPORT}.${shard}`, `${failures.join("\n")}\n`);
+        writeFileSync(`${process.env.CORPUS_REPORT}.text.${shard}`, `${textReport.join("\n")}\n`);
+      }
       if (process.env.UPDATE_CORPUS_BASELINE === "1") {
         writeFileSync(baselinePath, `${rows.join("\n")}\n`);
       } else {

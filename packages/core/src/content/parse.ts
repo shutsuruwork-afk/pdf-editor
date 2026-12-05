@@ -96,10 +96,7 @@ function readArray(lx: Lexer, depth: number): PdfObject[] {
     const tok = lx.next();
     if (tok.type === "eof") return out;
     if (tok.type === "delim" && tok.value === "]") return out;
-    if (closes(tok)) {
-      lx.pos = at;
-      return out;
-    }
+    if (isOperator(tok)) continue;
     const v = readValue(lx, tok, depth);
     if (v !== undefined) out.push(v);
   }
@@ -113,10 +110,7 @@ function readDict(lx: Lexer, depth: number): PdfDict {
     const tok = lx.next();
     if (tok.type === "eof") return dict;
     if (tok.type === "delim" && tok.value === ">>") return dict;
-    if (closes(tok)) {
-      lx.pos = at;
-      return dict;
-    }
+    if (isOperator(tok)) continue;
     if (tok.type !== "name") {
       readValue(lx, tok, depth); // キーが名前でない：値ごと読み捨てる
       continue;
@@ -125,7 +119,7 @@ function readDict(lx: Lexer, depth: number): PdfDict {
     const valueAt = lx.pos;
     const valueTok = lx.next();
     if (valueTok.type === "eof") return dict;
-    if ((valueTok.type === "delim" && valueTok.value === ">>") || closes(valueTok)) {
+    if ((valueTok.type === "delim" && valueTok.value === ">>") || isOperator(valueTok)) {
       lx.pos = valueAt; // 値のないキー
       continue;
     }
@@ -134,8 +128,11 @@ function readDict(lx: Lexer, depth: number): PdfDict {
   }
 }
 
-/** 配列・辞書の中で、閉じ忘れとみなすもの：演算子 */
-function closes(tok: Token): boolean {
+/**
+ * 配列・辞書の中の演算子は読み飛ばし、閉じる記号（なければ終わり）まで読み続ける。pdf.js・poppler と同じ読み方で、
+ * "[(a) 0 Tc -250 (b)] TJ" のように配列の中に演算子を書くファイルを、見えるとおりに読む。
+ */
+function isOperator(tok: Token): boolean {
   return tok.type === "keyword" && !isValueKeyword(tok.value);
 }
 

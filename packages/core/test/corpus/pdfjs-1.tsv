@@ -1,279 +1,279 @@
-22060_A1_01_Plans.pdf	ok	1	false	56	14	54	0/1	0/0
-ContentStreamCycleType3insideType3.pdf	ok	1	false	12	0	12	0/1	0/3
-IdentityToUnicodeMap_charCodeOf.pdf	ok	1	false	5	0	5	0/1	1/1
-PDFJS-7562-reduced.pdf	ok	1	false	19	0	12	0/1	1/1
-S2.pdf	ok	1	false	63	13	63	0/1	0/2
-Test-plusminus.pdf	ok	1	false	15	0	15	0/1	1/2
-XiaoBiaoSong.pdf	ok	1	false	10	0	10	0/1	0/2
-annotation-border-styles.pdf	ok	1	false	34	0	32	0/1	0/1
-annotation-fileattachment.pdf	ok	1	false	30	0	20	0/1	0/1
-annotation-ink-without-appearance.pdf	ok	1	false	13	0	13	0/1	0/1
-annotation-link-text-popup.pdf	ok	1	false	46	0	28	0/1	0/1
-annotation-square-circle.pdf	ok	1	false	29	0	27	0/1	0/1
-annotation-strikeout-without-appearance.pdf	ok	1	false	15	0	13	0/1	1/1
-annotation-tx.pdf	ok	1	false	26	0	26	0/1	0/2
-annotation-underline.pdf	ok	1	false	28	0	20	0/1	0/1
-arial_unicode_ab_cidfont.pdf	ok	1	false	18	0	14	0/1	0/1
-auth-event-ef-open.pdf	ok	1	false	12	1	12	-	0/1
-axial_shading_pattern_matrix.pdf	ok	1	false	7	0	7	0/1	0/0
-bitmap-composite-and-xnor-halftone.pdf	ok	1	false	5	1	5	0/1	0/0
-bitmap-composite-or-xor-replace-halftone.pdf	ok	1	false	5	1	5	0/1	0/0
-bitmap-customat-tpgdon.pdf	ok	1	false	5	1	5	0/1	0/0
-bitmap-halftone-composite.pdf	ok	1	false	5	1	5	0/1	0/0
-bitmap-halftone-skip-grid-template1.pdf	ok	1	false	5	1	5	0/1	0/0
-bitmap-halftone-template1.pdf	ok	1	false	5	1	5	0/1	0/0
-bitmap-initially-unknown-size.pdf	ok	1	false	5	1	5	0/1	0/0
-bitmap-refine-customat-tpgron.pdf	ok	1	false	5	1	5	0/1	0/0
-bitmap-refine-page.pdf	ok	1	false	5	1	5	0/1	0/0
-bitmap-refine-tpgron.pdf	ok	1	false	5	1	5	0/1	0/0
-bitmap-stripe-single-no-end-of-stripe.pdf	ok	1	false	5	1	5	0/1	0/0
-bitmap-symbol-context-reuse.pdf	ok	1	false	5	1	5	0/1	0/0
-bitmap-symbol-symbolrefine-textrefine.pdf	ok	1	false	5	1	5	0/1	0/0
-bitmap-symbol-symbolrefineseveral.pdf	ok	1	false	5	1	5	0/1	0/0
-bitmap-symbol-symhuffcustom-texthuffcustom.pdf	ok	1	false	5	1	5	0/1	0/0
-bitmap-symbol-symhuffuncompressed-texthuff.pdf	ok	1	false	5	1	5	0/1	0/0
-bitmap-symbol-textbottomrighttranspose.pdf	ok	1	false	5	1	5	0/1	0/0
-bitmap-symbol-texthuffrefinecustom.pdf	ok	1	false	5	1	5	0/1	0/0
-bitmap-symbol-texthuffrefinecustomsize.pdf	ok	1	false	5	1	5	0/1	0/0
-bitmap-symbol-texttopright.pdf	ok	1	false	5	1	5	0/1	0/0
-bitmap-template1-customat-tpgdon.pdf	ok	1	false	5	1	5	0/1	0/0
-bitmap-template2-customat-tpgdon.pdf	ok	1	false	5	1	5	0/1	0/0
-bitmap-template3-customat-tpgdon.pdf	ok	1	false	5	1	5	0/1	0/0
-bitmap-tpgdon.pdf	ok	1	false	5	1	5	0/1	0/0
-blendmode.pdf	ok	1	false	29	0	29	0/1	0/1
-bug1011159.pdf	ok	1	false	124	0	66	-	0/1
-bug1020858.pdf	ok	1	false	7	0	7	0/1	0/1
-bug1050040.pdf	ok	1	false	7	0	7	0/1	0/1
-bug1108301.pdf	ok	1	false	8	0	8	0/1	1/1
-bug1157493.pdf	ok	1	false	8	0	8	0/1	2/2
-bug1245391_reduced.pdf	ok	1	false	772	0	772	0/1	0/3
-bug1337429.pdf	ok	1	false	8	0	8	0/1	0/1
-bug1513120_reduced.pdf	ok	1	false	127	0	120	0/1	0/3
-bug1539074.pdf	ok	1	false	17	0	15	0/1	2/2
-bug1650302_reduced.pdf	ok	1	false	25	0	17	0/1	1/3
-bug1671312_reduced.pdf	ok	1	false	15	0	8	0/1	0/1
-bug1708041.pdf	ok	6	false	72	0	47	0/6	0/3
-bug1743245.pdf	ok	1	false	13	0	12	0/1	0/0
-bug1782186.pdf	ok	1	false	18	0	16	0/1	0/0
-bug1799927.pdf	ok	1	false	7	0	6	0/1	0/0
-bug1811668_reduced.pdf	ok	1	false	8	0	8	-	0/1
-bug1825002.pdf	ok	1	false	29	0	20	0/1	0/2
-bug1863910.pdf	ok	1	false	28	0	19	0/1	0/2
-bug1871353.pdf	ok	1	false	18	0	9	0/1	0/1
-bug1885505.pdf	ok	1	false	112	0	104	0/1	12/14
-bug1907000_reduced.pdf	ok	2	false	31	0	24	0/2	0/2
-bug1934157.pdf	ok	1	false	29	0	20	0/1	0/3
-bug1942064.pdf	ok	1	false	12	1	11	0/1	0/0
-bug1963407.pdf	ok	1	false	25	0	16	0/1	0/2
-bug1989304.pdf	ok	1	false	34	0	26	0/1	0/4
-bug2009627.pdf	ok	1	false	123	0	118	0/1	0/5
-bug2025674.pdf	ok	1	false	85	0	83	0/1	0/4
-bug2055455.pdf	ok	1	false	9	0	9	0/1	0/1
-bug2094402.pdf	ok	1	false	4	0	4	0/1	0/0
-bug816075.pdf	ok	1	false	15	0	13	0/1	0/1
-bug854315.pdf	ok	1	false	26	1	26	0/1	0/4
-bug866395.pdf	ok	1	false	8	0	8	0/1	0/1
-bug893730.pdf	ok	1	false	8	0	8	0/1	0/1
-bug903856.pdf	ok	1	false	12	0	12	0/1	0/1
-bug946506.pdf	ok	1	false	7	1	7	0/1	0/0
-canvas.pdf	ok	2	false	45	3	43	0/2	0/3
-checkbox_no_appearance.pdf	ok	1	false	5	0	5	0/1	0/0
-clippath.pdf	ok	1	false	4	0	4	0/1	0/0
-colors.pdf	ok	2	false	14	0	12	0/2	0/0
-comments.pdf	ok	14	false	740	1	703	0/14	22/24
-crypt_filters.pdf	ok	1	false	17	0	17	0/1	0/1
-devicen-none-zero-domain.pdf	ok	1	false	5	0	5	0/1	0/0
-doc_3_3_pages.pdf	ok	3	false	80	0	55	0/3	0/9
-empty_protected.pdf	ok	1	false	16	0	9	0/1	0/0
-extgstate.pdf	ok	1	false	11	0	10	0/1	0/2
-file_pdfjs_form.pdf	ok	1	false	14	0	14	0/1	0/3
-find_all.pdf	ok	1	false	18	0	18	0/1	0/1
-form_two_pages.pdf	ok	2	false	55	0	50	0/2	0/5
-franz_2.pdf	ok	1	false	12	0	12	0/1	0/1
-french_diacritics.pdf	ok	1	false	41	0	39	0/1	0/1
-glyph_accent.pdf	ok	1	false	9	0	9	0/1	0/1
-hidden_oc_form_cm.pdf	ok	1	false	6	0	6	0/1	0/0
-image-rotated-black-white-ratio.pdf	ok	1	false	18	0	9	0/1	0/0
-inks_basic.pdf	ok	1	false	26	0	18	0/1	0/0
-issue10301.pdf	ok	1	false	42	0	39	0/1	0/2
-issue10438_reduced.pdf	ok	1	true	6	0	6	0/1	0/1
-issue10542_reduced.pdf	ok	1	false	6	0	6	0/1	0/1
-issue10665_reduced.pdf	ok	1	false	9	0	9	0/1	0/2
-issue11124.pdf	ok	1	false	5	0	5	1/1	0/0
-issue11242_reduced.pdf	ok	1	false	10	0	10	0/1	2/2
-issue11442_reduced.pdf	ok	1	false	5	0	5	0/1	0/1
-issue11555.pdf	ok	1	false	7	0	7	0/1	0/0
-issue11656.pdf	ok	1	false	39	0	36	0/1	0/2
-issue11718_reduced.pdf	ok	1	false	10	0	10	0/1	0/1
-issue11913.pdf	ok	1	false	29	0	29	0/1	0/3
-issue12007_reduced.pdf	ok	1	false	145	2	136	0/1	0/3
-issue12295.pdf	ok	1	false	13	0	13	0/1	0/4
-issue1249.pdf	ok	1	false	23	0	23	0/1	0/3
-issue12750.pdf	ok	1	false	34	0	21	0/1	3/5
-issue12841_reduced.pdf	ok	1	false	7	1	7	0/1	0/0
-issue13107_reduced.pdf	ok	1	false	9	0	9	0/1	1/1
-issue13211.pdf	ok	1	false	82	0	82	0/1	6/13
-issue13271.pdf	ok	1	false	27	0	18	0/1	0/2
-issue13372.pdf	ok	1	false	20	1	19	0/1	0/0
-issue13561_reduced.pdf	ok	1	false	20	1	13	0/1	0/0
-issue14046.pdf	ok	1	false	47	0	39	0/1	0/2
-issue14165.pdf	ok	1	false	26	0	17	0/1	0/0
-issue14297.pdf	ok	1	false	92	2	92	0/1	0/13
-issue14462_reduced.pdf	ok	1	false	10	0	10	0/1	0/1
-issue14565.pdf	ok	1	false	15	0	12	0/1	1/1
-issue14755.pdf	ok	1	false	7	0	7	0/1	0/2
-issue14847.pdf	ok	6	false	65	0	63	0/6	0/3
-issue14999_reduced.pdf	ok	1	false	27	0	27	0/1	0/1
-issue15096.pdf	ok	1	false	269	0	158	0/1	4/15
-issue15340.pdf	ok	1	false	20	0	19	0/1	0/1
-issue15443.pdf	ok	1	false	7	0	7	0/1	1/1
-issue15594_reduced.pdf	ok	1	false	7	0	7	0/1	1/1
-issue15716.pdf	ok	1	false	8	0	8	0/1	0/1
-issue15815.pdf	ok	1	false	32	0	23	0/1	0/3
-issue15977_reduced.pdf	ok	1	false	7	0	7	0/1	1/1
-issue16067.pdf	ok	1	false	21	0	19	0/1	0/2
-issue16224.pdf	ok	1	false	19	0	12	0/1	1/1
-issue16316.pdf	ok	1	false	72	0	68	0/1	12/14
-issue16553.pdf	ok	1	false	35	0	30	0/1	2/2
-issue16752_reduced.pdf	ok	1	false	5	0	5	0/1	0/1
-issue17064_readonly.pdf	ok	1	false	20	0	17	0/1	0/2
-issue17215.pdf	ok	1	false	21	0	21	0/1	1/1
-issue17554.pdf	ok	1	true	6	0	6	0/1	0/1
-issue17730.pdf	ok	2	false	53	0	45	0/2	0/4
-issue17871_bottom_right.pdf	ok	1	false	5	1	5	0/1	0/0
-issue17998.pdf	ok	1	false	25	0	19	0/1	0/2
-issue18042.pdf	ok	4	false	8	1	8	0/4	0/0
-issue18117.pdf	ok	1	false	12	0	12	0/1	0/1
-issue18529.pdf	ok	1	false	12	0	12	0/1	0/0
-issue18645.pdf	ok	1	false	11	0	11	0/1	1/1
-issue18768_narrow_space_font.pdf	ok	1	false	5	0	5	0/1	0/1
-issue18768_type3_wide_glyph.pdf	ok	1	false	8	0	8	0/1	0/1
-issue18894.pdf	ok	1	false	11	0	9	0/1	0/0
-issue1905.pdf	ok	1	false	74	5	55	0/1	7/7
-issue19182.pdf	ok	1	false	37	0	34	0/1	1/7
-issue19360.pdf	ok	1	false	139	3	122	0/1	1/13
-issue19474.pdf	ok	4	false	20	0	20	0/4	0/1
-issue19517.pdf	ok	1	false	19	2	11	0/1	0/0
-issue19634.pdf	ok	1	false	145	30	145	0/1	0/6
-issue19848.pdf	ok	1	false	14	0	14	0/1	0/2
-issue20062.pdf	ok	1	false	17	0	10	0/1	0/0
-issue20225.pdf	ok	1	false	25	0	17	0/1	0/1
-issue20319_2.pdf	ok	1	false	6	0	6	0/1	0/1
-issue20489.pdf	ok	1	false	17	0	17	0/1	0/3
-issue20516.pdf	ok	1	false	15	0	14	0/1	0/1
-issue21068.pdf	ok	1	false	31	0	22	0/1	0/2
-issue21436.pdf	ok	1	false	4	0	4	0/1	0/0
-issue2176.pdf	ok	1	false	18	0	11	0/1	1/1
-issue22011.pdf	ok	57	false	117	0	117	0/57	0/1
-issue22381.pdf	ok	1	false	5	0	5	0/1	0/1
-issue22489.pdf	ok	1	false	32	0	29	0/1	2/2
-issue22673.pdf	ok	1	false	5	0	5	0/1	0/0
-issue2537r.pdf	ok	1	false	10	0	10	0/1	1/1
-issue2833.pdf	ok	1	false	8	0	8	0/1	1/1
-issue2948.pdf	ok	1	false	26	0	25	0/1	3/3
-issue3188.pdf	ok	1	false	848	102	239	0/1	0/10
-issue3263r.pdf	ok	2	false	10	0	10	0/2	2/2
-issue3438.pdf	ok	1	false	9	0	9	0/1	0/1
-issue3584.pdf	ok	1	false	8	0	8	0/1	1/1
-issue3928.pdf	ok	2	false	13	0	13	0/2	0/2
-issue4304.pdf	ok	1	false	6	0	6	0/1	0/1
-issue4436r.pdf	ok	1	false	5	0	5	0/1	0/1
-issue4575.pdf	ok	1	false	6	0	6	0/1	0/1
-issue4668.pdf	ok	1	false	8	0	8	0/1	0/1
-issue4800.pdf	ok	1	false	8	0	8	0/1	0/1
-issue4909.pdf	ok	1	false	10	0	10	0/1	0/1
-issue5044.pdf	ok	1	false	41	0	30	0/1	0/1
-issue5202.pdf	ok	1	false	10	0	10	0/1	0/1
-issue5280.pdf	ok	1	false	14	0	14	0/1	0/1
-issue5421.pdf	ok	1	false	7	0	7	0/1	0/1
-issue5501.pdf	ok	1	false	7	0	7	0/1	1/1
-issue5567.pdf	ok	1	false	13	1	7	0/1	0/0
-issue5701.pdf	ok	1	false	8	0	8	0/1	1/1
-issue5751.pdf	ok	1	false	9	0	9	0/1	0/1
-issue5874.pdf	ok	1	false	14	0	13	0/1	0/1
-issue5972.pdf	ok	1	false	6	0	6	0/1	0/1
-issue6010_2.pdf	ok	1	false	6	0	6	0/1	0/1
-issue6081.pdf	ok	1	false	10	0	8	0/1	0/0
-issue6113.pdf	ok	1	false	12	0	12	0/1	0/1
-issue6179_reduced.pdf	ok	1	false	15	0	14	0/1	1/1
-issue6296.pdf	ok	1	false	16	0	15	0/1	0/0
-issue6387.pdf	ok	1	false	25	0	23	0/1	0/2
-issue6605.pdf	ok	1	false	413	0	298	0/1	0/7
-issue6721_reduced.pdf	ok	1	false	8	0	8	0/1	1/1
-issue6889.pdf	ok	1	false	10	0	10	0/1	1/1
-issue6961.pdf	ok	2	false	920	0	920	0/2	20/20
-issue7074_reduced.pdf	ok	1	false	19	0	12	0/1	0/1
-issue7200.pdf	ok	1	false	28	0	25	0/1	2/2
-issue7406.pdf	ok	1	false	6	1	6	0/1	0/1
-issue7454.pdf	ok	1	false	14	0	14	0/1	0/3
-issue7580.pdf	ok	1	false	6	0	6	0/1	0/1
-issue7769.pdf	ok	1	false	27	0	20	0/1	2/2
-issue7855.pdf	ok	1	false	16	0	16	0/1	0/2
-issue7891_bc1.pdf	ok	1	false	23	0	15	0/1	0/0
-issue8092.pdf	ok	1	false	18	0	17	0/1	0/1
-issue8187.pdf	ok	1	false	7	0	7	0/1	1/1
-issue8372.pdf	ok	1	false	8	0	8	0/1	1/1
-issue8480.pdf	ok	1	false	18	0	18	0/1	0/2
-issue8697.pdf	ok	1	false	7	0	7	0/1	0/1
-issue8798r.pdf	ok	1	false	5	0	5	0/1	0/0
-issue9017_reduced.pdf	ok	1	false	14	1	14	0/1	0/0
-issue918.pdf	ok	1	false	168	0	168	0/1	0/4
-issue9262_reduced.pdf	ok	1	false	11	0	11	0/1	0/1
-issue9458.pdf	ok	1	false	11	0	11	0/1	0/1
-issue9915_reduced.pdf	ok	1	false	8	0	8	0/1	1/1
-issue9972-2.pdf	ok	1	false	135	0	135	0/1	1/8
-javauninstall-7r.pdf	ok	1	false	10	0	10	0/1	1/1
-jpx_numcomps.pdf	ok	1	false	13	6	13	0/1	0/0
-js-buttons.pdf	ok	1	false	120	0	111	0/1	0/5
-knockout_inner_backdrop.pdf	ok	1	false	7	0	7	0/1	0/0
-knockout_nonisolated_sparse.pdf	ok	1	false	6	0	6	0/1	0/0
-listbox_actions.pdf	ok	1	false	45	0	36	0/1	0/3
-mixedfonts.pdf	ok	1	false	21	0	21	0/1	1/5
-multimedia_annotations.pdf	ok	1	false	34	0	34	0/1	0/1
-noembed-eucjp.pdf	ok	1	false	9	0	9	0/1	1/1
-noembed-sjis.pdf	ok	1	false	9	0	9	0/1	1/1
-nonisolated_blend_smask.pdf	ok	1	false	15	0	15	0/1	0/1
-opt_demo.pdf	ok	1	false	23	0	23	0/1	0/1
-page_with_number.pdf	ok	17	false	93	0	85	0/17	0/1
-pattern_text_embedded_font.pdf	ok	1	false	10	0	10	0/1	0/1
-pdfjsbad1586.pdf	ok	1	false	21	0	18	0/1	0/1
-perf_codecs_jbig2.pdf	ok	1	false	5	1	5	0/1	0/0
-perf_codecs_legacy_filters.pdf	ok	1	false	10	0	10	0/1	0/0
-perf_images_indexed.pdf	ok	1	false	6	0	6	0/1	0/0
-perf_images_jpeg_thumbnails.pdf	ok	1	false	154	150	154	0/1	0/0
-perf_images_scan_gray.pdf	ok	1	false	8	0	8	0/1	0/1
-perf_paths_curves.pdf	ok	1	false	4	0	4	0/1	0/0
-perf_paths_polygons.pdf	ok	1	false	4	0	4	0/1	0/0
-perf_shadings_axial_radial.pdf	ok	1	false	46	0	46	0/1	0/1
-perf_shadings_mesh_triangles.pdf	ok	1	false	6	0	6	0/1	0/0
-perf_structure_content_array.pdf	ok	1	false	36	0	36	0/1	0/1
-perf_structure_shared_resources.pdf	ok	4	false	15	0	15	0/4	0/1
-perf_text_cid_truetype.pdf	ok	1	false	14	0	14	0/1	0/2
-perf_text_office_nonembedded.pdf	ok	1	false	18	0	18	0/1	0/7
-perf_text_truetype.pdf	ok	1	false	10	0	10	0/1	0/2
-perf_transparency_alpha.pdf	ok	1	false	12	0	12	0/1	0/0
-perf_transparency_soft_masks.pdf	ok	1	false	16	1	16	0/1	0/1
-poppler-742-0-fuzzed.pdf	ok	1	true	43	1	25	-	1/3
-poppler-91414-0-54.pdf	ok	1	false	8	0	7	0/1	0/1
-pr12564.pdf	ok	1	false	170	2	134	0/1	1/9
-pr4922.pdf	ok	2	false	114	0	114	0/2	0/26
-prefilled_f1040.pdf	ok	2	false	1801	0	1778	0/2	1/17
-rc_annotation.pdf	ok	2	false	9	0	9	0/2	0/1
-resetform_parent.pdf	ok	1	false	14	0	14	0/1	0/1
-rotation.pdf	ok	2	false	17	0	15	0/2	0/1
-scorecard_reduced.pdf	ok	1	false	17	0	10	0/1	0/0
-signed_verified.pdf	ok	1	false	7	0	7	0/1	0/1
-smask_alpha_oob.pdf	ok	1	false	7	0	7	0/1	0/0
-stamps.pdf	ok	1	false	56	2	50	0/1	0/0
-structure_simple.pdf	ok	1	false	35	0	35	0/1	0/3
-text_field_own_canvas_calc.pdf	ok	3	false	12	0	12	0/3	0/1
-three_pages_with_number.pdf	ok	3	false	25	0	23	0/3	0/1
-tiling-pattern-tiny-steps-large.pdf	ok	1	false	5	0	5	0/1	0/0
-tiling_shading_ctm.pdf	ok	1	false	9	0	9	0/1	0/0
-tracemonkey_freetext.pdf	ok	14	false	999	0	651	0/14	22/25
-transparency_group.pdf	ok	1	false	42	0	42	0/1	0/0
-type3_advance.pdf	ok	1	false	7	0	7	0/1	0/2
-type4psfunc.pdf	ok	1	false	190	0	184	0/1	0/0
-visibility_expressions.pdf	ok	1	false	20	0	19	0/1	1/1
-xfa_issue22023.pdf	ok	1	false	11	0	11	0/1	0/1
-zero_descent.pdf	ok	1	false	576	0	562	0/1	0/5
+22060_A1_01_Plans.pdf	ok	1	false	56	14	54	0/1	0/0	0/0/0/1	0/0/1
+ContentStreamCycleType3insideType3.pdf	ok	1	false	12	0	12	0/1	0/3	0/1/0/1	0/1/1
+IdentityToUnicodeMap_charCodeOf.pdf	ok	1	false	5	0	5	0/1	1/1	0/0/0/1	0/0/1
+PDFJS-7562-reduced.pdf	ok	1	false	19	0	12	0/1	1/1	0/1/0/1	0/1/1
+S2.pdf	ok	1	false	63	13	63	0/1	0/2	0/0/0/1	0/0/1
+Test-plusminus.pdf	ok	1	false	15	0	15	0/1	1/2	0/0/0/1	0/0/1
+XiaoBiaoSong.pdf	ok	1	false	10	0	10	0/1	0/2	1/0/0/1	0/0/1
+annotation-border-styles.pdf	ok	1	false	34	0	32	0/1	0/1	0/0/0/1	0/0/1
+annotation-fileattachment.pdf	ok	1	false	30	0	20	0/1	0/1	0/0/0/1	0/0/1
+annotation-ink-without-appearance.pdf	ok	1	false	13	0	13	0/1	0/1	0/0/0/1	0/0/1
+annotation-link-text-popup.pdf	ok	1	false	46	0	28	0/1	0/1	0/0/0/1	0/0/1
+annotation-square-circle.pdf	ok	1	false	29	0	27	0/1	0/1	0/0/0/1	0/0/1
+annotation-strikeout-without-appearance.pdf	ok	1	false	15	0	13	0/1	1/1	0/0/0/1	0/0/1
+annotation-tx.pdf	ok	1	false	26	0	26	0/1	0/2	0/0/0/1	1/0/1
+annotation-underline.pdf	ok	1	false	28	0	20	0/1	0/1	0/0/0/1	0/0/1
+arial_unicode_ab_cidfont.pdf	ok	1	false	18	0	14	0/1	0/1	0/1/0/1	0/1/1
+auth-event-ef-open.pdf	ok	1	false	12	1	12	-	0/1	0/0/0/1	0/0/1
+axial_shading_pattern_matrix.pdf	ok	1	false	7	0	7	0/1	0/0	0/0/0/1	0/0/1
+bitmap-composite-and-xnor-halftone.pdf	ok	1	false	5	1	5	0/1	0/0	0/0/0/1	0/0/1
+bitmap-composite-or-xor-replace-halftone.pdf	ok	1	false	5	1	5	0/1	0/0	0/0/0/1	0/0/1
+bitmap-customat-tpgdon.pdf	ok	1	false	5	1	5	0/1	0/0	0/0/0/1	0/0/1
+bitmap-halftone-composite.pdf	ok	1	false	5	1	5	0/1	0/0	0/0/0/1	0/0/1
+bitmap-halftone-skip-grid-template1.pdf	ok	1	false	5	1	5	0/1	0/0	0/0/0/1	0/0/1
+bitmap-halftone-template1.pdf	ok	1	false	5	1	5	0/1	0/0	0/0/0/1	0/0/1
+bitmap-initially-unknown-size.pdf	ok	1	false	5	1	5	0/1	0/0	0/0/0/1	0/0/1
+bitmap-refine-customat-tpgron.pdf	ok	1	false	5	1	5	0/1	0/0	0/0/0/1	0/0/1
+bitmap-refine-page.pdf	ok	1	false	5	1	5	0/1	0/0	0/0/0/1	0/0/1
+bitmap-refine-tpgron.pdf	ok	1	false	5	1	5	0/1	0/0	0/0/0/1	0/0/1
+bitmap-stripe-single-no-end-of-stripe.pdf	ok	1	false	5	1	5	0/1	0/0	0/0/0/1	0/0/1
+bitmap-symbol-context-reuse.pdf	ok	1	false	5	1	5	0/1	0/0	0/0/0/1	0/0/1
+bitmap-symbol-symbolrefine-textrefine.pdf	ok	1	false	5	1	5	0/1	0/0	0/0/0/1	0/0/1
+bitmap-symbol-symbolrefineseveral.pdf	ok	1	false	5	1	5	0/1	0/0	0/0/0/1	0/0/1
+bitmap-symbol-symhuffcustom-texthuffcustom.pdf	ok	1	false	5	1	5	0/1	0/0	0/0/0/1	0/0/1
+bitmap-symbol-symhuffuncompressed-texthuff.pdf	ok	1	false	5	1	5	0/1	0/0	0/0/0/1	0/0/1
+bitmap-symbol-textbottomrighttranspose.pdf	ok	1	false	5	1	5	0/1	0/0	0/0/0/1	0/0/1
+bitmap-symbol-texthuffrefinecustom.pdf	ok	1	false	5	1	5	0/1	0/0	0/0/0/1	0/0/1
+bitmap-symbol-texthuffrefinecustomsize.pdf	ok	1	false	5	1	5	0/1	0/0	0/0/0/1	0/0/1
+bitmap-symbol-texttopright.pdf	ok	1	false	5	1	5	0/1	0/0	0/0/0/1	0/0/1
+bitmap-template1-customat-tpgdon.pdf	ok	1	false	5	1	5	0/1	0/0	0/0/0/1	0/0/1
+bitmap-template2-customat-tpgdon.pdf	ok	1	false	5	1	5	0/1	0/0	0/0/0/1	0/0/1
+bitmap-template3-customat-tpgdon.pdf	ok	1	false	5	1	5	0/1	0/0	0/0/0/1	0/0/1
+bitmap-tpgdon.pdf	ok	1	false	5	1	5	0/1	0/0	0/0/0/1	0/0/1
+blendmode.pdf	ok	1	false	29	0	29	0/1	0/1	0/0/0/1	0/0/1
+bug1011159.pdf	ok	1	false	124	0	66	-	0/1	0/1/0/1	0/1/1
+bug1020858.pdf	ok	1	false	7	0	7	0/1	0/1	0/0/0/1	0/0/1
+bug1050040.pdf	ok	1	false	7	0	7	0/1	0/1	0/0/0/1	0/0/1
+bug1108301.pdf	ok	1	false	8	0	8	0/1	1/1	0/0/0/1	0/0/1
+bug1157493.pdf	ok	1	false	8	0	8	0/1	2/2	0/0/0/1	0/0/1
+bug1245391_reduced.pdf	ok	1	false	772	0	772	0/1	0/3	0/0/0/1	0/0/1
+bug1337429.pdf	ok	1	false	8	0	8	0/1	0/1	0/0/0/1	0/0/1
+bug1513120_reduced.pdf	ok	1	false	127	0	120	0/1	0/3	0/0/0/1	0/0/1
+bug1539074.pdf	ok	1	false	17	0	15	0/1	2/2	0/0/0/1	0/0/1
+bug1650302_reduced.pdf	ok	1	false	25	0	17	0/1	1/3	0/0/0/1	0/0/1
+bug1671312_reduced.pdf	ok	1	false	15	0	8	0/1	0/1	0/0/0/1	0/0/1
+bug1708041.pdf	ok	6	false	72	0	47	0/6	0/3	0/0/0/6	0/0/6
+bug1743245.pdf	ok	1	false	13	0	12	0/1	0/0	0/0/0/1	0/0/1
+bug1782186.pdf	ok	1	false	18	0	16	0/1	0/0	0/0/0/1	0/0/1
+bug1799927.pdf	ok	1	false	7	0	6	0/1	0/0	0/0/0/1	0/0/1
+bug1811668_reduced.pdf	ok	1	false	8	0	8	-	0/1	0/0/0/1	0/0/1
+bug1825002.pdf	ok	1	false	29	0	20	0/1	0/2	0/0/0/1	0/0/1
+bug1863910.pdf	ok	1	false	28	0	19	0/1	0/2	0/0/0/1	0/0/1
+bug1871353.pdf	ok	1	false	18	0	9	0/1	0/1	0/0/0/1	1/0/1
+bug1885505.pdf	ok	1	false	112	0	104	0/1	12/14	0/1/0/1	0/0/1
+bug1907000_reduced.pdf	ok	2	false	31	0	24	0/2	0/2	0/0/0/2	0/0/2
+bug1934157.pdf	ok	1	false	29	0	20	0/1	0/3	0/0/0/1	0/0/1
+bug1942064.pdf	ok	1	false	12	1	11	0/1	0/0	0/0/0/1	0/0/1
+bug1963407.pdf	ok	1	false	25	0	16	0/1	0/2	0/0/0/1	0/0/1
+bug1989304.pdf	ok	1	false	34	0	26	0/1	0/4	0/0/0/1	0/0/1
+bug2009627.pdf	ok	1	false	123	0	118	0/1	0/5	0/0/0/1	0/0/1
+bug2025674.pdf	ok	1	false	85	0	83	0/1	0/4	0/0/0/1	0/0/1
+bug2055455.pdf	ok	1	false	9	0	9	0/1	0/1	0/0/0/1	1/0/1
+bug2094402.pdf	ok	1	false	4	0	4	0/1	0/0	0/0/0/1	0/0/1
+bug816075.pdf	ok	1	false	15	0	13	0/1	0/1	0/0/0/1	0/0/1
+bug854315.pdf	ok	1	false	26	1	26	0/1	0/4	0/0/0/1	0/0/1
+bug866395.pdf	ok	1	false	8	0	8	0/1	0/1	0/0/0/1	0/0/1
+bug893730.pdf	ok	1	false	8	0	8	0/1	0/1	0/0/0/1	0/0/1
+bug903856.pdf	ok	1	false	12	0	12	0/1	0/1	0/0/0/1	0/0/1
+bug946506.pdf	ok	1	false	7	1	7	0/1	0/0	0/0/0/1	0/0/1
+canvas.pdf	ok	2	false	45	3	43	0/2	0/3	0/0/0/2	0/0/2
+checkbox_no_appearance.pdf	ok	1	false	5	0	5	0/1	0/0	0/0/0/1	0/0/1
+clippath.pdf	ok	1	false	4	0	4	0/1	0/0	0/0/0/1	0/0/1
+colors.pdf	ok	2	false	14	0	12	0/2	0/0	0/0/0/2	0/0/2
+comments.pdf	ok	14	false	740	1	703	0/14	22/24	0/4/0/14	0/3/14
+crypt_filters.pdf	ok	1	false	17	0	17	0/1	0/1	0/0/0/1	1/0/1
+devicen-none-zero-domain.pdf	ok	1	false	5	0	5	0/1	0/0	0/0/0/1	0/0/1
+doc_3_3_pages.pdf	ok	3	false	80	0	55	0/3	0/9	0/0/0/3	0/0/3
+empty_protected.pdf	ok	1	false	16	0	9	0/1	0/0	0/0/0/1	0/0/1
+extgstate.pdf	ok	1	false	11	0	10	0/1	0/2	0/0/0/1	0/0/1
+file_pdfjs_form.pdf	ok	1	false	14	0	14	0/1	0/3	0/0/0/1	0/0/1
+find_all.pdf	ok	1	false	18	0	18	0/1	0/1	0/0/0/1	0/0/1
+form_two_pages.pdf	ok	2	false	55	0	50	0/2	0/5	0/0/0/2	0/0/2
+franz_2.pdf	ok	1	false	12	0	12	0/1	0/1	0/0/0/1	0/0/1
+french_diacritics.pdf	ok	1	false	41	0	39	0/1	0/1	0/1/0/1	0/1/1
+glyph_accent.pdf	ok	1	false	9	0	9	0/1	0/1	0/0/0/1	0/0/1
+hidden_oc_form_cm.pdf	ok	1	false	6	0	6	0/1	0/0	0/0/0/1	0/0/1
+image-rotated-black-white-ratio.pdf	ok	1	false	18	0	9	0/1	0/0	0/0/0/1	0/0/1
+inks_basic.pdf	ok	1	false	26	0	18	0/1	0/0	0/0/0/1	0/0/1
+issue10301.pdf	ok	1	false	42	0	39	0/1	0/2	0/0/0/1	0/0/1
+issue10438_reduced.pdf	ok	1	true	6	0	6	0/1	0/1	0/0/0/1	0/0/1
+issue10542_reduced.pdf	ok	1	false	6	0	6	0/1	0/1	0/0/0/1	1/0/1
+issue10665_reduced.pdf	ok	1	false	9	0	9	0/1	0/2	0/0/0/1	0/0/1
+issue11124.pdf	ok	1	false	5	0	5	1/1	0/0	0/0/0/1	0/0/1
+issue11242_reduced.pdf	ok	1	false	10	0	10	0/1	2/2	0/1/0/1	0/1/1
+issue11442_reduced.pdf	ok	1	false	5	0	5	0/1	0/1	0/0/0/1	0/0/1
+issue11555.pdf	ok	1	false	7	0	7	0/1	0/0	0/1/0/1	0/0/1
+issue11656.pdf	ok	1	false	39	0	36	0/1	0/2	0/0/0/1	0/0/1
+issue11718_reduced.pdf	ok	1	false	10	0	10	0/1	0/1	0/0/0/1	0/0/1
+issue11913.pdf	ok	1	false	29	0	29	0/1	0/3	0/0/0/1	0/0/1
+issue12007_reduced.pdf	ok	1	false	145	2	136	0/1	0/3	0/0/0/1	0/0/1
+issue12295.pdf	ok	1	false	13	0	13	0/1	0/4	0/0/0/1	0/0/1
+issue1249.pdf	ok	1	false	23	0	23	0/1	0/3	0/0/0/1	0/0/1
+issue12750.pdf	ok	1	false	34	0	21	0/1	3/5	0/1/0/1	0/1/1
+issue12841_reduced.pdf	ok	1	false	7	1	7	0/1	0/0	0/0/0/1	0/0/1
+issue13107_reduced.pdf	ok	1	false	9	0	9	0/1	1/1	0/0/0/1	0/0/1
+issue13211.pdf	ok	1	false	82	0	82	0/1	6/13	0/0/0/1	0/0/1
+issue13271.pdf	ok	1	false	27	0	18	0/1	0/2	0/0/0/1	0/0/1
+issue13372.pdf	ok	1	false	20	1	19	0/1	0/0	0/0/0/1	0/0/1
+issue13561_reduced.pdf	ok	1	false	20	1	13	0/1	0/0	0/0/0/1	0/0/1
+issue14046.pdf	ok	1	false	47	0	39	0/1	0/2	0/0/0/1	0/0/1
+issue14165.pdf	ok	1	false	26	0	17	0/1	0/0	0/0/0/1	0/0/1
+issue14297.pdf	ok	1	false	92	2	92	0/1	0/13	0/0/0/1	0/0/1
+issue14462_reduced.pdf	ok	1	false	10	0	10	0/1	0/1	0/0/0/1	0/0/1
+issue14565.pdf	ok	1	false	15	0	12	0/1	1/1	0/1/0/1	0/1/1
+issue14755.pdf	ok	1	false	7	0	7	0/1	0/2	0/0/0/1	0/0/1
+issue14847.pdf	ok	6	false	65	0	63	0/6	0/3	0/0/0/6	0/0/6
+issue14999_reduced.pdf	ok	1	false	27	0	27	0/1	0/1	0/1/0/1	0/1/1
+issue15096.pdf	ok	1	false	269	0	158	0/1	4/15	0/0/0/1	0/0/1
+issue15340.pdf	ok	1	false	20	0	19	0/1	0/1	0/0/0/1	0/0/1
+issue15443.pdf	ok	1	false	7	0	7	0/1	1/1	0/1/0/1	0/1/1
+issue15594_reduced.pdf	ok	1	false	7	0	7	0/1	1/1	0/1/0/1	0/1/1
+issue15716.pdf	ok	1	false	8	0	8	0/1	0/1	0/0/0/1	0/0/1
+issue15815.pdf	ok	1	false	32	0	23	0/1	0/3	0/0/0/1	0/0/1
+issue15977_reduced.pdf	ok	1	false	7	0	7	0/1	1/1	0/1/0/1	0/1/1
+issue16067.pdf	ok	1	false	21	0	19	0/1	0/2	0/0/0/1	0/0/1
+issue16224.pdf	ok	1	false	19	0	12	0/1	1/1	0/0/0/1	0/0/1
+issue16316.pdf	ok	1	false	72	0	68	0/1	12/14	0/0/1/1	0/0/1
+issue16553.pdf	ok	1	false	35	0	30	0/1	2/2	0/0/0/1	0/1/1
+issue16752_reduced.pdf	ok	1	false	5	0	5	0/1	0/1	0/0/0/1	0/0/1
+issue17064_readonly.pdf	ok	1	false	20	0	17	0/1	0/2	0/0/0/1	0/0/1
+issue17215.pdf	ok	1	false	21	0	21	0/1	1/1	0/0/0/1	0/0/1
+issue17554.pdf	ok	1	true	6	0	6	0/1	0/1	0/0/0/1	0/0/1
+issue17730.pdf	ok	2	false	53	0	45	0/2	0/4	0/0/0/2	0/0/2
+issue17871_bottom_right.pdf	ok	1	false	5	1	5	0/1	0/0	0/0/0/1	0/0/1
+issue17998.pdf	ok	1	false	25	0	19	0/1	0/2	0/0/0/1	0/0/1
+issue18042.pdf	ok	4	false	8	1	8	0/4	0/0	0/0/0/4	0/0/4
+issue18117.pdf	ok	1	false	12	0	12	0/1	0/1	0/0/0/1	1/0/1
+issue18529.pdf	ok	1	false	12	0	12	0/1	0/0	0/0/0/1	0/0/1
+issue18645.pdf	ok	1	false	11	0	11	0/1	1/1	0/0/0/1	0/0/1
+issue18768_narrow_space_font.pdf	ok	1	false	5	0	5	0/1	0/1	0/0/0/1	0/0/1
+issue18768_type3_wide_glyph.pdf	ok	1	false	8	0	8	0/1	0/1	0/0/0/1	0/0/1
+issue18894.pdf	ok	1	false	11	0	9	0/1	0/0	0/0/0/1	0/0/1
+issue1905.pdf	ok	1	false	74	5	55	0/1	7/7	0/0/0/1	0/0/1
+issue19182.pdf	ok	1	false	37	0	34	0/1	1/7	0/1/0/1	0/0/1
+issue19360.pdf	ok	1	false	139	3	122	0/1	1/13	0/0/0/1	0/0/1
+issue19474.pdf	ok	4	false	20	0	20	0/4	0/1	0/0/0/4	0/0/4
+issue19517.pdf	ok	1	false	19	2	11	0/1	0/0	0/0/0/1	0/0/1
+issue19634.pdf	ok	1	false	145	30	145	0/1	0/6	0/0/0/1	0/0/1
+issue19848.pdf	ok	1	false	14	0	14	0/1	0/2	0/0/0/1	0/0/1
+issue20062.pdf	ok	1	false	17	0	10	0/1	0/0	0/0/0/1	0/0/1
+issue20225.pdf	ok	1	false	25	0	17	0/1	0/1	0/0/0/1	0/0/1
+issue20319_2.pdf	ok	1	false	6	0	6	0/1	0/1	0/0/0/1	0/0/1
+issue20489.pdf	ok	1	false	17	0	17	0/1	0/3	1/0/0/1	0/0/1
+issue20516.pdf	ok	1	false	15	0	14	0/1	0/1	0/0/0/1	0/0/1
+issue21068.pdf	ok	1	false	31	0	22	0/1	0/2	0/0/0/1	0/0/1
+issue21436.pdf	ok	1	false	4	0	4	0/1	0/0	0/0/0/1	0/0/1
+issue2176.pdf	ok	1	false	18	0	11	0/1	1/1	1/0/0/1	0/0/1
+issue22011.pdf	ok	57	false	117	0	117	0/57	0/1	0/0/0/56	0/0/57
+issue22381.pdf	ok	1	false	5	0	5	0/1	0/1	0/0/0/1	0/0/1
+issue22489.pdf	ok	1	false	32	0	29	0/1	2/2	0/0/0/1	1/0/1
+issue22673.pdf	ok	1	false	5	0	5	0/1	0/0	0/0/0/1	0/0/1
+issue2537r.pdf	ok	1	false	10	0	10	0/1	1/1	0/1/0/1	0/1/1
+issue2833.pdf	ok	1	false	8	0	8	0/1	1/1	0/1/0/1	0/1/1
+issue2948.pdf	ok	1	false	26	0	25	0/1	3/3	0/0/0/1	0/0/1
+issue3188.pdf	ok	1	false	848	102	239	0/1	0/10	0/0/0/1	0/0/1
+issue3263r.pdf	ok	2	false	10	0	10	0/2	2/2	0/2/0/2	0/2/2
+issue3438.pdf	ok	1	false	9	0	9	0/1	0/1	0/0/0/1	0/0/1
+issue3584.pdf	ok	1	false	8	0	8	0/1	1/1	0/1/0/1	0/1/1
+issue3928.pdf	ok	2	false	13	0	13	0/2	0/2	0/0/0/2	0/0/2
+issue4304.pdf	ok	1	false	6	0	6	0/1	0/1	0/0/0/1	0/0/1
+issue4436r.pdf	ok	1	false	5	0	5	0/1	0/1	0/0/0/1	0/0/1
+issue4575.pdf	ok	1	false	6	0	6	0/1	0/1	0/0/0/1	0/0/1
+issue4668.pdf	ok	1	false	8	0	8	0/1	0/1	0/0/0/1	0/0/1
+issue4800.pdf	ok	1	false	8	0	8	0/1	0/1	0/0/0/1	0/0/1
+issue4909.pdf	ok	1	false	10	0	10	0/1	0/1	0/0/0/1	0/0/1
+issue5044.pdf	ok	1	false	41	0	30	0/1	0/1	0/0/0/1	0/0/1
+issue5202.pdf	ok	1	false	10	0	10	0/1	0/1	0/0/0/1	0/0/1
+issue5280.pdf	ok	1	false	14	0	14	0/1	0/1	0/0/0/1	0/0/1
+issue5421.pdf	ok	1	false	7	0	7	0/1	0/1	0/0/0/1	0/0/1
+issue5501.pdf	ok	1	false	7	0	7	0/1	1/1	0/1/0/1	0/1/1
+issue5567.pdf	ok	1	false	13	1	7	0/1	0/0	0/0/0/1	0/0/1
+issue5701.pdf	ok	1	false	8	0	8	0/1	1/1	0/0/0/1	0/0/1
+issue5751.pdf	ok	1	false	9	0	9	0/1	0/1	0/0/0/1	0/0/1
+issue5874.pdf	ok	1	false	14	0	13	0/1	0/1	1/0/0/1	0/0/1
+issue5972.pdf	ok	1	false	6	0	6	0/1	0/1	0/0/0/1	0/0/1
+issue6010_2.pdf	ok	1	false	6	0	6	0/1	0/1	0/0/0/1	0/0/1
+issue6081.pdf	ok	1	false	10	0	8	0/1	0/0	0/0/0/1	0/0/1
+issue6113.pdf	ok	1	false	12	0	12	0/1	0/1	0/0/0/1	0/0/1
+issue6179_reduced.pdf	ok	1	false	15	0	14	0/1	1/1	0/0/0/1	0/0/1
+issue6296.pdf	ok	1	false	16	0	15	0/1	0/0	0/0/0/1	0/0/1
+issue6387.pdf	ok	1	false	25	0	23	0/1	0/2	0/0/0/1	0/0/1
+issue6605.pdf	ok	1	false	413	0	298	0/1	0/7	0/1/0/1	0/1/1
+issue6721_reduced.pdf	ok	1	false	8	0	8	0/1	1/1	0/1/0/1	0/0/1
+issue6889.pdf	ok	1	false	10	0	10	0/1	1/1	0/0/0/1	0/0/1
+issue6961.pdf	ok	2	false	920	0	920	0/2	20/20	0/0/0/2	0/0/2
+issue7074_reduced.pdf	ok	1	false	19	0	12	0/1	0/1	0/0/0/1	0/0/1
+issue7200.pdf	ok	1	false	28	0	25	0/1	2/2	0/0/0/1	0/0/1
+issue7406.pdf	ok	1	false	6	1	6	0/1	0/1	0/0/0/1	0/0/1
+issue7454.pdf	ok	1	false	14	0	14	0/1	0/3	1/0/0/1	0/0/1
+issue7580.pdf	ok	1	false	6	0	6	0/1	0/1	0/0/0/1	0/0/1
+issue7769.pdf	ok	1	false	27	0	20	0/1	2/2	0/0/0/1	0/0/1
+issue7855.pdf	ok	1	false	16	0	16	0/1	0/2	0/0/1/1	0/0/1
+issue7891_bc1.pdf	ok	1	false	23	0	15	0/1	0/0	0/0/0/1	0/0/1
+issue8092.pdf	ok	1	false	18	0	17	0/1	0/1	0/0/0/1	0/0/1
+issue8187.pdf	ok	1	false	7	0	7	0/1	1/1	0/1/0/1	0/1/1
+issue8372.pdf	ok	1	false	8	0	8	0/1	1/1	0/1/0/1	0/0/1
+issue8480.pdf	ok	1	false	18	0	18	0/1	0/2	0/0/0/1	0/0/1
+issue8697.pdf	ok	1	false	7	0	7	0/1	0/1	0/0/0/1	0/0/1
+issue8798r.pdf	ok	1	false	5	0	5	0/1	0/0	0/0/0/1	0/0/1
+issue9017_reduced.pdf	ok	1	false	14	1	14	0/1	0/0	0/0/0/1	0/0/1
+issue918.pdf	ok	1	false	168	0	168	0/1	0/4	0/1/0/1	0/1/1
+issue9262_reduced.pdf	ok	1	false	11	0	11	0/1	0/1	0/0/0/1	0/0/1
+issue9458.pdf	ok	1	false	11	0	11	0/1	0/1	0/0/0/1	0/0/1
+issue9915_reduced.pdf	ok	1	false	8	0	8	0/1	1/1	0/1/0/1	0/1/1
+issue9972-2.pdf	ok	1	false	135	0	135	0/1	1/8	0/0/0/1	0/0/1
+javauninstall-7r.pdf	ok	1	false	10	0	10	0/1	1/1	0/0/0/1	0/0/1
+jpx_numcomps.pdf	ok	1	false	13	6	13	0/1	0/0	0/0/0/1	0/0/1
+js-buttons.pdf	ok	1	false	120	0	111	0/1	0/5	0/0/0/1	0/0/1
+knockout_inner_backdrop.pdf	ok	1	false	7	0	7	0/1	0/0	0/0/0/1	0/0/1
+knockout_nonisolated_sparse.pdf	ok	1	false	6	0	6	0/1	0/0	0/0/0/1	0/0/1
+listbox_actions.pdf	ok	1	false	45	0	36	0/1	0/3	0/0/0/1	0/0/1
+mixedfonts.pdf	ok	1	false	21	0	21	0/1	1/5	0/1/0/1	0/0/1
+multimedia_annotations.pdf	ok	1	false	34	0	34	0/1	0/1	0/0/0/1	0/0/1
+noembed-eucjp.pdf	ok	1	false	9	0	9	0/1	1/1	0/1/0/1	0/0/1
+noembed-sjis.pdf	ok	1	false	9	0	9	0/1	1/1	0/1/0/1	0/0/1
+nonisolated_blend_smask.pdf	ok	1	false	15	0	15	0/1	0/1	0/0/0/1	0/0/1
+opt_demo.pdf	ok	1	false	23	0	23	0/1	0/1	0/0/0/1	0/0/1
+page_with_number.pdf	ok	17	false	93	0	85	0/17	0/1	0/0/0/17	0/0/17
+pattern_text_embedded_font.pdf	ok	1	false	10	0	10	0/1	0/1	0/0/0/1	0/0/1
+pdfjsbad1586.pdf	ok	1	false	21	0	18	0/1	0/1	0/0/0/1	0/0/1
+perf_codecs_jbig2.pdf	ok	1	false	5	1	5	0/1	0/0	0/0/0/1	0/0/1
+perf_codecs_legacy_filters.pdf	ok	1	false	10	0	10	0/1	0/0	0/0/0/1	0/0/1
+perf_images_indexed.pdf	ok	1	false	6	0	6	0/1	0/0	0/0/0/1	0/0/1
+perf_images_jpeg_thumbnails.pdf	ok	1	false	154	150	154	0/1	0/0	0/0/0/1	0/0/1
+perf_images_scan_gray.pdf	ok	1	false	8	0	8	0/1	0/1	0/0/0/1	0/0/1
+perf_paths_curves.pdf	ok	1	false	4	0	4	0/1	0/0	0/0/0/1	0/0/1
+perf_paths_polygons.pdf	ok	1	false	4	0	4	0/1	0/0	0/0/0/1	0/0/1
+perf_shadings_axial_radial.pdf	ok	1	false	46	0	46	0/1	0/1	0/0/0/1	0/0/1
+perf_shadings_mesh_triangles.pdf	ok	1	false	6	0	6	0/1	0/0	0/0/0/1	0/0/1
+perf_structure_content_array.pdf	ok	1	false	36	0	36	0/1	0/1	0/0/0/1	0/0/1
+perf_structure_shared_resources.pdf	ok	4	false	15	0	15	0/4	0/1	0/0/0/4	0/0/4
+perf_text_cid_truetype.pdf	ok	1	false	14	0	14	0/1	0/2	0/0/0/1	0/0/1
+perf_text_office_nonembedded.pdf	ok	1	false	18	0	18	0/1	0/7	0/0/0/1	0/0/1
+perf_text_truetype.pdf	ok	1	false	10	0	10	0/1	0/2	0/0/0/1	0/0/1
+perf_transparency_alpha.pdf	ok	1	false	12	0	12	0/1	0/0	0/0/0/1	0/0/1
+perf_transparency_soft_masks.pdf	ok	1	false	16	1	16	0/1	0/1	0/0/0/1	1/0/1
+poppler-742-0-fuzzed.pdf	ok	1	true	43	1	25	-	1/3	0/0/0/0	-
+poppler-91414-0-54.pdf	ok	1	false	8	0	7	0/1	0/1	0/0/0/1	-
+pr12564.pdf	ok	1	false	170	2	134	0/1	1/9	0/0/0/1	0/0/1
+pr4922.pdf	ok	2	false	114	0	114	0/2	0/26	0/0/0/2	0/0/2
+prefilled_f1040.pdf	ok	2	false	1801	0	1778	0/2	1/17	0/0/0/2	0/0/2
+rc_annotation.pdf	ok	2	false	9	0	9	0/2	0/1	0/0/0/2	0/0/2
+resetform_parent.pdf	ok	1	false	14	0	14	0/1	0/1	0/0/0/1	1/0/1
+rotation.pdf	ok	2	false	17	0	15	0/2	0/1	0/0/0/2	0/0/2
+scorecard_reduced.pdf	ok	1	false	17	0	10	0/1	0/0	0/0/0/1	0/0/1
+signed_verified.pdf	ok	1	false	7	0	7	0/1	0/1	0/0/0/1	0/0/1
+smask_alpha_oob.pdf	ok	1	false	7	0	7	0/1	0/0	0/0/0/1	0/0/1
+stamps.pdf	ok	1	false	56	2	50	0/1	0/0	0/0/0/1	0/0/1
+structure_simple.pdf	ok	1	false	35	0	35	0/1	0/3	0/0/0/1	0/0/1
+text_field_own_canvas_calc.pdf	ok	3	false	12	0	12	0/3	0/1	0/0/0/3	0/0/3
+three_pages_with_number.pdf	ok	3	false	25	0	23	0/3	0/1	0/0/0/3	0/0/3
+tiling-pattern-tiny-steps-large.pdf	ok	1	false	5	0	5	0/1	0/0	0/0/0/1	0/0/1
+tiling_shading_ctm.pdf	ok	1	false	9	0	9	0/1	0/0	0/0/0/1	0/0/1
+tracemonkey_freetext.pdf	ok	14	false	999	0	651	0/14	22/25	0/4/0/14	0/3/14
+transparency_group.pdf	ok	1	false	42	0	42	0/1	0/0	0/0/0/1	0/0/1
+type3_advance.pdf	ok	1	false	7	0	7	0/1	0/2	0/0/0/1	0/0/1
+type4psfunc.pdf	ok	1	false	190	0	184	0/1	0/0	0/0/0/1	0/0/1
+visibility_expressions.pdf	ok	1	false	20	0	19	0/1	1/1	0/0/0/1	1/0/1
+xfa_issue22023.pdf	ok	1	false	11	0	11	0/1	0/1	0/0/0/1	0/0/1
+zero_descent.pdf	ok	1	false	576	0	562	0/1	0/5	0/0/0/1	0/0/1

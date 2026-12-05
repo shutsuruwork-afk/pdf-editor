@@ -49,16 +49,20 @@ describe("parseContent", () => {
   });
 
   it("tolerates broken input", () => {
-    // 演算子のない被演算子は捨てる。場違いな ] >> ) は読み飛ばす。閉じ忘れの配列は次の演算子で閉じる。
+    // 演算子のない被演算子は捨てる。場違いな ] >> ) は読み飛ばす。
     expect(keys("1 2 ] >> ) 3 m 4 5")).toEqual(['1 2 3 "m"']);
-    expect(keys("[(a) (b) Tj")).toEqual(['[(61 (62] "Tj"']);
-    expect(keys("<< /A 1 /B BDC")).toEqual(['<<"A":1>> "BDC"']);
+    // 配列・辞書の中の演算子は読み飛ばし、閉じる記号まで読む（pdf.js・poppler と同じ。operator-in-TJ-array.pdf）
+    expect(keys("[(a) 0.0 Tc -250 (b)] TJ Q")).toEqual(['[(61 0 -250 (62] "TJ"', ' "Q"']);
+    expect(keys("<< /A 1 /B BDC /C 2 >> gs")).toEqual(['<<"A":1 "C":2>> "gs"']);
     expect(keys("<< 1 2 /A /B >> gs")).toEqual(['<<"A":/"B">> "gs"']);
+    // 閉じ忘れの配列は、終わりまでを飲み込む（被演算子だけで演算子がないので、命令にならない）
+    expect(keys("q [(a) (b) Tj Q")).toEqual([' "q"']);
     expect(keys("(unterminated Tj")).toEqual([]);
     expect(keys("")).toEqual([]);
     // 深い入れ子でも落ちない
     expect(() => parse("[".repeat(100_000) + " Tj")).not.toThrow();
-    expect(parse("[".repeat(100_000) + " Tj").map((o) => o.operator)).toEqual(["Tj"]);
+    expect(parse("[".repeat(100_000) + " Tj")).toEqual([]);
+    expect(parse("]".repeat(100_000) + " Tj").map((o) => o.operator)).toEqual(["Tj"]);
   });
 
   it("keeps unknown operators, which the caller decides how to treat", () => {

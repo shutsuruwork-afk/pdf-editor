@@ -54,6 +54,9 @@ importers:
       '@types/node':
         specifier: ^22.20.7
         version: 22.20.7
+      pdfjs-dist:
+        specifier: 6.5.438
+        version: 6.5.438
 
 packages:
 

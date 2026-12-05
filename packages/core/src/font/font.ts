@@ -63,7 +63,7 @@ export class FontLoader {
       const d = this.byDict.get(dict);
       if (d) return d;
     }
-    const loaded = dict instanceof PdfDict ? loadFont(this.doc, dict) : brokenFont("the font is not a dictionary");
+    const loaded = dict instanceof PdfDict ? loadFont(this.doc, dict) : fallbackFont("the font is not a dictionary");
     if (key) this.byRef.set(key, loaded);
     else if (dict instanceof PdfDict) this.byDict.set(dict, loaded);
     return loaded;
@@ -99,7 +99,11 @@ function simpleFont(doc: PdfDocument, dict: PdfDict, subtype: string | null): Pd
   if (encodingName && !base) problems.push(`unknown encoding ${encodingName}`);
   if (!base && kind !== "Type3") {
     if (std && !embedded) base = std.encoding;
-    else if (!symbolic) {
+    else if (std && std.encoding !== "Standard") {
+      // 埋め込まれた Symbol・ZapfDingbats：プログラムの組み込みのエンコーディングは、ふつう標準のものと同じ
+      base = std.encoding;
+      problems.push(`built-in encoding of the embedded font not read; that of ${std.name} assumed`);
+    } else if (!symbolic) {
       base = "Standard";
       if (embedded) problems.push("built-in encoding of the embedded font not read; StandardEncoding assumed");
     } else problems.push("built-in encoding of a symbolic font not read");
@@ -129,7 +133,7 @@ function simpleFont(doc: PdfDocument, dict: PdfDict, subtype: string | null): Pd
   }
 
   const toUnicode = loadToUnicode(doc, dict, problems);
-  const unicode = (c: number) => toUnicode?.unicode.get(c) ?? (names[c] ? glyphUnicode(names[c]!, dingbats) : "");
+  const unicode = (c: number) => known(toUnicode?.unicode.get(c)) ?? (names[c] ? glyphUnicode(names[c]!, dingbats) : "");
   const glyphs = Array.from({ length: 256 }, (_, c): FontGlyph => ({ code: c, length: 1, unicode: unicode(c), width: widths[c]!, space: c === 32 }));
 
   return {
@@ -231,7 +235,7 @@ function compositeFont(doc: PdfDocument, dict: PdfDict): PdfFont {
         const glyph: FontGlyph = {
           code: c.code,
           length: c.length,
-          unicode: toUnicode?.unicode.get(c.code) ?? "",
+          unicode: known(toUnicode?.unicode.get(c.code)) ?? "",
           width,
           space: c.length === 1 && c.code === 32,
           cid,
@@ -334,9 +338,23 @@ function loadToUnicode(doc: PdfDocument, dict: PdfDict, problems: string[]): CMa
   return null;
 }
 
+/**
+ * 非文字（U+FFFF など）と置換文字だけの対応は、作ったソフトが「分からない」の意味で書いたもの：対応がないとみなす。
+ * 空の対応（字を持たないグリフ）はそのまま。
+ */
+function known(u: string | undefined): string | undefined {
+  if (u === undefined || u === "") return u;
+  for (const ch of u) {
+    const c = ch.codePointAt(0)!;
+    if (c !== 0xfffd && !(c >= 0xfdd0 && c <= 0xfdef) && (c & 0xfffe) !== 0xfffe) return u;
+  }
+  return undefined;
+}
+
 // ---- 小物 --------------------------------------------------------------------
 
-function brokenFont(problem: string): PdfFont {
+/** 読めないフォントの代わり：1バイトのコード、字幅 0、Unicode なし。 */
+export function fallbackFont(problem: string): PdfFont {
   return {
     kind: "Type1",
     name: "",

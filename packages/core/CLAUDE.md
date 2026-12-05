@@ -19,6 +19,11 @@
 - フォントの表（`src/font/data/`）は `scripts/font-data.ts` が固定した元データ（版とハッシュ）から作る。手で直さない。
   元データは `scripts/corpus.sh` が取り、gate が「作り直すと同じ」と「pdf.js の表と食い違わない」を確かめる。
 - フォントで読めなかったこと・推測したことは例外にせず `problems` に残す（コーパスの基準に書体ごとの数が残る）。
+- 文字の抽出（`src/text/`）は、ページの字をすべて、コンテンツストリームの順に返す（ページの外の字も、見えない字も）。
+  何を見せるか・どう並べるかは使う側が決める。各字は元の命令と文字列の中のバイトを `source` に持つ（Phase 2 の書き戻し）。
+- 抽出は gate でコーパスの全ページを pdf.js（getTextContent）・poppler（pdftotext -raw）と比べる
+  （`test/helpers/text-compare.ts`）。比べる前に、各実装の決まり（どの字を捨てるか・並べ替えるか）をこちらの側で
+  まねる。実装の癖で合わないページは、別の実装がこちらと合うことを確かめてから基準に残す。
 - 実在のPDFのコーパス（pdf.js のテスト用PDF）は `scripts/corpus.sh` で `.corpus/` に取る（git の管理外）。検査は
   `test/helpers/corpus.ts`、ファイルごとの結果の基準は `test/corpus/*.tsv`。結果が変わったら（改善でも）基準を更新し、
   差分をコミットで見せる。

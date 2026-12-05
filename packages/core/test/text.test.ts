@@ -1,0 +1,224 @@
+// 文字の抽出（§9.4）：位置・送り・テキスト状態・フォーム XObject・元の命令への対応。
+import { describe, expect, it } from "vitest";
+import { PdfDocument, PdfRef, TextExtractor, parseContent, type PageText } from "../src";
+import { PdfBuilder, enc } from "./helpers/build";
+
+const HELVETICA = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>";
+const COURIER = "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>";
+
+/** 1: カタログ、2: ページ木（resources を受け継がせる）、3: ページ、4: コンテンツ。ほかは objects（[辞書, 中身] はストリーム）。 */
+function pageText(content: string, objects: Record<number, string | [string, string]> = {}, resources = "<< /Font << /F1 10 0 R >> >>"): PageText {
+  const b = new PdfBuilder();
+  b.obj(1, "<< /Type /Catalog /Pages 2 0 R >>");
+  b.obj(2, `<< /Type /Pages /Kids [3 0 R] /Count 1 /Resources ${resources} >>`);
+  b.obj(3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R >>");
+  b.stream(4, "", enc(content));
+  const all = { 10: HELVETICA, ...objects };
+  for (const [n, o] of Object.entries(all)) {
+    if (typeof o === "string") b.obj(Number(n), o);
+    else b.stream(Number(n), o[0], enc(o[1]));
+  }
+  b.xrefTable(`<< /Size ${Math.max(...Object.keys(all).map(Number)) + 1} /Root 1 0 R >>`);
+  const doc = PdfDocument.load(b.bytes());
+  return new TextExtractor(doc).page(doc.getPages()[0]!.dict);
+}
+
+const round = (x: number) => Math.round(x * 1000) / 1000 + 0;
+const at = (t: PageText) => t.chars.map((c) => [c.text, round(c.matrix[4]), round(c.matrix[5])]);
+const text = (t: PageText) => t.chars.map((c) => c.text).join("");
+
+describe("text extraction", () => {
+  it("places each glyph by the text rendering matrix", () => {
+    const t = pageText("BT /F1 12 Tf 100 700 Td (Hi) Tj ET");
+    expect(at(t)).toEqual([["H", 100, 700], ["i", 108.664, 700]]);
+    expect(t.chars[0]!.matrix).toEqual([12, 0, 0, 12, 100, 700]);
+    expect(t.chars[0]!.advance.map(round)).toEqual([8.664, 0]);
+    expect(t.chars[0]!.fontSize).toBe(12);
+    expect(t.chars[0]!.font.name).toBe("Helvetica");
+    expect(t.problems).toEqual([]);
+  });
+
+  it("applies character and word spacing, horizontal scaling and rise", () => {
+    // a：(5.56 + 2) × 0.5 = 3.78。空白：(2.78 + 2 + 5) × 0.5 = 4.89
+    const t = pageText("BT /F1 10 Tf 2 Tc 5 Tw 50 Tz 3 Ts (a b) Tj ET");
+    expect(at(t)).toEqual([["a", 0, 3], [" ", 3.78, 3], ["b", 8.67, 3]]);
+    expect(t.chars[0]!.matrix.slice(0, 4)).toEqual([5, 0, 0, 10]);
+    expect(t.chars.map((c) => round(c.advance[0]))).toEqual([3.78, 4.89, 3.78]);
+  });
+
+  it("moves to the next line with T*, ' and \"", () => {
+    const t = pageText("BT /F1 10 Tf 14 TL 0 100 Td (a) Tj T* (b) Tj (c) ' 1 2 (d) \" 0 -20 TD (e) Tj T* (f) Tj ET");
+    expect(at(t)).toEqual([["a", 0, 100], ["b", 0, 86], ["c", 0, 72], ["d", 0, 58], ["e", 0, 38], ["f", 0, 18]]);
+    // " は語間・文字間を設定してから行を送る
+    expect(round(t.chars[3]!.advance[0])).toBe(7.56);
+  });
+
+  it("applies TJ adjustments in thousandths of the font size", () => {
+    const t = pageText("BT /F1 10 Tf [(A) -500 (B) 1000 (C)] TJ ET");
+    expect(at(t)).toEqual([["A", 0, 0], ["B", 11.67, 0], ["C", 8.34, 0]]);
+    expect(t.chars.map((c) => c.source.element)).toEqual([0, 2, 4]);
+  });
+
+  it("follows cm, q and Q", () => {
+    const t = pageText("q 2 0 0 2 10 10 cm BT /F1 10 Tf (A) Tj ET Q BT /F1 10 Tf (A) Tj ET 0 1 -1 0 300 0 cm BT /F1 10 Tf 5 0 Td (A) Tj ET");
+    expect(t.chars.map((c) => c.matrix.map(round))).toEqual([
+      [20, 0, 0, 20, 10, 10],
+      [10, 0, 0, 10, 0, 0],
+      [0, 10, -10, 0, 300, 5],
+    ]);
+    expect(t.chars[0]!.advance.map(round)).toEqual([13.34, 0]);
+    expect(t.chars[2]!.advance.map(round)).toEqual([0, 6.67]);
+  });
+
+  it("keeps the text state across q and Q, and resets the text matrix at BT", () => {
+    const t = pageText("BT /F1 10 Tf 100 100 Td q 5 Tc Q (A) Tj ET BT (A) Tj ET");
+    expect(at(t)).toEqual([["A", 100, 100], ["A", 0, 0]]);
+    expect(round(t.chars[0]!.advance[0])).toBe(6.67);
+  });
+
+  it("reads inside form XObjects, in their own space and resources", () => {
+    const t = pageText("BT /F1 10 Tf (a) Tj ET q 1 0 0 1 0 100 cm /X1 Do Q BT /F1 10 Tf (b) Tj ET", {
+      11: ["/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Matrix [1 0 0 1 50 0] /Resources << /Font << /F1 12 0 R >> /XObject << /X2 13 0 R >> >>", "BT /F1 10 Tf (c) Tj ET /X2 Do"],
+      12: COURIER,
+      13: ["/Type /XObject /Subtype /Form /BBox [0 0 10 10]", "BT /F1 20 Tf (d) Tj ET /X2 Do"],
+    }, "<< /Font << /F1 10 0 R >> /XObject << /X1 11 0 R >> >>");
+    expect(at(t)).toEqual([["a", 0, 0], ["c", 50, 100], ["d", 50, 100], ["b", 0, 0]]);
+    expect(t.chars.map((c) => c.font.name)).toEqual(["Helvetica", "Courier", "Courier", "Helvetica"]);
+    expect(t.chars.map((c) => c.source.form?.num ?? null)).toEqual([null, 11, 13, null]);
+    expect(t.chars[2]!.source.op).toBe(2);
+    expect(t.problems).toEqual(["form XObject X2 draws itself; not read"]);
+  });
+
+  it("lets forms inherit the graphics state of the caller, without passing their changes back", () => {
+    const t = pageText("BT /F1 12 Tf 2 Tc ET 1 0 0 rg /X Do BT (b) Tj ET", {
+      11: ["/Type /XObject /Subtype /Form /BBox [0 0 100 100]", "BT (a) Tj ET 0 g BT /F1 20 Tf (c) Tj ET"],
+    }, "<< /Font << /F1 10 0 R >> /XObject << /X 11 0 R >> >>");
+    expect(t.chars.map((c) => [c.text, c.fontSize, c.fill.values])).toEqual([["a", 12, [1, 0, 0]], ["c", 20, [0]], ["b", 12, [1, 0, 0]]]);
+    expect(round(t.chars[0]!.advance[0])).toBe(8.672);
+    expect(t.problems).toEqual([]);
+  });
+
+  it("keeps the fill and stroke colors of each glyph", () => {
+    const t = pageText("BT /F1 10 Tf (a) Tj 1 0 0 rg 0 0 1 RG (b) Tj /Cs1 cs 0.5 sc (c) Tj /Pattern cs 0.2 /P1 scn (d) Tj 0.1 0.2 0.3 0.4 k /Cs2 CS (e) Tj /Cs9 cs (f) Tj /DeviceCMYK CS (g) Tj ET", {
+      11: "<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 0.2 1 0] /N 1 >>",
+      12: ["/N 4", ""],
+    }, "<< /Font << /F1 10 0 R >> /ColorSpace << /Cs1 [/Separation /Gold /DeviceCMYK 11 0 R] /Cs2 [/ICCBased 12 0 R] >> >>");
+    expect(t.chars.map((c) => c.fill)).toEqual([
+      { space: "DeviceGray", resource: null, values: [0] },
+      { space: "DeviceRGB", resource: null, values: [1, 0, 0] },
+      { space: "Separation", resource: "Cs1", values: [0.5] },
+      { space: "Pattern", resource: null, values: [0.2], pattern: "P1" },
+      { space: "DeviceCMYK", resource: null, values: [0.1, 0.2, 0.3, 0.4] },
+      { space: "DeviceCMYK", resource: null, values: [0.1, 0.2, 0.3, 0.4] }, // 見つからない色空間：色は変えない
+      { space: "DeviceCMYK", resource: null, values: [0.1, 0.2, 0.3, 0.4] },
+    ]);
+    expect(t.chars.map((c) => c.stroke.space)).toEqual(["DeviceGray", "DeviceRGB", "DeviceRGB", "DeviceRGB", "ICCBased", "ICCBased", "DeviceCMYK"]);
+    expect(t.chars[4]!.stroke.values).toEqual([0, 0, 0, 0]);
+    expect(t.chars[6]!.stroke.values).toEqual([0, 0, 0, 1]);
+    expect(t.problems).toEqual(["color space Cs9 is not in the resources"]);
+  });
+
+  it("maps every glyph back to its operator and bytes", () => {
+    const t = pageText("BT /F1 10 Tf (ab) Tj [(c) 10 (de)] TJ /F2 10 Tf <0001000200030004> Tj ET", {
+      11: "<< /Type /Font /Subtype /Type0 /BaseFont /X /Encoding /Identity-H /DescendantFonts [12 0 R] >>",
+      12: "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /X /DW 500 >>",
+    }, "<< /Font << /F1 10 0 R /F2 11 0 R >> >>");
+    expect(t.chars.map((c) => [c.source.op, c.source.element, c.source.start, c.source.end])).toEqual([
+      [2, 0, 0, 1], [2, 0, 1, 2],
+      [3, 0, 0, 1], [3, 2, 0, 1], [3, 2, 1, 2],
+      [5, 0, 0, 2], [5, 0, 2, 4], [5, 0, 4, 6], [5, 0, 6, 8],
+    ]);
+    const ops = parseContent(enc("BT /F1 10 Tf (ab) Tj [(c) 10 (de)] TJ /F2 10 Tf <0001000200030004> Tj ET"));
+    expect(ops[5]!.operator).toBe("Tj");
+    // (a b c d e の送り 5.56 + 5.56 + 5 + 5.56 + 5.56) - TJ の 10/1000 × 10 = 27.14 から、DW 500 ずつ
+    expect(t.chars.slice(5).map((c) => round(c.matrix[4]))).toEqual([27.14, 32.14, 37.14, 42.14]);
+  });
+
+  it("moves down for vertical fonts", () => {
+    const t = pageText("BT /F1 10 Tf 100 500 Td <00010002> Tj [<0003> -500 <0004>] TJ ET", {
+      10: "<< /Type /Font /Subtype /Type0 /BaseFont /V /Encoding /Identity-V /DescendantFonts [11 0 R] >>",
+      11: "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /V /W2 [2 [-800 500 880]] >>",
+    });
+    // 縦書きの TJ の数は縦の座標から引く：-500 は上へ 5（ty = -(-500)/1000 × 10）
+    expect(at(t)).toEqual([["", 100, 500], ["", 100, 490], ["", 100, 482], ["", 100, 477]]);
+    expect(t.chars[1]!.advance.map(round)).toEqual([0, -8]);
+  });
+
+  it("scales Type 3 glyphs by their font matrix", () => {
+    const t = pageText("BT /F1 10 Tf (AB) Tj ET", {
+      10: "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 100 100] /FontMatrix [0.01 0 0 0.01 0 0] /CharProcs << >> /Encoding << /Differences [65 /A /B] >> /FirstChar 65 /LastChar 66 /Widths [100 50] >>",
+    });
+    expect(at(t)).toEqual([["A", 0, 0], ["B", 10, 0]]);
+    expect(t.chars[0]!.matrix).toEqual([10, 0, 0, 10, 0, 0]);
+  });
+
+  it("takes the font from an ExtGState", () => {
+    const t = pageText("/G1 gs BT (A) Tj ET", { 11: "<< /Type /ExtGState /Font [10 0 R 20] >>" }, "<< /ExtGState << /G1 11 0 R >> >>");
+    expect(at(t)).toEqual([["A", 0, 0]]);
+    expect(t.chars[0]!.fontSize).toBe(20);
+  });
+
+  it("reads on when a font is missing, and says so", () => {
+    const t = pageText("BT (x) Tj /F9 10 Tf (y) Tj ET");
+    expect(text(t)).toBe("");
+    expect(t.chars).toHaveLength(2);
+    expect(t.problems).toEqual(["text shown before any font is set", "font F9 is not in the resources"]);
+  });
+
+  it("stops forms that multiply without end", () => {
+    const forms: Record<number, [string, string]> = {};
+    for (let n = 11; n <= 20; n++) forms[n] = [`/Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources << /XObject << /N ${n + 1} 0 R >> /Font << /F1 10 0 R >> >>`, `${"/N Do ".repeat(10)} BT /F1 1 Tf (a) Tj ET`];
+    forms[21] = ["/Type /XObject /Subtype /Form /BBox [0 0 1 1]", ""];
+    const t = pageText("/X Do", forms, "<< /XObject << /X 11 0 R >> >>");
+    expect(t.problems.some((p) => /more than \d+ operations/.test(p))).toBe(true);
+  });
+});
+
+describe("annotations", () => {
+  it("read the normal appearance, placed by /Rect, /BBox and /Matrix", () => {
+    const b = new PdfBuilder();
+    b.obj(1, "<< /Type /Catalog /Pages 2 0 R /AcroForm << /DR << /Font << /F1 10 0 R >> >> >> >>");
+    b.obj(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    b.obj(3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /F1 10 0 R >> >> /Annots [20 0 R 21 0 R 22 0 R 23 0 R << /Rect [0 0 1 1] /AP << /N 33 0 R >> >>] >>");
+    b.stream(4, "", enc("BT /F1 10 Tf (p) Tj ET"));
+    b.obj(10, HELVETICA);
+    // 外観の BBox [0 0 50 10] を Rect の 100×20 に合わせる：2 倍。リソースがなければ AcroForm の /DR
+    b.obj(20, "<< /Type /Annot /Subtype /Widget /Rect [100 100 200 120] /AP << /N 30 0 R >> >>");
+    b.obj(21, "<< /Type /Annot /Subtype /Widget /F 2 /Rect [0 0 10 10] /AP << /N 30 0 R >> >>"); // 隠す印
+    b.obj(22, "<< /Type /Annot /Subtype /Widget /AS /On /Rect [0 0 10 10] /AP << /N << /On 31 0 R /Off 32 0 R >> >> >>");
+    // 回す /Matrix：BBox を回した [-20 0 0 10] を Rect [300 300 320 310] に合わせる
+    b.obj(23, "<< /Type /Annot /Subtype /FreeText /F 4 /Rect [300 300 320 310] /AP << /N 34 0 R >> >>");
+    b.stream(30, "/Type /XObject /Subtype /Form /BBox [0 0 50 10]", enc("BT /F1 10 Tf 2 2 Td (W) Tj ET"));
+    b.stream(31, "/BBox [0 0 10 10]", enc("BT /F1 10 Tf (on) Tj ET"));
+    b.stream(32, "/BBox [0 0 10 10]", enc("BT /F1 10 Tf (off) Tj ET"));
+    b.stream(33, "/BBox [0 0 1 1] /Resources << >>", enc("BT /F1 10 Tf (x) Tj ET"));
+    b.stream(34, "/BBox [0 0 10 20] /Matrix [0 1 -1 0 0 0]", enc("BT /F1 10 Tf (r) Tj ET"));
+    b.xrefTable("<< /Size 35 /Root 1 0 R >>");
+    const doc = PdfDocument.load(b.bytes());
+    const t = new TextExtractor(doc).page(doc.getPages()[0]!.dict);
+    expect(at(t)).toEqual([["p", 0, 0], ["W", 104, 104], ["o", 0, 0], ["n", 5.56, 0], ["r", 320, 300], ["", 0, 0]]);
+    expect(t.chars[1]!.matrix).toEqual([20, 0, 0, 20, 104, 104]);
+    expect(t.chars[4]!.matrix.map(round)).toEqual([0, 10, -10, 0, 320, 300]);
+    expect(t.chars.map((c) => [c.source.fromAnnotation, c.source.annotation?.num ?? null, c.source.form?.num ?? null])).toEqual([
+      [false, null, null], [true, 20, 30], [true, 22, 31], [true, 22, 31], [true, 23, 34], [true, null, 33],
+    ]);
+    // 直接置かれた注釈の外観で、自分の空のリソースにフォントがない
+    expect(t.problems).toEqual(["font F1 is not in the resources"]);
+  });
+});
+
+describe("TextExtractor", () => {
+  it("reads each form once", () => {
+    const b = new PdfBuilder();
+    b.obj(1, "<< /Type /Catalog /Pages 2 0 R >>");
+    b.obj(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    b.obj(3, "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /X 5 0 R >> >> >>");
+    b.stream(4, "", enc("/X Do /X Do"));
+    b.stream(5, "/Type /XObject /Subtype /Form", enc("q Q"));
+    b.xrefTable("<< /Size 6 /Root 1 0 R >>");
+    const doc = PdfDocument.load(b.bytes());
+    const x = new TextExtractor(doc);
+    const stream = doc.getObject(5, 0);
+    expect(x.formOps(new PdfRef(5, 0), stream as never)).toBe(x.formOps(new PdfRef(5, 0), stream as never));
+  });
+});
