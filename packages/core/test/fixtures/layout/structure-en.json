@@ -1,0 +1,68 @@
+{
+ "paragraphs": [
+  {
+   "tag": "h1",
+   "lines": [
+    "Understanding Documents"
+   ]
+  },
+  {
+   "tag": "p",
+   "lines": [
+    "A document is more than a picture of text. It has paragraphs, lines and words, and each of",
+    "them has a shape that a careful reader notices immediately when it changes."
+   ]
+  },
+  {
+   "tag": "h2",
+   "lines": [
+    "Lists"
+   ]
+  },
+  {
+   "tag": "li",
+   "lines": [
+    "• Short paragraph."
+   ]
+  },
+  {
+   "tag": "li",
+   "lines": [
+    "• When a paragraph is edited, the lines after the change should flow again, but nothing",
+    "else on the page may move by even a single pixel."
+   ]
+  },
+  {
+   "tag": "li",
+   "lines": [
+    "• Lines and words"
+   ]
+  },
+  {
+   "tag": "li",
+   "lines": [
+    "1. The quick brown fox jumps over the lazy dog while the editor keeps every line exactly",
+    "where the author placed it."
+   ]
+  },
+  {
+   "tag": "li",
+   "lines": [
+    "2. Second item"
+   ]
+  },
+  {
+   "tag": "h2",
+   "lines": [
+    "Quotation"
+   ]
+  },
+  {
+   "tag": "p",
+   "lines": [
+    "Columns, tables, lists and headings all change how a reader moves through the",
+    "page, and an editor that understands them can keep their structure intact."
+   ]
+  }
+ ]
+}

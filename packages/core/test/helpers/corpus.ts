@@ -52,18 +52,18 @@ import { compareFontPrograms, fontToolsDump } from "./font-compare";
 import { listed, live, valueKey } from "./live";
 import { randomBytesFrom, rng } from "./random";
 
-const sources = JSON.parse(readFileSync(new URL("../corpus/sources.json", import.meta.url), "utf8")) as {
+export const sources = JSON.parse(readFileSync(new URL("../corpus/sources.json", import.meta.url), "utf8")) as {
   pdfjs: { commit: string };
 };
 const corpusRoot = process.env.PDF_CORPUS_DIR ?? fileURLToPath(new URL("../../../../.corpus", import.meta.url));
-const pdfjs = join(corpusRoot, "pdfjs");
-const pdfDir = join(pdfjs, "test", "pdfs");
+export const pdfjs = join(corpusRoot, "pdfjs");
+export const pdfDir = join(pdfjs, "test", "pdfs");
 
 /** qpdf --check の終了コードの悪さ（0 = 問題なし、3 = 警告、2 = 誤り） */
 const qpdfBadness = (status: number | null) => (status === 0 ? 0 : status === 3 ? 1 : 2);
 const RENDER_TIMEOUT = 10_000;
 
-function passwords(): Map<string, string> {
+export function passwords(): Map<string, string> {
   const manifest = JSON.parse(readFileSync(join(pdfjs, "test", "test_manifest.json"), "utf8")) as { file: string; password?: string }[];
   const out = new Map<string, string>();
   for (const m of manifest) if (m.password !== undefined) out.set(m.file.split("/").pop()!, m.password);

@@ -1,0 +1,716 @@
+// 行・段落の推定。字（コンテンツの順）の形（位置・大きさ・向き）から行を組み、行を段落にまとめる。
+// 行の向きは書体の書字方向ではなく、実際の字の並びから決める（横書き用の書体の字を縦に積んだものは縦書きの行）。
+// 段落は、行と行の関係から決める：大きさが変わる・行送りが広がる・字下げ（ぶら下げ）が変わる・
+// 次の行の最初の語が前の行に収まったのに改行している（意図した改行）。
+// 正解は Chromium の組版（test/fixtures/layout）と、コーパスの構造タグの段落で確かめる。
+
+import type { TextChar } from "./extract";
+
+export type Vector = readonly [number, number];
+
+export interface TextLine {
+  /** 行の字（layoutText に渡した配列の添字）。行の向きに沿った順で、語の間の空白の字・重ね書きの字も含む */
+  readonly chars: readonly number[];
+  /** 行の文字列。空白の字と推定した語の区切りは1つの " " にし、前後の空白は落とす */
+  readonly text: string;
+  /** 字の進む向き（ユーザー空間の単位ベクトル。横書きは右、縦書きは下） */
+  readonly direction: Vector;
+  /** 字の大きさ（ユーザー空間の em。字数の最も多い大きさ） */
+  readonly size: number;
+  /** 行の向きへの射影で、字の並ぶ範囲 */
+  readonly start: number;
+  readonly end: number;
+  /** 行送りの向き（direction を時計回りに 90°。横書きは下、縦書きは左）への、行の中心の射影 */
+  readonly position: number;
+}
+
+export interface TextParagraph {
+  readonly lines: readonly TextLine[];
+}
+
+export interface TextLayout {
+  /** 読む順（段落の順、段落の中は行の順） */
+  readonly lines: readonly TextLine[];
+  /** 読む順（コンテンツで最初の字が出る順） */
+  readonly paragraphs: readonly TextParagraph[];
+}
+
+/** 字の形。em は字の大きさ（ユーザー空間） */
+interface Glyph {
+  readonly index: number;
+  readonly ink: boolean;
+  readonly cjk: boolean;
+  readonly size: number;
+  /** 字の座標軸（単位ベクトル） */
+  readonly x: Vector;
+  readonly y: Vector;
+  /** 横書き用の書体の字は、縦に積んでも行になる（直立した縦書き） */
+  readonly vertical: boolean;
+  readonly corners: readonly Vector[];
+  readonly center: Vector;
+  /** 前に描いた字と同じ字・同じ場所（太字に見せる重ね書き）。行には入るが、文字列と範囲には数えない */
+  duplicate: boolean;
+}
+
+const WHITESPACE = /^\s+$/u;
+const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}　-〿＀-￯]/u;
+
+const dot = (a: Vector, b: Vector) => a[0] * b[0] + a[1] * b[1];
+/** 最大・最小（大きな配列を引数に展開しない。空なら -Infinity・Infinity） */
+function maxOf<T>(xs: readonly T[], f: (x: T) => number): number {
+  let m = -Infinity;
+  for (const x of xs) {
+    const v = f(x);
+    if (v > m) m = v;
+  }
+  return m;
+}
+function minOf<T>(xs: readonly T[], f: (x: T) => number): number {
+  return -maxOf(xs, (x) => -f(x));
+}
+/** 昇順に並べた xs で、f(x) が lo 以上の最初の位置 */
+function lowerBound<T>(xs: readonly T[], f: (x: T) => number, lo: number): number {
+  let a = 0;
+  let b = xs.length;
+  while (a < b) {
+    const m = (a + b) >> 1;
+    if (f(xs[m]!) < lo) a = m + 1;
+    else b = m;
+  }
+  return a;
+}
+/** 時計回りに 90° */
+const clockwise = (d: Vector): Vector => [d[1], -d[0]];
+const same = (a: Vector, b: Vector) => dot(a, b) > 0.995;
+/** 向きを 1° ごとにまとめた鍵 */
+const dirKey = (d: Vector) => String(Math.round((Math.atan2(d[1], d[0]) * 180) / Math.PI));
+const unit = (x: number, y: number): Vector => {
+  const l = Math.hypot(x, y);
+  return [x / l, y / l];
+};
+
+function glyphOf(c: TextChar, index: number): Glyph | null {
+  const m = c.matrix;
+  if (!m.every(Number.isFinite)) return null;
+  const size = Math.hypot(m[2], m[3]);
+  const xl = Math.hypot(m[0], m[1]);
+  if (!(size > 1e-6) || !(xl > 1e-6)) return null;
+  const w = Math.max(0, c.glyph.width * (c.font.fontMatrix[0] ?? 0.001));
+  // 字の枠（文字空間）：横書きは原点から送り幅・ベースラインの下 0.2 から上 0.8。縦書きは原点（上の中央）から下へ送りの分
+  const [x0, x1, y0, y1] = c.font.vertical ? [-w / 2, w / 2, Math.min(0, (c.glyph.vertical?.w1 ?? -1000) / 1000), 0] : [0, w, -0.2, 0.8];
+  const corners: Vector[] = [
+    [x0, y0],
+    [x1, y0],
+    [x0, y1],
+    [x1, y1],
+  ].map(([x, y]) => [x! * m[0] + y! * m[2] + m[4], x! * m[1] + y! * m[3] + m[5]]);
+  const cx = (x0 + x1) / 2;
+  const cy = (y0 + y1) / 2;
+  return {
+    index,
+    ink: !WHITESPACE.test(c.text),
+    cjk: CJK.test(c.text),
+    size,
+    x: unit(m[0], m[1]),
+    y: unit(m[2], m[3]),
+    vertical: c.font.vertical,
+    corners,
+    center: [cx * m[0] + cy * m[2] + m[4], cx * m[1] + cy * m[3] + m[5]],
+    duplicate: false,
+  };
+}
+
+/** 向き d への射影の範囲 */
+function extent(g: Glyph, d: Vector): [number, number] {
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (const p of g.corners) {
+    const v = dot(p, d);
+    if (v < lo) lo = v;
+    if (v > hi) hi = v;
+  }
+  return [lo, hi];
+}
+
+/** 字の進みうる向き：横書き用の書体は字の右（と、直立して積んだ縦書きの下）、縦書き用の書体は字の下 */
+const primary = (g: Glyph): Vector => (g.vertical ? [-g.y[0], -g.y[1]] : g.x);
+const upright = (g: Glyph): Vector | null => (g.vertical ? null : [-g.y[0], -g.y[1]]);
+const goes = (g: Glyph, d: Vector) => same(primary(g), d) || (!g.vertical && same([-g.y[0], -g.y[1]], d));
+
+/**
+ * g が、向き d の行で prev に続くか。spaces は間の空白の字。gapLimit は隙間（空白の字の後ろの残り）の上限（em）：
+ * 語の間に空白の字を書く文書では、空白の字で埋まらない広い隙間は語の区切りではなく、表の欄や段の境目。
+ * ここではコンテンツの順で明らかに続くものだけをつなぎ、離れたものは mergeLines が段の境目を見て決める。
+ */
+function follows(prev: Glyph, g: Glyph, d: Vector, spaces: readonly Glyph[], gapLimit: number, strict = false): boolean {
+  if (!goes(g, d)) return false;
+  const em = Math.max(prev.size, g.size);
+  if (Math.min(prev.size, g.size) * 3 < em) return false;
+  const n = clockwise(d);
+  if (Math.abs(dot(g.center, n) - dot(prev.center, n)) > (strict ? 0.25 : 0.5) * em) return false;
+  const [a0, a1] = extent(prev, d);
+  const [b0] = extent(g, d);
+  if (strict) return b0 - a1 >= -0.3 * em && b0 - a1 <= 1 * em;
+  let reach = a1;
+  for (const w of spaces) {
+    const [w0, w1] = extent(w, d);
+    if (w0 >= a0 && w1 > reach && w1 <= b0 + 0.5 * em) reach = w1;
+  }
+  return b0 >= a0 - 0.2 * em && b0 - reach <= gapLimit * em;
+}
+
+interface Fragment {
+  /** 字（glyphs の添字ではなく Glyph）。コンテンツの順 */
+  readonly glyphs: Glyph[];
+  dir: Vector | null;
+  last: Glyph;
+}
+
+/** 太字に見せるための重ね書き（同じ字を、ほぼ同じ場所に、同じ大きさで）を見つける */
+function markDuplicates(chars: readonly TextChar[], glyphs: readonly Glyph[]): void {
+  const cells = new Map<string, Glyph[]>();
+  for (const g of glyphs) {
+    if (!g.ink) continue;
+    const text = chars[g.index]!.text;
+    if (text === "") continue;
+    const cell = g.size * 0.5;
+    const kx = Math.floor(g.center[0] / cell);
+    const ky = Math.floor(g.center[1] / cell);
+    let dup = false;
+    for (let dx = -1; dx <= 1 && !dup; dx++)
+      for (let dy = -1; dy <= 1 && !dup; dy++)
+        for (const o of cells.get(`${kx + dx},${ky + dy}`) ?? [])
+          if (
+            chars[o.index]!.text === text &&
+            Math.abs(o.size / g.size - 1) < 0.05 &&
+            Math.hypot(o.center[0] - g.center[0], o.center[1] - g.center[1]) < 0.15 * g.size &&
+            same(o.x, g.x) &&
+            same(o.y, g.y)
+          ) {
+            dup = true;
+            break;
+          }
+    if (dup) g.duplicate = true;
+    else {
+      const key = `${kx},${ky}`;
+      const list = cells.get(key);
+      if (list) list.push(g);
+      else cells.set(key, [g]);
+    }
+  }
+}
+
+/** コンテンツの順に、続く字をつないだ断片 */
+function fragments(glyphs: readonly Glyph[], gapLimit: number): Fragment[] {
+  const out: Fragment[] = [];
+  let cur: Fragment | null = null;
+  let pending: Glyph[] = [];
+  const inks = glyphs.filter((g) => g.ink && !g.duplicate);
+  let k = 0;
+  for (const g of glyphs) {
+    if (!g.ink || g.duplicate) {
+      if (cur) pending.push(g);
+      continue;
+    }
+    const next = inks[k + 1];
+    k++;
+    let ok = false;
+    // 空白の字と重ね書きの字は、断片の行の高さにあるものだけ断片に入れる（ほかの行の空白を間に挟まない）
+    if (cur) pending = pending.filter((p) => onLine(cur!, p));
+    if (cur) {
+      const spaced = pending.filter((p) => !p.ink);
+      if (cur.dir) ok = follows(cur.last, g, cur.dir, spaced, gapLimit);
+      else if (follows(cur.last, g, primary(cur.last), spaced, gapLimit)) {
+        ok = true;
+        cur.dir = primary(cur.last);
+      } else {
+        // 直立した縦書き：2字だけでは、1字の行の下に次の行が来たのと見分けられないので、その次の字も積まれていること
+        const up = upright(cur.last);
+        if (up && follows(cur.last, g, up, spaced, gapLimit, true) && next && follows(g, next, up, [], gapLimit, true)) {
+          ok = true;
+          cur.dir = up;
+        }
+      }
+    }
+    if (ok && cur) {
+      cur.glyphs.push(...pending, g);
+      cur.last = g;
+    } else {
+      if (cur) cur.glyphs.push(...pending);
+      cur = { glyphs: [g], dir: null, last: g };
+      out.push(cur);
+    }
+    pending = [];
+  }
+  if (cur) cur.glyphs.push(...pending.filter((p) => onLine(cur!, p)));
+  return out;
+}
+
+function onLine(f: Fragment, g: Glyph): boolean {
+  const n = clockwise(f.dir ?? primary(f.last));
+  return Math.abs(dot(g.center, n) - dot(f.last.center, n)) <= 0.5 * Math.max(f.last.size, g.size);
+}
+
+interface Building {
+  glyphs: Glyph[];
+  dir: Vector;
+  size: number;
+  start: number;
+  end: number;
+  /** 空白の字も含めた範囲 */
+  reachStart: number;
+  reachEnd: number;
+  position: number;
+}
+
+function measure(glyphs: Glyph[], dir: Vector): Building {
+  const n = clockwise(dir);
+  const inks = glyphs.filter((g) => g.ink && !g.duplicate);
+  let start = Infinity;
+  let end = -Infinity;
+  for (const g of inks) {
+    const [a, b] = extent(g, dir);
+    if (a < start) start = a;
+    if (b > end) end = b;
+  }
+  let reachStart = start;
+  let reachEnd = end;
+  for (const g of glyphs) {
+    if (g.ink) continue;
+    const [a, b] = extent(g, dir);
+    if (a < reachStart) reachStart = a;
+    if (b > reachEnd) reachEnd = b;
+  }
+  const positions = inks.map((g) => dot(g.center, n)).sort((a, b) => a - b);
+  const counts = new Map<number, number>();
+  for (const g of inks) counts.set(Math.round(g.size * 10) / 10, (counts.get(Math.round(g.size * 10) / 10) ?? 0) + 1);
+  let size = 0;
+  let most = 0;
+  for (const [s, c] of counts) if (c > most || (c === most && s > size)) [size, most] = [s, c];
+  return { glyphs, dir, size, start, end, reachStart, reachEnd, position: positions[positions.length >> 1] ?? 0 };
+}
+
+/** リーダー（目次・書式の点線）の字 */
+const LEADER = /^[.\u00b7\u2024\u2025\u2026\u22ef_\-]$/u;
+
+/**
+ * 同じ行にある断片（コンテンツの順では離れていても）をまとめる。隙間（空白の字の後ろの残り）が 0.5em までなら
+ * つなぎ、1.5em までなら、右の断片の始まりが段の境目（近くの行の断片の始まりとそろう）でなければつなぐ。
+ * リーダー（リーダーの字が 3 つ以上続く点線。2em までの断片に分かれていてもよい）は、点線どうしと、その前の
+ * 断片に 2em までつなぐ。点線の上下の点はそろうので、段の境目の規則ではつながらない。
+ */
+function mergeLines(frags: Fragment[], chars: readonly TextChar[]): Building[] {
+  const lines = frags.map((f) => measure(f.glyphs, f.dir ?? primary(f.glyphs.find((g) => g.ink)!)));
+  const largest = Math.max(0, maxOf(lines, (l) => l.size));
+  const byStart = [...lines].sort((a, b) => a.start - b.start);
+  const order = lines.map((_, i) => i).sort((a, b) => lines[a]!.position - lines[b]!.position);
+  /** 同じ行に並びうる断片の組（p が先、q が後）と、その間の隙間 */
+  const eachPair = (visit: (p: number, q: number, gap: number, em: number) => void) => {
+    for (let oi = 0; oi < order.length; oi++) {
+      const a = lines[order[oi]!]!;
+      for (let oj = oi + 1; oj < order.length; oj++) {
+        const b = lines[order[oj]!]!;
+        if (b.position - a.position > 0.5 * largest) break;
+        if (!same(a.dir, b.dir)) continue;
+        const em = Math.max(a.size, b.size);
+        if (Math.min(a.size, b.size) * 3 < em) continue;
+        if (Math.abs(b.position - a.position) > 0.5 * em) continue;
+        if (Math.min(a.end, b.end) - Math.max(a.start, b.start) > 0.3 * em) continue;
+        const [p, q] = a.start <= b.start ? [order[oi]!, order[oj]!] : [order[oj]!, order[oi]!];
+        visit(p, q, lines[q]!.start - Math.max(lines[p]!.end, lines[p]!.reachEnd), em);
+      }
+    }
+  };
+  const unionFind = () => {
+    const parent = lines.map((_, i) => i);
+    const find = (i: number): number => {
+      while (parent[i] !== i) i = parent[i] = parent[parent[i]!]!;
+      return i;
+    };
+    return { find, union: (i: number, j: number) => void (parent[find(j)] = find(i)) };
+  };
+
+  // 各断片の、始まりと終わりに続くリーダーの字の数。リーダーの字だけの断片は、点線ひと続き（2em まで）の字の数
+  const leader = (g: Glyph) => LEADER.test(chars[g.index]!.text);
+  const ends = lines.map((l) => {
+    const ink = l.glyphs.filter((g) => g.ink && !g.duplicate).sort((x, y) => extent(x, l.dir)[0] - extent(y, l.dir)[0]);
+    let head = 0;
+    while (head < ink.length && leader(ink[head]!)) head++;
+    let tail = 0;
+    while (tail < ink.length && leader(ink[ink.length - 1 - tail]!)) tail++;
+    return { head, tail, only: head === ink.length };
+  });
+  const dots = unionFind();
+  eachPair((p, q, gap, em) => {
+    if (ends[p]!.only && ends[q]!.only && gap <= 2 * em) dots.union(p, q);
+  });
+  const run = new Map<number, number>();
+  lines.forEach((_, i) => {
+    if (ends[i]!.only) run.set(dots.find(i), (run.get(dots.find(i)) ?? 0) + ends[i]!.head);
+  });
+  const head = (i: number) => (ends[i]!.only ? run.get(dots.find(i))! : ends[i]!.head);
+  const tail = (i: number) => (ends[i]!.only ? run.get(dots.find(i))! : ends[i]!.tail);
+
+  const merged = unionFind();
+  eachPair((pi, qi, gap, em) => {
+    const [p, q] = [lines[pi]!, lines[qi]!];
+    const gutter = () => {
+      for (let k = lowerBound(byStart, (r) => r.start, q.start - 0.1 * em); k < byStart.length && byStart[k]!.start <= q.start + 0.1 * em; k++) {
+        const r = byStart[k]!;
+        const away = Math.abs(r.position - q.position);
+        if (r !== p && r !== q && same(r.dir, q.dir) && away > 0.5 * em && away <= 5 * em) return true;
+      }
+      return false;
+    };
+    const dotted = ends[pi]!.only && ends[qi]!.only ? head(qi) >= 3 : head(qi) >= 1 && tail(pi) + head(qi) >= 3;
+    if (gap <= 0.5 * em || (dotted && gap <= 2 * em) || (gap <= 1.5 * em && !gutter())) merged.union(pi, qi);
+  });
+  const groups = new Map<number, Glyph[]>();
+  lines.forEach((l, i) => {
+    const r = merged.find(i);
+    const list = groups.get(r);
+    if (list) list.push(...l.glyphs);
+    else groups.set(r, [...l.glyphs]);
+  });
+  return [...groups.entries()].map(([r, glyphs]) => measure(glyphs, lines[r]!.dir));
+}
+
+interface Line extends TextLine {
+  /** 最初の語の、行の向きの長さ（意図した改行の判定に使う） */
+  readonly firstWord: number;
+  readonly cjkStart: boolean;
+  /** 改行できる所（語の区切りと、CJK の字の間）があるか */
+  readonly breakable: boolean;
+  /** 点線（リーダー）がある：行を次の字（番号や欄）まで埋めたので、行はそこで終わる */
+  readonly leader: boolean;
+  /** コンテンツで最初・最後に出る字の添字 */
+  readonly first: number;
+  readonly last: number;
+}
+
+function finish(b: Building, chars: readonly TextChar[]): Line {
+  const d = b.dir;
+  const at = new Map(b.glyphs.map((g) => [g, extent(g, d)] as const));
+  const sorted = [...b.glyphs].sort((p, q) => at.get(p)![0] - at.get(q)![0] || p.index - q.index);
+  const inks = sorted.filter((g) => g.ink && !g.duplicate);
+  // 空白の字のない行では、字の間の隙間から語の区切りを推定する。字間のふつうの隙間（中央値）より 0.1em 以上広く、
+  // 0.15em 以上なら区切り。空白の字を書く行では、それより広い隙間（タブなど）だけ
+  const explicit = sorted.some((g) => !g.ink);
+  const gaps: number[] = [];
+  for (let i = 1; i < inks.length; i++) {
+    const p = inks[i - 1]!;
+    const q = inks[i]!;
+    if (p.cjk || q.cjk) continue;
+    const gap = (at.get(q)![0] - at.get(p)![1]) / Math.max(p.size, q.size);
+    if (gap >= 0 && gap < 1) gaps.push(gap);
+  }
+  gaps.sort((a, b) => a - b);
+  const usual = gaps.length > 0 ? gaps[gaps.length >> 1]! : 0;
+  let text = "";
+  let spaced = false;
+  let prev: Glyph | null = null;
+  let firstWordEnd: number | null = null;
+  let breakable = false;
+  for (const g of sorted) {
+    if (g.duplicate) continue;
+    if (!g.ink) {
+      spaced = true;
+      continue;
+    }
+    if (prev) {
+      const em = Math.max(prev.size, g.size);
+      const gap = (at.get(g)![0] - at.get(prev)![1]) / em;
+      const threshold = prev.cjk || g.cjk ? 1 : explicit ? 0.6 : Math.max(0.15, usual + 0.1);
+      const space = spaced || gap > threshold;
+      if (space || prev.cjk || g.cjk) breakable = true;
+      if (firstWordEnd === null && (space || prev.cjk || g.cjk)) firstWordEnd = at.get(prev)![1];
+      if (space) text += " ";
+    }
+    text += chars[g.index]!.text;
+    prev = g;
+    spaced = false;
+  }
+  if (firstWordEnd === null) firstWordEnd = b.end;
+  // 点線：同じリーダーの字が 4 つ以上、または間を空けて 3 つ以上続く（詰めた "..." は省略の記号）
+  let leader = false;
+  for (let i = 0, n = 0, apart = true; i < inks.length && !leader; i++) {
+    const g = inks[i]!;
+    const t = chars[g.index]!.text;
+    const p = inks[i - 1];
+    if (!LEADER.test(t)) n = 0;
+    else if (n > 0 && p && chars[p.index]!.text === t) {
+      n++;
+      apart &&= (at.get(g)![0] - at.get(p)![1]) / Math.max(p.size, g.size) >= 0.1;
+    } else [n, apart] = [1, true];
+    if (n >= 4 || (n >= 3 && apart)) leader = true;
+  }
+  return {
+    chars: sorted.map((g) => g.index),
+    text: text.replace(/\s+/gu, " ").trim(),
+    direction: d,
+    size: b.size,
+    start: b.start,
+    end: b.end,
+    position: b.position,
+    firstWord: firstWordEnd - b.start,
+    cjkStart: inks[0]?.cjk ?? false,
+    breakable,
+    leader,
+    first: minOf(b.glyphs, (g) => g.index),
+    last: maxOf(b.glyphs, (g) => g.index),
+  };
+}
+
+/** 次の行（行送りの向きに近く、行の向きに重なる）を、互いに最も近いものどうしで結ぶ */
+function link(lines: readonly Line[]): { next: (Line | null)[]; prev: (Line | null)[] } {
+  const next: (Line | null)[] = lines.map(() => null);
+  const prev: (Line | null)[] = lines.map(() => null);
+  const index = new Map(lines.map((l, i) => [l, i]));
+  const best = (a: Line, b: Line, cur: Line | null): boolean => {
+    if (!cur) return true;
+    const pc = Math.abs(cur.position - a.position);
+    const pb = Math.abs(b.position - a.position);
+    if (Math.abs(pc - pb) > 0.05 * a.size) return pb < pc;
+    return overlap(a, b) > overlap(a, cur);
+  };
+  const overlap = (a: Line, b: Line) => Math.min(a.end, b.end) - Math.max(a.start, b.start);
+  const largest = Math.max(0, maxOf(lines, (l) => l.size));
+  const order = lines.map((_, i) => i).sort((a, b) => lines[a]!.position - lines[b]!.position);
+  for (let oi = 0; oi < order.length; oi++) {
+    const a = lines[order[oi]!]!;
+    for (let oj = oi + 1; oj < order.length; oj++) {
+      const b = lines[order[oj]!]!;
+      const pitch = b.position - a.position;
+      if (pitch > 3 * largest) break;
+      if (!same(a.direction, b.direction)) continue;
+      if (pitch < 0.4 * Math.min(a.size, b.size) || pitch > 3 * Math.max(a.size, b.size)) continue;
+      if (overlap(a, b) <= 0) continue;
+      const i = index.get(a)!;
+      const j = index.get(b)!;
+      if (best(a, b, next[i]!)) next[i] = b;
+      if (best(b, a, prev[j]!)) prev[j] = a;
+    }
+  }
+  return {
+    next: next.map((b, i) => (b && prev[index.get(b)!] === lines[i] ? b : null)),
+    prev: prev.map((a, j) => (a && next[index.get(a)!] === lines[j] ? a : null)),
+  };
+}
+
+/** 行の連なりを段落に分ける */
+/** b の最初の語が a の後ろに入るのに要る長さ */
+const need = (a: Line, b: Line) => (b.cjkStart ? b.firstWord + a.size : b.firstWord + 0.25 * a.size);
+
+/**
+ * 行の連なりを段落に分ける。frame は、行の幅が近くの行から分からないとき（どの2行も終わりがそろわない）に使う、
+ * 行（の始まり）ごとの終わりの限り。beside は、同じ高さに離れて並ぶ行のある行（表の欄・書式の項目など）。
+ * end は、連なりの最後の行の幅の限り（分からなければ null。次の段への続きの判定に使う）。
+ */
+function paragraphsOf(chain: readonly Line[], frame: (start: number, right: number) => number | null, beside: ReadonlySet<Line>): { paragraphs: Line[][]; end: number | null } {
+  const out: Line[][] = [];
+  let para: Line[] = [chain[0]!];
+  const pitch = (i: number) => chain[i + 1]!.position - chain[i]!.position;
+  const similar = (a: Line, b: Line) => Math.max(a.size, b.size) <= 1.15 * Math.min(a.size, b.size);
+  const long = (l: Line) => l.end - l.start > 10 * l.size;
+  /** a と始まりがそろう行（同じ組み）のうち、長い行が3行以上、最も右の終わりから 3em 以内に届くなら、その終わり */
+  const byStart = [...chain].sort((x, y) => x.start - y.start);
+  const blocks = new Map<Line, number | null>();
+  const blockRight = (a: Line) => {
+    let found = blocks.get(a);
+    if (found !== undefined) return found;
+    const block: Line[] = [];
+    for (let k = lowerBound(byStart, (l) => l.start, a.start - 0.5 * a.size); k < byStart.length && byStart[k]!.start < a.start + 0.5 * a.size; k++) block.push(byStart[k]!);
+    const right = maxOf(block, (l) => l.end);
+    found = block.filter((l) => long(l) && right - l.end < 3 * l.size).length >= 3 ? right : null;
+    blocks.set(a, found);
+    return found;
+  };
+  for (let i = 0; i + 1 < chain.length; i++) {
+    const a = chain[i]!;
+    const b = chain[i + 1]!;
+    const em = Math.max(a.size, b.size);
+    const tol = 0.5 * em;
+    // 大きさが変わる
+    let split = !similar(a, b);
+    // 行送りが前後の行送りより広い
+    if (!split) {
+      const around: number[] = [];
+      if (i > 0 && similar(chain[i - 1]!, a)) around.push(pitch(i - 1));
+      if (i + 2 < chain.length && similar(b, chain[i + 2]!)) around.push(pitch(i + 1));
+      if (around.length > 0) {
+        const ref = Math.min(...around);
+        if (pitch(i) > ref * 1.1 && pitch(i) - ref > 0.15 * em) split = true;
+      }
+    }
+    // この行の幅の手がかり：同じ段落の行と、次の行と、前後の行のうち始まりがそろうもの
+    const scope = [...para, b];
+    for (const l of [chain[i - 1], chain[i + 2]]) if (l && !scope.includes(l) && (Math.abs(l.start - a.start) < tol || Math.abs(l.start - b.start) < tol)) scope.push(l);
+    const startsAligned = Math.abs(a.start - b.start) < tol;
+    const endsAligned = Math.abs(a.end - b.end) < tol;
+    const centered = !startsAligned && !endsAligned && Math.abs((a.start + a.end) / 2 - (b.start + b.end) / 2) < tol;
+    // 右寄せ：3行以上の終わりがそろい、始まりがどの隣どうしでもそろわない
+    let right = maxOf(scope, (l) => l.end);
+    const run = [...para, b];
+    const rightAligned =
+      run.length >= 3 && run.every((l) => right - l.end < tol) && run.every((l, k) => k === 0 || Math.abs(l.start - run[k - 1]!.start) >= tol);
+    // 行の幅の限り：同じ組みの行の終わり（blockRight。右をそろえない組みでも、行は限りの近くまで埋まる）。
+    // 分からず、近くの長い2行の終わりが 0.3em 以内でそろうのでもなければ、frame も見る
+    const settled = blockRight(a);
+    if (settled !== null) right = Math.max(right, settled);
+    else {
+      const limit = frame(a.start, right);
+      if (limit !== null && limit > right && scope.filter((l) => long(l) && right - l.end < 0.3 * l.size).length < 2) right = limit;
+    }
+    // 次の行の最初の語が、この行に収まった（右寄せの行は終わりがそろうので、ここでは分からない）
+    if (!split) {
+      const room = centered ? maxOf(scope, (l) => l.end - l.start) - (a.end - a.start) : right - a.end;
+      if (need(a, b) + 0.1 * em <= room) split = true;
+    }
+    // 表の欄：同じ高さに離れて短い行が並ぶ、短い（10em 未満の）行どうし
+    if (!split && beside.has(a) && beside.has(b) && a.end - a.start < 10 * a.size && b.end - b.start < 10 * b.size) split = true;
+    // 点線で埋めた行（目次・書式の項目の最後の行）
+    if (!split && a.leader) split = true;
+    // 改行できる所のない行（1語だけ）の後の改行は、その語が長くて行が埋まっているのでなければ、意図した改行
+    if (!split && !a.breakable && !(a.end - a.start > 8 * a.size && right - a.end < need(a, b))) split = true;
+    // 字下げ：本文の行（2行目から）の次が、字下げ・字上げしている（最初の行の字下げとぶら下げは段落の中）
+    if (!split && para.length >= 2 && !startsAligned && !centered && !rightAligned) split = true;
+    if (split) {
+      out.push(para);
+      para = [b];
+    } else para.push(b);
+  }
+  out.push(para);
+  const last = chain[chain.length - 1]!;
+  const end = blockRight(last) ?? (para.length >= 2 ? maxOf(para, (l) => l.end) : null);
+  return { paragraphs: out, end };
+}
+
+/** 同じ高さ（0.3em 以内）に、重ならずに短い（10em 未満の）行が並ぶ行（表の欄・書式の項目） */
+function besideLines(lines: readonly Line[]): Set<Line> {
+  const out = new Set<Line>();
+  const order = [...lines].sort((a, b) => a.position - b.position);
+  const largest = Math.max(0, maxOf(lines, (l) => l.size));
+  for (let i = 0; i < order.length; i++) {
+    const a = order[i]!;
+    for (let j = i + 1; j < order.length; j++) {
+      const b = order[j]!;
+      if (b.position - a.position > 0.3 * largest) break;
+      if (!same(a.direction, b.direction) || b.position - a.position > 0.3 * Math.max(a.size, b.size)) continue;
+      if (Math.min(a.end, b.end) - Math.max(a.start, b.start) > 0) continue;
+      if (b.end - b.start < 10 * b.size) out.add(a);
+      if (a.end - a.start < 10 * a.size) out.add(b);
+    }
+  }
+  return out;
+}
+
+export interface LayoutOptions {
+  /** ページの範囲（ユーザー空間の矩形 [x0, y0, x1, y1]。CropBox など）。行の幅が字から分からないときの手がかり */
+  readonly bounds?: readonly [number, number, number, number];
+}
+
+/**
+ * 字の並びから行と段落を推定する。chars はページの字（TextExtractor の順）か、そのうち使う側が選んだもの。
+ * 大きさの分からない字（行列が退化したもの）は、どの行にも入らない。
+ */
+export function layoutText(chars: readonly TextChar[], options: LayoutOptions = {}): TextLayout {
+  const glyphs: Glyph[] = [];
+  chars.forEach((c, i) => {
+    const g = glyphOf(c, i);
+    if (g) glyphs.push(g);
+  });
+  markDuplicates(chars, glyphs);
+  // 注釈の外観は、ページの内容とも、注釈どうしでも、別の層
+  const layers = new Map<string, Glyph[]>();
+  for (const g of glyphs) {
+    const s = chars[g.index]!.source;
+    const key = s.fromAnnotation ? `a${s.annotation ? `${s.annotation.num} ${s.annotation.gen}` : ""}` : "p";
+    const list = layers.get(key);
+    if (list) list.push(g);
+    else layers.set(key, [g]);
+  }
+  const paragraphs: { lines: Line[]; first: number }[] = [];
+  for (const layer of layers.values()) {
+    // 語の間に空白の字を書く文書か
+    const spaces = layer.filter((g) => !g.ink).length;
+    const gapLimit = spaces >= 0.05 * (layer.length - spaces) ? 0.8 : 1.5;
+    const lines = mergeLines(fragments(layer, gapLimit), chars).map((b) => finish(b, chars));
+    const { next, prev } = link(lines);
+    const index = new Map(lines.map((l, i) => [l, i]));
+    const beside = besideLines(lines);
+    // 向きごとの、最も手前に始まる行の始まり（ページの余白の手がかり）
+    const margins = new Map<string, number>();
+    for (const l of lines) {
+      const key = dirKey(l.direction);
+      margins.set(key, Math.min(margins.get(key) ?? Infinity, l.start));
+    }
+    // 段落ごとに：連なりの最初の段落か、最後の段落なら最後の行の幅の限り
+    const found: { lines: Line[]; head: boolean; end: number | null | undefined; first: number; last: number }[] = [];
+    lines.forEach((l, i) => {
+      if (prev[i]) return;
+      const chain = [l];
+      for (let n = next[i]; n; n = next[index.get(n)!]) chain.push(n);
+      const { paragraphs: parts, end } = paragraphsOf(chain, frameOf(chain, lines, options.bounds, margins), beside);
+      parts.forEach((p, k) =>
+        found.push({ lines: p, head: k === 0, end: k === parts.length - 1 ? end : undefined, first: minOf(p, (l) => l.first), last: maxOf(p, (l) => l.last) }),
+      );
+    });
+    // 段をまたぐ段落：連なりの最後の行が埋まっていて、コンテンツの順で次の段落（この段落の字をすべて描いた後に
+    // 始まる）が別の連なりの最初（上か右に始まり、字下げせず、大きさが同じ）なら、続き
+    found.sort((a, b) => a.first - b.first);
+    // （間にある大きさの違う段落、たとえば脚注・ページ番号は飛ばす）
+    const similar = (a: Line, b: Line) => Math.max(a.size, b.size) <= 1.15 * Math.min(a.size, b.size);
+    for (let i = 0; i < found.length; i++) {
+      const p = found[i]!;
+      for (;;) {
+        const a = p.lines[p.lines.length - 1]!;
+        let j = i + 1;
+        while (j < found.length && j <= i + 3 && !similar(a, found[j]!.lines[0]!)) j++;
+        const q = found[j];
+        if (!q || !similar(a, q.lines[0]!)) break;
+        const b = q.lines[0]!;
+        const em = Math.max(a.size, b.size);
+        const indented = q.lines.length >= 2 && b.start - q.lines[1]!.start > 0.5 * em;
+        const elsewhere = b.position < a.position || b.start >= a.end;
+        if (p.end === undefined || p.end === null || !q.head || q.first < p.last || indented || !elsewhere || a.leader || !same(a.direction, b.direction)) break;
+        if (need(a, b) + 0.1 * em <= p.end - a.end) break;
+        p.lines.push(...q.lines);
+        p.end = q.end;
+        p.last = Math.max(p.last, q.last);
+        found.splice(j, 1);
+      }
+      paragraphs.push({ lines: p.lines, first: p.first });
+    }
+  }
+  paragraphs.sort((a, b) => a.first - b.first);
+  const strip = (l: Line): TextLine => ({ chars: l.chars, text: l.text, direction: l.direction, size: l.size, start: l.start, end: l.end, position: l.position });
+  const result = paragraphs.map((p) => ({ lines: p.lines.map(strip) }));
+  return { lines: result.flatMap((p) => p.lines), paragraphs: result };
+}
+
+/**
+ * 連なりの行の終わりの限り：同じ高さの範囲で右（行の向きの先）に並ぶ行があれば、そのうち最も近いものの始まりの
+ * 2em 手前（段の間）。なければ、行の始まりの側の余白と同じだけ、ページの端から離れた位置（ページの範囲が分かるとき）。
+ */
+function frameOf(chain: readonly Line[], lines: readonly Line[], bounds: LayoutOptions["bounds"], margins: ReadonlyMap<string, number>): (start: number, right: number) => number | null {
+  const d = chain[0]!.direction;
+  const size = maxOf(chain, (l) => l.size);
+  const top = minOf(chain, (l) => l.position) - 0.5 * size;
+  const bottom = maxOf(chain, (l) => l.position) + 0.5 * size;
+  const end = maxOf(chain, (l) => l.end);
+  let beside = Infinity;
+  for (const l of lines) if (same(l.direction, d) && l.position >= top && l.position <= bottom && l.start >= end && l.start < beside) beside = l.start;
+  if (beside < Infinity) return () => beside - 2 * size;
+  if (!bounds) return () => null;
+  const [x0, y0, x1, y1] = bounds;
+  const along = [dot([x0, y0], d), dot([x1, y0], d), dot([x0, y1], d), dot([x1, y1], d)];
+  const lo = Math.min(...along);
+  const hi = Math.max(...along);
+  // 行の始まりの側の余白と同じだけ離れた位置。それが行の終わりより手前なら（ページの右側の組み）、ページで最も
+  // 左に始まる行の余白から
+  const margin = (margins.get(dirKey(d)) ?? lo) - lo;
+  return (start, right) => {
+    const mirror = hi - (start - lo);
+    return mirror > right ? mirror : hi - margin;
+  };
+}

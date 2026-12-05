@@ -44,6 +44,18 @@ export interface TextSource {
   readonly end: number;
 }
 
+/** 印をつけたコンテンツ（§14.6）。構造（§14.7）とは /MCID で結ばれる。 */
+export interface MarkedContent {
+  /** 印の名前（BMC・BDC の最初の被演算子） */
+  readonly tag: string;
+  /** BDC の属性（その場の辞書か、資源の /Properties から引いたもの） */
+  readonly properties: PdfDict | null;
+  /** 構造の要素と結ぶ番号（§14.7.5.2）。なければ null */
+  readonly mcid: number | null;
+  /** 印のあるコンテンツ（TextSource.form と同じ約束）。MCID はこのコンテンツの中の番号 */
+  readonly form: PdfRef | null;
+}
+
 export interface TextChar {
   /** Unicode。分からなければ "" */
   readonly text: string;
@@ -60,6 +72,8 @@ export interface TextChar {
   readonly fill: Color;
   readonly stroke: Color;
   readonly source: TextSource;
+  /** 字を囲む印（外側から順に。フォームを呼んだ側の印も含む） */
+  readonly marks: readonly MarkedContent[];
 }
 
 export interface PageText {
@@ -119,7 +133,7 @@ export class TextExtractor {
     const content = pageContent(this.doc, page);
     for (const part of content.parts) if (part.error) run.problems.push(`content stream cannot be decoded: ${part.error}`);
     const resources = asDict(this.doc.resolve(inherited(this.doc, page, "Resources")));
-    run.execute(parseContent(content.data), resources, null, 0, initialState(IDENTITY));
+    run.execute(parseContent(content.data), resources, null, 0, initialState(IDENTITY), []);
     this.annotations(run, page);
     return { chars: run.chars, problems: run.problems };
   }
@@ -163,7 +177,7 @@ export class TextExtractor {
       const a: Matrix = [sx, 0, 0, sy, rect[0] - x0 * sx, rect[1] - y0 * sy];
       run.annotation = item instanceof PdfRef ? item : null;
       run.inAnnotation = true;
-      run.drawForm(appearance instanceof PdfRef ? appearance : null, resolved, defaults, initialState(a), 0, "annotation appearance");
+      run.drawForm(appearance instanceof PdfRef ? appearance : null, resolved, defaults, initialState(a), 0, "annotation appearance", []);
       run.annotation = null;
       run.inAnnotation = false;
     }
@@ -201,9 +215,13 @@ class Run {
     private readonly extractor: TextExtractor,
   ) {}
 
-  /** 命令の列を、与えた状態から実行する（状態は写して使い、呼んだ側のものは変えない） */
-  execute(ops: ContentOp[], resources: PdfDict | null, form: PdfRef | null, depth: number, initial: State): void {
+  /**
+   * 命令の列を、与えた状態から実行する（状態は写して使い、呼んだ側のものは変えない）。marks は呼んだ側の印で、
+   * この列の EMC はそれを閉じない（印の入れ子はコンテンツごとに閉じる。§14.6）。
+   */
+  execute(ops: ContentOp[], resources: PdfDict | null, form: PdfRef | null, depth: number, initial: State, outer: readonly MarkedContent[]): void {
     const stack: State[] = [];
+    let marks = outer;
     let s: State = { ...initial };
     let tm: Matrix = IDENTITY;
     let tlm: Matrix = IDENTITY;
@@ -235,6 +253,7 @@ class Run {
             fill: s.fill,
             stroke: s.stroke,
             source: { form, annotation: this.annotation, fromAnnotation: this.inAnnotation, op, element, start: at, end: at + g.length },
+            marks,
           });
         } else if (!this.stopped) {
           this.stopped = true;
@@ -331,7 +350,22 @@ class Run {
           break;
         }
         case "Do":
-          this.form(nameOf(a[0]), resources, s, depth);
+          this.form(nameOf(a[0]), resources, s, depth, marks);
+          break;
+        case "BMC":
+        case "BDC": {
+          let properties: PdfDict | null = null;
+          if (operator === "BDC") {
+            const p = a[1] instanceof PdfName ? asDict(this.doc.resolve(asDict(this.doc.resolve(resources?.get("Properties")))?.get(a[1].name))) : null;
+            properties = a[1] instanceof PdfDict ? a[1] : p;
+          }
+          const mcid = properties ? this.doc.resolve(properties.get("MCID")) : undefined;
+          const mark = { tag: nameOf(a[0]) ?? "", properties, mcid: typeof mcid === "number" && Number.isInteger(mcid) ? mcid : null, form };
+          marks = [...marks, mark];
+          break;
+        }
+        case "EMC":
+          if (marks.length > outer.length) marks = marks.slice(0, -1);
           break;
         case "g":
         case "rg":
@@ -366,18 +400,18 @@ class Run {
     }
   }
 
-  private form(name: string | null, resources: PdfDict | null, state: State, depth: number): void {
+  private form(name: string | null, resources: PdfDict | null, state: State, depth: number, marks: readonly MarkedContent[]): void {
     if (name === null) return;
     const entry = asDict(this.doc.resolve(resources?.get("XObject")))?.get(name);
     const stream = this.doc.resolve(entry);
     if (!(stream instanceof PdfStream)) return;
     const subtype = this.doc.resolve(stream.dict.get("Subtype"));
     if (!(subtype instanceof PdfName) || subtype.name !== "Form") return;
-    this.drawForm(entry instanceof PdfRef ? entry : null, stream, resources, state, depth, `form XObject ${name}`);
+    this.drawForm(entry instanceof PdfRef ? entry : null, stream, resources, state, depth, `form XObject ${name}`, marks);
   }
 
   /** フォーム（XObject・注釈の外観）を、与えた状態から、その /Matrix を CTM に重ねて描く。 */
-  drawForm(ref: PdfRef | null, stream: PdfStream, resources: PdfDict | null, state: State, depth: number, what: string): void {
+  drawForm(ref: PdfRef | null, stream: PdfStream, resources: PdfDict | null, state: State, depth: number, what: string, marks: readonly MarkedContent[]): void {
     const key = ref ? `${ref.num} ${ref.gen}` : null;
     if (depth >= MAX_DEPTH || (key && this.active.has(key))) {
       this.problems.push(`${what} ${depth >= MAX_DEPTH ? "nested too deeply" : "draws itself"}; not read`);
@@ -393,7 +427,7 @@ class Run {
     const m = (Array.isArray(declared) ? matrix(declared.map((x) => this.doc.resolve(x))) : null) ?? IDENTITY;
     const own = asDict(this.doc.resolve(stream.dict.get("Resources")));
     if (key) this.active.add(key);
-    this.execute(ops, own ?? resources, ref, depth + 1, { ...state, ctm: multiply(m, state.ctm) });
+    this.execute(ops, own ?? resources, ref, depth + 1, { ...state, ctm: multiply(m, state.ctm) }, marks);
     if (key) this.active.delete(key);
   }
 

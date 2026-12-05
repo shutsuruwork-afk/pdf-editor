@@ -1,0 +1,83 @@
+{
+ "paragraphs": [
+  {
+   "tag": "p",
+   "lines": [
+    "Short paragraph."
+   ]
+  },
+  {
+   "tag": "th",
+   "lines": [
+    "Item"
+   ]
+  },
+  {
+   "tag": "th",
+   "lines": [
+    "Description"
+   ]
+  },
+  {
+   "tag": "th",
+   "lines": [
+    "Count"
+   ]
+  },
+  {
+   "tag": "td",
+   "lines": [
+    "Fonts"
+   ]
+  },
+  {
+   "tag": "td",
+   "lines": [
+    "Embedded programs and their encodings"
+   ]
+  },
+  {
+   "tag": "td",
+   "lines": [
+    "1003"
+   ]
+  },
+  {
+   "tag": "td",
+   "lines": [
+    "Pages"
+   ]
+  },
+  {
+   "tag": "td",
+   "lines": [
+    "When a paragraph is edited, the lines after the change should flow again, but nothing else on",
+    "the page may move by even a single pixel."
+   ]
+  },
+  {
+   "tag": "td",
+   "lines": [
+    "1977"
+   ]
+  },
+  {
+   "tag": "td",
+   "lines": [
+    "Files"
+   ]
+  },
+  {
+   "tag": "td",
+   "lines": [
+    "Real documents"
+   ]
+  },
+  {
+   "tag": "td",
+   "lines": [
+    "1115"
+   ]
+  }
+ ]
+}

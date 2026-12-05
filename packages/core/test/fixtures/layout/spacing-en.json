@@ -1,0 +1,25 @@
+{
+ "paragraphs": [
+  {
+   "tag": "p",
+   "lines": [
+    "Typesetting systems decide where to break lines by measuring the width of every word, the space between words, and",
+    "the room that is left on the line. Justified text stretches those spaces so that both edges are straight."
+   ]
+  },
+  {
+   "tag": "p",
+   "lines": [
+    "A document is more than a picture of text. It has paragraphs, lines and words, and each of them has a shape that a",
+    "careful reader notices immediately when it changes."
+   ]
+  },
+  {
+   "tag": "p",
+   "lines": [
+    "When a paragraph is edited, the lines after the change should flow again, but nothing else on the",
+    "page may move by even a single pixel."
+   ]
+  }
+ ]
+}

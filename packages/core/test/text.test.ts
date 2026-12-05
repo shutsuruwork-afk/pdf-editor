@@ -89,6 +89,28 @@ describe("text extraction", () => {
     expect(t.problems).toEqual(["form XObject X2 draws itself; not read"]);
   });
 
+  it("keeps the marked content around each glyph, through forms", () => {
+    const t = pageText(
+      "/Span BMC BT /F1 10 Tf (a) Tj ET EMC /P << /MCID 3 >> BDC BT /F1 10 Tf (b) Tj ET /X Do EMC EMC /Art /M1 BDC BT /F1 10 Tf (c) Tj ET EMC BT /F1 10 Tf (d) Tj ET",
+      { 11: ["/Type /XObject /Subtype /Form /BBox [0 0 100 100]", "/Span << /MCID 0 >> BDC BT /F1 10 Tf (e) Tj ET EMC EMC BT /F1 10 Tf (f) Tj ET /Q BMC"], 12: "<< /MCID 7 /Lang (en) >>" },
+      "<< /Font << /F1 10 0 R >> /XObject << /X 11 0 R >> /Properties << /M1 12 0 R >> >>",
+    );
+    const marks = t.chars.map((c) => [c.text, c.marks.map((m) => `${m.tag}:${m.mcid ?? "-"}:${m.form?.num ?? "page"}`).join(" ")]);
+    expect(marks).toEqual([
+      ["a", "Span:-:page"],
+      ["b", "P:3:page"],
+      ["e", "P:3:page Span:0:11"],
+      // フォームの中の余分な EMC は呼んだ側の印を閉じず、閉じない BMC はフォームの終わりで閉じる
+      ["f", "P:3:page"],
+      // 余分な EMC は読み流す。/Properties の名前で属性を引く
+      ["c", "Art:7:page"],
+      ["d", ""],
+    ]);
+    expect(t.chars[4]!.marks[0]!.properties?.get("Lang")).toBeDefined();
+    expect(t.chars[0]!.marks[0]!.properties).toBeNull();
+    expect(t.problems).toEqual([]);
+  });
+
   it("lets forms inherit the graphics state of the caller, without passing their changes back", () => {
     const t = pageText("BT /F1 12 Tf 2 Tc ET 1 0 0 rg /X Do BT (b) Tj ET", {
       11: ["/Type /XObject /Subtype /Form /BBox [0 0 100 100]", "BT (a) Tj ET 0 g BT /F1 20 Tf (c) Tj ET"],
