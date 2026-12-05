@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# 検証用の実在のPDF（pdf.js のテスト用PDF）と、突き合わせに使う pdf.js の表（エンコーディング・グリフ名・標準14書体の字幅）を、
+# 検証用の実在のPDF（pdf.js のテスト用PDF）と、突き合わせに使う pdf.js の表（エンコーディング・グリフ名・標準14書体の字幅・
+# CFF の表・TrueType の Mac のグリフ名）を、
 # 決まったコミットで取ってくる。フォントの表の元データ（packages/core/scripts/font-data.ts）も取る。gate の前に呼ぶ。
 # 置き場所は PDF_CORPUS_DIR（既定はリポジトリ直下の .corpus/、git の管理外）。すでに同じものがあれば何もしない。
 set -euo pipefail
@@ -8,7 +9,8 @@ sources="$root/packages/core/test/corpus/sources.json"
 repo=$(node -p "require(process.argv[1]).pdfjs.repo" "$sources")
 commit=$(node -p "require(process.argv[1]).pdfjs.commit" "$sources")
 dest="${PDF_CORPUS_DIR:-$root/.corpus}/pdfjs"
-paths=('test/pdfs/*.pdf' 'test/test_manifest.json' '/src/core/encodings.js' '/src/core/glyphlist.js' '/src/core/metrics.js')
+paths=('test/pdfs/*.pdf' 'test/test_manifest.json' '/src/core/encodings.js' '/src/core/glyphlist.js' '/src/core/metrics.js'
+       '/src/core/cff_parser.js' '/src/core/charsets.js' '/src/core/fonts_utils.js')
 want="$commit ${paths[*]}"
 node "$root/packages/core/scripts/font-data.ts" fetch
 if [ -f "$dest/.commit" ] && [ "$(cat "$dest/.commit")" = "$want" ]; then exit 0; fi

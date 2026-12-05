@@ -19,6 +19,9 @@
 - フォントの表（`src/font/data/`）は `scripts/font-data.ts` が固定した元データ（版とハッシュ）から作る。手で直さない。
   元データは `scripts/corpus.sh` が取り、gate が「作り直すと同じ」と「pdf.js の表と食い違わない」を確かめる。
 - フォントで読めなかったこと・推測したことは例外にせず `problems` に残す（コーパスの基準に書体ごとの数が残る）。
+- 埋め込みフォントのプログラム（`src/font/{sfnt,cff,type1}.ts`）は、宣言（FontFile の鍵・/Subtype）より中身で形式を
+  見分ける。gate がコーパスの全プログラムの読み取りを fontTools（`test/tools/font_dump.py`）と比べ、食い違えば失敗。
+  fontTools の流儀の違い（重なるグリフ名に ".1" を足すなど）は `test/helpers/font-compare.ts` で戻してから比べる。
 - 文字の抽出（`src/text/`）は、ページの字をすべて、コンテンツストリームの順に返す（ページの外の字も、見えない字も）。
   何を見せるか・どう並べるかは使う側が決める。各字は元の命令と文字列の中のバイトを `source` に持つ（Phase 2 の書き戻し）。
 - 抽出は gate でコーパスの全ページを pdf.js（getTextContent）・poppler（pdftotext -raw）と比べる

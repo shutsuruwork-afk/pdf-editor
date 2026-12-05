@@ -51,7 +51,15 @@ Phase 2 で「直した命令だけを書き換える」ために、1字ずつ�
       見えない層の字を除く・読めないファイルなど）。字の位置は pdf.js と比べ、ずれる 3 ページは pdf.js の癖
       （表示範囲の外や不可視の字を飛ばすとき送りも捨てる）で、poppler の座標はこちらと合う。
       Unicode の分からない字のあるページ（pdf.js と 180）は、次の埋め込みフォント・CID フォントの項目で減らす。
-- [ ] 埋め込みフォントの解析（Type1・CFF・TrueType：組み込みのエンコーディング、cmap、字形）
+- [x] 埋め込みフォントの解析（Type1・CFF・TrueType・OpenType：組み込みのエンコーディング、cmap、グリフ名、送り幅）
+      コーパスの 1003 個のプログラムの読み取りが fontTools と一致する（gate で毎回比べる。fontTools の流儀の違い
+      ＝重なるグリフ名に ".1" を足す・CFF のコード 0 を捨てる・重なる cmap の区間を後のもので上書きする、は比べる前に戻す）。
+      読めなかったことのある書体は 669 → 156（残りはほぼ次の CID フォントの項目）。Unicode の分からない字のあるページは
+      pdf.js と 180 → 152、poppler と 136 → 105。並びの違うページは pdf.js と 21 → 28、poppler と 36 → 45 に増えたが、
+      増えた分はどれも、こちらの字がフォント自身の cmap・グリフ名に合う（例：「LINE UP」を pdf.js・poppler は「/,1(83」）。
+      向こうの癖は、ToUnicode が空か無い合成フォントで CID の番号をそのまま Unicode にする・記号の TrueType を
+      MacRoman や WinAnsi の字と見る・CIDToGIDMap を使わない（poppler）・フォームの外観を自分で作る（poppler）。
+      字形（輪郭）は、使うところ（Phase 2 の字形の補完・切り出し）で読む。
 - [ ] CID フォント（日本語など。定義済みの CMap、CID から Unicode への対応）
 - [ ] 行・段落の推定
 検証：命令の列は qpdf の正規化した内容と、文字列と位置は pdf.js（getTextContent）・poppler（pdftotext）と、

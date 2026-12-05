@@ -5,6 +5,8 @@
 // - グリフ名から Unicode：Adobe Glyph List（glyphlist.txt・zapfdingbats.txt、BSD-3-Clause）
 // - エンコーディングの表（ISO 32000-2 Annex D）：Apache PDFBox による書き写し（Apache-2.0）
 // - 標準14書体の字幅など：Adobe の Core 14 AFM（Adobe の告知を残す条件で再配布できる）
+// - CFF の標準文字列・定義済みの文字集合とエンコーディング（CFF 仕様 Appendix A〜C）、TrueType の post 表の
+//   Macintosh の標準のグリフ名（258 個）：Apache PDFBox の fontbox による書き写し（Apache-2.0）
 // gate のテスト（test/font-data.gate.test.ts）が、書いた表がこの元データから作ったものと同じこと、
 // pdf.js が別に書き写した表と食い違わないことを確かめる。
 
@@ -17,6 +19,7 @@ const AGL = "https://raw.githubusercontent.com/adobe-type-tools/agl-aglfn/4036a9
 const PDFBOX = "https://raw.githubusercontent.com/apache/pdfbox/6609e9856f7ef435fb15052651a34412de385fa9/pdfbox/src/main";
 const ENC = `${PDFBOX}/java/org/apache/pdfbox/pdmodel/font/encoding`;
 const AFM = `${PDFBOX}/resources/org/apache/pdfbox/resources/afm`;
+const FONTBOX = "https://raw.githubusercontent.com/apache/pdfbox/6609e9856f7ef435fb15052651a34412de385fa9/fontbox/src/main/java/org/apache/fontbox";
 
 export const FONTS = [
   "Courier", "Courier-Bold", "Courier-BoldOblique", "Courier-Oblique",
@@ -53,6 +56,13 @@ export const SOURCES: Record<string, readonly [string, string]> = {
   "Symbol.afm": [`${AFM}/Symbol.afm`, "13eeef80def2f9a8d3a31a980731376823e8b48340ff3891ffc1cc0299c0b4fe"],
   "ZapfDingbats.afm": [`${AFM}/ZapfDingbats.afm`, "d3e7b9f6366ab0df06acbb217c8586c5962ff2efbd4e1b5566c7eaf5b745dd41"],
   "MustRead.html": [`${AFM}/MustRead.html`, "b226bfc00e1b8b8a80c7b3cfbbc322d13b4b0401f94cdeafdd93b2210ad802eb"],
+  "CFFStandardString.java": [`${FONTBOX}/cff/CFFStandardString.java`, "c403c90189ad5944fff00508df482caff7251341dbc699b11ac76545cd14766a"],
+  "CFFISOAdobeCharset.java": [`${FONTBOX}/cff/CFFISOAdobeCharset.java`, "f1f0348d80b92490ee7e60e40886a1806b46e2d3c24375949eb927281149b076"],
+  "CFFExpertCharset.java": [`${FONTBOX}/cff/CFFExpertCharset.java`, "bc47d7152bc3534587354310bed070f48fa87f014e485bd5ac30308d4ae791b5"],
+  "CFFExpertSubsetCharset.java": [`${FONTBOX}/cff/CFFExpertSubsetCharset.java`, "5c63939932590c22b30dc95cde6874f2d51c0951d07a0046a74f2cbadabb08ba"],
+  "CFFStandardEncoding.java": [`${FONTBOX}/cff/CFFStandardEncoding.java`, "c176f967efdd87073000c651b0baaeab90fcef49cf9d32de9b54aacff25e0bb1"],
+  "CFFExpertEncoding.java": [`${FONTBOX}/cff/CFFExpertEncoding.java`, "e6d9d3816e2e5098b99b69dcbb190e7d12cbedd571fd9720c454948c542e2da9"],
+  "WGL4Names.java": [`${FONTBOX}/ttf/WGL4Names.java`, "181c218a37f291b3a1a3fe96f42e30aa2772a4d9ab785afc52aa645d8c247b12"],
 };
 
 const sha256 = (b: Uint8Array) => createHash("sha256").update(b).digest("hex");
@@ -142,6 +152,39 @@ function readAfm(text: string): Afm {
   }
   if (!name || widths.length === 0) throw new Error("afm: no font");
   return { name, copyright: [...new Set(copyright)], metrics, encoding, widths };
+}
+
+/** Java の配列 `NAME = { "a", "b", ... };` の文字列 */
+function readStringArray(text: string, name: string, count: number): string[] {
+  const m = new RegExp(`${name}\\s*=\\s*\\{([^}]*)\\}`).exec(text);
+  if (!m) throw new Error(`${name}: array not found`);
+  const out = [...m[1]!.matchAll(/"([^"]*)"/g)].map((x) => x[1]!);
+  if (out.length !== count) throw new Error(`${name}: ${out.length} names, expected ${count}`);
+  return out;
+}
+
+/** PDFBox の CFF の文字集合 `{SID, "name"}` を、SID の並び（グリフ番号の順）にする。名前が標準文字列と合うか確かめる。 */
+function readCharset(text: string, strings: readonly string[], count: number): number[] {
+  const out: number[] = [];
+  for (const m of text.matchAll(/\{\s*(\d+)\s*,\s*"([^"]+)"\s*\}/g)) {
+    const sid = Number(m[1]);
+    if (strings[sid] !== m[2]) throw new Error(`charset: SID ${sid} is ${strings[sid]}, not ${m[2]}`);
+    out.push(sid);
+  }
+  if (out.length !== count) throw new Error(`charset: ${out.length} glyphs, expected ${count}`);
+  return out;
+}
+
+/** PDFBox の CFF のエンコーディング `{code, SID}` を、256 個の SID（ないところは 0）にする */
+function readCffEncoding(text: string): number[] {
+  const out = new Array<number>(256).fill(-1);
+  for (const m of text.matchAll(/\{\s*(\d+)\s*,\s*(\d+)\s*\}/g)) {
+    const code = Number(m[1]);
+    if (code > 255 || out[code] !== -1) throw new Error(`CFF encoding: code ${code}`);
+    out[code] = Number(m[2]);
+  }
+  if (out.includes(-1)) throw new Error("CFF encoding: codes missing");
+  return out;
 }
 
 // ---- 書き出し ----
@@ -246,6 +289,49 @@ export function generate(dir: string): Map<string, string> {
       "  },",
     ].join("\n")),
     "};",
+    "",
+  ].join("\n"));
+
+  // CFF（Adobe Technical Note #5176 の Appendix A〜C）
+  const strings = readStringArray(read("CFFStandardString.java"), "SID2STR", 391);
+  const isoAdobe = readCharset(read("CFFISOAdobeCharset.java"), strings, 229);
+  if (isoAdobe.some((sid, gid) => sid !== gid)) throw new Error("ISOAdobe charset is not SIDs 0 to 228 in order");
+  const expert = readCharset(read("CFFExpertCharset.java"), strings, 166);
+  const expertSubset = readCharset(read("CFFExpertSubsetCharset.java"), strings, 87);
+  const standardEncoding = readCffEncoding(read("CFFStandardEncoding.java"));
+  const expertEncoding = readCffEncoding(read("CFFExpertEncoding.java"));
+  // CFF の Standard エンコーディングは、Annex D の StandardEncoding と同じ字のはず
+  const standard = encodings.Standard!;
+  for (let c = 0; c < 256; c++) {
+    const name = standardEncoding[c] ? strings[standardEncoding[c]!] : "";
+    if (name !== standard[c]) throw new Error(`CFF Standard encoding: code ${c} is ${name || "none"}, Annex D has ${standard[c] || "none"}`);
+  }
+  out.set("cff.ts", [
+    HEADER,
+    "// CFF の標準文字列（SID 0〜390）、定義済みの文字集合（Expert・ExpertSubset。ISOAdobe は SID 0〜228 の順）と",
+    "// エンコーディング（Standard・Expert。コード → SID、0 はなし）。Adobe Technical Note #5176 の Appendix A〜C を",
+    "// Apache PDFBox（Apache-2.0）6609e9856f7ef435fb15052651a34412de385fa9 が書き写したものから作った。",
+    "",
+    `export const STANDARD_STRINGS = \`${wrap(strings, 100)}\`;`,
+    "",
+    `export const EXPERT_CHARSET = \`${wrap(expert.map(String), 100)}\`;`,
+    "",
+    `export const EXPERT_SUBSET_CHARSET = \`${wrap(expertSubset.map(String), 100)}\`;`,
+    "",
+    `export const STANDARD_ENCODING = \`${wrap(standardEncoding.map(String), 100)}\`;`,
+    "",
+    `export const EXPERT_ENCODING = \`${wrap(expertEncoding.map(String), 100)}\`;`,
+    "",
+  ].join("\n"));
+
+  // TrueType の post 表（形式 1・2）の Macintosh の標準のグリフ名
+  const mac = readStringArray(read("WGL4Names.java"), "MAC_GLYPH_NAMES", 258);
+  out.set("truetype.ts", [
+    HEADER,
+    "// TrueType の post 表の、Macintosh の標準の順の 258 個のグリフ名（形式 1 の全部、形式 2 の番号 0〜257）。",
+    "// Apache PDFBox（Apache-2.0）6609e9856f7ef435fb15052651a34412de385fa9 の書き写しから作った。",
+    "",
+    `export const MAC_GLYPH_NAMES = \`${wrap(mac, 100)}\`;`,
     "",
   ].join("\n"));
   return out;

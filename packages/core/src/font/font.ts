@@ -1,5 +1,6 @@
 // フォント（§9.5〜§9.10）。文字列を文字コードに区切り、コードごとの字幅と Unicode を返す。
-// 埋め込みフォントのプログラム（組み込みのエンコーディング・cmap）と定義済みの CMap はまだ読まない。
+// 埋め込みフォントのプログラムからは、組み込みのエンコーディングと、グリフの Unicode（TrueType・OpenType の cmap、
+// グリフ名）を読む。定義済みの CMap と、CID からの Unicode はまだ読まない。
 // 分からなかったことは problems に残し、例外にはしない。
 
 import type { PdfDocument } from "../document";
@@ -8,6 +9,7 @@ import { PdfDict, PdfName, PdfRef, PdfStream, type PdfObject } from "../objects"
 import { CMap, identityCMap, parseCMap } from "./cmap";
 import { encodingTable, namedEncoding, standard14, type Standard14 } from "./encodings";
 import { glyphUnicode } from "./glyphs";
+import { FontProgramCache, cffEncodingNames, sfntUnicodes, symbolicTrueTypeGlyph, type FontProgram } from "./program";
 
 export interface FontGlyph {
   /** 文字コード */
@@ -51,8 +53,11 @@ const DEFAULT_MATRIX = [0.001, 0, 0, 0.001, 0, 0] as const;
 export class FontLoader {
   private readonly byRef = new Map<string, PdfFont>();
   private readonly byDict = new WeakMap<PdfDict, PdfFont>();
+  private readonly programs: FontProgramCache;
 
-  constructor(private readonly doc: PdfDocument) {}
+  constructor(private readonly doc: PdfDocument) {
+    this.programs = new FontProgramCache(doc);
+  }
 
   load(font: PdfObject): PdfFont {
     const key = font instanceof PdfRef ? `${font.num} ${font.gen}` : null;
@@ -63,22 +68,22 @@ export class FontLoader {
       const d = this.byDict.get(dict);
       if (d) return d;
     }
-    const loaded = dict instanceof PdfDict ? loadFont(this.doc, dict) : fallbackFont("the font is not a dictionary");
+    const loaded = dict instanceof PdfDict ? loadFont(this.doc, dict, this.programs) : fallbackFont("the font is not a dictionary");
     if (key) this.byRef.set(key, loaded);
     else if (dict instanceof PdfDict) this.byDict.set(dict, loaded);
     return loaded;
   }
 }
 
-export function loadFont(doc: PdfDocument, dict: PdfDict): PdfFont {
+export function loadFont(doc: PdfDocument, dict: PdfDict, programs = new FontProgramCache(doc)): PdfFont {
   const subtype = name(doc.resolve(dict.get("Subtype")));
-  if (subtype === "Type0") return compositeFont(doc, dict);
-  return simpleFont(doc, dict, subtype);
+  if (subtype === "Type0") return compositeFont(doc, dict, programs);
+  return simpleFont(doc, dict, subtype, programs);
 }
 
 // ---- 単純フォント（§9.6） --------------------------------------------------
 
-function simpleFont(doc: PdfDocument, dict: PdfDict, subtype: string | null): PdfFont {
+function simpleFont(doc: PdfDocument, dict: PdfDict, subtype: string | null, programs: FontProgramCache): PdfFont {
   const problems: string[] = [];
   const kind: FontKind = subtype === "Type1" || subtype === "MMType1" || subtype === "TrueType" || subtype === "Type3" ? subtype : "Type1";
   if (kind !== subtype) problems.push(`unknown font subtype ${subtype ?? "(none)"}, read as Type1`);
@@ -91,16 +96,29 @@ function simpleFont(doc: PdfDocument, dict: PdfDict, subtype: string | null): Pd
   const std = kind !== "Type3" ? standard14(baseFont) : null;
   const dingbats = std?.name === "ZapfDingbats" || /ZapfDingbats|Dingbats$/.test(baseFont);
 
-  // エンコーディング（§9.6.5）：基本の表に /Differences を重ねる。基本の表がなければフォントの組み込みのもの。
+  const program = embedded && kind !== "Type3" ? programs.load(descriptor, problems) : null;
+  const sfnt = program && (program.format === "TrueType" || program.format === "OpenType") ? program.sfnt : null;
+
+  // エンコーディング（§9.6.5）：基本の表に /Differences を重ねる。基本の表がなければ、埋め込まれたプログラムの
+  // 組み込みのもの（Type 1・CFF）。TrueType は、記号でなければ StandardEncoding（§9.6.5.4）、記号ならコードで
+  // cmap を直接引く。
   const names: string[] = new Array<string>(256).fill("");
   const encoding = doc.resolve(dict.get("Encoding"));
   const encodingName = encoding instanceof PdfName ? encoding.name : encoding instanceof PdfDict ? name(doc.resolve(encoding.get("BaseEncoding"))) : null;
   let base = encodingName ? namedEncoding(encodingName) : null;
   if (encodingName && !base) problems.push(`unknown encoding ${encodingName}`);
+  let glyphOfCode: ((code: number) => number) | null = null;
   if (!base && kind !== "Type3") {
-    if (std && !embedded) base = std.encoding;
-    else if (std && std.encoding !== "Standard") {
-      // 埋め込まれた Symbol・ZapfDingbats：プログラムの組み込みのエンコーディングは、ふつう標準のものと同じ
+    const builtin = program ? builtinEncoding(program) : null;
+    if (builtin === "Standard") base = "Standard";
+    else if (builtin) builtin.forEach((n, c) => (names[c] = n));
+    else if (std && !embedded) base = std.encoding;
+    else if (program?.format === "TrueType" && !symbolic) base = "Standard";
+    else if (sfnt && symbolic) {
+      glyphOfCode = symbolicTrueTypeGlyph(sfnt);
+      if (!glyphOfCode) problems.push("symbolic TrueType font without a (3,0) or (1,0) cmap");
+    } else if (std && std.encoding !== "Standard") {
+      // 埋め込まれた Symbol・ZapfDingbats を読めなかった：組み込みのエンコーディングは、ふつう標準のものと同じ
       base = std.encoding;
       problems.push(`built-in encoding of the embedded font not read; that of ${std.name} assumed`);
     } else if (!symbolic) {
@@ -132,8 +150,17 @@ function simpleFont(doc: PdfDocument, dict: PdfDict, subtype: string | null): Pd
     widths[c] = usedStandard ? standardWidth(std!, names[c]!) : missing;
   }
 
+  // Unicode：ToUnicode、なければグリフ名、それもなければ（記号の TrueType で）コードの引くグリフの cmap の Unicode
   const toUnicode = loadToUnicode(doc, dict, problems);
-  const unicode = (c: number) => known(toUnicode?.unicode.get(c)) ?? (names[c] ? glyphUnicode(names[c]!, dingbats) : "");
+  const ofGlyph = sfnt && glyphOfCode ? sfntUnicodes(sfnt) : null;
+  const unicode = (c: number) => {
+    const mapped = known(toUnicode?.unicode.get(c));
+    if (mapped !== undefined) return mapped;
+    const byName = names[c] ? glyphUnicode(names[c]!, dingbats) : "";
+    if (byName || !ofGlyph || !glyphOfCode) return byName;
+    const gid = glyphOfCode(c);
+    return gid ? ofGlyph(gid) : "";
+  };
   const glyphs = Array.from({ length: 256 }, (_, c): FontGlyph => ({ code: c, length: 1, unicode: unicode(c), width: widths[c]!, space: c === 32 }));
 
   return {
@@ -146,6 +173,12 @@ function simpleFont(doc: PdfDocument, dict: PdfDict, subtype: string | null): Pd
     problems,
     decode: (bytes) => Array.from(bytes, (b) => glyphs[b]!),
   };
+}
+
+/** Type 1・CFF のプログラムの組み込みのエンコーディング（256 個のグリフ名）。TrueType と CID-keyed の CFF は null */
+function builtinEncoding(program: FontProgram): readonly string[] | "Standard" | null {
+  if (program.format === "Type1") return program.type1.encoding;
+  return program.cff ? cffEncodingNames(program.cff) : null;
 }
 
 function standardWidth(std: Standard14, glyph: string): number {
@@ -177,7 +210,7 @@ function fontMatrix(doc: PdfDocument, dict: PdfDict, problems: string[]): readon
 
 // ---- 合成フォント（§9.7） --------------------------------------------------
 
-function compositeFont(doc: PdfDocument, dict: PdfDict): PdfFont {
+function compositeFont(doc: PdfDocument, dict: PdfDict, programs: FontProgramCache): PdfFont {
   const problems: string[] = [];
   const baseFont = name(doc.resolve(dict.get("BaseFont"))) ?? "";
   const cmap = encodingCMap(doc, dict.get("Encoding"), problems, 0);
@@ -214,8 +247,14 @@ function compositeFont(doc: PdfDocument, dict: PdfDict): PdfFont {
     };
   }
 
+  // Unicode：ToUnicode、なければ埋め込まれたプログラムがグリフに与えるもの（cmap・グリフ名）
   const toUnicode = loadToUnicode(doc, dict, problems);
-  if (!toUnicode) problems.push("no /ToUnicode; Unicode from the CID is not read yet");
+  const program = embedded && cidFont ? programs.load(descriptor, problems) : null;
+  const fromProgram = program && cidFont ? cidUnicodes(doc, cidFont, program, problems) : null;
+  if (!toUnicode && !fromProgram) {
+    const ordering = program?.format === "CFF" && program.cff.ros ? ` (${program.cff.ros.registry}-${program.cff.ros.ordering})` : "";
+    problems.push(`no /ToUnicode; Unicode from the CID${ordering} is not read yet`);
+  }
 
   return {
     kind: "Type0",
@@ -235,7 +274,7 @@ function compositeFont(doc: PdfDocument, dict: PdfDict): PdfFont {
         const glyph: FontGlyph = {
           code: c.code,
           length: c.length,
-          unicode: known(toUnicode?.unicode.get(c.code)) ?? "",
+          unicode: known(toUnicode?.unicode.get(c.code)) ?? fromProgram?.(cid) ?? "",
           width,
           space: c.length === 1 && c.code === 32,
           cid,
@@ -246,6 +285,51 @@ function compositeFont(doc: PdfDocument, dict: PdfDict): PdfFont {
       return out;
     },
   };
+}
+
+/**
+ * CID のグリフの Unicode を、埋め込まれたプログラムから：TrueType・OpenType は CID からグリフ番号（CIDFontType2 は
+ * /CIDToGIDMap、CID-keyed の CFF は文字集合）を引いて cmap を逆に、名前で引く CFF はグリフ名から。
+ * CID-keyed の CFF だけなら null（CID の文字集合の表が要る）。
+ */
+function cidUnicodes(doc: PdfDocument, cidFont: PdfDict, program: FontProgram, problems: string[]): ((cid: number) => string) | null {
+  const cff = program.format === "Type1" ? null : program.cff;
+  // CID → グリフ番号
+  let gidOf: (cid: number) => number = (cid) => cid;
+  if (cff?.cids) {
+    const byCid = new Map<number, number>();
+    cff.cids.forEach((cid, gid) => {
+      if (!byCid.has(cid)) byCid.set(cid, gid);
+    });
+    gidOf = (cid) => byCid.get(cid) ?? 0;
+  } else if (name(doc.resolve(cidFont.get("Subtype"))) === "CIDFontType2") {
+    const map = doc.resolve(cidFont.get("CIDToGIDMap"));
+    if (map instanceof PdfStream) {
+      let bytes: Uint8Array | null = null;
+      try {
+        bytes = doc.decodeStream(map);
+      } catch (e) {
+        if (!(e instanceof PdfError)) throw e;
+        problems.push(`/CIDToGIDMap cannot be decoded: ${e.message}`);
+      }
+      gidOf = (cid) => (bytes && cid * 2 + 1 < bytes.length ? (bytes[cid * 2]! << 8) | bytes[cid * 2 + 1]! : 0);
+    }
+  }
+  if (program.format === "TrueType" || program.format === "OpenType") {
+    const unicodes = sfntUnicodes(program.sfnt);
+    return (cid) => {
+      const gid = gidOf(cid);
+      return gid ? unicodes(gid) : "";
+    };
+  }
+  if (cff?.glyphNames) {
+    const names = cff.glyphNames;
+    return (cid) => {
+      const n = names[gidOf(cid)];
+      return n ? glyphUnicode(n) : "";
+    };
+  }
+  return null;
 }
 
 /**

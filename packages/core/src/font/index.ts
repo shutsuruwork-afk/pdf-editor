@@ -2,3 +2,8 @@ export * from "./cmap";
 export * from "./encodings";
 export * from "./font";
 export * from "./glyphs";
+export * from "./binary";
+export * from "./cff";
+export * from "./program";
+export * from "./sfnt";
+export * from "./type1";

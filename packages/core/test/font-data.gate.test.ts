@@ -6,9 +6,11 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { generate, sourceDir } from "../scripts/font-data";
+import { EXPERT_CHARSET, EXPERT_ENCODING, EXPERT_SUBSET_CHARSET, STANDARD_ENCODING, STANDARD_STRINGS } from "../src/font/data/cff";
 import { ENCODING_TABLES } from "../src/font/data/encodings";
 import { AGL, ZAPF_DINGBATS } from "../src/font/data/glyphlist";
 import { STANDARD14 } from "../src/font/data/standard14";
+import { MAC_GLYPH_NAMES } from "../src/font/data/truetype";
 
 const dataDir = fileURLToPath(new URL("../src/font/data", import.meta.url));
 const pdfjsCore = join(process.env.PDF_CORPUS_DIR ?? fileURLToPath(new URL("../../../.corpus", import.meta.url)), "pdfjs/src/core");
@@ -35,7 +37,7 @@ function lookupTable(js: string, start: string): Map<string, string> {
 describe("font data", () => {
   it("is what scripts/font-data.ts makes from the pinned sources", () => {
     const made = generate(sourceDir());
-    expect([...made.keys()].sort()).toEqual(["encodings.ts", "glyphlist.ts", "standard14.ts"]);
+    expect([...made.keys()].sort()).toEqual(["cff.ts", "encodings.ts", "glyphlist.ts", "standard14.ts", "truetype.ts"]);
     for (const [file, text] of made) expect(readFileSync(join(dataDir, file), "utf8"), file).toBe(text);
   });
 
@@ -77,6 +79,22 @@ describe("font data", () => {
       const single = [...mine.values()].filter((u) => [...u].length === 1).length;
       expect(compared).toBeGreaterThan(single * 0.95);
     }
+  });
+
+  it("CFF tables and the Macintosh glyph names agree with pdf.js", () => {
+    const array = (file: string, name: string) => [...pdfjs(file).match(new RegExp(`const ${name} = \\[([^\\]]*)\\];`))![1]!.matchAll(/"([^"]*)"/g)].map((m) => m[1]!);
+    const words = (s: string) => s.trim().split(/\s+/);
+    const strings = words(STANDARD_STRINGS);
+    expect(strings).toEqual(array("cff_parser.js", "CFFStandardStrings"));
+    const names = (sids: string) => words(sids).map((sid) => strings[Number(sid)]!);
+    expect(array("charsets.js", "ISOAdobeCharset")).toEqual(strings.slice(0, 229));
+    expect(names(EXPERT_CHARSET)).toEqual(array("charsets.js", "ExpertCharset"));
+    expect(names(EXPERT_SUBSET_CHARSET)).toEqual(array("charsets.js", "ExpertSubsetCharset"));
+    // pdf.js のエンコーディングはグリフ名で、ないところは ""
+    const encoding = (sids: string) => words(sids).map((sid) => (sid === "0" ? "" : strings[Number(sid)]!));
+    expect(encoding(STANDARD_ENCODING)).toEqual(array("encodings.js", "StandardEncoding"));
+    expect(encoding(EXPERT_ENCODING)).toEqual(array("encodings.js", "ExpertEncoding"));
+    expect(words(MAC_GLYPH_NAMES)).toEqual(array("fonts_utils.js", "MacStandardGlyphOrdering"));
   });
 
   it("standard 14 widths agree with pdf.js", () => {

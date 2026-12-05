@@ -108,10 +108,10 @@ describe("simple fonts", () => {
     expect(widths(symbol, "a")).toEqual([631]);
     const dingbats = font({ 10: "<< /Type /Font /Subtype /Type1 /BaseFont /ZapfDingbats >>" });
     expect(text(dingbats, "!\x80 ")).toBe("✁❨ ");
-    // 埋め込まれていても、組み込みのエンコーディングはふつう標準のものと同じ：そう見なし、そう言う
+    // 埋め込まれたプログラムが読めなくても、組み込みのエンコーディングはふつう標準のものと同じ：そう見なし、そう言う
     const embedded = font({ 10: "<< /Type /Font /Subtype /Type1 /BaseFont /ABCDEF+Symbol /FontDescriptor 11 0 R >>", 11: "<< /Flags 4 /FontFile 12 0 R >>", 12: ["", "%!"] });
     expect(text(embedded, "ab")).toBe("αβ");
-    expect(embedded.problems).toEqual(["built-in encoding of the embedded font not read; that of Symbol assumed"]);
+    expect(embedded.problems).toEqual(["no eexec section", "no /Encoding", "built-in encoding of the embedded font not read; that of Symbol assumed"]);
   });
 
   it("prefer /ToUnicode, and fall back to the encoding for codes it does not map", () => {

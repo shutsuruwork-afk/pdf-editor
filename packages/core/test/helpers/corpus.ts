@@ -22,11 +22,14 @@
 //      （食い違いには、こちらが pdf.js に合わせて読むもの・長さの分かるインライン画像を正しく区切るものがある）。
 // 6. 文書の中のフォント（/Type /Font の辞書）をすべて読み込み、文字列を区切る（PdfError 以外の例外を出さない）。
 //    読めなかったこと（problems）のあるフォントの数を記録する。
+//    埋め込みフォントのプログラムの読み取りを fontTools（test/tools/font_dump.py、test/helpers/font-compare.ts）と比べ、
+//    食い違えば失敗。比べたプログラムの数を記録する。
 // 7. 各ページの文字を取り出し（PdfError 以外の例外を出さない）、pdf.js（getTextContent）と poppler（pdftotext -raw）が
 //    取り出したものと比べる（test/helpers/text-compare.ts）。文字の並びが違うページ・こちらで Unicode の分からない字の
 //    ほかは同じページの数と、pdf.js とは並びが同じで位置の違うページの数を記録する。
 // さらに、ファイルごとの結果（状態・ページ数・組み立て直し・オブジェクト数・展開できないストリーム数・書き直しで残る数・
 // 命令の列が qpdf と食い違うページ数/比べたページ数・読めなかったことのあるフォント数/フォント数・
+// fontTools と食い違うフォントのプログラム数/比べた数・
 // 文字が pdf.js・poppler と並びの違うページ数/分からない字のほかは同じページ数/（pdf.js は位置の違うページ数/）比べたページ数）を
 // test/corpus/ の基準と比べる。変わったら（改善でも）基準を更新して差分をコミットする：
 //   UPDATE_CORPUS_BASELINE=1 GATE=1 pnpm --filter @pdf-editor/core test corpus
@@ -45,6 +48,7 @@ import {
   compareWithPdfjs, compareWithPoppler, insidePdfjsView, insidePopplerPage, pageBoxes, pdfjsText, popplerText,
 } from "./text-compare";
 import { canonicalOp, opKey, writtenKey } from "./content";
+import { compareFontPrograms, fontToolsDump } from "./font-compare";
 import { listed, live, valueKey } from "./live";
 import { randomBytesFrom, rng } from "./random";
 
@@ -99,6 +103,8 @@ interface Row {
   ops: string;
   /** 読めなかったことのあるフォントの数/フォントの数 */
   fonts: string;
+  /** fontTools と食い違うフォントのプログラムの数/比べた数（fontTools が開けないときは -） */
+  programs: string;
   /** 文字が pdf.js と並びの違うページ数/分からない字のほかは同じページ数/位置の違うページ数/比べたページ数 */
   pdfjs: string;
   /** 文字が poppler と並びの違うページ数/分からない字のほかは同じページ数/比べたページ数 */
@@ -106,7 +112,7 @@ interface Row {
 }
 
 const rowText = (file: string, r: Row) =>
-  [file, r.status, r.pages, r.recovered, r.objects, r.undecodable, r.kept, r.ops, r.fonts, r.pdfjs, r.poppler].join("\t");
+  [file, r.status, r.pages, r.recovered, r.objects, r.undecodable, r.kept, r.ops, r.fonts, r.programs, r.pdfjs, r.poppler].join("\t");
 
 const sha1 = (b: Uint8Array | string) => createHash("sha1").update(b).digest("hex");
 
@@ -166,13 +172,14 @@ export function corpusShard(shard: number, shards: number): void {
       const failures: string[] = [];
       const rows: string[] = [];
       const theirOps = qpdfContentOps(files, pw);
+      const theirPrograms = fontToolsDump(files.map((f) => join(pdfDir, f)), (p) => pw.get(p.slice(pdfDir.length + 1)) ?? "");
       const theirText = pdfjsText(files.map((f) => join(pdfDir, f)), (p) => pw.get(p.slice(pdfDir.length + 1)) ?? "");
       const textReport: string[] = [];
       for (const file of files) {
         const fail = (what: string) => failures.push(`${file}: ${what}`);
         const data = new Uint8Array(readFileSync(join(pdfDir, file)));
         const password = pw.get(file) ?? "";
-        const row: Row = { status: "ok", pages: 0, recovered: false, objects: 0, undecodable: 0, kept: "-", ops: "-", fonts: "-", pdfjs: "-", poppler: "-" };
+        const row: Row = { status: "ok", pages: 0, recovered: false, objects: 0, undecodable: 0, kept: "-", ops: "-", fonts: "-", programs: "-", pdfjs: "-", poppler: "-" };
         let doc: PdfDocument | null = null;
         try {
           doc = PdfDocument.load(data, { password });
@@ -319,6 +326,16 @@ export function corpusShard(shard: number, shards: number): void {
           row.fonts = `${withProblems}/${total}`;
         } catch (err) {
           fail(`could not read the fonts: ${(err as Error)?.stack ?? err}`);
+        }
+        const programs = doc ? theirPrograms.get(join(pdfDir, file)) : null;
+        if (doc && programs) {
+          try {
+            const c = compareFontPrograms(doc, programs);
+            row.programs = `${c.differ}/${c.compared}`;
+            for (const d of c.details) fail(`font program ${d}`);
+          } catch (err) {
+            fail(`could not compare the font programs: ${(err as Error)?.stack ?? err}`);
+          }
         }
 
         // 7. 文字の抽出
