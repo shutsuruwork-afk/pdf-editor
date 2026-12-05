@@ -13,6 +13,7 @@ import { collectionUnicode, predefinedCMap, predefinedCMapCollection, systemInfo
 import { cffPresence, glyfPresence, type1Presence, type GlyphPresence } from "./presence";
 import { FontProgramCache, cffEncodingNames, sfntUnicodes, symbolicTrueTypeGlyph, trueTypeGlyphOfName, type FontProgram } from "./program";
 import type { Sfnt } from "./sfnt";
+import type { Cff } from "./cff";
 
 export interface FontGlyph {
   /** 文字コード */
@@ -67,6 +68,8 @@ export interface PdfFont {
    * 道筋で引く。§9.6.5.4・§9.7.4.2）。ほかは null。字形を足す（Phase 3）ときの取り寄せ元・足す先に使う。
    */
   readonly trueType: { readonly sfnt: Sfnt; glyph(glyph: FontGlyph): number } | null;
+  /** CFF のプログラム（FontFile3 の Type1C・CIDFontType0C）を埋め込んだフォントなら、そのプログラムとコードのグリフ番号 */
+  readonly cff: { readonly cff: Cff; glyph(glyph: FontGlyph): number } | null;
 }
 
 const DEFAULT_MATRIX = [0.001, 0, 0, 0.001, 0, 0] as const;
@@ -239,6 +242,7 @@ function simpleFont(doc: PdfDocument, dict: PdfDict, subtype: string | null, pro
     presence,
     widthDeclared: (g) => declared(g.code),
     trueType: sfnt && program?.format === "TrueType" && glyfPresence(sfnt) ? { sfnt, glyph: trueTypeGid } : null,
+    cff: program?.format === "CFF" && cffGids ? { cff: program.cff, glyph: (g: FontGlyph) => cffGids.get(names[g.code] ?? "") ?? 0 } : null,
   };
 }
 
@@ -438,6 +442,7 @@ function compositeFont(doc: PdfDocument, dict: PdfDict, programs: FontProgramCac
     widthDeclared,
     trueType:
       sfnt && program?.format === "TrueType" && gidOf && glyfPresence(sfnt) ? { sfnt, glyph: (g: FontGlyph) => (g.cid === undefined ? 0 : gidOf(g.cid)) } : null,
+    cff: program?.format === "CFF" && program.cff.cids && gidOf ? { cff: program.cff, glyph: (g: FontGlyph) => (g.cid === undefined ? 0 : gidOf(g.cid)) } : null,
   };
 }
 
@@ -659,6 +664,7 @@ function makeFallback(problem: string): PdfFont {
     presence: () => "unknown",
     widthDeclared: () => false,
     trueType: null,
+    cff: null,
   };
 }
 

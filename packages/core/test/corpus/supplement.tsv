@@ -1,8 +1,19 @@
 file	page	font	char	result
+bug1019475_2.pdf	1	QBIBQN+MinionPro-Regular	U+65	added
+bug1708041.pdf	1	AZMREX+MinionPro-Regular	U+4C	added
+bug1820909.1.pdf	1	TKZACG+MinionPro-Regular	U+68	added
+bug1820909.1.pdf	1	TKZACG+MinionPro-Regular	U+78	added
 bug1868759.pdf	1	TUOVGY+Inter-Bold	U+44	added
 bug1868759.pdf	1	TUOVGY+Inter-Bold	U+E9	added
+bug1873345.pdf	1	KPZMCB+CMR10	U+FB00	rejected:no source for "ﬀ"
+bug1937438_af_from_latex.pdf	1	ETRRWY+STIXTwoMath-Regular	U+32	added
+bug1937438_mml_from_latex.pdf	1	MGWLKY+LatinModernMath-Regular	U+3D	added
+bug1937438_mml_from_latex.pdf	1	MGWLKY+LatinModernMath-Regular	U+1D450	added
 bug1978317.pdf	1	MIWQOG+TimesNewRomanPSMT	U+35	added
 bug1978317.pdf	1	MIWQOG+TimesNewRomanPSMT	U+57	added
+bug1997343.pdf	1	XKOZCJ+LatinModernMath-Regular	U+2032	rejected:no source for "′"
+bug2025674.pdf	1	MGWLKY+LatinModernMath-Regular	U+1D44E	added
+bug2025674.pdf	1	MGWLKY+LatinModernMath-Regular	U+1D44F	added
 canvas.pdf	1	VKJNGT+TrebuchetMS	U+48	rejected:no source for "H"
 canvas.pdf	1	VKJNGT+TrebuchetMS	U+57	rejected:no source for "W"
 canvas.pdf	1	JONZVR+TrebuchetMS	U+22	rejected:no source for "\""
@@ -11,6 +22,20 @@ canvas.pdf	1	FORKEV+TrebuchetMS	U+71	rejected:no source for "q"
 canvas.pdf	1	FORKEV+TrebuchetMS	U+7A	rejected:no source for "z"
 copy_paste_ligatures.pdf	1	UBGNXP+TimesNewRomanPSMT	U+FB03	added
 copy_paste_ligatures.pdf	1	UBGNXP+TimesNewRomanPSMT	U+FB04	added
+doc_2_3_pages.pdf	1	ILLRQC+MinionPro-Regular	U+32	added
+doc_2_3_pages.pdf	1	ILLRQC+MinionPro-Regular	U+33	added
+doc_2_3_pages.pdf	2	SJIWZI+MinionPro-Regular	U+74	added
+doc_2_3_pages.pdf	2	SJIWZI+MinionPro-Regular	U+63	added
+doc_2_3_pages.pdf	3	GIMFOG+MinionPro-Regular	U+31	added
+doc_2_3_pages.pdf	3	GIMFOG+MinionPro-Regular	U+6F	added
+doc_3_3_pages.pdf	1	ILLRQC+MinionPro-Regular	U+32	added
+doc_3_3_pages.pdf	1	ILLRQC+MinionPro-Regular	U+33	added
+doc_3_3_pages.pdf	2	SJIWZI+MinionPro-Regular	U+33	added
+doc_3_3_pages.pdf	2	SJIWZI+MinionPro-Regular	U+6F	added
+doc_3_3_pages.pdf	3	GIMFOG+MinionPro-Regular	U+63	added
+doc_3_3_pages.pdf	3	GIMFOG+MinionPro-Regular	U+31	added
+form_two_pages.pdf	1	MJLJZZ+MinionPro-Regular	U+32	added
+form_two_pages.pdf	2	ZELJZZ+MinionPro-Regular	U+31	added
 freeculture.pdf	2	BLNDDT+P22Typewriter	U+78	added
 freeculture.pdf	2	BLNDDT+P22Typewriter	U+2D9	added
 inks.pdf	1	RBVTZU+Arial	U+73	added

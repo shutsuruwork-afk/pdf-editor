@@ -23,7 +23,7 @@ import { formatName } from "../writer";
 import { layoutText, type TextLayout, type Vector } from "../text/layout";
 import { FontEncoders } from "./encode";
 import { GlyphSources, familyOf } from "./sources";
-import { extendTrueTypeFont, type FontAddition } from "./supplement";
+import { extendFont, type FontAddition } from "./supplement";
 import type { PdfFont } from "../font/font";
 import { editableLine, inferAnchor, planLineEdit, withTrailing, type Anchor, type EditableLine, type LineChange } from "./line";
 import { EditError, originalGlyphs, patchContent, type PlacedGlyph } from "./patch";
@@ -168,14 +168,14 @@ export class DocumentEditor {
       for (const ch of chars) {
         const source = this.sources.find(ref, ch);
         if (!source) return give(`no source for ${JSON.stringify(ch)}`);
-        additions.push({ text: ch, source: source.sfnt, gid: source.gid });
+        additions.push({ text: ch, glyph: source });
       }
       plans.push({ ref, font, additions });
     }
     const changes: Change[] = [];
     try {
       for (const p of plans) {
-        const extended = extendTrueTypeFont(this.doc, p.ref, p.additions, this.codesInUse(p.font));
+        const extended = extendFont(this.doc, p.ref, p.additions, this.codesInUse(p.font));
         changes.push(...extended.changes.map((c) => ({ ...c, font: true })));
       }
     } catch (e) {

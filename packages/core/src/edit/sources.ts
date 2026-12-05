@@ -16,16 +16,16 @@ import { programPermission } from "../font/license";
 import { glyfPresence } from "../font/presence";
 import { parseSfnt, sfntFontCount, type Sfnt } from "../font/sfnt";
 import { trueTypeOutline } from "../font/truetype-write";
+import { glyphNameOf } from "../font/glyphs";
 import { PdfDict, PdfName, PdfRef, type PdfObject } from "../objects";
 import type { FontEncoders } from "./encode";
+import type { SourceGlyph } from "./supplement";
+import { cffPresence } from "../font/presence";
+import { runType2 } from "../font/type2";
+import type { Cff } from "../font/cff";
 
-/** 字形の取り寄せ元 */
-export interface GlyphSource {
-  readonly sfnt: Sfnt;
-  readonly gid: number;
-  /** どこから：同じ文書の同じ書体・パソコンに入っている同じ書体 */
-  readonly kind: "document" | "installed";
-}
+/** 字形の取り寄せ元：グリフ（TrueType か CFF）と、どこから取ったか（同じ文書の同じ書体・パソコンに入っている同じ書体） */
+export type GlyphSource = SourceGlyph & { readonly kind: "document" | "installed" };
 
 /** 外から渡されたフォントの、版の印（head の版・作った日時・直した日時と unitsPerEm） */
 const fingerprint = (s: Sfnt): string | null => {
@@ -81,18 +81,30 @@ export class GlyphSources {
   /** フォント fontRef（の書体）の字 ch の字形を、同じ書体の別の埋め込みから探す。なければ null */
   find(fontRef: PdfRef, ch: string): GlyphSource | null {
     const target = this.loader.load(fontRef);
+    if (target.cff) return this.findCff(target, ch);
     if (!target.trueType) return null;
+    const own = target.trueType.sfnt;
+    // 自分のプログラムにある字形（辞書が字幅・コードを持たないだけ）：Unicode の cmap か post の名前で
+    const self = unicodeGlyph(own, ch) || Math.max(0, own.glyphNames?.indexOf(glyphNameOf(ch)) ?? 0);
+    if (self > 0 && glyfPresence(own)?.(self) === "present") return { format: "TrueType", sfnt: own, gid: self, kind: "document", own: true };
     const family = familyOf(target.name);
     for (const ref of this.fontRefs()) {
       const other = this.loader.load(ref);
       const tt = other.trueType;
-      if (other === target || !tt || tt.sfnt === target.trueType.sfnt || familyOf(other.name) !== family) continue;
+      if (other === target || !tt) continue;
+      // 同じプログラムを使うほかのフォントの辞書が、その字を書ける：その字形
+      if (tt.sfnt === own) {
+        const gid = this.codeGlyph(other, ch);
+        if (gid > 0 && glyfPresence(own)?.(gid) === "present") return { format: "TrueType", sfnt: own, gid, kind: "document", own: true };
+        continue;
+      }
+      if (familyOf(other.name) !== family) continue;
       const encoded = this.encoders.of(other).encode(ch);
       if (!encoded) continue;
       const gid = tt.glyph(encoded.glyph);
       if (gid <= 0 || glyfPresence(tt.sfnt)?.(gid) !== "present") continue;
       if (!this.sameDesign(target, tt.sfnt, (c) => this.codeGlyph(other, c))) continue;
-      return { sfnt: tt.sfnt, gid, kind: "document" };
+      return { format: "TrueType", sfnt: tt.sfnt, gid, kind: "document" };
     }
     // 外のフォント：版の印が同じもの
     const mark = fingerprint(target.trueType.sfnt);
@@ -101,9 +113,71 @@ export class GlyphSources {
       const gid = unicodeGlyph(e.sfnt, ch);
       if (gid <= 0 || glyfPresence(e.sfnt)?.(gid) !== "present") continue;
       if (!this.sameDesign(target, e.sfnt, (c) => unicodeGlyph(e.sfnt, c))) continue;
-      return { sfnt: e.sfnt, gid, kind: e.kind };
+      return { format: "TrueType", sfnt: e.sfnt, gid, kind: e.kind };
     }
     return null;
+  }
+
+  /**
+   * CFF の書体：同じ文書の同じ書体の、CFF のプログラム。同じ版とみなすのは、FontMatrix と Top DICT の version が同じで、
+   * どちらにもある字（描くもの）の輪郭と送り幅がすべて同じもの。そういう字がなければ、版の手がかり（Cff.fingerprint）が
+   * 同じもの（CFF には head の版・日時がない）
+   */
+  private findCff(target: PdfFont, ch: string): GlyphSource | null {
+    const own = target.cff!.cff;
+    // 自分のプログラムにある字形（名前で引くフォント：文字集合のグリフ名）
+    if (own.glyphNames) {
+      const gid = own.glyphNames.indexOf(glyphNameOf(ch));
+      if (gid > 0 && cffPresence(own)(gid) === "present") return { format: "CFF", cff: own, gid, kind: "document", own: true };
+    }
+    const family = familyOf(target.name);
+    for (const ref of this.fontRefs()) {
+      const other = this.loader.load(ref);
+      const c = other.cff;
+      if (other === target || !c) continue;
+      const encoded = this.encoders.of(other).encode(ch);
+      if (!encoded) continue;
+      const gid = c.glyph(encoded.glyph);
+      if (gid <= 0 || cffPresence(c.cff)(gid) !== "present") continue;
+      // 同じプログラムを使うほかのフォントの辞書が、その字を書ける：その字形
+      if (c.cff === own) return { format: "CFF", cff: own, gid, kind: "document", own: true };
+      if (familyOf(other.name) !== family || !c.cff.ros !== !own.ros) continue;
+      if (!this.sameCffDesign(target, other)) continue;
+      return { format: "CFF", cff: c.cff, gid, kind: "document" };
+    }
+    return null;
+  }
+
+  private readonly cffVerdicts = new Map<Cff, Map<Cff, boolean>>();
+
+  private sameCffDesign(a: PdfFont, b: PdfFont): boolean {
+    const ca = a.cff!.cff;
+    const cb = b.cff!.cff;
+    const known = this.cffVerdicts.get(ca)?.get(cb);
+    if (known !== undefined) return known;
+    let verdict = ca.version === cb.version && ca.fontMatrix.length === cb.fontMatrix.length && ca.fontMatrix.every((v, i) => v === cb.fontMatrix[i]);
+    let common = 0;
+    const ea = this.encoders.of(a);
+    const eb = this.encoders.of(b);
+    for (const ch of verdict ? ea.characters() : []) {
+      const x = ea.encode(ch);
+      const y = eb.encode(ch);
+      if (!x || !y) continue;
+      const ga = a.cff!.glyph(x.glyph);
+      const gb = b.cff!.glyph(y.glyph);
+      if (cffPresence(ca)(ga) !== "present" || cffPresence(cb)(gb) !== "present") continue;
+      const oa = outline(ca, ga);
+      const ob = outline(cb, gb);
+      if (!oa || !ob || oa !== ob) {
+        verdict = false;
+        break;
+      }
+      common++;
+    }
+    // どちらにもある字がなければ、版の手がかり（Top DICT の数・Private DICT のヒントの値）が同じなら同じ版
+    if (common === 0) verdict = verdict && ca.fingerprint !== null && ca.fingerprint === cb.fingerprint;
+    for (const [x, y] of [[ca, cb], [cb, ca]] as const) (this.cffVerdicts.get(x) ?? this.cffVerdicts.set(x, new Map()).get(x)!).set(y, verdict);
+    return verdict;
   }
 
   /** 書体のフォントで、字を描くグリフ（書けなければ 0） */
@@ -195,4 +269,18 @@ function unicodeGlyph(sfnt: Sfnt, ch: string): number {
     }
   }
   return 0;
+}
+
+/** CFF のグリフの輪郭と送り幅（比べるための文字列）。読めなければ null */
+function outline(cff: Cff, gid: number): string | null {
+  const p = cff.privates[cff.fdOf(gid)];
+  const cs = cff.charStrings[gid];
+  if (!p || !cs) return null;
+  try {
+    const g = runType2(cs, { localSubrs: p.localSubrs, globalSubrs: cff.globalSubrs, nominalWidthX: p.nominalWidthX, defaultWidthX: p.defaultWidthX });
+    return `${g.width}|${JSON.stringify(g.path)}`;
+  } catch (e) {
+    if (!(e instanceof PdfError)) throw e;
+    return null;
+  }
 }

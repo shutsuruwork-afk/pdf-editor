@@ -30,7 +30,26 @@ export interface Cff {
   readonly fontMatrix: readonly number[];
   /** ライセンスの印（Top DICT の PostScript に書いた /FSType。OpenType の fsType を写したもの）。なければ null */
   readonly fsType: number | null;
+  /** 字形の命令を実行するのに要るもの：グローバルのサブルーチン、Private DICT ごとの（CID-keyed は FDArray の順）
+   * ローカルのサブルーチンと幅の基準、グリフ番号 → Private DICT の番号（FDSelect。名前で引くフォントは 0） */
+  readonly globalSubrs: readonly Uint8Array[];
+  readonly privates: readonly CffPrivate[];
+  fdOf(gid: number): number;
+  /** Top DICT の version（文字列）。なければ null */
+  readonly version: string | null;
+  /**
+   * 書体の版の手がかり：Top DICT の数の項目（位置・CIDCount・名前などの文字列を除く）と、Private DICT のすべての項目
+   * （Subrs の位置を除く。BlueValues・字の幹の太さなど、版ごとのヒントの値）。部分集合を作っても変わらない。
+   * Private DICT の項目が3つ未満なら、手がかりにならないので null
+   */
+  readonly fingerprint: string | null;
   readonly problems: readonly string[];
+}
+
+export interface CffPrivate {
+  readonly localSubrs: readonly Uint8Array[];
+  readonly defaultWidthX: number;
+  readonly nominalWidthX: number;
 }
 
 type Dict = Map<number, number[]>;
@@ -43,7 +62,54 @@ const op = {
   fontMatrix: 1207,
   postScript: 1221,
   ros: 1230,
+  version: 0,
+  fdArray: 1236,
+  fdSelect: 1237,
+  subrs: 19,
+  defaultWidthX: 20,
+  nominalWidthX: 21,
 } as const;
+
+/** Private DICT（Top DICT・Font DICT の Private：[大きさ, 位置]）と、そのローカルのサブルーチン */
+function readPrivate(b: Bytes, entry: number[] | undefined, problems: string[]): CffPrivate & { values?: string } {
+  const none: CffPrivate = { localSubrs: [], defaultWidthX: 0, nominalWidthX: 0 };
+  if (!entry || entry.length < 2) return none;
+  const [size, offset] = entry as [number, number];
+  try {
+    const priv = readDict(new Bytes(b.slice(offset, size), "CFF Private DICT"));
+    const subrsAt = priv.get(op.subrs)?.[0];
+    const values = [...priv].filter(([k]) => k !== op.subrs).sort((x, y) => x[0] - y[0]);
+    return {
+      localSubrs: subrsAt === undefined ? [] : readIndex(b, offset + subrsAt).items,
+      defaultWidthX: priv.get(op.defaultWidthX)?.[0] ?? 0,
+      nominalWidthX: priv.get(op.nominalWidthX)?.[0] ?? 0,
+      ...(values.length >= 3 ? { values: JSON.stringify(values) } : {}),
+    };
+  } catch (e) {
+    if (!(e instanceof FontFormatError)) throw e;
+    problems.push(`Private DICT: ${e.message}`);
+    return none;
+  }
+}
+
+/** FDSelect（§19）：グリフ番号 → Font DICT の番号。形式 0・3 */
+function readFdSelect(b: Bytes, offset: number, numGlyphs: number): Uint8Array {
+  const out = new Uint8Array(numGlyphs);
+  const format = b.u8(offset);
+  if (format === 0) {
+    for (let gid = 0; gid < numGlyphs; gid++) out[gid] = b.u8(offset + 1 + gid);
+  } else if (format === 3) {
+    const ranges = b.u16(offset + 1);
+    for (let r = 0; r < ranges; r++) {
+      const at = offset + 3 + r * 3;
+      const first = b.u16(at);
+      const fd = b.u8(at + 2);
+      const next = b.u16(at + 3);
+      for (let gid = first; gid < Math.min(next, numGlyphs); gid++) out[gid] = fd;
+    }
+  } else b.fail(`FDSelect format ${format}`);
+  return out;
+}
 
 export function parseCff(data: Uint8Array): Cff {
   const b = new Bytes(data, "CFF");
@@ -71,6 +137,32 @@ export function parseCff(data: Uint8Array): Cff {
   const numGlyphs = charStrings.length;
 
   const ros = top.get(op.ros);
+  const globalSubrs = readIndex(b, strings.end).items;
+  const versionSid = top.get(op.version)?.[0];
+  const version = versionSid === undefined ? null : string(versionSid);
+  // Private DICT：名前で引くフォントは Top DICT の1つ、CID-keyed は FDArray の Font DICT ごと
+  let privates: CffPrivate[] = [readPrivate(b, top.get(op.private), problems)];
+  let fdSelect: Uint8Array | null = null;
+  if (ros) {
+    try {
+      const fdArray = top.get(op.fdArray)?.[0];
+      const fdSelectAt = top.get(op.fdSelect)?.[0];
+      if (fdArray !== undefined) privates = readIndex(b, fdArray).items.map((fd) => readPrivate(b, readDict(new Bytes(fd, "CFF Font DICT")).get(op.private), problems));
+      if (fdSelectAt !== undefined) fdSelect = readFdSelect(b, fdSelectAt, numGlyphs);
+    } catch (e) {
+      if (!(e instanceof FontFormatError)) throw e;
+      problems.push(`FDArray: ${e.message}`);
+    }
+  }
+  // 版の手がかり：文字列（SID）・位置・数の項目のうち部分集合で変わるもの（CIDCount）を除いた Top DICT と、Private DICT
+  const SKIP = new Set([0, 1, 2, 3, 4, 15, 16, 17, 18, 1200, 1221, 1222, 1230, 1234, 1236, 1237, 1238]);
+  const topValues = [...top].filter(([k]) => !SKIP.has(k)).sort((x, y) => x[0] - y[0]);
+  const privateValues = (privates as (CffPrivate & { values?: string })[]).map((p) => p.values ?? null);
+  const fingerprint = privateValues.some((v) => v !== null) ? JSON.stringify([topValues, privateValues]) : null;
+  const fdOf = (gid: number) => {
+    const fd = fdSelect?.[gid] ?? 0;
+    return fd < privates.length ? fd : 0;
+  };
   const postScript = top.get(op.postScript)?.[0];
   const fs = postScript === undefined ? undefined : /\/FSType\s+(\d+)\s+def\b/.exec(string(postScript))?.[1];
   const fsType = fs !== undefined && Number(fs) <= 0xffff ? Number(fs) : null;
@@ -98,6 +190,11 @@ export function parseCff(data: Uint8Array): Cff {
       encoding: null,
       fontMatrix,
       fsType,
+      globalSubrs,
+      privates,
+      fdOf,
+      version,
+      fingerprint,
       problems,
     };
   }
@@ -110,7 +207,7 @@ export function parseCff(data: Uint8Array): Cff {
     if (!(e instanceof FontFormatError)) throw e;
     problems.push(e.message);
   }
-  return { name, ros: null, numGlyphs, charStrings, glyphNames, cids: null, encoding, fontMatrix, fsType, problems };
+  return { name, ros: null, numGlyphs, charStrings, glyphNames, cids: null, encoding, fontMatrix, fsType, globalSubrs, privates, fdOf, version, fingerprint, problems };
 }
 
 /** INDEX（§5）：数・オフセットの大きさ・オフセットの並び・中身 */

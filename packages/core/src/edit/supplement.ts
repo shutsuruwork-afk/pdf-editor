@@ -1,5 +1,6 @@
-// フォントに字を足す（Phase 3）：TrueType の書体（単純フォント・CIDFontType2）のプログラムに字形を書き足し、その字を
-// 書くコードを、辞書（字幅・エンコーディング・ToUnicode・CIDToGIDMap・CIDSet）に足す。
+// フォントに字を足す（Phase 3）：書体のプログラムに字形を書き足し、その字を書くコードを、辞書（字幅・エンコーディング・
+// ToUnicode・CIDToGIDMap・CIDSet・CharSet）に足す。書体は TrueType（単純フォント・CIDFontType2）と CFF（FontFile3 の
+// Type1C を使う単純フォント・CIDFontType0C を使う CIDFontType0）。字形は同じ形式のプログラムから写す。
 //
 // 前からあるコードの意味（字形・字幅・Unicode）は変えない：
 // - 使うコードは、文書のどこでもこのフォントで描かれていないもの（used）で、字形のないもの。32 は使わない
@@ -20,15 +21,25 @@ import { glyphNameOf } from "../font/glyphs";
 import { parseCMap } from "../font/cmap";
 import { parseSfnt, type Sfnt } from "../font/sfnt";
 import { appendTrueTypeGlyphs, type GlyphToAdd } from "../font/truetype-write";
-import { PdfDict, PdfName, PdfRef, PdfStream, type PdfObject } from "../objects";
+import { appendCffGlyphs, type CffGlyphToAdd } from "../font/cff-write";
+import { parseCff, type Cff } from "../font/cff";
+import { cffEncodingNames, trueTypeGlyphOfName } from "../font/program";
+import { runType2 } from "../font/type2";
+import { PdfDict, PdfName, PdfRef, PdfStream, PdfString, type PdfObject } from "../objects";
 import type { Change } from "./editor";
 import { EditError } from "./patch";
 
-/** 足す字と、その字形の取り寄せ元（TrueType の字形を持つフォントの、グリフ番号） */
+/** 字形の取り寄せ元のグリフ：TrueType の輪郭（glyf）を持つフォントか、CFF のフォントの、グリフ番号 */
+export type SourceGlyph =
+  | { readonly format: "TrueType"; readonly sfnt: Sfnt; readonly gid: number; readonly own?: boolean }
+  | { readonly format: "CFF"; readonly cff: Cff; readonly gid: number; readonly own?: boolean };
+// own：字形は足す先のフォント自身のプログラムにある（ほかのフォントの辞書と共有しているプログラム）。字形は書き足さず、
+// コード・字幅・Unicode だけを足す
+
+/** 足す字と、その字形の取り寄せ元 */
 export interface FontAddition {
   readonly text: string;
-  readonly source: Sfnt;
-  readonly gid: number;
+  readonly glyph: SourceGlyph;
 }
 
 export interface ExtendedFont {
@@ -43,11 +54,11 @@ const nameOf = (o: PdfObject | undefined | null): string | null => (o instanceof
 const numberOf = (o: PdfObject | undefined | null): number | null => (typeof o === "number" && Number.isFinite(o) ? o : null);
 
 /**
- * TrueType の書体 fontRef に字を足す。used は、文書の中でこのフォントで描かれているコード。
+ * 書体 fontRef に字を足す。used は、文書の中でこのフォントで描かれているコード。
  * 足したオブジェクトは文書に書いてある（changes は setObject で当てる前のもの。当てるのは呼ぶ側）。
  * 足せなければ EditError。
  */
-export function extendTrueTypeFont(doc: PdfDocument, fontRef: PdfRef, additions: readonly FontAddition[], used: ReadonlySet<number>): ExtendedFont {
+export function extendFont(doc: PdfDocument, fontRef: PdfRef, additions: readonly FontAddition[], used: ReadonlySet<number>): ExtendedFont {
   const dict = asDict(doc.resolve(fontRef));
   if (!dict) throw new EditError("the font is not a dictionary");
   const subtype = nameOf(doc.resolve(dict.get("Subtype")));
@@ -59,7 +70,7 @@ export function extendTrueTypeFont(doc: PdfDocument, fontRef: PdfRef, additions:
   }
   const before = new FontLoader(doc).load(fontRef);
   let result: { changes: Change[]; codes: Map<string, Uint8Array>; added: Set<number> };
-  if (subtype === "TrueType") result = extendSimple(doc, fontRef, dict, additions, used);
+  if (subtype === "TrueType" || subtype === "Type1" || subtype === "MMType1") result = extendSimple(doc, fontRef, dict, additions, used);
   else if (subtype === "Type0") result = extendComposite(doc, fontRef, dict, additions, used);
   else throw new EditError(`fonts of type ${subtype ?? "?"} are not extended yet`);
 
@@ -93,7 +104,27 @@ export function extendTrueTypeFont(doc: PdfDocument, fontRef: PdfRef, additions:
 function compareFonts(before: PdfFont, after: PdfFont, added: ReadonlySet<number>, twoByte: boolean, used: ReadonlySet<number>): string | null {
   const same = (a: FontGlyph, b: FontGlyph) => a.code === b.code && a.length === b.length && a.unicode === b.unicode && a.width === b.width && a.cid === b.cid;
   const writable = (f: PdfFont, g: FontGlyph) => f.presence(g) === "present" && f.widthDeclared(g);
-  const tt = after.trueType;
+  /** 字形の本当の送り幅（字の大きさ 1000 あたり） */
+  const advanceOf = (g: FontGlyph): number | null => {
+    if (after.trueType) {
+      const a = after.trueType.sfnt.advance(after.trueType.glyph(g));
+      return a === null ? null : (a * 1000) / after.trueType.sfnt.unitsPerEm;
+    }
+    if (after.cff) {
+      const cff = after.cff.cff;
+      const gid = after.cff.glyph(g);
+      const p = cff.privates[cff.fdOf(gid)];
+      const cs = cff.charStrings[gid];
+      if (!p || !cs) return null;
+      try {
+        return runType2(cs, { localSubrs: p.localSubrs, globalSubrs: cff.globalSubrs, nominalWidthX: p.nominalWidthX, defaultWidthX: p.defaultWidthX }).width * cff.fontMatrix[0]! * 1000;
+      } catch (e) {
+        if (!(e instanceof PdfError)) throw e;
+        return null;
+      }
+    }
+    return null;
+  };
   const codes: number[] = [];
   if (!twoByte) for (let c = 0; c < 256; c++) codes.push(c);
   else {
@@ -113,49 +144,97 @@ function compareFonts(before: PdfFont, after: PdfFont, added: ReadonlySet<number
         if (before.presence(x) !== after.presence(y)) return `the glyph of code ${code}, which the document draws, changed`;
         if (before.widthDeclared(x) !== after.widthDeclared(y)) return `the width of code ${code}, which the document draws, changed`;
       } else if (writable(after, y) && !(writable(before, x) && same(x, y))) {
-        const advance = tt ? tt.sfnt.advance(tt.glyph(y)) : null;
-        if (advance === null || Math.abs((advance * 1000) / tt!.sfnt.unitsPerEm - y.width) > 1) return `code ${code} would be written with a width that is not its glyph's`;
+        const advance = advanceOf(y);
+        if (advance === null || Math.abs(advance - y.width) > 1) return `code ${code} would be written with a width that is not its glyph's`;
       }
     }
   }
   return null;
 }
 
-/** フォントのプログラム（FontFile2）と記述子 */
-function program(doc: PdfDocument, descriptor: PdfDict): { stream: PdfStream; data: Uint8Array; sfnt: Sfnt } {
-  const stream = doc.resolve(descriptor.get("FontFile2"));
-  if (!(stream instanceof PdfStream)) throw new EditError("the font program is not embedded as a TrueType program");
-  let data: Uint8Array;
-  try {
-    data = doc.decodeStream(stream);
-  } catch (e) {
-    if (!(e instanceof PdfError)) throw e;
-    throw new EditError(`the font program cannot be read: ${e.message}`);
+/** フォントのプログラム：FontFile2（TrueType の輪郭）か、FontFile3 の Type1C・CIDFontType0C（CFF） */
+type Program =
+  | { readonly kind: "TrueType"; readonly key: "FontFile2"; readonly stream: PdfStream; readonly data: Uint8Array; readonly sfnt: Sfnt }
+  | { readonly kind: "CFF"; readonly key: "FontFile3"; readonly stream: PdfStream; readonly data: Uint8Array; readonly cff: Cff };
+
+function program(doc: PdfDocument, descriptor: PdfDict): Program {
+  const read = (stream: PdfStream) => {
+    try {
+      return doc.decodeStream(stream);
+    } catch (e) {
+      if (!(e instanceof PdfError)) throw e;
+      throw new EditError(`the font program cannot be read: ${e.message}`);
+    }
+  };
+  const ff2 = doc.resolve(descriptor.get("FontFile2"));
+  if (ff2 instanceof PdfStream) {
+    const data = read(ff2);
+    const sfnt = parseSfnt(data);
+    if (sfnt.version === "OTTO" || !sfnt.table("glyf")) throw new EditError("the font program has no TrueType outlines");
+    return { kind: "TrueType", key: "FontFile2", stream: ff2, data, sfnt };
   }
-  const sfnt = parseSfnt(data);
-  if (sfnt.version === "OTTO" || !sfnt.table("glyf")) throw new EditError("the font program has no TrueType outlines");
-  return { stream, data, sfnt };
+  const ff3 = doc.resolve(descriptor.get("FontFile3"));
+  const subtype = ff3 instanceof PdfStream ? nameOf(doc.resolve(ff3.dict.get("Subtype"))) : null;
+  if (ff3 instanceof PdfStream && (subtype === "Type1C" || subtype === "CIDFontType0C")) {
+    const data = read(ff3);
+    if (data[0] !== 1) throw new EditError("the font program is not a CFF program");
+    return { kind: "CFF", key: "FontFile3", stream: ff3, data, cff: parseCff(data) };
+  }
+  throw new EditError("the font program is neither TrueType nor CFF");
 }
 
-/** 新しいプログラムのストリーム（Flate。/Length1 は展開した長さ）と、それを指す記述子 */
-function newDescriptor(doc: PdfDocument, descriptor: PdfDict, old: PdfStream, data: Uint8Array, extra: Record<string, PdfObject> = {}): PdfRef {
-  const map = new Map(old.dict.map);
+/** 新しいプログラムのストリーム（Flate。TrueType は /Length1 に展開した長さ）と、それを指す記述子 */
+function newDescriptor(doc: PdfDocument, descriptor: PdfDict, prog: Program, data: Uint8Array, extra: Record<string, PdfObject> = {}): PdfRef {
+  const map = new Map(prog.stream.dict.map);
   for (const key of ["Filter", "DecodeParms", "Length", "DL", "F", "FFilter", "FDecodeParms"]) map.delete(key);
   map.set("Filter", new PdfName("FlateDecode"));
-  map.set("Length1", data.length);
+  if (prog.kind === "TrueType") map.set("Length1", data.length);
   const stream = doc.createObject(new PdfStream(new PdfDict(map), deflate(data), 0));
   const d = new Map(descriptor.map);
-  d.set("FontFile2", stream);
+  d.set(prog.key, stream);
   for (const [k, v] of Object.entries(extra)) d.set(k, v);
   return doc.createObject(new PdfDict(d));
 }
 
-function appendGlyphs(data: Uint8Array, glyphs: GlyphToAdd[]): ReturnType<typeof appendTrueTypeGlyphs> {
+/** プログラムの中のグリフの送り幅（字の大きさ 1000 あたり） */
+function ownWidth(prog: Program, gid: number): number {
+  if (prog.kind === "TrueType") {
+    const a = prog.sfnt.advance(gid);
+    if (a === null) throw new EditError("the glyph has no advance");
+    return Math.round(((a * 1000) / prog.sfnt.unitsPerEm) * 1000) / 1000;
+  }
+  const p = prog.cff.privates[prog.cff.fdOf(gid)];
+  const cs = prog.cff.charStrings[gid];
+  if (!p || !cs) throw new EditError("the glyph is not in the program");
   try {
-    return appendTrueTypeGlyphs(data, glyphs);
+    const w = runType2(cs, { localSubrs: p.localSubrs, globalSubrs: prog.cff.globalSubrs, nominalWidthX: p.nominalWidthX, defaultWidthX: p.defaultWidthX }).width;
+    return Math.round(w * prog.cff.fontMatrix[0]! * 1000 * 1000) / 1000;
   } catch (e) {
     if (!(e instanceof PdfError)) throw e;
-    throw new EditError(`the glyph cannot be added: ${e.message}`);
+    throw new EditError(`the glyph cannot be read: ${e.message}`);
+  }
+}
+
+/** 字形を書き足す（プログラムと同じ形式の取り寄せ元から）。返すのは新しいプログラム・グリフ番号・字の大きさ 1000 あたりの送り幅 */
+function appendGlyphs(prog: Program, additions: readonly { readonly glyph: SourceGlyph; readonly name: string; readonly cid?: number; readonly codes?: GlyphToAdd["codes"] }[]): { data: Uint8Array; gids: readonly number[]; widths: readonly number[] } {
+  try {
+    if (prog.kind === "TrueType") {
+      const glyphs: GlyphToAdd[] = additions.map((a) => {
+        if (a.glyph.format !== "TrueType") throw new EditError("the glyph is not a TrueType outline");
+        return { source: a.glyph.sfnt, gid: a.glyph.gid, name: a.name, ...(a.codes ? { codes: a.codes } : {}) };
+      });
+      const r = appendTrueTypeGlyphs(prog.data, glyphs);
+      return { data: r.data, gids: r.gids, widths: r.advances.map((w) => Math.round(((w * 1000) / r.unitsPerEm) * 1000) / 1000) };
+    }
+    const glyphs: CffGlyphToAdd[] = additions.map((a) => {
+      if (a.glyph.format !== "CFF") throw new EditError("the glyph is not a CFF outline");
+      return prog.cff.ros ? { source: a.glyph.cff, gid: a.glyph.gid, cid: a.cid! } : { source: a.glyph.cff, gid: a.glyph.gid, name: a.name };
+    });
+    const r = appendCffGlyphs(prog.data, glyphs);
+    return { data: r.data, gids: r.gids, widths: r.advances.map((w) => Math.round(w * prog.cff.fontMatrix[0]! * 1000 * 1000) / 1000) };
+  } catch (e) {
+    if (!(e instanceof PdfError)) throw e;
+    throw e instanceof EditError ? e : new EditError(`the glyph cannot be added: ${e.message}`);
   }
 }
 
@@ -200,13 +279,16 @@ function extendSimple(doc: PdfDocument, fontRef: PdfRef, dict: PdfDict, addition
   const prog = program(doc, descriptor);
   const flags = numberOf(doc.resolve(descriptor.get("Flags"))) ?? 0;
   const symbolic = (flags & 4) !== 0 && (flags & 32) === 0;
+  if ((prog.kind === "TrueType") !== (nameOf(doc.resolve(dict.get("Subtype"))) === "TrueType")) throw new EditError("the font type and its program do not match");
 
-  // 今のエンコーディング（読むときと同じ：基本の表に Differences を重ねる）
+  // 今のエンコーディング（読むときと同じ：基本の表に Differences を重ねる）。基本の表がなければ、TrueType は
+  // 記号でなければ StandardEncoding、CFF は組み込みのエンコーディング（§9.6.5）
   const encoding = doc.resolve(dict.get("Encoding"));
   const encodingName = encoding instanceof PdfName ? encoding.name : encoding instanceof PdfDict ? nameOf(doc.resolve(encoding.get("BaseEncoding"))) : null;
-  const baseTable = encodingName ? namedEncoding(encodingName) : symbolic ? null : "Standard";
+  const baseTable = encodingName ? namedEncoding(encodingName) : prog.kind === "CFF" ? null : symbolic ? null : "Standard";
   if (encodingName && !baseTable) throw new EditError(`unknown encoding ${encodingName}`);
-  const names = baseTable ? [...encodingTable(baseTable)] : new Array<string>(256).fill("");
+  let names = baseTable ? [...encodingTable(baseTable)] : new Array<string>(256).fill("");
+  if (prog.kind === "CFF" && !encodingName) names = cffEncodingNames(prog.cff) ?? [...encodingTable("Standard")];
   const differences: PdfObject[] = [];
   if (encoding instanceof PdfDict) {
     const diff = doc.resolve(encoding.get("Differences"));
@@ -223,8 +305,14 @@ function extendSimple(doc: PdfDocument, fontRef: PdfRef, dict: PdfDict, addition
       }
     }
   }
-  // 記号のフォントで基本のエンコーディングがなければ、コードで cmap を引く。ほかは名前で
-  const byCode = symbolic && !encodingName;
+  // TrueType の記号のフォントで基本のエンコーディングがなければ、コードで cmap を引く。ほかは名前で
+  const byCode = prog.kind === "TrueType" && symbolic && !encodingName;
+  // CFF は名前で字形を引く：書き足す字形の名前は、プログラムにない名前（あれば ".1" などを付ける。字は同じに読める）
+  const existing = new Set(prog.kind === "CFF" ? (prog.cff.glyphNames ?? []) : []);
+  const unique = (name: string) => {
+    if (!existing.has(name)) return name;
+    for (let k = 1; ; k++) if (!existing.has(`${name}.${k}`)) return `${name}.${k}`;
+  };
 
   const font = new FontLoader(doc).load(fontRef);
   // 空きのコード：使われていなくて、字形がない（部分集合が番号だけ残して中身を抜いたグリフ＝空も含む）
@@ -242,7 +330,19 @@ function extendSimple(doc: PdfDocument, fontRef: PdfRef, dict: PdfDict, addition
   const glyphed = [...Array(256).keys()].map((c) => font.presence(font.decode(Uint8Array.of(c))[0]!) !== "missing");
   const taken = new Set<number>();
   const plan = additions.map((a) => {
-    const name = glyphNameOf(a.text);
+    // 自分のプログラムにある字形：その字形に着く名前（CFF は文字集合の名前、TrueType は字の名前か post の名前）
+    let name: string;
+    if (a.glyph.own) {
+      if (prog.kind === "CFF") name = prog.cff.glyphNames?.[a.glyph.gid] ?? "";
+      else {
+        const candidates = [glyphNameOf(a.text), prog.sfnt.glyphNames?.[a.glyph.gid] ?? ""];
+        name = candidates.find((n) => n && trueTypeGlyphOfName(prog.sfnt, n) === a.glyph.gid) ?? "";
+      }
+      if (!name || byCode) throw new EditError("the font's own glyph cannot be reached by a name");
+    } else {
+      name = unique(glyphNameOf(a.text));
+      existing.add(name);
+    }
     /** 広げると間に挟む、字形のあるコードがあるか */
     const risky = (c: number) => {
       if (hi0 < lo0) return false;
@@ -250,7 +350,16 @@ function extendSimple(doc: PdfDocument, fontRef: PdfRef, dict: PdfDict, addition
       for (let k = from; k <= to; k++) if (glyphed[k] && !taken.has(k)) return true;
       return false;
     };
+    // 自分の字形：すでにその字形に着くコード（描かれていなくて、字幅が書かれていないもの）があれば、それ（字幅を書くだけ）
+    const reach = (c: number) => {
+      const g = font.decode(Uint8Array.of(c))[0]!;
+      const program = font.trueType ?? font.cff;
+      return program ? program.glyph(g) : 0;
+    };
+    const mapped = a.glyph.own ? [...Array(256).keys()].find((c) => c >= 33 && !used.has(c) && !taken.has(c) && !font.widthDeclared(font.decode(Uint8Array.of(c))[0]!) && reach(c) === a.glyph.gid) : undefined;
+    if (mapped !== undefined) name = names[mapped] || name;
     const code =
+      mapped ??
       [...Array(256).keys()]
         .filter((c) => c >= 33 && free(c) && !taken.has(c))
         .sort((x, y) => Number(risky(x)) - Number(risky(y)) || Number(byCode || names[y] === name) - Number(byCode || names[x] === name) || Number(names[x] !== "") - Number(names[y] !== "") || y - x)[0] ?? -1;
@@ -261,12 +370,12 @@ function extendSimple(doc: PdfDocument, fontRef: PdfRef, dict: PdfDict, addition
     return { ...a, name, code, unicode: a.text.codePointAt(0)! };
   });
 
-  const hasCmap = (p: number, e: number) => prog.sfnt.cmaps.some((c) => c.platform === p && c.encoding === e);
-  const appended = appendGlyphs(
-    prog.data,
-    plan.map((p) => ({
-      source: p.source,
-      gid: p.gid,
+  const hasCmap = (p: number, e: number) => prog.kind === "TrueType" && prog.sfnt.cmaps.some((c) => c.platform === p && c.encoding === e);
+  const fresh = plan.filter((p) => !p.glyph.own);
+  const appendedFresh = fresh.length === 0 ? { data: prog.data, gids: [], widths: [] } : appendGlyphs(
+    prog,
+    fresh.map((p) => ({
+      glyph: p.glyph,
       name: p.name,
       codes: [
         // 名前の Unicode で (3,1) を引くソフト（記号のフォントでも、名前のあるコードはこれで引くものがある）
@@ -276,6 +385,11 @@ function extendSimple(doc: PdfDocument, fontRef: PdfRef, dict: PdfDict, addition
       ],
     })),
   );
+  // 書き足したものと自分の字形の、送り幅（plan の順）。書き足さなければ、プログラムはそのまま
+  const appended = {
+    data: fresh.length > 0 ? appendedFresh.data : null,
+    widths: plan.map((p) => (p.glyph.own ? ownWidth(prog, p.glyph.gid) : appendedFresh.widths[fresh.indexOf(p)]!)),
+  };
 
   // 字幅：FirstChar から LastChar まで。新しく覆うコードは MissingWidth（読むときの幅と同じ）
   const widths = doc.resolve(dict.get("Widths"));
@@ -287,14 +401,17 @@ function extendSimple(doc: PdfDocument, fontRef: PdfRef, dict: PdfDict, addition
   const hi = Math.max(list.length > 0 ? last : 0, ...plan.map((p) => p.code));
   const newWidths: number[] = [];
   for (let c = lo; c <= hi; c++) newWidths.push(c >= first && c <= last ? list[c - first]! : missing);
-  const scale = 1000 / appended.unitsPerEm;
-  plan.forEach((p, i) => (newWidths[p.code - lo] = Math.round(appended.advances[i]! * scale * 1000) / 1000));
+  plan.forEach((p, i) => (newWidths[p.code - lo] = appended.widths[i]!));
 
   const map = new Map(dict.map);
   map.set("FirstChar", lo);
   map.set("LastChar", hi);
   map.set("Widths", newWidths);
-  map.set("FontDescriptor", newDescriptor(doc, descriptor, prog.stream, appended.data));
+  // Type 1 の CharSet（グリフ名の並び。PDF/A-1 が求める）があれば、足した名前を加える
+  const extra: Record<string, PdfObject> = {};
+  const charSet = doc.resolve(descriptor.get("CharSet"));
+  if (charSet instanceof PdfString) extra.CharSet = new PdfString(Uint8Array.from(String.fromCharCode(...charSet.bytes) + fresh.map((p) => `/${p.name}`).join(""), (c) => c.charCodeAt(0)), false);
+  if (appended.data) map.set("FontDescriptor", newDescriptor(doc, descriptor, prog, appended.data, extra));
   // 名前で引くフォント：基本の表の名前と違えば Differences
   const needs = plan.filter((p) => !byCode && names[p.code] !== p.name);
   if (needs.length > 0) {
@@ -324,13 +441,15 @@ function extendComposite(doc: PdfDocument, fontRef: PdfRef, dict: PdfDict, addit
   const descendants = doc.resolve(dict.get("DescendantFonts"));
   const cidRef = Array.isArray(descendants) ? descendants[0] : undefined;
   const cidFont = asDict(doc.resolve(cidRef));
-  if (!cidFont || nameOf(doc.resolve(cidFont.get("Subtype"))) !== "CIDFontType2") throw new EditError("the CID font is not a TrueType CID font");
+  const cidType = cidFont ? nameOf(doc.resolve(cidFont.get("Subtype"))) : null;
+  if (!cidFont || (cidType !== "CIDFontType2" && cidType !== "CIDFontType0")) throw new EditError("the descendant is not a CID font");
   const descriptor = asDict(doc.resolve(cidFont.get("FontDescriptor")));
   if (!descriptor) throw new EditError("the font has no descriptor");
   const prog = program(doc, descriptor);
+  if ((prog.kind === "TrueType") !== (cidType === "CIDFontType2") || (prog.kind === "CFF" && !prog.cff.ros)) throw new EditError("the CID font and its program do not match");
 
   const map = doc.resolve(cidFont.get("CIDToGIDMap"));
-  const identity = map === undefined || map === null || nameOf(map) === "Identity";
+  const identity = prog.kind === "CFF" || map === undefined || map === null || nameOf(map) === "Identity";
   let gidMap: Uint8Array | null = null;
   if (!identity) {
     if (!(map instanceof PdfStream)) throw new EditError("the /CIDToGIDMap cannot be read");
@@ -340,24 +459,59 @@ function extendComposite(doc: PdfDocument, fontRef: PdfRef, dict: PdfDict, addit
       throw new EditError("the /CIDToGIDMap cannot be read");
     }
   }
-  const appended = appendGlyphs(
-    prog.data,
-    additions.map((a) => ({ source: a.source, gid: a.gid, name: glyphNameOf(a.text), codes: [{ platform: 3, encoding: 1, code: a.text.codePointAt(0)! }] })),
-  );
-  // CID：Identity なら CID = グリフ番号。表なら、表の終わりの後ろ（どのコードも指していない CID）
-  let next = gidMap ? Math.max(1, Math.ceil(gidMap.length / 2)) : 0;
-  const cids = appended.gids.map((gid) => {
+  // CID：自分のプログラムの字形は、その字形の CID（CFF は文字集合、TrueType は Identity ならグリフ番号、表なら
+  // その字形を指す CID）。書き足す字形は、CFF は文字集合の CID の後ろ（どのコードも指していない CID）、TrueType は
+  // Identity ならグリフ番号、CIDToGIDMap があればその表の終わりの後ろ
+  const dw = numberOf(doc.resolve(cidFont.get("DW"))) ?? 1000;
+  const ownCid = (gid: number): number => {
+    if (prog.kind === "CFF") return prog.cff.cids![gid] ?? -1;
     if (identity) return gid;
-    while (used.has(next)) next++;
-    return next++;
+    for (let c = 0; c * 2 + 1 < gidMap!.length; c++) if (((gidMap![c * 2]! << 8) | gidMap![c * 2 + 1]!) === gid) return c;
+    return -1;
+  };
+  const fresh = additions.filter((a) => !a.glyph.own);
+  let cfNext = prog.kind === "CFF" ? Math.max(0, ...prog.cff.cids!) + 1 : 0;
+  const cffCids = fresh.map(() => {
+    while (used.has(cfNext)) cfNext++;
+    return cfNext++;
   });
-  for (const cid of cids) if (cid > 0xffff || used.has(cid)) throw new EditError("no free CID for the added glyph");
+  const appendedFresh =
+    fresh.length === 0
+      ? { data: prog.data, gids: [] as number[], widths: [] as number[] }
+      : appendGlyphs(prog, fresh.map((a, i) => ({ glyph: a.glyph, name: glyphNameOf(a.text), cid: cffCids[i]!, codes: [{ platform: 3, encoding: 1, code: a.text.codePointAt(0)! }] })));
+  let next = gidMap ? Math.max(1, Math.ceil(gidMap.length / 2)) : 0;
+  const cids: number[] = [];
+  const widths: number[] = [];
+  const gidsOf: number[] = [];
+  for (const a of additions) {
+    if (a.glyph.own) {
+      const cid = ownCid(a.glyph.gid);
+      const width = ownWidth(prog, a.glyph.gid);
+      // 描かれている CID なら、字幅を書くと（既定の幅と違えば）見え方が変わる
+      if (cid < 0 || (used.has(cid) && Math.abs(width - dw) > 1e-9)) throw new EditError("the font's own glyph has no free CID");
+      cids.push(cid);
+      widths.push(width);
+      gidsOf.push(a.glyph.gid);
+      continue;
+    }
+    const k = fresh.indexOf(a);
+    const gid = appendedFresh.gids[k]!;
+    gidsOf.push(gid);
+    widths.push(appendedFresh.widths[k]!);
+    if (prog.kind === "CFF") cids.push(cffCids[k]!);
+    else if (identity) cids.push(gid);
+    else {
+      while (used.has(next)) next++;
+      cids.push(next++);
+    }
+  }
+  for (const [i, cid] of cids.entries()) if (cid > 0xffff || (!additions[i]!.glyph.own && used.has(cid))) throw new EditError("no free CID for the added glyph");
+  const appended = { data: fresh.length > 0 ? appendedFresh.data : null, gids: gidsOf, widths };
 
   const cidMap = new Map(cidFont.map);
   // 字幅：/W に [CID [幅]]
   const w = doc.resolve(cidFont.get("W"));
-  const scale = 1000 / appended.unitsPerEm;
-  cidMap.set("W", [...(Array.isArray(w) ? w.map((x) => doc.resolve(x) ?? null) : []), ...cids.flatMap((cid, i) => [cid, [Math.round(appended.advances[i]! * scale * 1000) / 1000]])]);
+  cidMap.set("W", [...(Array.isArray(w) ? w.map((x) => doc.resolve(x) ?? null) : []), ...cids.flatMap((cid, i) => [cid, [appended.widths[i]!]])]);
   if (gidMap) {
     const bytes = new Uint8Array(Math.max(gidMap.length, (Math.max(...cids) + 1) * 2));
     bytes.set(gidMap);
@@ -365,7 +519,9 @@ function extendComposite(doc: PdfDocument, fontRef: PdfRef, dict: PdfDict, addit
       bytes[cid * 2] = appended.gids[i]! >> 8;
       bytes[cid * 2 + 1] = appended.gids[i]! & 0xff;
     });
-    cidMap.set("CIDToGIDMap", doc.createObject(new PdfStream(new PdfDict(new Map<string, PdfObject>([["Filter", new PdfName("FlateDecode")]])), deflate(bytes), 0)));
+    // 自分の字形だけなら表は変わらない（その字形を指す CID を使う）
+    const changed = bytes.length !== gidMap.length || bytes.some((v, i) => v !== gidMap![i]);
+    if (changed) cidMap.set("CIDToGIDMap", doc.createObject(new PdfStream(new PdfDict(new Map<string, PdfObject>([["Filter", new PdfName("FlateDecode")]])), deflate(bytes), 0)));
   }
   // CIDSet（PDF/A）：足した CID のビットを立てる
   const extra: Record<string, PdfObject> = {};
@@ -382,7 +538,7 @@ function extendComposite(doc: PdfDocument, fontRef: PdfRef, dict: PdfDict, addit
     for (const cid of cids) out[cid >> 3]! |= 0x80 >> (cid & 7);
     extra.CIDSet = doc.createObject(new PdfStream(new PdfDict(new Map<string, PdfObject>([["Filter", new PdfName("FlateDecode")]])), deflate(out), 0));
   }
-  cidMap.set("FontDescriptor", newDescriptor(doc, descriptor, prog.stream, appended.data, extra));
+  if (appended.data || Object.keys(extra).length > 0) cidMap.set("FontDescriptor", appended.data ? newDescriptor(doc, descriptor, prog, appended.data, extra) : doc.createObject(new PdfDict(new Map([...descriptor.map, ...Object.entries(extra)]))));
 
   const changes: Change[] = [];
   const fontMap = new Map(dict.map);

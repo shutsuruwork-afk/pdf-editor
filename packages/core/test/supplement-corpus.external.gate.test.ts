@@ -1,7 +1,7 @@
 // 実在のPDFのコーパスで、書体にない字の字形を同じ文書の同じ書体から足す（Phase 3。src/edit/supplement.ts・sources.ts）。
 // gate でだけ走る。qpdf・poppler-utils（pdftoppm）・fontTools（PDF_EDITOR_PYTHON）が必要。
 //
-// 同じ書体を TrueType で2つ以上埋め込んだファイルで、最初の3ページの行の書体ごとに、兄弟の書体にあってその書体にない
+// 同じ書体を2つ以上埋め込んだ（TrueType か CFF で）ファイルで、最初の3ページの行の書体ごとに、兄弟の書体にあってその書体にない
 // 字を、行の終わりに入れる。入ったら（足せたら）、次を守らなければ失敗：
 // 1. 読み直すと、行の外の字はすべて元のまま、行の終わりに入れた字が増えた。
 // 2. poppler の描画は、行の帯（行の上下に字の大きさの2倍）の外では1画素も変わらない。qpdf --check の判定が悪くならない。
@@ -49,8 +49,8 @@ function parsePpm(data: Buffer): Image | null {
 const asDict = (o: PdfObject | undefined | null): PdfDict | null => (o instanceof PdfDict ? o : null);
 const nameOf = (o: PdfObject | undefined | null): string | null => (o instanceof PdfName ? o.name : null);
 
-/** 書体の名前ごとの、TrueType のプログラムを埋め込んだフォントの辞書の数（違うプログラムだけを数える） */
-function trueTypeFamilies(doc: PdfDocument): Map<string, number> {
+/** 書体の名前ごとの、字形を足せるプログラム（TrueType・CFF）を埋め込んだフォントの辞書の数（違うプログラムだけを数える） */
+function embeddedFamilies(doc: PdfDocument): Map<string, number> {
   const programs = new Map<string, Set<string>>();
   for (const [num, gen] of doc.reachableObjects()) {
     const dict = asDict(doc.getObject(num, gen));
@@ -61,9 +61,11 @@ function trueTypeFamilies(doc: PdfDocument): Map<string, number> {
       font = Array.isArray(d) ? asDict(doc.resolve(d[0])) : null;
     }
     const descriptor = font ? asDict(doc.resolve(font.get("FontDescriptor"))) : null;
-    const program = descriptor?.get("FontFile2");
+    const ff3 = descriptor?.get("FontFile3");
+    const ff3Type = ff3 ? nameOf((doc.resolve(ff3) as PdfStream | null)?.dict?.get("Subtype") as PdfObject | undefined) : null;
+    const program = descriptor?.get("FontFile2") ?? (ff3Type === "Type1C" || ff3Type === "CIDFontType0C" ? ff3 : undefined);
     if (!font || !(program instanceof PdfRef)) continue;
-    const family = (nameOf(doc.resolve(font.get("BaseFont"))) ?? "").replace(/^[A-Z]{6}\+/, "");
+    const family = familyOf(nameOf(doc.resolve(font.get("BaseFont"))) ?? "");
     (programs.get(family) ?? programs.set(family, new Set()).get(family)!).add(`${program.num} ${program.gen}`);
   }
   return new Map([...programs].map(([f, s]) => [f, s.size]));
@@ -131,7 +133,7 @@ describe("supplementing glyphs from the same typeface in the pdf.js corpus", () 
       }
       let families: Map<string, number>;
       try {
-        families = trueTypeFamilies(doc);
+        families = embeddedFamilies(doc);
       } catch (err) {
         if (err instanceof PdfError) continue;
         throw err;
@@ -154,7 +156,7 @@ describe("supplementing glyphs from the same typeface in the pdf.js corpus", () 
         for (let p = 0; p < editor.pageCount; p++) {
           for (const c of editor.page(p).text.chars) {
             const ref = editor.extractor.fonts.refOf(c.font);
-            if (ref && c.font.trueType && !fontRefs.some((r) => r.num === ref.num && r.gen === ref.gen)) fontRefs.push(ref);
+            if (ref && (c.font.trueType || c.font.cff) && !fontRefs.some((r) => r.num === ref.num && r.gen === ref.gen)) fontRefs.push(ref);
           }
         }
       } catch (err) {
@@ -170,7 +172,7 @@ describe("supplementing glyphs from the same typeface in the pdf.js corpus", () 
           const last = cells[cells.length - 1];
           if (!last || last.kind !== "cell") return;
           const font = page.text.chars[last.chars[0]!]!.font;
-          if (tried.has(font.name) || !font.trueType || !last.chars.every((i) => page.text.chars[i]!.font === font) || (families.get(family(font)) ?? 0) < 2) return;
+          if (tried.has(font.name) || !(font.trueType || font.cff) || !last.chars.every((i) => page.text.chars[i]!.font === font) || (families.get(family(font)) ?? 0) < 2) return;
           if (line.direction[0] !== 1 || line.direction[1] !== 0) return; // 帯の比べ方を横書きに限る
           tried.add(font.name);
           // 兄弟の書体（同じ名前の別のフォント）にあって、この書体で書けない字。比べる字形のフォントの参照とコードも
@@ -284,7 +286,8 @@ describe("supplementing glyphs from the same typeface in the pdf.js corpus", () 
                 const d = doc.resolve(dict.get("DescendantFonts"));
                 fontDict = Array.isArray(d) ? asDict(doc.resolve(d[0])) : null;
               }
-              const programRef = asDict(doc.resolve(fontDict?.get("FontDescriptor")))?.get("FontFile2");
+              const fdesc = asDict(doc.resolve(fontDict?.get("FontDescriptor")));
+              const programRef = fdesc?.get("FontFile2") ?? fdesc?.get("FontFile3");
               const dumped = fontToolsDump([editedPath], () => password).get(editedPath);
               const dump = dumped?.find((f) => programRef instanceof PdfRef && f.ref[0] === programRef.num);
               if (!dump) fail(`${where}: fontTools does not find the extended program`);

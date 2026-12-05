@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 import { PdfError, PdfStream, parseCff, parseSfnt, parseType1, type Cff, type PdfDocument } from "../../src";
 
 interface Digest { count: number; hash: string }
-interface DumpCff { name: string; numGlyphs: number; ros: [string, string, number] | null; charset: (string | number)[]; encoding: string[] | "Expert" | null; fsType?: number | null }
+interface DumpCff { name: string; numGlyphs: number; ros: [string, string, number] | null; charset: (string | number)[]; encoding: string[] | "Expert" | null; fsType?: number | null; outlines?: Digest }
 export interface DumpFont {
   ref: [number, number];
   key: string;
@@ -28,6 +28,8 @@ export interface DumpFont {
   advances?: Digest;
   /** ライセンスの印（sfnt は OS/2、Type 1 は FontInfo）。null は印なし */
   fsType?: number | null;
+  /** 輪郭の要約（--outlines のとき、CFF） */
+  outlines?: Digest;
   cff?: DumpCff;
   // cff
   name?: string | null;
@@ -38,10 +40,10 @@ export interface DumpFont {
   glyphs?: string[];
 }
 
-export function fontToolsDump(paths: string[], pw: (path: string) => string): Map<string, DumpFont[] | null> {
+export function fontToolsDump(paths: string[], pw: (path: string) => string, flags: string[] = []): Map<string, DumpFont[] | null> {
   const tool = fileURLToPath(new URL("../tools/font_dump.py", import.meta.url));
   const input = paths.map((p) => `${p}\t${pw(p)}\n`).join("");
-  const r = spawnSync(process.env.PDF_EDITOR_PYTHON ?? "python3", [tool], { input, maxBuffer: 1 << 30, timeout: 1_800_000 });
+  const r = spawnSync(process.env.PDF_EDITOR_PYTHON ?? "python3", [tool, ...flags], { input, maxBuffer: 1 << 30, timeout: 1_800_000 });
   if (r.error) throw r.error;
   if (r.status !== 0) throw new Error(`font_dump.py failed: ${r.stderr.toString().slice(0, 2000)}`);
   const out = new Map<string, DumpFont[] | null>();

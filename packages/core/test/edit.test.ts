@@ -1,7 +1,7 @@
 // その場での書き換え（Phase 2）：行の文字を書き換え、文字を描く命令だけを書き直す。
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { DocumentEditor, EditError, PdfDocument, TextExtractor, lineText, loadPredefined } from "../src";
+import { DocumentEditor, EditError, PdfDict, PdfDocument, PdfRef, TextExtractor, lineText, loadPredefined } from "../src";
 import { PdfBuilder, enc } from "./helpers/build";
 import { empty, font as trueTypeFont, simple, square } from "./helpers/truetype";
 import { HELVETICA, build, contentOf, edit, lineOf, lines, open, placed, streamText } from "./helpers/edit";
@@ -911,5 +911,52 @@ describe("taking a missing glyph from a font installed on the computer", () => {
     // 編集可（0x0008）なら使える
     expect(e.addFontSource(installed(0x00050000, 0x0008))).toBe(1);
     expect(e.page(0).replace(0, { from: 2, to: 2, text: "Ç" })).toMatchObject({ changed: true, supplied: ["Ç"] });
+  });
+});
+
+describe("typing a character whose glyph the font's program already has", () => {
+  const str = (b: Uint8Array) => String.fromCharCode(...b);
+  const A = simple([square(10, 0, 600, 700)]);
+  const B = simple([square(20, 0, 560, 700)]);
+  const C = simple([square(40, -200, 560, 720)]);
+  /** プログラム：A・B・Ç（(3,1) の cmap で引ける）。辞書は A・B だけ */
+  const program = str(trueTypeFont({ glyphs: [empty, A, B, C], advances: [500, 667, 667, 611], cmap: [[3, 1, { 65: 1, 66: 2, 0xc7: 3 }]], post: [".notdef", "A", "B", "Ccedilla"] }));
+  const descriptor = "<< /Type /FontDescriptor /FontName /ABCDEF+Test /Flags 32 /FontBBox [0 -200 700 900] /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 /FontFile2 14 0 R >>";
+
+  it("maps a code to the glyph without adding one (simple font)", () => {
+    const e = open(
+      "BT /F1 12 Tf 100 700 Td (AB) Tj ET",
+      { 10: "<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+Test /FirstChar 65 /LastChar 66 /Widths [667 667] /Encoding /WinAnsiEncoding /FontDescriptor 12 0 R >>", 12: descriptor, 14: ["", program] },
+      "<< /Font << /F1 10 0 R >> >>",
+    );
+    expect(e.page(0).replace(0, { from: 2, to: 2, text: "Ç" })).toMatchObject({ changed: true, supplied: ["Ç"] });
+    expect(lines(e)).toEqual(["ABÇ"]);
+    // プログラム・記述子はそのまま。辞書に字幅とコードだけ
+    const font = e.doc.getObject(10, 0) as PdfDict;
+    expect(font.get("FontDescriptor")).toEqual(new PdfRef(12, 0));
+    expect([font.get("FirstChar"), font.get("LastChar")]).toEqual([65, 0xc7]);
+  });
+
+  it("uses the CID another font sharing the program draws it with (CID font)", () => {
+    // F1・F2 は同じ CIDFont のプログラムを使う。F2 の辞書は Ç（CID 3）を持つ
+    const type0 = (cid: number, w: string, tu: number) =>
+      `<< /Type /Font /Subtype /Type0 /BaseFont /ABCDEF+Test /Encoding /Identity-H /DescendantFonts [${cid} 0 R] /ToUnicode ${tu} 0 R >>`;
+    const cidFont = (w: string) => `<< /Type /Font /Subtype /CIDFontType2 /BaseFont /ABCDEF+Test /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor 12 0 R /DW 1000 /W ${w} >>`;
+    const tu = (pairs: string) => ["", `begincmap 1 begincodespacerange <0000> <FFFF> endcodespacerange ${pairs} endcmap`] as [string, string];
+    const e = open(
+      "BT /F1 12 Tf 100 700 Td <00010002> Tj ET BT /F2 12 Tf 100 600 Td <0003> Tj ET",
+      {
+        10: type0(20, "", 30), 11: type0(21, "", 31), 12: descriptor, 14: ["", program],
+        20: cidFont("[1 [667 667]]"), 21: cidFont("[3 [611]]"),
+        30: tu("2 beginbfchar <0001> <0041> <0002> <0042> endbfchar"), 31: tu("1 beginbfchar <0003> <00C7> endbfchar"),
+      },
+      "<< /Font << /F1 10 0 R /F2 11 0 R >> >>",
+    );
+    expect(lines(e)).toEqual(["AB", "Ç"]);
+    expect(e.page(0).replace(0, { from: 2, to: 2, text: "Ç" })).toMatchObject({ changed: true, supplied: ["Ç"] });
+    expect(lines(e)).toEqual(["ABÇ", "Ç"]);
+    const cid = e.doc.getObject(20, 0) as PdfDict;
+    expect(cid.get("W")).toEqual([1, [667, 667], 3, [611]]);
+    expect(cid.get("FontDescriptor")).toEqual(new PdfRef(12, 0));
   });
 });

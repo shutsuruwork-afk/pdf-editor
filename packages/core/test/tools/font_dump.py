@@ -13,6 +13,10 @@ FONT is {"ref": [num, gen], "key": "FontFile2", "kind": "sfnt" | "cff" | "type1"
   type1: "name", "encoding": 256 glyph names ("" for none) | "Standard" | null, "glyphs": CharStrings names, sorted,
          "fsType": FontInfo /FSType (null without one)
 and "errors": {part: message} for the parts fontTools cannot read.
+With --raw, each input line names a font file (CFF or sfnt) instead of a PDF.
+With --outlines, cff also has "outlines": {"count", "hash"} of the lines "gid:width:path" (the path as fontTools'
+T2CharString draws it: M x y, L x y, C x1 y1 x2 y2 x y, numbers as round(v * 1000); closePath left out;
+"gid:error" when it cannot draw the glyph).
 The cmap hash is sha1 of the "code:gid" lines (gid 0 left out) in code order; the advances hash, of the advances
 in glyph order joined by ",". With --detail, the full maps are written instead of the hashes.
 
@@ -26,6 +30,7 @@ from fontTools.encodings.StandardEncoding import StandardEncoding
 from fontTools.misc import psLib
 
 DETAIL = "--detail" in sys.argv
+OUTLINES = "--outlines" in sys.argv
 logging.disable(logging.WARNING)  # fontTools warns about odd fonts on stderr; what it cannot read is in "errors"
 
 
@@ -97,9 +102,13 @@ def cff_info(cff):
     found = re.search(r"/FSType\s+(\d+)\s+def\b", ps) if isinstance(ps, str) else None
     out["fsType"] = int(found.group(1)) if found else None
     if ros:
+        if OUTLINES:
+            out["outlines"] = outlines(top, charset)
         out["charset"] = [0 if n == ".notdef" else int(n[3:]) for n in charset]
         out["encoding"] = None
         return out
+    if OUTLINES:
+        out["outlines"] = outlines(top, charset)
     out["charset"] = charset
     enc = getattr(top, "Encoding", "StandardEncoding")
     names = set(charset)
@@ -110,6 +119,33 @@ def cff_info(cff):
         return out
     out["encoding"] = ["" if n == ".notdef" else n for n in enc]
     return out
+
+
+def outlines(top, charset):
+    from fontTools.pens.recordingPen import RecordingPen
+
+    def num(v):
+        return str(round(v * 1000))
+
+    lines = []
+    for gid, name in enumerate(charset):
+        cs = top.CharStrings[name]
+        pen = RecordingPen()
+        try:
+            cs.draw(pen)
+        except Exception as e:  # noqa: BLE001
+            lines.append(f"{gid}:error")
+            continue
+        ops = []
+        for op, args in pen.value:
+            if op == "moveTo":
+                ops.append("M " + " ".join(num(v) for p in args for v in p))
+            elif op == "lineTo":
+                ops.append("L " + " ".join(num(v) for p in args for v in p))
+            elif op == "curveTo":
+                ops.append("C " + " ".join(num(v) for p in args for v in p))
+        lines.append(f"{gid}:{num(cs.width)}:{' '.join(ops)}")
+    return digest(lines)
 
 
 def cff(data):
@@ -171,7 +207,25 @@ def fonts(pdf):
     return out
 
 
+def raw(path):
+    """--raw: the line names a font file (CFF or sfnt), not a PDF."""
+    data = open(path, "rb").read()
+    entry = {"ref": [0, 0], "key": "file"}
+    reader = kind(data)
+    try:
+        entry.update(reader(data))
+    except Exception as e:  # noqa: BLE001
+        entry["kind"] = reader.__name__
+        entry.setdefault("errors", {})["font"] = f"{type(e).__name__}: {e}"[:300]
+    return [entry]
+
+
 def main():
+    if "--raw" in sys.argv:
+        for line in sys.stdin:
+            path = line.rstrip("\n").partition("\t")[0]
+            print(json.dumps({"file": path, "fonts": raw(path)}), flush=True)
+        return
     for line in sys.stdin:
         path, _, password = line.rstrip("\n").partition("\t")
         try:

@@ -1,7 +1,7 @@
 // フォントに字を足す（src/edit/supplement.ts）：TrueType の書体の辞書とプログラムを、前からのコードを変えずに広げる。
 // 描画の確かめ（poppler が足した字を取り寄せ元と同じに描く）は、コーパスの gate にある。
 import { describe, expect, it } from "vitest";
-import { EditError, FontLoader, PdfDict, PdfDocument, PdfName, PdfRef, PdfStream, extendTrueTypeFont, parseSfnt, trueTypeOutline, type PdfObject } from "../src";
+import { EditError, FontLoader, PdfDict, PdfDocument, PdfName, PdfRef, PdfStream, extendFont, parseSfnt, trueTypeOutline, type PdfObject } from "../src";
 import { PdfBuilder, enc } from "./helpers/build";
 import { empty, font, simple, square } from "./helpers/truetype";
 
@@ -47,7 +47,7 @@ describe("extending a simple TrueType font", () => {
 
   it("uses the code the encoding already names, so no Differences are needed", () => {
     const doc = pdf(winAnsi, program([[3, 1, { 65: 1, 66: 2 }]]));
-    const r = extendTrueTypeFont(doc, ref, [{ text: "Ç", source, gid: 1 }], new Set([65, 66]));
+    const r = extendFont(doc, ref, [{ text: "Ç", glyph: { format: "TrueType", sfnt: source, gid: 1 } }], new Set([65, 66]));
     expect([...r.codes]).toEqual([["Ç", Uint8Array.of(0xc7)]]);
     expect(r.changes.map((c) => c.ref)).toEqual([ref]);
     apply(doc, r.changes);
@@ -70,7 +70,7 @@ describe("extending a simple TrueType font", () => {
 
   it("takes a free code and names it in Differences when the encoding has no code for the character", () => {
     const doc = pdf(winAnsi, program([[3, 1, { 65: 1, 66: 2 }]]));
-    const r = extendTrueTypeFont(doc, ref, [{ text: "Ā", source, gid: 2 }, { text: "Ç", source, gid: 1 }], new Set([65, 66]));
+    const r = extendFont(doc, ref, [{ text: "Ā", glyph: { format: "TrueType", sfnt: source, gid: 2 } }, { text: "Ç", glyph: { format: "TrueType", sfnt: source, gid: 1 } }], new Set([65, 66]));
     const codes = new Map([...r.codes].map(([t, b]) => [t, b[0]!]));
     // 基本の表に名前のないコードを先に、なければ大きいコードから（WinAnsi の空きは bullet が埋めている）
     expect(codes.get("Ā")).toBe(0xff);
@@ -86,14 +86,14 @@ describe("extending a simple TrueType font", () => {
     // 内容が 0xC7（WinAnsi の Ccedilla）をこのフォントで描いている。字形がないので今は何も（または .notdef を）描くが、
     // Ç の字形を足すと、名前から同じ字形に着いて、そこに Ç が現れる（ほかの場所の見え方が変わる）
     const doc = pdf(winAnsi, program([[3, 1, { 65: 1, 66: 2 }]]));
-    expect(() => extendTrueTypeFont(doc, ref, [{ text: "Ç", source, gid: 1 }], new Set([65, 66, 0xc7]))).toThrow(/code 199, which the document draws/);
+    expect(() => extendFont(doc, ref, [{ text: "Ç", glyph: { format: "TrueType", sfnt: source, gid: 1 } }], new Set([65, 66, 0xc7]))).toThrow(/code 199, which the document draws/);
   });
 
   it("maps codes through the (3,0) cmap for a symbolic font, and writes a /ToUnicode for the new code only", () => {
     const symbolic = "<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+Test /FirstChar 65 /LastChar 66 /Widths [667 667] /FontDescriptor 11 0 R >>";
     const doc = pdf(symbolic, program([[3, 0, { 65: 1, 66: 2 }]]), "/Flags 4");
     const before = read(doc, Uint8Array.of(65, 66));
-    const r = extendTrueTypeFont(doc, ref, [{ text: "Ç", source, gid: 1 }], new Set([65, 66]));
+    const r = extendFont(doc, ref, [{ text: "Ç", glyph: { format: "TrueType", sfnt: source, gid: 1 } }], new Set([65, 66]));
     const code = r.codes.get("Ç")![0]!;
     apply(doc, r.changes);
     const dict = doc.resolve(ref) as PdfDict;
@@ -106,7 +106,7 @@ describe("extending a simple TrueType font", () => {
   it("adds to an existing /ToUnicode, after what it already maps", () => {
     const cmap = enc("/CIDInit /ProcSet findresource begin 12 dict begin begincmap 1 begincodespacerange <00> <FF> endcodespacerange 2 beginbfchar <41> <0041> <42> <0042> endbfchar endcmap end end");
     const doc = pdf(winAnsi.replace(">>", "/ToUnicode 13 0 R >>"), program([[3, 1, { 65: 1, 66: 2 }]]), "/Flags 32", { 13: ["", cmap] });
-    const r = extendTrueTypeFont(doc, ref, [{ text: "Ç", source, gid: 1 }], new Set([65, 66]));
+    const r = extendFont(doc, ref, [{ text: "Ç", glyph: { format: "TrueType", sfnt: source, gid: 1 } }], new Set([65, 66]));
     apply(doc, r.changes);
     const text = latin1(doc.decodeStream(doc.resolve((doc.resolve(ref) as PdfDict).get("ToUnicode")) as PdfStream));
     expect(text).toContain("<41> <0041> <42> <0042> endbfchar \n1 beginbfchar\n<C7> <00C7>\nendbfchar\nendcmap end end");
@@ -116,7 +116,7 @@ describe("extending a simple TrueType font", () => {
   it("writes a one-byte code into a /ToUnicode that declares a two-byte codespace but maps one-byte codes (as Word writes)", () => {
     const cmap = enc("/CIDInit /ProcSet findresource begin 12 dict begin begincmap 1 begincodespacerange <0000> <FFFF> endcodespacerange 1 beginbfchar <41> <0041> endbfchar endcmap end end");
     const doc = pdf(winAnsi.replace(">>", "/ToUnicode 13 0 R >>"), program([[3, 1, { 65: 1, 66: 2 }]]), "/Flags 32", { 13: ["", cmap] });
-    const r = extendTrueTypeFont(doc, ref, [{ text: "Ç", source, gid: 1 }], new Set([65, 66]));
+    const r = extendFont(doc, ref, [{ text: "Ç", glyph: { format: "TrueType", sfnt: source, gid: 1 } }], new Set([65, 66]));
     apply(doc, r.changes);
     expect(latin1(doc.decodeStream(doc.resolve((doc.resolve(ref) as PdfDict).get("ToUnicode")) as PdfStream))).toContain("<C7> <00C7>");
     expect(read(doc, Uint8Array.of(0xc7, 65))).toMatchObject([{ unicode: "Ç" }, { unicode: "A" }]);
@@ -125,7 +125,7 @@ describe("extending a simple TrueType font", () => {
   it("does not widen /Widths over a code that has a glyph but no width", () => {
     // 0xA9（WinAnsi の copyright）は字形があるが、/Widths（65〜66）の外。0xC7 まで広げると、0xA9 に MissingWidth を書くことになる
     const doc = pdf(winAnsi, program([[3, 1, { 65: 1, 66: 2, 0xa9: 2 }]]));
-    const r = extendTrueTypeFont(doc, ref, [{ text: "Ç", source, gid: 1 }], new Set([65, 66]));
+    const r = extendFont(doc, ref, [{ text: "Ç", glyph: { format: "TrueType", sfnt: source, gid: 1 } }], new Set([65, 66]));
     // 0xA9 を挟まない、いちばん大きいコード
     expect([...r.codes]).toEqual([["Ç", Uint8Array.of(0xa8)]]);
     apply(doc, r.changes);
@@ -136,7 +136,7 @@ describe("extending a simple TrueType font", () => {
   it("refuses when every code is taken", () => {
     const doc = pdf(winAnsi, program([[3, 1, { 65: 1, 66: 2 }]]));
     const all = new Set([...Array(256).keys()]);
-    expect(() => extendTrueTypeFont(doc, ref, [{ text: "Ç", source, gid: 1 }], all)).toThrow(EditError);
+    expect(() => extendFont(doc, ref, [{ text: "Ç", glyph: { format: "TrueType", sfnt: source, gid: 1 } }], all)).toThrow(EditError);
   });
 });
 
@@ -147,7 +147,7 @@ describe("extending a TrueType CID font", () => {
   it("gives the new glyph the CID of its glyph number, with its width, Unicode and CIDSet bit", () => {
     const toUnicode = enc("begincmap 1 begincodespacerange <0000> <FFFF> endcodespacerange 2 beginbfchar <0001> <0041> <0002> <0042> endbfchar endcmap");
     const doc = pdf(type0("/ToUnicode 13 0 R"), program([]), "/Flags 32 /CIDSet 14 0 R", { 20: cidFont(), 13: ["", toUnicode], 14: ["", Uint8Array.of(0b0110_0000)] });
-    const r = extendTrueTypeFont(doc, ref, [{ text: "Ç", source, gid: 1 }], new Set([1, 2]));
+    const r = extendFont(doc, ref, [{ text: "Ç", glyph: { format: "TrueType", sfnt: source, gid: 1 } }], new Set([1, 2]));
     expect([...r.codes]).toEqual([["Ç", Uint8Array.of(0, 3)]]);
     expect(r.changes.map((c) => `${c.ref.num}`)).toEqual(["10", "20"]);
     apply(doc, r.changes);
@@ -166,7 +166,7 @@ describe("extending a TrueType CID font", () => {
     // CID 1, 2 → グリフ 1, 2
     const map = Uint8Array.of(0, 0, 0, 1, 0, 2);
     const doc = pdf(type0(), program([]), "/Flags 32", { 20: cidFont("/CIDToGIDMap 15 0 R"), 15: ["", map] });
-    const r = extendTrueTypeFont(doc, ref, [{ text: "Ç", source, gid: 1 }], new Set([1, 2]));
+    const r = extendFont(doc, ref, [{ text: "Ç", glyph: { format: "TrueType", sfnt: source, gid: 1 } }], new Set([1, 2]));
     expect([...r.codes]).toEqual([["Ç", Uint8Array.of(0, 3)]]);
     apply(doc, r.changes);
     const cid = doc.resolve(new PdfRef(20, 0)) as PdfDict;
@@ -177,6 +177,6 @@ describe("extending a TrueType CID font", () => {
 
   it("refuses an encoding other than Identity", () => {
     const doc = pdf(type0().replace("/Identity-H", "/UniJIS-UCS2-H"), program([]), "/Flags 32", { 20: cidFont() });
-    expect(() => extendTrueTypeFont(doc, ref, [{ text: "Ç", source, gid: 1 }], new Set([1]))).toThrow(/Identity/);
+    expect(() => extendFont(doc, ref, [{ text: "Ç", glyph: { format: "TrueType", sfnt: source, gid: 1 } }], new Set([1]))).toThrow(/Identity/);
   });
 });
