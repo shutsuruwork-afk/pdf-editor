@@ -87,8 +87,13 @@ function initialState(ctm: Matrix): State {
   return { ctm, font: null, fontSize: 0, charSpacing: 0, wordSpacing: 0, hScale: 1, leading: 0, rise: 0, renderMode: 0, fill: BLACK, stroke: BLACK };
 }
 
-/** 1ページで実行する命令の上限（入れ子のフォームで指数的に増える入力を止める） */
+/** 1ページで実行する命令の上限の既定値（入れ子のフォームで指数的に増える入力を止める） */
 const MAX_OPS = 5_000_000;
+
+export interface TextExtractorOptions {
+  /** 1ページで実行する命令の上限（既定 500 万） */
+  readonly maxOperations?: number;
+}
 /** 1ページで取り出す文字の上限 */
 const MAX_CHARS = 2_000_000;
 /** フォーム XObject の入れ子の上限 */
@@ -98,8 +103,14 @@ export class TextExtractor {
   readonly fonts: FontLoader;
   private readonly forms = new Map<string, ContentOp[] | string>();
 
-  constructor(private readonly doc: PdfDocument) {
+  readonly maxOperations: number;
+
+  constructor(
+    private readonly doc: PdfDocument,
+    options: TextExtractorOptions = {},
+  ) {
     this.fonts = new FontLoader(doc);
+    this.maxOperations = options.maxOperations ?? MAX_OPS;
   }
 
   /** ページ（getPages の辞書）の文字。 */
@@ -235,9 +246,9 @@ class Run {
     };
 
     for (let i = 0; i < ops.length && !this.stopped; i++) {
-      if (++this.ops > MAX_OPS) {
+      if (++this.ops > this.extractor.maxOperations) {
         this.stopped = true;
-        this.problems.push(`more than ${MAX_OPS} operations; the rest is not read`);
+        this.problems.push(`more than ${this.extractor.maxOperations} operations; the rest is not read`);
         break;
       }
       const { operator, operands: a } = ops[i]!;

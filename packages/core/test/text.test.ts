@@ -1,13 +1,13 @@
 // 文字の抽出（§9.4）：位置・送り・テキスト状態・フォーム XObject・元の命令への対応。
 import { describe, expect, it } from "vitest";
-import { PdfDocument, PdfRef, TextExtractor, parseContent, type PageText } from "../src";
-import { PdfBuilder, enc } from "./helpers/build";
+import { PdfDocument, PdfRef, TextExtractor, parseContent, type PageText, type TextExtractorOptions } from "../src";
+import { PdfBuilder, basicObjects, enc } from "./helpers/build";
 
 const HELVETICA = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>";
 const COURIER = "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>";
 
 /** 1: カタログ、2: ページ木（resources を受け継がせる）、3: ページ、4: コンテンツ。ほかは objects（[辞書, 中身] はストリーム）。 */
-function pageText(content: string, objects: Record<number, string | [string, string]> = {}, resources = "<< /Font << /F1 10 0 R >> >>"): PageText {
+function pageText(content: string, objects: Record<number, string | [string, string]> = {}, resources = "<< /Font << /F1 10 0 R >> >>", options: TextExtractorOptions = {}): PageText {
   const b = new PdfBuilder();
   b.obj(1, "<< /Type /Catalog /Pages 2 0 R >>");
   b.obj(2, `<< /Type /Pages /Kids [3 0 R] /Count 1 /Resources ${resources} >>`);
@@ -20,7 +20,7 @@ function pageText(content: string, objects: Record<number, string | [string, str
   }
   b.xrefTable(`<< /Size ${Math.max(...Object.keys(all).map(Number)) + 1} /Root 1 0 R >>`);
   const doc = PdfDocument.load(b.bytes());
-  return new TextExtractor(doc).page(doc.getPages()[0]!.dict);
+  return new TextExtractor(doc, options).page(doc.getPages()[0]!.dict);
 }
 
 const round = (x: number) => Math.round(x * 1000) / 1000 + 0;
@@ -169,8 +169,12 @@ describe("text extraction", () => {
     const forms: Record<number, [string, string]> = {};
     for (let n = 11; n <= 20; n++) forms[n] = [`/Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources << /XObject << /N ${n + 1} 0 R >> /Font << /F1 10 0 R >> >>`, `${"/N Do ".repeat(10)} BT /F1 1 Tf (a) Tj ET`];
     forms[21] = ["/Type /XObject /Subtype /Form /BBox [0 0 1 1]", ""];
-    const t = pageText("/X Do", forms, "<< /XObject << /X 11 0 R >> >>");
-    expect(t.problems.some((p) => /more than \d+ operations/.test(p))).toBe(true);
+    // 10 段 × 10 回で 10^10 個のフォーム。上限（ここでは小さくして時間を短く）で止まる
+    const t = pageText("/X Do", forms, "<< /XObject << /X 11 0 R >> >>", { maxOperations: 100_000 });
+    expect(t.problems).toContain("more than 100000 operations; the rest is not read");
+    const b = basicObjects(new PdfBuilder());
+    b.xrefTable("<< /Size 5 /Root 1 0 R >>");
+    expect(new TextExtractor(PdfDocument.load(b.bytes())).maxOperations).toBe(5_000_000);
   });
 });
 

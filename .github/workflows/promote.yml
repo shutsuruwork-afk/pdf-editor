@@ -12,7 +12,8 @@ permissions:
   contents: read
 jobs:
   gate:
-    runs-on: ubuntu-latest
+    # 手元の環境と同じ版の Ubuntu（qpdf・poppler の版が同じ）。コーパスの基準は道具の版に依存するため、latest にしない。
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with: { fetch-depth: 0 }

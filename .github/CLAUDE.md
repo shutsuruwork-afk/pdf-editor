@@ -15,6 +15,8 @@
 - gate は qpdf と poppler-utils、pikepdf（`packages/core/test/tools/requirements.txt`、版とハッシュで固定）、
   画面の検査用の Chromium（Playwright）を入れてから走る（`promote.yml`）。
   外部ツールがなければ、その検査は飛ばさず失敗させる。
+- gate のジョブは `ubuntu-24.04` で走らせる（手元の環境と同じ qpdf・poppler の版）。コーパスの基準（文字の比較など）は
+  道具の版に依存するので `ubuntu-latest` にしない。版を上げるときは、手元と CI をそろえて基準を作り直す。
 - `pnpm gate` は最初に `scripts/corpus.sh` で実在のPDFのコーパスを取ってくる（ネットワークが要る）。
 - gate のテストは必ず再現可能にする（乱数は固定の種）。揺らぐテストは main を止める。
 
