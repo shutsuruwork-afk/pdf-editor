@@ -1,4 +1,5 @@
 // その場での書き換え（Phase 2）：行の文字を書き換え、文字を描く命令だけを書き直す。
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { DocumentEditor, EditError, PdfDocument, TextExtractor, lineText, loadPredefined } from "../src";
 import { PdfBuilder, enc } from "./helpers/build";
@@ -684,5 +685,36 @@ describe("what a font can write", () => {
     const e = open("BT /F1 10 Tf 100 700 Td (a) Tj ET", { 10: `${HELVETICA.slice(0, -2)}/Encoding /WinAnsiEncoding >>` });
     edit(e, "a", "a", "é€—");
     expect(contentOf(e)).toBe("BT /F1 10 Tf 100 700 Td (\xe9\x80\x97) Tj ET");
+  });
+});
+
+describe("documents whose author forbids changes", () => {
+  // qpdf で暗号化したもの（test/fixtures/make.mjs）。利用者パスワードは空、所有者パスワードは "owner"
+  const fixture = (name: string) => new Uint8Array(readFileSync(new URL(`fixtures/${name}`, import.meta.url)));
+
+  it.each(["aes-256-no-modify.pdf", "rc4-40-no-modify.pdf", "aes-128-annotate-only.pdf"])("locks every line of %s, unless opened by the owner", (name) => {
+    const doc = PdfDocument.load(fixture(name));
+    expect(doc.mayModify).toBe(false);
+    const page = new DocumentEditor(doc).page(0);
+    const contents = doc.getPages()[0]!.dict.get("Contents");
+    expect(page.lines.map((l) => [l.line.text, l.locked])).toEqual([["Hello, encrypted world", "restricted"]]);
+    expect(() => page.replace(0, { from: 0, to: 5, text: "Howdy" })).toThrow(EditError);
+    expect(doc.getPages()[0]!.dict.get("Contents")).toBe(contents);
+    expect(new DocumentEditor(doc).page(0).lines[0]!.line.text).toBe("Hello, encrypted world");
+
+    // 所有者パスワードで開けば、すべて許される（§7.6.4.1）
+    const owned = PdfDocument.load(fixture(name), { password: "owner" });
+    expect(owned.mayModify).toBe(true);
+    const editor = new DocumentEditor(owned);
+    expect(editor.page(0).replace(0, { from: 0, to: 5, text: "Howdy" })).toMatchObject({ changed: true, rejected: [] });
+    expect(editor.page(0).lines.map((l) => [l.line.text, l.locked])).toEqual([["Howdy, encrypted world", null]]);
+  });
+
+  it("lets anyone change a document that allows it", () => {
+    for (const name of ["plain.pdf", "aes-256.pdf", "rc4-40.pdf"]) {
+      const doc = PdfDocument.load(fixture(name));
+      expect(doc.mayModify).toBe(true);
+      expect(new DocumentEditor(doc).page(0).lines[0]!.locked).toBeNull();
+    }
   });
 });

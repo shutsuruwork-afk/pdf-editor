@@ -76,7 +76,7 @@ bug1770750.pdf	1	0/1	0/0	0	-	-	-
 bug1782564.pdf	1	0/1	0/0	0	-	-	-
 bug1799927.pdf	1	0/0	0/0	0	-	-	-
 bug1811510.pdf	1	0/4	0/0	0	-	-	-
-bug1815476.pdf	1	34/35	11/11	0	same	external	external
+bug1815476.pdf	1	0/35	0/0	0	-	-	-
 bug1844576.pdf	1	0/2	0/0	0	-	-	-
 bug1863910.pdf	1	0/0	0/0	0	-	-	-
 bug1871353.1.pdf	1	0/1	0/0	0	-	-	-
@@ -99,7 +99,7 @@ bug852992_reduced.pdf	1	0/0	0/0	0	-	-	-
 bug860632.pdf	1	1/1	5/5	0	same	drawn	drawn
 bug868745.pdf	1	1/1	5/5	0	same	drawn	drawn
 bug893730.pdf	1	1/1	5/5	0	same	drawn	drawn
-bug900822.pdf	1	10/10	11/11	0	same	drawn	drawn
+bug900822.pdf	1	0/10	0/0	0	-	-	-
 bug920426.pdf	1	1/1	2/4	0	same	nothing	-
 bug_jpx.pdf	1	0/0	0/0	0	-	-	-
 canvas.pdf	2	180/180	20/20	0	same	drawn	drawn
@@ -295,7 +295,7 @@ issue9252.pdf	1	1/1	5/5	0	same	external	external
 issue9291.pdf	1	1/1	5/5	0	same	external	external
 issue9534_reduced.pdf	1	1/1	5/5	0	same	drawn	drawn
 issue9915_reduced.pdf	1	1/1	5/5	0	same	drawn	nothing:U+72
-issue9972-1.pdf	1	45/45	11/11	0	same	drawn	drawn
+issue9972-1.pdf	1	0/45	0/0	0	-	-	-
 issue_cff_unsigned_bbox.pdf	1	1/1	2/3	0	-	-	-
 jbig2_file_header.pdf	1	0/0	0/0	0	-	-	-
 jpx_numcomps.pdf	1	0/0	0/0	0	-	-	-

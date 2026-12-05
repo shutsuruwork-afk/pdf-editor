@@ -66,6 +66,14 @@ export class SecurityHandler {
     readonly isOwner: boolean,
   ) {}
 
+  /**
+   * 利用者の権限（§7.6.4.2 表 22 の /P）のビット（1 始まり）が立っているか。所有者パスワードで開いたなら、すべて許す
+   * （§7.6.4.1：所有者パスワードは文書のすべての操作を許す）。
+   */
+  allows(bit: number): boolean {
+    return this.isOwner || ((this.config.p >>> (bit - 1)) & 1) === 1;
+  }
+
   get encryptMetadata(): boolean {
     return this.config.encryptMetadata;
   }

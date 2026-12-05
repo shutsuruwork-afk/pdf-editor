@@ -51,4 +51,9 @@ make("aes-256-raw-password.pdf", enc("Ⅸ", 256)); // SASLprep をかけない�
 // 利用者パスワード "edge-<n>" で qpdf に暗号化させては調べることを、当たるまで繰り返して得た（今のファイルは edge-7）。
 // 終了条件を1つずらした実装はこれを開けない（test/encryption.test.ts）。
 // 注意：AES-256 の他のファイルも同じ理由でバイト単位では再現しない（中身と開き方は同じ）。
+// 変更を許さない文書（§7.6.4.2 の /P のビット4が0）。利用者パスワード（ここでは空）で開くと編集させず、所有者パスワードなら
+// 編集できる。注釈とフォームの欄だけを許すもの（ビット6・9は1）も、内容の変更は許していない
+make("aes-256-no-modify.pdf", enc("", 256, "--modify=none"));
+make("rc4-40-no-modify.pdf", enc("", 40, "--modify=n"));
+make("aes-128-annotate-only.pdf", enc("", 128, "--use-aes=y", "--modify=annotate"));
 rmSync("base.pdf");
