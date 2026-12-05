@@ -3,7 +3,7 @@
 // 小さなフォントを組み立てて、仕様の決まりと、壊れた入力の扱いを確かめる。
 import { deflateSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
-import { FontFormatError, FontLoader, PdfDocument, PdfRef, decrypt, parseCff, parseSfnt, parseType1, sfntUnicodes, type PdfFont } from "../src";
+import { FontFormatError, FontLoader, PdfDocument, PdfRef, decrypt, embeddingPermission, parseCff, parseSfnt, parseType1, programPermission, sfntUnicodes, type PdfFont } from "../src";
 import { PdfBuilder, concat, enc } from "./helpers/build";
 
 const u16 = (v: number) => [(v >> 8) & 255, v & 255];
@@ -471,4 +471,46 @@ describe("hostile font programs", () => {
     expect(sfntUnicodes(s)).toBe(sfntUnicodes(s));
     expect(performance.now() - start).toBeLessThan(15_000);
   }, 60_000);
+});
+
+describe("the embedding permission a font program declares (fsType)", () => {
+  const os2 = (fsType: number) => {
+    const t = new Uint8Array(78);
+    t.set(u16(fsType), 8);
+    return t;
+  };
+
+  it("follows the OpenType bits, the least restrictive winning", () => {
+    expect(embeddingPermission(0)).toEqual({ fsType: 0, usage: "installable", noSubsetting: false, bitmapOnly: false });
+    expect(embeddingPermission(0x0002).usage).toBe("restricted");
+    expect(embeddingPermission(0x0004).usage).toBe("preview");
+    expect(embeddingPermission(0x0008).usage).toBe("editable");
+    // 複数立っていれば、いちばん緩いもの。予約のビットは見ない
+    expect(embeddingPermission(0x000c).usage).toBe("editable");
+    expect(embeddingPermission(0x0006).usage).toBe("preview");
+    expect(embeddingPermission(0x0001).usage).toBe("installable");
+    expect(embeddingPermission(0x0804).usage).toBe("preview");
+    expect(embeddingPermission(0x0308)).toEqual({ fsType: 0x0308, usage: "editable", noSubsetting: true, bitmapOnly: true });
+  });
+
+  it("is read from the OS/2 table, the CFF PostScript string and the Type 1 FontInfo, and is absent when not declared", () => {
+    const tables = { head: head(1000), maxp: maxp(1), hhea: hhea(1), hmtx: hmtx([500]) };
+    const trueType = (extra: Record<string, Uint8Array>) => programPermission({ format: "TrueType", sfnt: parseSfnt(sfnt({ ...tables, ...extra })), cff: null });
+    expect(trueType({ "OS/2": os2(4) })?.usage).toBe("preview");
+    expect(trueType({})).toBeNull();
+
+    // CFF：Top DICT の PostScript（12 21）が指す文字列。標準の文字列は 391 個なので、最初の独自の文字列は SID 391
+    const withPostScript = (ps: string) => parseCff(cff({ numGlyphs: 1, strings: [ps], top: [...int(391), ...operator(1221)] }));
+    expect(withPostScript("/FSType 8 def").fsType).toBe(8);
+    expect(withPostScript("/OrigFontType /TrueType def /FSType 4 def").fsType).toBe(4);
+    expect(withPostScript("/OrigFontType /TrueType def").fsType).toBeNull();
+    expect(parseCff(cff({ numGlyphs: 1 })).fsType).toBeNull();
+    expect(programPermission({ format: "CFF", cff: withPostScript("/FSType 2 def") })?.usage).toBe("restricted");
+
+    const clear = clearPart("StandardEncoding def").replace("/FontMatrix", "/FontInfo 1 dict dup begin /FSType 4 def end readonly def\n/FontMatrix");
+    const t1 = parseType1(type1(clear));
+    expect(t1.fsType).toBe(4);
+    expect(programPermission({ format: "Type1", type1: t1 })?.usage).toBe("preview");
+    expect(parseType1(type1(clearPart("StandardEncoding def"))).fsType).toBeNull();
+  });
 });

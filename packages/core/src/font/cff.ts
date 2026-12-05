@@ -28,6 +28,8 @@ export interface Cff {
   /** 組み込みのエンコーディング：コード → グリフ番号（CID-keyed では null） */
   readonly encoding: ReadonlyMap<number, number> | null;
   readonly fontMatrix: readonly number[];
+  /** ライセンスの印（Top DICT の PostScript に書いた /FSType。OpenType の fsType を写したもの）。なければ null */
+  readonly fsType: number | null;
   readonly problems: readonly string[];
 }
 
@@ -39,6 +41,7 @@ const op = {
   charStrings: 17,
   private: 18,
   fontMatrix: 1207,
+  postScript: 1221,
   ros: 1230,
 } as const;
 
@@ -68,6 +71,9 @@ export function parseCff(data: Uint8Array): Cff {
   const numGlyphs = charStrings.length;
 
   const ros = top.get(op.ros);
+  const postScript = top.get(op.postScript)?.[0];
+  const fs = postScript === undefined ? undefined : /\/FSType\s+(\d+)\s+def\b/.exec(string(postScript))?.[1];
+  const fsType = fs !== undefined && Number(fs) <= 0xffff ? Number(fs) : null;
   const matrix = top.get(op.fontMatrix);
   const fontMatrix = matrix && matrix.length === 6 ? matrix : [0.001, 0, 0, 0.001, 0, 0];
 
@@ -91,6 +97,7 @@ export function parseCff(data: Uint8Array): Cff {
       cids: charset,
       encoding: null,
       fontMatrix,
+      fsType,
       problems,
     };
   }
@@ -103,7 +110,7 @@ export function parseCff(data: Uint8Array): Cff {
     if (!(e instanceof FontFormatError)) throw e;
     problems.push(e.message);
   }
-  return { name, ros: null, numGlyphs, charStrings, glyphNames, cids: null, encoding, fontMatrix, problems };
+  return { name, ros: null, numGlyphs, charStrings, glyphNames, cids: null, encoding, fontMatrix, fsType, problems };
 }
 
 /** INDEX（§5）：数・オフセットの大きさ・オフセットの並び・中身 */

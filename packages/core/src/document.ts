@@ -671,6 +671,10 @@ export class PdfDocument {
   }
 
   /** 今の版で trailer から辿れる間接オブジェクト（番号 → 世代、番号順）。オブジェクトストリームと xref ストリームは除く。 */
+  reachableObjects(): ReadonlyMap<number, number> {
+    return this.liveObjects();
+  }
+
   private liveObjects(): Map<number, number> {
     const live = new Map<number, number>();
     const stack: PdfObject[] = [];

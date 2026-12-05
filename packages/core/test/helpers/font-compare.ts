@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 import { PdfError, PdfStream, parseCff, parseSfnt, parseType1, type Cff, type PdfDocument } from "../../src";
 
 interface Digest { count: number; hash: string }
-interface DumpCff { name: string; numGlyphs: number; ros: [string, string, number] | null; charset: (string | number)[]; encoding: string[] | "Expert" | null }
+interface DumpCff { name: string; numGlyphs: number; ros: [string, string, number] | null; charset: (string | number)[]; encoding: string[] | "Expert" | null; fsType?: number | null }
 export interface DumpFont {
   ref: [number, number];
   key: string;
@@ -26,6 +26,8 @@ export interface DumpFont {
   cmaps?: { platform: number; encoding: number; format: number; count: number; hash: string }[];
   names?: string[] | null;
   advances?: Digest;
+  /** ライセンスの印（sfnt は OS/2、Type 1 は FontInfo）。null は印なし */
+  fsType?: number | null;
   cff?: DumpCff;
   // cff
   name?: string | null;
@@ -117,6 +119,11 @@ function compareSfnt(data: Uint8Array, f: DumpFont): string[] {
     const ours = digest(Array.from({ length: n }, (_, gid) => String(s.advance(gid))));
     if (!same(ours, f.advances)) out.push(`advances ${ours.count} / ${f.advances.count}`);
   }
+  if (f.fsType !== undefined) {
+    const os2 = s.table("OS/2");
+    const ours = os2 && os2.length >= 10 ? (os2[8]! << 8) | os2[9]! : null;
+    if (ours !== f.fsType) out.push(`fsType ${ours} / ${f.fsType}`);
+  }
   if (f.cff) {
     const table = s.table("CFF ");
     if (!table) out.push("no CFF table");
@@ -143,6 +150,7 @@ function compareCff(c: Cff, f: DumpCff): string[] {
   if (c.numGlyphs !== f.numGlyphs) out.push(`numGlyphs ${c.numGlyphs} / ${f.numGlyphs}`);
   const ros = c.ros ? [c.ros.registry, c.ros.ordering, c.ros.supplement] : null;
   if (!same(ros, f.ros)) out.push(`ROS ${JSON.stringify(ros)} / ${JSON.stringify(f.ros)}`);
+  if (f.fsType !== undefined && c.fsType !== f.fsType) out.push(`fsType ${c.fsType} / ${f.fsType}`);
   const charset = c.cids ?? c.glyphNames;
   const k = c.glyphNames ? firstDifference(c.glyphNames, f.charset as string[]) : f.charset.findIndex((x, i) => x !== charset?.[i]);
   if (k >= 0 || charset?.length !== f.charset.length) out.push(`charset at ${k}: ${JSON.stringify(charset?.[k])} / ${JSON.stringify(f.charset[k])}`);
@@ -159,6 +167,7 @@ function compareType1(data: Uint8Array, f: DumpFont): string[] {
   const out: string[] = [];
   const t = parseType1(data);
   if (f.name !== undefined && f.name !== null && t.name !== f.name) out.push(`name ${t.name} / ${f.name}`);
+  if (f.fsType !== undefined && t.fsType !== f.fsType) out.push(`fsType ${t.fsType} / ${f.fsType}`);
   if (f.encoding !== undefined) {
     if (f.encoding === "Standard" || f.encoding === null || t.encoding === "Standard" || t.encoding === null) {
       if (t.encoding !== f.encoding && !(Array.isArray(t.encoding) && f.encoding === null)) out.push(`encoding ${JSON.stringify(t.encoding)?.slice(0, 40)} / ${JSON.stringify(f.encoding)?.slice(0, 40)}`);

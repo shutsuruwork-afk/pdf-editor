@@ -4,18 +4,21 @@ Reads lines "path<TAB>password" on stdin. For each file, writes one JSON line:
   {"file": path, "fonts": [FONT, ...]}  or  {"file": path, "error": msg}
 FONT is {"ref": [num, gen], "key": "FontFile2", "kind": "sfnt" | "cff" | "type1", ...} with, where fontTools can read it:
   sfnt:  "numGlyphs", "unitsPerEm", "cmaps": [{"platform", "encoding", "format", "count", "hash"}],
-         "names": post glyph names in glyph order (or null for post format 3 / no post), "advances": {"count", "hash"}
+         "names": post glyph names in glyph order (or null for post format 3 / no post), "advances": {"count", "hash"},
+         "fsType": OS/2 fsType (null without an OS/2 table)
   cff:   "name", "numGlyphs", "ros": [registry, ordering, supplement] | null,
          "charset": glyph names (name-keyed) or CIDs (CID-keyed),
-         "encoding": 256 glyph names ("" for none) | "Expert" (predefined; fontTools has no table of it) | null
-  type1: "name", "encoding": 256 glyph names ("" for none) | "Standard" | null, "glyphs": CharStrings names, sorted
+         "encoding": 256 glyph names ("" for none) | "Expert" (predefined; fontTools has no table of it) | null,
+         "fsType": the /FSType of the Top DICT PostScript string (null without one)
+  type1: "name", "encoding": 256 glyph names ("" for none) | "Standard" | null, "glyphs": CharStrings names, sorted,
+         "fsType": FontInfo /FSType (null without one)
 and "errors": {part: message} for the parts fontTools cannot read.
 The cmap hash is sha1 of the "code:gid" lines (gid 0 left out) in code order; the advances hash, of the advances
 in glyph order joined by ",". With --detail, the full maps are written instead of the hashes.
 
 The font programs are the decoded streams of /FontFile, /FontFile2 and /FontFile3 of every font descriptor.
 """
-import hashlib, io, json, logging, sys
+import hashlib, io, json, logging, re, sys
 import pikepdf
 from fontTools.ttLib import TTFont
 from fontTools.cffLib import CFFFontSet
@@ -79,6 +82,7 @@ def sfnt(data):
         return {"advances": digest([str(metrics[n][0]) for n in glyph_order() if n in metrics])}
 
     part(out, "hmtx", hmtx)
+    part(out, "OS/2", lambda: {"fsType": font["OS/2"].fsType if "OS/2" in font else None})
     if "CFF " in font:
         part(out, "CFF", lambda: {"cff": cff_info(font["CFF "].cff)})
     return out
@@ -89,6 +93,9 @@ def cff_info(cff):
     charset = list(top.charset)
     ros = getattr(top, "ROS", None)
     out = {"name": cff.fontNames[0], "numGlyphs": len(charset), "ros": list(ros) if ros else None}
+    ps = getattr(top, "PostScript", None)
+    found = re.search(r"/FSType\s+(\d+)\s+def\b", ps) if isinstance(ps, str) else None
+    out["fsType"] = int(found.group(1)) if found else None
     if ros:
         out["charset"] = [0 if n == ".notdef" else int(n[3:]) for n in charset]
         out["encoding"] = None
@@ -120,7 +127,9 @@ def type1(data):
         if isinstance(enc, list):
             names = ["" if n == ".notdef" else n for n in enc]
             enc = "Standard" if enc == StandardEncoding else names
-        return {"name": font.get("FontName"), "encoding": enc, "glyphs": sorted(font["CharStrings"].keys())}
+        info = font.get("FontInfo")
+        fs = info.get("FSType") if isinstance(info, dict) else None
+        return {"name": font.get("FontName"), "encoding": enc, "glyphs": sorted(font["CharStrings"].keys()), "fsType": fs if isinstance(fs, int) else None}
 
     part(out, "font", read)
     return out

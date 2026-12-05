@@ -718,3 +718,57 @@ describe("documents whose author forbids changes", () => {
     }
   });
 });
+
+describe("documents that embed a font whose license forbids editing", () => {
+  // 小さな TrueType（OS/2 の fsType だけが要る）。中身は文字列（1字 = 1バイト）にしてストリームに置く
+  const trueType = (fsType: number | null) => {
+    const u16 = (v: number) => [(v >> 8) & 255, v & 255];
+    const u32 = (v: number) => [(v >>> 24) & 255, (v >> 16) & 255, (v >> 8) & 255, v & 255];
+    const os2 = new Array<number>(78).fill(0);
+    if (fsType !== null) os2.splice(8, 2, ...u16(fsType));
+    const headTable = new Array<number>(54).fill(0);
+    headTable.splice(18, 2, ...u16(1000));
+    const tables: [string, number[]][] = [["head", headTable], ["maxp", [...u32(0x5000), ...u16(1)]], ["hhea", [...new Array<number>(34).fill(0), ...u16(1)]], ["hmtx", [...u16(500), 0, 0]]];
+    if (fsType !== null) tables.push(["OS/2", os2]);
+    let offset = 12 + tables.length * 16;
+    const out = [...u32(0x00010000), ...u16(tables.length), 0, 0, 0, 0, 0, 0];
+    const body: number[] = [];
+    for (const [tag, t] of tables) {
+      out.push(...[...tag].map((c) => c.charCodeAt(0)), 0, 0, 0, 0, ...u32(offset), ...u32(t.length));
+      body.push(...t);
+      offset += t.length;
+    }
+    return String.fromCharCode(...out, ...body);
+  };
+  const font = (fsType: number | null) => ({
+    12: "<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+Licensed /FirstChar 32 /LastChar 32 /Widths [500] /FontDescriptor 13 0 R >>",
+    13: "<< /Type /FontDescriptor /FontName /ABCDEF+Licensed /Flags 32 /FontBBox [0 0 1000 1000] /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 /FontFile2 14 0 R >>",
+    14: ["", trueType(fsType)] as [string, string],
+  });
+  const text = "BT /F1 12 Tf 100 700 Td (Hello World) Tj ET";
+
+  it("locks every line when the font is for preview and print only, or restricted, wherever it is used", () => {
+    for (const fsType of [0x0004, 0x0002, 0x0104]) {
+      // 文字に使っていなくても、ページの資源にあれば文書に含まれる
+      const e = open(text, font(fsType), "<< /Font << /F1 10 0 R /F9 12 0 R >> >>");
+      expect(e.license).toMatchObject({ name: "Licensed", permission: { fsType } });
+      expect(e.page(0).lines.map((l) => l.locked)).toEqual(["license"]);
+      expect(() => e.page(0).replace(0, { from: 0, to: 5, text: "Howdy" })).toThrow(EditError);
+    }
+    // フォーム XObject の資源の中でも同じ
+    const inForm = open("/X1 Do " + text, { ...font(4), 15: ["/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << /Font << /F9 12 0 R >> >>", ""] }, "<< /Font << /F1 10 0 R >> /XObject << /X1 15 0 R >> >>");
+    expect(inForm.page(0).lines.map((l) => l.locked)).toEqual(["license"]);
+  });
+
+  it("lets the document be edited when the font allows it, declares nothing, or is not part of the document", () => {
+    for (const fsType of [0x0000, 0x0008, 0x000c, null]) {
+      const e = open(text, font(fsType), "<< /Font << /F1 10 0 R /F9 12 0 R >> >>");
+      expect(e.license).toBeNull();
+      expect(e.page(0).lines.map((l) => l.locked)).toEqual([null]);
+    }
+    // どこからも辿れないフォント（保存すると消えるもの）は、文書に含まれない
+    const orphan = open(text, font(4));
+    expect(orphan.license).toBeNull();
+    expect(orphan.page(0).replace(0, { from: 0, to: 5, text: "Howdy" })).toMatchObject({ changed: true });
+  });
+});

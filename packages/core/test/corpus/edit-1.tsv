@@ -58,7 +58,7 @@ blendmode.pdf	1	17/18	11/11	0	same	external	external
 bug1001080.pdf	1	4/4	11/11	0	same	drawn	drawn
 bug1019475_2.pdf	1	3/3	11/11	0	same	drawn	drawn
 bug1027533.pdf	1	1/1	2/3	0	-	-	-
-bug1050040.pdf	1	1/1	5/5	0	same	drawn	drawn
+bug1050040.pdf	1	0/1	0/0	0	-	-	-
 bug1068432.pdf	1	1/1	4/4	0	same	drawn	-
 bug1146106.pdf	1	17/17	6/9	0	-	-	-
 bug1175962.pdf	1	9/9	11/11	0	same	drawn	drawn
@@ -149,7 +149,7 @@ issue12504.pdf	1	3/3	11/11	0	same	drawn	drawn
 issue12750.pdf	1	3/3	10/11	0	same	drawn	drawn
 issue12823.pdf	1	10/10	11/11	0	same	drawn	drawn
 issue12963.pdf	3	56/202	11/11	0	same	external	external
-issue13147.pdf	1	1/1	5/5	0	same	drawn	drawn
+issue13147.pdf	1	0/1	0/0	0	-	-	-
 issue13211.pdf	1	43/43	9/9	0	-	-	-
 issue13269.pdf	1	0/0	0/0	0	-	-	-
 issue13325_reduced.pdf	1	0/0	0/0	0	-	-	-
@@ -176,7 +176,7 @@ issue15759.pdf	1	2/2	8/8	0	same	drawn	drawn
 issue15818.pdf	1	0/1	0/0	0	-	-	-
 issue15977_reduced.pdf	1	1/1	2/3	0	-	-	-
 issue16063.pdf	1	12/12	11/11	0	same	drawn	drawn
-issue16176.pdf	1	1/1	2/3	0	-	-	-
+issue16176.pdf	1	0/1	0/0	0	-	-	-
 issue16263.pdf	1	160/160	6/9	0	-	-	-
 issue16316.pdf	1	86/86	11/11	0	same	nothing	nothing:U+35
 issue16538.pdf	1	20/20	11/11	0	same	drawn	drawn
@@ -254,7 +254,7 @@ issue5567.pdf	1	0/0	0/0	0	-	-	-
 issue5686.pdf	1	1/1	5/5	0	same	drawn	drawn
 issue5734.pdf	1	1/1	5/5	0	same	drawn	drawn
 issue5801.pdf	1	9/9	6/9	0	-	-	-
-issue5874.pdf	1	3/9	2/2	0	same	drawn	drawn
+issue5874.pdf	1	0/9	0/0	0	-	-	-
 issue5954.pdf	1	0/1	0/0	0	-	-	-
 issue6006.pdf	1	0/0	0/0	0	-	-	-
 issue6019.pdf	1	1/1	3/3	0	skip:rotated	skip:rotated	skip:rotated
@@ -287,14 +287,14 @@ issue8276_reduced.pdf	1	1/1	5/5	0	same	external	external
 issue8424.pdf	1	0/6	0/0	0	-	-	-
 issue8565.pdf	1	0/0	0/0	0	-	-	-
 issue8697.pdf	1	1/1	4/5	0	same	external	external
-issue8795_reduced.pdf	1	1/1	5/5	0	same	drawn	drawn
+issue8795_reduced.pdf	1	0/1	0/0	0	-	-	-
 issue8844.pdf	1	2/2	7/8	0	same	drawn	drawn
 issue9084.pdf	1	1/1	5/5	0	same	external	external
 issue918.pdf	1	24/24	6/9	0	-	-	-
 issue9252.pdf	1	1/1	5/5	0	same	external	external
 issue9291.pdf	1	1/1	5/5	0	same	external	external
 issue9534_reduced.pdf	1	1/1	5/5	0	same	drawn	drawn
-issue9915_reduced.pdf	1	1/1	5/5	0	same	drawn	nothing:U+72
+issue9915_reduced.pdf	1	0/1	0/0	0	-	-	-
 issue9972-1.pdf	1	0/45	0/0	0	-	-	-
 issue_cff_unsigned_bbox.pdf	1	1/1	2/3	0	-	-	-
 jbig2_file_header.pdf	1	0/0	0/0	0	-	-	-

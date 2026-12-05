@@ -52,6 +52,7 @@ const LOCKED: Record<LineLock, string> = {
   damaged: "この部分はデータが壊れていて読み方が確かでないため、編集できません（書き換えると、ほかの閲覧ソフトでの見え方が変わるおそれがあります）。",
   incomplete: "このページは文字が多く、最後まで読めなかったため、編集できません。",
   restricted: "この文書は、作成者が変更を禁止しているため編集できません。",
+  license: "この文書には、ライセンスで文書の編集を禁じたフォントが含まれているため、編集できません。",
 };
 
 const isSpace = (line: EditableLine, i: number) => {
@@ -75,7 +76,12 @@ export class EditSession {
   constructor(readonly doc: PdfDocument) {
     this.editor = new DocumentEditor(doc);
     // 変更を禁じた文書は、開いたときに知らせる（字を押してから知るのでなく）
-    const notice = doc.mayModify ? null : this.say(LOCKED.restricted);
+    const font = this.editor.license;
+    const notice = !doc.mayModify
+      ? this.say(LOCKED.restricted)
+      : font
+        ? this.say(`この文書には、ライセンスで文書の編集を禁じたフォント（${font.name || "名前のないフォント"}）が含まれているため、編集できません。`)
+        : null;
     this.snapshot = { revision: 0, selection: null, ghost: null, notice, canUndo: false, canRedo: false, dirty: false };
   }
 

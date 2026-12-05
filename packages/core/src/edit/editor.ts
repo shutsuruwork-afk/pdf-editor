@@ -16,6 +16,7 @@ import type { PageEntry, PdfDocument } from "../document";
 import { PdfError } from "../errors";
 import { deflate } from "../filters";
 import { isFallbackFont } from "../font/font";
+import { forbiddingFont, type ForbiddingFont } from "../font/license";
 import { PdfDict, PdfName, PdfStream, type PdfObject, type PdfRef } from "../objects";
 import { TextExtractor, inherited, type PageText, type TextExecution, type TextRun } from "../text/extract";
 import { formatName } from "../writer";
@@ -58,7 +59,11 @@ export class DocumentEditor {
    */
   private pending: { readonly page: number; readonly char: number; readonly widths: readonly number[] } | null = null;
 
+  /** 文書の編集を禁じるフォント（ライセンスの印が「表示・印刷のみ」か「埋め込み禁止」）。あれば、すべての行を編集させない */
+  readonly license: ForbiddingFont | null;
+
   constructor(readonly doc: PdfDocument) {
+    this.license = forbiddingFont(doc);
     this.extractor = new TextExtractor(doc);
     this.pages = doc.getPages();
   }
@@ -179,7 +184,8 @@ export class PageEditor {
     const held = editor.held(index);
     this.lines = this.layout.lines.map((l) => {
       const found = editableLine(this.text, this.layout, l);
-      const line: EditableLine = doc.mayModify ? found : { ...found, locked: "restricted" };
+      const locked = !doc.mayModify ? "restricted" : editor.license ? "license" : null;
+      const line: EditableLine = locked ? { ...found, locked } : found;
       const last = line.elements[line.elements.length - 1];
       return held && !line.locked && last?.kind === "cell" && last.chars.includes(held.char) ? withTrailing(line, held.widths) : line;
     });

@@ -13,6 +13,8 @@ export interface Type1Program {
   /** charstring の先頭の乱数のバイト数（§7.2 の lenIV。既定 4。-1 は暗号化なし） */
   readonly lenIV: number;
   readonly fontMatrix: readonly number[] | null;
+  /** ライセンスの印（FontInfo の /FSType。OpenType の fsType を写したもの。src/font/license.ts）。なければ null */
+  readonly fsType: number | null;
   readonly problems: readonly string[];
 }
 
@@ -30,6 +32,8 @@ export function parseType1(input: Uint8Array): Type1Program {
   const name = /\/FontName\s*\/([^\s/[\]{}()<>%]+)/.exec(clear)?.[1] ?? null;
   const matrix = /\/FontMatrix\s*[[{]([^\]}]{0,200})[\]}]/.exec(clear)?.[1]?.trim().split(/\s+/).map(Number);
   const fontMatrix = matrix && matrix.length === 6 && matrix.every(Number.isFinite) ? matrix : null;
+  const fs = /\/FSType\s+(\d+)\s+def\b/.exec(clear)?.[1];
+  const fsType = fs !== undefined && Number(fs) <= 0xffff ? Number(fs) : null;
 
   let privatePart = "";
   if (!eexec) problems.push("no eexec section");
@@ -48,7 +52,7 @@ export function parseType1(input: Uint8Array): Type1Program {
   const lenIVMatch = /\/lenIV\s+(-?\d+)/.exec(privatePart);
   const lenIV = lenIVMatch ? Number(lenIVMatch[1]) : 4;
   const charStrings = readCharStrings(privatePart, problems);
-  return { name, encoding, charStrings, lenIV, fontMatrix, problems };
+  return { name, encoding, charStrings, lenIV, fontMatrix, fsType, problems };
 }
 
 /** /Encoding StandardEncoding def、または 256 array … dup <コード> /<名前> put … def。最後の定義 */

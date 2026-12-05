@@ -214,7 +214,7 @@ issue2017r.pdf	1	4/4	6/9	0	-	-	-
 issue20294_reduced.pdf	1	2/2	7/8	0	same	external	external
 issue20324.pdf	1	11/11	11/11	0	same	drawn	drawn
 issue20489.pdf	1	58/118	2/2	0	same	external	external
-issue20513.pdf	1	2/2	8/8	0	same	drawn	drawn
+issue20513.pdf	1	0/2	0/0	0	-	-	-
 issue20930.pdf	1	0/5	0/0	0	-	-	-
 issue21126.pdf	1	2/2	8/8	0	same	drawn	drawn
 issue21436.pdf	1	0/0	0/0	0	-	-	-
@@ -243,7 +243,7 @@ issue4650.pdf	1	1/1	2/3	0	-	-	-
 issue4684.pdf	1	0/2	0/0	0	-	-	-
 issue4800.pdf	1	1/1	5/5	0	same	drawn	drawn
 issue4881.pdf	1	1/1	5/5	0	same	drawn	drawn
-issue5010.pdf	1	1/1	5/5	0	same	drawn	drawn
+issue5010.pdf	1	0/1	0/0	0	-	-	-
 issue5070.pdf	1	1/1	2/3	0	-	-	-
 issue5202.pdf	1	1/1	5/5	0	same	drawn	drawn
 issue5256.pdf	1	1/1	5/5	0	same	drawn	drawn
@@ -264,7 +264,7 @@ issue6127.pdf	3	218/218	25/29	0	same	external	external
 issue6179_reduced.pdf	1	1/1	5/5	0	same	drawn	drawn
 issue6286.pdf	1	2/2	8/8	0	same	external	external
 issue6336.pdf	1	1/1	5/5	0	same	drawn	drawn
-issue6410.pdf	1	25/26	11/11	0	same	external	external
+issue6410.pdf	1	0/26	0/0	0	-	-	-
 issue6605.pdf	1	7/7	11/11	0	same	drawn	drawn
 issue6652.pdf	1	0/0	0/0	0	-	-	-
 issue6769_no_matrix.pdf	1	0/0	0/0	0	-	-	-
@@ -276,11 +276,11 @@ issue7229.pdf	2	0/0	0/0	0	-	-	-
 issue7406.pdf	1	3/3	11/11	0	same	external	external
 issue7446.pdf	1	1/1	5/5	0	same	external	external
 issue7507.pdf	1	1/1	5/5	0	same	drawn	drawn
-issue7598.pdf	1	1/1	5/5	0	same	drawn	drawn
+issue7598.pdf	1	0/1	0/0	0	-	-	-
 issue7769.pdf	1	2/2	7/7	0	same	drawn	-
 issue7847_radial.pdf	1	0/0	0/0	0	-	-	-
 issue7878.pdf	1	1/1	5/5	0	same	drawn	drawn
-issue7901.pdf	1	2/2	8/8	0	same	drawn	drawn
+issue7901.pdf	1	0/2	0/0	0	-	-	-
 issue8092.pdf	1	2/2	8/8	0	same	external	external
 issue8125.pdf	1	1/1	5/5	0	same	external	external
 issue8234.pdf	1	1/1	1/3	0	-	-	-
@@ -368,4 +368,4 @@ type4psfunc.pdf	1	0/0	0/0	0	-	-	-
 vertical_rotated_fallback_glyphs.pdf	1	9/18	5/5	0	same	external	external
 xfa_filled_imm1344e.pdf	1	9/9	11/11	0	same	external	external
 xfa_without_dr_fonts.pdf	1	0/0	0/0	0	-	-	-
-zero_descent.pdf	1	3/3	11/11	0	same	drawn	drawn
+zero_descent.pdf	1	0/3	0/0	0	-	-	-
