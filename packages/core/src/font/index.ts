@@ -6,6 +6,7 @@ export * from "./binary";
 export * from "./cff";
 export * from "./program";
 export * from "./license";
+export * from "./truetype-write";
 export * from "./sfnt";
 export * from "./type1";
 export * from "./predefined";

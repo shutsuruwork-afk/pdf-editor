@@ -60,3 +60,21 @@ function componentUnicode(part: string, zapfDingbats: boolean): string {
   }
   return "";
 }
+
+let names: Map<string, string> | null = null;
+
+/**
+ * 字（Unicode の1字）のグリフ名：Adobe Glyph List の名前（同じ字に名前が複数あれば表の最初のもの）、なければ
+ * "uniXXXX"（基本多言語面）・"uXXXXX"。どれも glyphUnicode で同じ字に戻る。
+ */
+export function glyphNameOf(ch: string): string {
+  const point = ch.codePointAt(0);
+  if (point === undefined || ch.length !== (point > 0xffff ? 2 : 1)) throw new Error("glyphNameOf: not one character");
+  if (!names) {
+    agl ??= table(AGL);
+    names = new Map();
+    for (const [name, u] of agl) if (!names.has(u) && glyphUnicode(name) === u) names.set(u, name);
+  }
+  const hex = point.toString(16).toUpperCase().padStart(4, "0");
+  return names.get(ch) ?? (point <= 0xffff ? `uni${hex}` : `u${hex}`);
+}

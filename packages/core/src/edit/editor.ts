@@ -22,14 +22,19 @@ import { TextExtractor, inherited, type PageText, type TextExecution, type TextR
 import { formatName } from "../writer";
 import { layoutText, type TextLayout, type Vector } from "../text/layout";
 import { FontEncoders } from "./encode";
+import { GlyphSources } from "./sources";
+import { extendTrueTypeFont, type FontAddition } from "./supplement";
+import type { PdfFont } from "../font/font";
 import { editableLine, inferAnchor, planLineEdit, withTrailing, type Anchor, type EditableLine, type LineChange } from "./line";
 import { EditError, originalGlyphs, patchContent, type PlacedGlyph } from "./patch";
 
 /** オブジェクトの置き換え（取り消しの単位） */
-interface Change {
+export interface Change {
   readonly ref: PdfRef;
   readonly before: PdfObject;
   readonly after: PdfObject;
+  /** フォントのオブジェクトの置き換え（当てたら、読んだフォントを読み直す） */
+  readonly font?: boolean;
 }
 
 export interface EditResult {
@@ -41,12 +46,20 @@ export interface EditResult {
   readonly caret: Vector;
   /** 編集後の行の要素での、キャレットの境目の番号（行が、決めた並びのとおりに読み直されたときに合う） */
   readonly index: number;
+  /** 書体に字形を足して入れた字（同じ文書の同じ書体から取った） */
+  readonly supplied?: readonly string[];
 }
 
 /** 文書を編集する。ページごとの PageEditor を作り、取り消しの履歴を持つ */
 export class DocumentEditor {
-  readonly extractor: TextExtractor;
-  readonly encoders = new FontEncoders();
+  extractor: TextExtractor;
+  encoders = new FontEncoders();
+  /** 足す字形の取り寄せ元（フォントが変われば作り直す） */
+  private sources: GlyphSources;
+  /** 直前に字形を足せなかった理由（足せたら null） */
+  supplementProblem: string | null = null;
+  /** 版ごとの、フォントで描かれているコード */
+  private used: { revision: number; byFont: Map<PdfFont, Set<number>> } | null = null;
   /** 版：文書が変わる（編集・取り消し・やり直し）たびに増える */
   revision = 0;
   private readonly done: Change[][] = [];
@@ -65,6 +78,7 @@ export class DocumentEditor {
   constructor(readonly doc: PdfDocument) {
     this.license = forbiddingFont(doc);
     this.extractor = new TextExtractor(doc);
+    this.sources = new GlyphSources(doc, this.extractor.fonts, this.encoders);
     this.pages = doc.getPages();
   }
 
@@ -98,7 +112,7 @@ export class DocumentEditor {
     if (!changes) return false;
     for (let i = changes.length - 1; i >= 0; i--) this.doc.setObject(changes[i]!.ref, changes[i]!.before);
     this.undone.push(changes);
-    this.refresh();
+    this.refresh(changes);
     return true;
   }
 
@@ -108,20 +122,79 @@ export class DocumentEditor {
     if (!changes) return false;
     for (const c of changes) this.doc.setObject(c.ref, c.after);
     this.done.push(changes);
-    this.refresh();
+    this.refresh(changes);
     return true;
   }
 
   /** オブジェクトを置き換える（まだ履歴には入れない） */
   apply(changes: readonly Change[]): void {
     for (const c of changes) this.doc.setObject(c.ref, c.after);
-    this.refresh();
+    this.refresh(changes);
   }
 
   /** apply した置き換えを戻す（確かめて合わなかったとき） */
   revert(changes: readonly Change[]): void {
     for (let i = changes.length - 1; i >= 0; i--) this.doc.setObject(changes[i]!.ref, changes[i]!.before);
-    this.refresh();
+    this.refresh(changes);
+  }
+
+  /** 直前の編集を、やり直しに残さずに戻す（字形を足したが、続く書き換えができなかったとき） */
+  discardLast(): void {
+    const changes = this.done.pop();
+    if (changes) this.revert(changes);
+  }
+
+  /**
+   * 書体に足りない字の字形を、取り寄せ元から書体に足し、取り消せる編集として履歴に入れる（続く書き換えと joinLast で
+   * まとめる）。どれか1字でも取り寄せられなければ、何も変えずに null。
+   */
+  supplement(missing: ReadonlyMap<PdfFont, readonly string[]>): string[] | null {
+    const plans: { ref: PdfRef; font: PdfFont; additions: FontAddition[] }[] = [];
+    const give = (why: string) => {
+      this.supplementProblem = why;
+      return null;
+    };
+    for (const [font, chars] of missing) {
+      const ref = this.extractor.fonts.refOf(font);
+      if (!ref) return give("the font is not an indirect object");
+      const additions: FontAddition[] = [];
+      for (const ch of chars) {
+        const source = this.sources.find(ref, ch);
+        if (!source) return give(`no source for ${JSON.stringify(ch)}`);
+        additions.push({ text: ch, source: source.sfnt, gid: source.gid });
+      }
+      plans.push({ ref, font, additions });
+    }
+    const changes: Change[] = [];
+    try {
+      for (const p of plans) {
+        const extended = extendTrueTypeFont(this.doc, p.ref, p.additions, this.codesInUse(p.font));
+        changes.push(...extended.changes.map((c) => ({ ...c, font: true })));
+      }
+    } catch (e) {
+      if (e instanceof EditError) return give(e.message);
+      throw e;
+    }
+    if (changes.length === 0) return give("nothing to change");
+    this.supplementProblem = null;
+    // 行の終わりの書けていない隙間は、字形を足しても字の番号が変わらないので、覚えたままにする
+    const pending = this.pending;
+    this.apply(changes);
+    this.pending = pending;
+    this.commit(changes);
+    return plans.flatMap((p) => p.additions.map((a) => a.text));
+  }
+
+  /** 文書の中で、このフォントで描かれているコード（すべてのページ・フォーム・注釈の外観） */
+  private codesInUse(font: PdfFont): Set<number> {
+    if (!this.used || this.used.revision !== this.revision) {
+      const byFont = new Map<PdfFont, Set<number>>();
+      for (const page of this.pages) {
+        for (const c of this.extractor.page(page.dict).chars) (byFont.get(c.font) ?? byFont.set(c.font, new Set()).get(c.font)!).add(c.glyph.code);
+      }
+      this.used = { revision: this.revision, byFont };
+    }
+    return this.used.byFont.get(font) ?? new Set();
   }
 
   /** apply した置き換えを、取り消せる編集として履歴に入れる */
@@ -155,7 +228,13 @@ export class DocumentEditor {
     return this.pending?.page === page ? this.pending : null;
   }
 
-  private refresh(): void {
+  private refresh(changes: readonly Change[] = []): void {
+    if (changes.some((c) => c.font)) {
+      // フォントが変わった：読んだフォント・書き方・取り寄せ元を作り直す
+      this.extractor = new TextExtractor(this.doc);
+      this.encoders = new FontEncoders();
+      this.sources = new GlyphSources(this.doc, this.extractor.fonts, this.encoders);
+    }
     this.revision++;
     this.pages = this.doc.getPages();
     this.editors.clear();
@@ -262,13 +341,32 @@ export class PageEditor {
    * 行の要素の範囲を文字列で置き換え、文書に書き戻す。書き戻した後、この PageEditor は古い：
    * DocumentEditor.page() で取り直すこと。
    */
-  replace(lineIndex: number, change: LineChange, options: { anchor?: Anchor } = {}): EditResult {
+  replace(lineIndex: number, change: LineChange, options: { anchor?: Anchor; supplement?: boolean } = {}): EditResult {
     const line = this.lines[lineIndex];
     if (!line) throw new EditError("no such line");
     const { editor, text } = this;
     const doc = editor.doc;
     const anchor = options.anchor ?? inferAnchor(this.layout, line.line, this.bounds);
     const plan = planLineEdit(text.chars, line, change, editor.encoders, anchor);
+    // 書体にない字：同じ書体の別の埋め込みから字形を足し、足したフォントで書き換え直す（1つの取り消しの単位に）
+    if (plan.rejected.length > 0 && plan.missing.size > 0 && options.supplement !== false) {
+      const supplied = editor.supplement(plan.missing);
+      if (supplied) {
+        let result: EditResult;
+        try {
+          result = editor.page(this.index).replace(lineIndex, change, { anchor, supplement: false });
+        } catch (e) {
+          editor.discardLast();
+          throw e;
+        }
+        if (!result.changed) {
+          editor.discardLast();
+          return { ...result, rejected: plan.rejected };
+        }
+        editor.joinLast();
+        return { ...result, supplied };
+      }
+    }
     const caret = PageEditor.point(line, plan.caret.position, line.baseline);
     const index = plan.caret.index;
     if (!plan.changed) return { changed: false, rejected: plan.rejected, caret, index };

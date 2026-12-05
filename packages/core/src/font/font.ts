@@ -12,6 +12,7 @@ import { glyphUnicode } from "./glyphs";
 import { collectionUnicode, predefinedCMap, predefinedCMapCollection, systemInfo } from "./predefined";
 import { cffPresence, glyfPresence, type1Presence, type GlyphPresence } from "./presence";
 import { FontProgramCache, cffEncodingNames, sfntUnicodes, symbolicTrueTypeGlyph, trueTypeGlyphOfName, type FontProgram } from "./program";
+import type { Sfnt } from "./sfnt";
 
 export interface FontGlyph {
   /** 文字コード */
@@ -61,6 +62,11 @@ export interface PdfFont {
    * コードの幅は MissingWidth・/DW で、字形の本当の幅とは限らない（部分集合のフォントは、使った字の幅しか書かない）。
    */
   widthDeclared(glyph: FontGlyph): boolean;
+  /**
+   * TrueType の輪郭（glyf）を埋め込んだフォントなら、そのプログラムと、コードを描くグリフの番号（表示するソフトと同じ
+   * 道筋で引く。§9.6.5.4・§9.7.4.2）。ほかは null。字形を足す（Phase 3）ときの取り寄せ元・足す先に使う。
+   */
+  readonly trueType: { readonly sfnt: Sfnt; glyph(glyph: FontGlyph): number } | null;
 }
 
 const DEFAULT_MATRIX = [0.001, 0, 0, 0.001, 0, 0] as const;
@@ -69,6 +75,7 @@ const DEFAULT_MATRIX = [0.001, 0, 0, 0.001, 0, 0] as const;
 export class FontLoader {
   private readonly byRef = new Map<string, PdfFont>();
   private readonly byDict = new WeakMap<PdfDict, PdfFont>();
+  private readonly refs = new WeakMap<PdfFont, PdfRef>();
   private readonly programs: FontProgramCache;
 
   constructor(private readonly doc: PdfDocument) {
@@ -85,9 +92,16 @@ export class FontLoader {
       if (d) return d;
     }
     const loaded = dict instanceof PdfDict ? loadFont(this.doc, dict, this.programs) : fallbackFont("the font is not a dictionary");
-    if (key) this.byRef.set(key, loaded);
-    else if (dict instanceof PdfDict) this.byDict.set(dict, loaded);
+    if (key) {
+      this.byRef.set(key, loaded);
+      this.refs.set(loaded, font as PdfRef);
+    } else if (dict instanceof PdfDict) this.byDict.set(dict, loaded);
     return loaded;
+  }
+
+  /** 間接オブジェクトの辞書から読んだフォントなら、その参照（直接置かれた辞書なら null） */
+  refOf(font: PdfFont): PdfRef | null {
+    return this.refs.get(font) ?? null;
   }
 }
 
@@ -197,8 +211,13 @@ function simpleFont(doc: PdfDocument, dict: PdfDict, subtype: string | null, pro
     }
     const glyf = glyfPresence(program.sfnt);
     if (!glyf) return "unknown";
-    const gid = glyphOfCode ? glyphOfCode(c) : glyphName ? trueTypeGlyphOfName(program.sfnt, glyphName) || symbolicTrueTypeGlyph(program.sfnt)?.(c) || 0 : 0;
-    return glyf(gid);
+    return glyf(trueTypeGid(g));
+  };
+  /** TrueType のコードのグリフ番号：名前で（エンコーディングがあるとき）か、コードで（記号のフォント）cmap を引く */
+  const trueTypeGid = (g: FontGlyph): number => {
+    if (!sfnt) return 0;
+    const glyphName = names[g.code] ?? "";
+    return glyphOfCode ? glyphOfCode(g.code) : glyphName ? trueTypeGlyphOfName(sfnt, glyphName) || symbolicTrueTypeGlyph(sfnt)?.(g.code) || 0 : 0;
   };
   const matrix = kind === "Type3" ? fontMatrix(doc, dict, problems) : DEFAULT_MATRIX;
   const firstChar = first !== null && Number.isInteger(first) ? first : 0;
@@ -219,6 +238,7 @@ function simpleFont(doc: PdfDocument, dict: PdfDict, subtype: string | null, pro
     decode: (bytes) => Array.from(bytes, (b) => glyphs[b]!),
     presence,
     widthDeclared: (g) => declared(g.code),
+    trueType: sfnt && program?.format === "TrueType" && glyfPresence(sfnt) ? { sfnt, glyph: trueTypeGid } : null,
   };
 }
 
@@ -416,6 +436,8 @@ function compositeFont(doc: PdfDocument, dict: PdfDict, programs: FontProgramCac
     },
     presence,
     widthDeclared,
+    trueType:
+      sfnt && program?.format === "TrueType" && gidOf && glyfPresence(sfnt) ? { sfnt, glyph: (g: FontGlyph) => (g.cid === undefined ? 0 : gidOf(g.cid)) } : null,
   };
 }
 
@@ -636,6 +658,7 @@ function makeFallback(problem: string): PdfFont {
     decode: (bytes) => Array.from(bytes, (b) => ({ code: b, length: 1, unicode: "", width: 0, space: b === 32 })),
     presence: () => "unknown",
     widthDeclared: () => false,
+    trueType: null,
   };
 }
 

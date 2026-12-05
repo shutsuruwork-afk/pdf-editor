@@ -1,0 +1,53 @@
+file	page	font	char	result
+bug1868759.pdf	1	TUOVGY+Inter-Bold	U+44	added
+bug1868759.pdf	1	TUOVGY+Inter-Bold	U+E9	added
+bug1978317.pdf	1	MIWQOG+TimesNewRomanPSMT	U+35	added
+bug1978317.pdf	1	MIWQOG+TimesNewRomanPSMT	U+57	added
+canvas.pdf	1	VKJNGT+TrebuchetMS	U+48	rejected:no source for "H"
+canvas.pdf	1	VKJNGT+TrebuchetMS	U+57	rejected:no source for "W"
+canvas.pdf	1	JONZVR+TrebuchetMS	U+22	rejected:no source for "\""
+canvas.pdf	1	JONZVR+TrebuchetMS	U+2D	rejected:no source for "-"
+canvas.pdf	1	FORKEV+TrebuchetMS	U+71	rejected:no source for "q"
+canvas.pdf	1	FORKEV+TrebuchetMS	U+7A	rejected:no source for "z"
+copy_paste_ligatures.pdf	1	UBGNXP+TimesNewRomanPSMT	U+FB03	added
+copy_paste_ligatures.pdf	1	UBGNXP+TimesNewRomanPSMT	U+FB04	added
+freeculture.pdf	2	BLNDDT+P22Typewriter	U+78	added
+freeculture.pdf	2	BLNDDT+P22Typewriter	U+2D9	added
+inks.pdf	1	RBVTZU+Arial	U+73	added
+inks.pdf	1	RBVTZU+Arial	U+64	added
+inks.pdf	1	OYRBJA+Arial	U+74	added
+inks.pdf	1	OYRBJA+Arial	U+61	added
+inks.pdf	1	KSDDFI+Arial	U+6F	added
+inks.pdf	1	KSDDFI+Arial	U+41	added
+issue13211.pdf	1	GNKEPH+PromptMedium	U+E27	added
+issue13211.pdf	1	GNKEPH+PromptMedium	U+E19	added
+issue13211.pdf	1	LZDZHP+CmPrasanmit	U+E1B	added
+issue13211.pdf	1	LZDZHP+CmPrasanmit	U+E25	added
+issue15372.pdf	1	BCDEEE+Calibri	U+4C	added
+issue15372.pdf	1	BCDEEE+Calibri	U+74	added
+issue15372.pdf	1	YZUTHB+Calibri	U+50	added
+issue15372.pdf	1	YZUTHB+Calibri	U+32	added
+issue15690.pdf	1	AAAAAI+SimSun	U+FF55	added
+issue15690.pdf	1	AAAAAI+SimSun	U+FF2F	added
+issue15910.pdf	1	UIYZDX+Arial	U+79	rejected:no source for "y"
+issue15910.pdf	1	UIYZDX+Arial	U+49	rejected:no source for "I"
+issue19182.pdf	1	YELLFH+MingLiU	U+5340	added
+issue19182.pdf	1	YELLFH+MingLiU	U+53CA	added
+issue19971.pdf	1	BXAFII+Roboto-Regular	U+6D	rejected:no source for "m"
+issue19971.pdf	1	BXAFII+Roboto-Regular	U+65	rejected:no source for "e"
+issue19971.pdf	2	RAESYK+Roboto-Regular	U+4D	rejected:no source for "M"
+issue19971.pdf	2	RAESYK+Roboto-Regular	U+2022	rejected:no source for "•"
+issue7855.pdf	1	PDYAQC+Calibri	U+74	added
+issue7855.pdf	1	PDYAQC+Calibri	U+65	added
+issue9972-2.pdf	1	MRTUEV+Helvetica	U+49	added
+issue9972-2.pdf	1	MRTUEV+Helvetica	U+48	added
+issue9972-2.pdf	1	EXBUYP+Helvetica	U+2BC	added
+issue9972-3.pdf	1	MRTUEV+Helvetica	U+74	added
+issue9972-3.pdf	1	MRTUEV+Helvetica	U+30	added
+issue9972-3.pdf	1	EXBUYP+Helvetica	U+2BC	added
+page_with_number_and_link.pdf	1	SSHISY+ArialMT	U+38	added
+page_with_number_and_link.pdf	1	SSHISY+ArialMT	U+39	added
+paragraph_and_link.pdf	1	HBHJVP+Aptos	U+69	added
+paragraph_and_link.pdf	1	HBHJVP+Aptos	U+74	added
+two_paragraphs.pdf	1	XMSCXT+Aptos	U+6E	added
+two_paragraphs.pdf	1	XMSCXT+Aptos	U+73	added

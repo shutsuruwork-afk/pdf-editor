@@ -5,7 +5,7 @@
 // 決めて、書き戻し（patch.ts）に渡す。変えなかった隣どうしの字の間隔（字詰め）は、元のまま保つ。
 // 同じ行の中の編集（Phase 2）なので、行は折り返さず、寄せの基準（始まり・中央・終わり）を保って伸び縮みする。
 
-import { isFallbackFont, type FontGlyph } from "../font/font";
+import { isFallbackFont, type FontGlyph, type PdfFont } from "../font/font";
 import { glyphAdvance, type PageText, type TextChar, type TextRun } from "../text/extract";
 import type { TextLayout, TextLine, Vector } from "../text/layout";
 import { codeBytes, type FontEncoders } from "./encode";
@@ -79,6 +79,8 @@ export interface PlannedEdit {
   readonly patches: Map<TextRun, PlacedGlyph[]>;
   /** 入れられなかった字（この書体に字形がない） */
   readonly rejected: string[];
+  /** 入れられなかった字を、どの書体が持たないか（手本の字の書体ごと。字形を足せば入れられる） */
+  readonly missing: ReadonlyMap<PdfFont, readonly string[]>;
   /** 編集後の、入れた文字列の終わりの境目の番号と、行の向きの座標 */
   readonly caret: { readonly index: number; readonly position: number };
   /**
@@ -291,10 +293,11 @@ export function planLineEdit(chars: readonly TextChar[], line: EditableLine, cha
   if (!Number.isInteger(from) || !Number.isInteger(to) || from < 0 || to < from || to > elements.length) throw new EditError("the range to replace is outside the line");
   const d = line.direction;
   const stopAt = (i: number) => line.stops[Math.min(i, line.stops.length - 1)] ?? 0;
-  const unchanged = (index: number, rejected: string[] = []): PlannedEdit => ({
+  const unchanged = (index: number, rejected: string[] = [], missing: ReadonlyMap<PdfFont, readonly string[]> = new Map()): PlannedEdit => ({
     changed: false,
     patches: new Map(),
     rejected,
+    missing,
     caret: { index, position: stopAt(index) },
     trailing: [],
     last: null,
@@ -335,6 +338,7 @@ export function planLineEdit(chars: readonly TextChar[], line: EditableLine, cha
   // 入れる要素
   const fresh: Planned[] = [];
   const rejected: string[] = [];
+  const missing = new Map<PdfFont, string[]>();
   const widths = elements.filter((e): e is LineGap => e.kind === "gap").map((g) => g.width).sort((a, b) => a - b);
   for (const ch of text) {
     if (!model) throw new EditError("the line has no glyph to take the font from");
@@ -349,9 +353,16 @@ export function planLineEdit(chars: readonly TextChar[], line: EditableLine, cha
       // 空白の字のない書体：字を置かずに、隙間を空ける（行にある語の間隔の中央値。なければ字の大きさから）
       const width = ch === "\u3000" ? line.line.size : (widths[widths.length >> 1] ?? 0.28 * line.line.size);
       fresh.push({ kind: "gap", start: 0, width });
-    } else if (!rejected.includes(ch)) rejected.push(ch);
+    } else if (!rejected.includes(ch)) {
+      rejected.push(ch);
+      modelChars.forEach((c, k) => {
+        if (glyphs[k] !== null) return;
+        const list = missing.get(c.font) ?? missing.set(c.font, []).get(c.font)!;
+        if (!list.includes(ch)) list.push(ch);
+      });
+    }
   }
-  if (rejected.length > 0) return unchanged(change.from, rejected);
+  if (rejected.length > 0) return unchanged(change.from, rejected, missing);
 
   const next: Planned[] = [...elements.slice(0, from), ...fresh, ...elements.slice(to)];
 
@@ -440,7 +451,7 @@ export function planLineEdit(chars: readonly TextChar[], line: EditableLine, cha
   const at = next[index];
   const last = next[index - 1];
   const caret = last ? position.get(last)! + shift + (last.kind === "gap" ? last.width : last.advance) : at ? position.get(at)! + shift : origin + shift;
-  return { changed: true, patches, rejected, caret: { index, position: caret }, trailing, last: final };
+  return { changed: true, patches, rejected, missing: new Map(), caret: { index, position: caret }, trailing, last: final };
 }
 
 /**

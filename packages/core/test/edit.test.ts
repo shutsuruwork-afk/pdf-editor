@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { DocumentEditor, EditError, PdfDocument, TextExtractor, lineText, loadPredefined } from "../src";
 import { PdfBuilder, enc } from "./helpers/build";
+import { empty, font as trueTypeFont, simple, square } from "./helpers/truetype";
 import { HELVETICA, build, contentOf, edit, lineOf, lines, open, placed, streamText } from "./helpers/edit";
 
 describe("editing a line in place", () => {
@@ -770,5 +771,70 @@ describe("documents that embed a font whose license forbids editing", () => {
     const orphan = open(text, font(4));
     expect(orphan.license).toBeNull();
     expect(orphan.page(0).replace(0, { from: 0, to: 5, text: "Howdy" })).toMatchObject({ changed: true });
+  });
+});
+
+describe("typing a character the line's font lacks, taking its glyph from the same typeface elsewhere in the document", () => {
+  const str = (b: Uint8Array) => String.fromCharCode(...b);
+  const A = simple([square(10, 0, 600, 700)]);
+  const B = simple([square(20, 0, 560, 700)]);
+  const C = simple([square(40, -200, 560, 720)]);
+  /** F1：部分集合 A・B。F2：同じ書体の別の部分集合 A・Ç（a は F2 の A の輪郭、revision は F2 の版） */
+  const doc = (a = A, revision = 0x00010000) => ({
+    10: "<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+Test /FirstChar 65 /LastChar 66 /Widths [667 667] /Encoding /WinAnsiEncoding /FontDescriptor 12 0 R >>",
+    11: "<< /Type /Font /Subtype /TrueType /BaseFont /GHIJKL+Test /FirstChar 65 /LastChar 199 /Widths [667" + " 0".repeat(133) + " 611] /Encoding /WinAnsiEncoding /FontDescriptor 13 0 R >>",
+    12: "<< /Type /FontDescriptor /FontName /ABCDEF+Test /Flags 32 /FontBBox [0 -200 700 900] /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 /FontFile2 14 0 R >>",
+    13: "<< /Type /FontDescriptor /FontName /GHIJKL+Test /Flags 32 /FontBBox [0 -200 700 900] /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 /FontFile2 15 0 R >>",
+    14: ["", str(trueTypeFont({ glyphs: [empty, A, B], advances: [500, 667, 667], cmap: [[3, 1, { 65: 1, 66: 2 }]], post: [".notdef", "A", "B"] }))] as [string, string],
+    15: ["", str(trueTypeFont({ revision, glyphs: [empty, a, C], advances: [500, 667, 611], cmap: [[3, 1, { 65: 1, 0xc7: 2 }]], post: [".notdef", "A", "Ccedilla"] }))] as [string, string],
+  });
+  const content = "BT /F1 12 Tf 100 700 Td (AB) Tj ET BT /F2 12 Tf 100 600 Td (A\\307) Tj ET";
+  const resources = "<< /Font << /F1 10 0 R /F2 11 0 R >> >>";
+
+  it("adds the glyph to the font and writes the character, as one edit to undo", () => {
+    const e = open(content, doc(), resources);
+    const fontBefore = e.doc.getObject(10, 0);
+    expect(lines(e)).toEqual(["AB", "AÇ"]);
+    const r = e.page(0).replace(lineOf(e.page(0), "AB"), { from: 2, to: 2, text: "Ç" });
+    expect(r).toMatchObject({ changed: true, rejected: [], supplied: ["Ç"] });
+    expect(lines(e)).toEqual(["ABÇ", "AÇ"]);
+    // F1 のコード 0xC7 に字形を足した（WinAnsi がその名前を置くコード）
+    const page = e.page(0);
+    const added = page.text.chars.find((c) => c.text === "Ç" && c.font.name === "ABCDEF+Test")!;
+    expect([added.glyph.code, added.font.presence(added.glyph), Math.round(added.glyph.width)]).toEqual([0xc7, "present", 611]);
+    // 取り消すと、フォントも内容も元に戻る。やり直すと、また両方
+    expect(e.undo()).toBe(true);
+    expect(lines(e)).toEqual(["AB", "AÇ"]);
+    expect(e.doc.getObject(10, 0)).toBe(fontBefore);
+    expect(e.canUndo).toBe(false);
+    expect(e.redo()).toBe(true);
+    expect(lines(e)).toEqual(["ABÇ", "AÇ"]);
+    // 足したフォントで続けて打てる（もう字形がある）
+    const again = e.page(0).replace(lineOf(e.page(0), "ABÇ"), { from: 3, to: 3, text: "Ç" });
+    expect(again).toMatchObject({ changed: true, rejected: [] });
+    expect(again.supplied).toBeUndefined();
+    expect(lines(e)).toEqual(["ABÇÇ", "AÇ"]);
+  });
+
+  it("does not take a glyph from a font of the same name and version whose common glyphs differ, nor from another version", () => {
+    for (const [a, revision] of [[A, 0x00020000], [empty, 0x00020000]] as const) {
+      const e = open(content, doc(a, revision), resources);
+      expect(e.page(0).replace(lineOf(e.page(0), "AB"), { from: 2, to: 2, text: "Ç" })).toMatchObject({ changed: false, rejected: ["Ç"] });
+    }
+  });
+
+  it("takes a glyph from the same version even when no other character is common to both", () => {
+    // F2 の A は空（字形なし）：どちらにも描く字がない。head の版・日時が同じなので同じ書体
+    const e = open(content, doc(empty), resources);
+    expect(e.page(0).replace(lineOf(e.page(0), "AB"), { from: 2, to: 2, text: "Ç" })).toMatchObject({ changed: true, supplied: ["Ç"] });
+  });
+
+  it("does not take a glyph from a font of the same name whose common glyphs differ (another version)", () => {
+    const e = open(content, doc(simple([square(10, 0, 610, 700)])), resources);
+    const r = e.page(0).replace(lineOf(e.page(0), "AB"), { from: 2, to: 2, text: "Ç" });
+    expect(r).toMatchObject({ changed: false, rejected: ["Ç"] });
+    expect(r.supplied).toBeUndefined();
+    expect(e.canUndo).toBe(false);
+    expect(lines(e)).toEqual(["AB", "AÇ"]);
   });
 });
