@@ -33,7 +33,7 @@ describe("line and paragraph inference against what a reader of the page sees", 
       expect(labelName(labels.file, labels.page), name).toBe(name);
       const doc = PdfDocument.load(new Uint8Array(readFileSync(join(pdfDir, labels.file))), { password: pw.get(labels.file) ?? "" });
       const page = doc.getPages()[labels.page - 1]!;
-      const chars = new TextExtractor(doc).page(page.dict).chars;
+      const { chars, shapes } = new TextExtractor(doc).page(page.dict);
       // 正解は字の添字で持つ：抽出する字の数・順・位置が変わったら使えない（読み直して作り直す）
       expect([chars.length, digestOf(chars)], `${name}: 抽出が変わった`).toEqual([labels.chars, labels.digest]);
       const seen = new Set<number>();
@@ -45,7 +45,7 @@ describe("line and paragraph inference against what a reader of the page sees", 
           }
       expect(seen.size, name).toBe(labels.covered[0]);
       for (const [a, b, votes] of labels.links) expect(a < b && b < labels.paragraphs.length && votes.length === labels.readers.length, `${name}: link ${a}-${b}`).toBe(true);
-      const s = score(layoutText(chars, { bounds: pageBounds(doc, page.dict) }), labels);
+      const s = score(layoutText(chars, { bounds: pageBounds(doc, page.dict), shapes }), labels);
       rows.push([labels.file, labels.page, `${labels.covered[0]}/${labels.covered[1]}`, s.paragraphs, labels.links.length, s.exact, s.open, s.split, s.merged, s.lines, s.lineExact].join("\t"));
       total.paragraphs += s.paragraphs;
       total.right += s.exact + s.open;

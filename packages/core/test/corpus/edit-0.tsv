@@ -1,5 +1,5 @@
 file	pages	lines	edits	refused	rewritten	deleted	inserted
-160F-2019.pdf	1	104/105	10/11	0	same	drawn	drawn
+160F-2019.pdf	1	113/114	11/11	0	same	drawn	drawn
 ArabicCIDTrueType.pdf	1	0/4	0/0	0	-	-	-
 ContentStreamNoCycleType3insideType3.pdf	1	1/1	2/3	0	-	-	-
 IdentityToUnicodeMap_charCodeOf.pdf	1	1/1	5/5	0	same	external	external
@@ -146,7 +146,7 @@ issue11931.pdf	1	0/0	0/0	0	-	-	-
 issue12120_reduced.pdf	1	1/1	5/5	0	same	drawn	drawn
 issue12337.pdf	3	334/334	29/29	0	same	drawn	drawn
 issue1249.pdf	1	2/2	8/8	0	same	drawn	drawn
-issue12706.pdf	1	12/13	11/11	0	same	external	external
+issue12706.pdf	1	14/15	11/11	0	same	external	external
 issue12810.pdf	1	1/1	3/3	0	-	-	-
 issue1293r.pdf	1	1/1	5/5	0	same	external	external
 issue13107_reduced.pdf	1	1/1	5/5	0	same	drawn	drawn
@@ -159,7 +159,7 @@ issue13931.pdf	1	16/16	11/11	0	same	drawn	drawn
 issue14048.pdf	1	1/1	5/5	0	same	drawn	drawn
 issue14165.pdf	1	0/0	0/0	0	-	-	-
 issue14267.pdf	1	0/0	0/0	0	-	-	-
-issue14415.pdf	1	0/5	0/0	0	-	-	-
+issue14415.pdf	1	0/12	0/0	0	-	-	-
 issue14497.pdf	1	17/17	8/9	0	skip:rotated	skip:rotated	skip:rotated
 issue14565.pdf	1	3/3	9/11	0	same	drawn	drawn
 issue14705.pdf	1	0/0	0/0	0	-	-	-
@@ -213,7 +213,7 @@ issue20062.pdf	1	0/0	0/0	0	-	-	-
 issue2017r.pdf	1	4/4	6/9	0	-	-	-
 issue20294_reduced.pdf	1	2/2	7/8	0	same	external	external
 issue20324.pdf	1	11/11	11/11	0	same	drawn	drawn
-issue20489.pdf	1	58/118	2/2	0	same	external	external
+issue20489.pdf	1	59/119	10/11	0	same	external	external
 issue20513.pdf	1	0/2	0/0	0	-	-	-
 issue20930.pdf	1	0/5	0/0	0	-	-	-
 issue21126.pdf	1	2/2	8/8	0	same	drawn	drawn
@@ -284,7 +284,7 @@ issue7901.pdf	1	0/2	0/0	0	-	-	-
 issue8092.pdf	1	2/2	8/8	0	same	external	external
 issue8125.pdf	1	1/1	5/5	0	same	external	external
 issue8234.pdf	1	1/1	1/3	0	-	-	-
-issue840.pdf	2	843/843	19/20	0	same	drawn	drawn
+issue840.pdf	2	885/885	19/20	0	same	drawn	drawn
 issue8480.pdf	1	2/2	7/8	0	same	drawn	drawn
 issue8586.pdf	1	1/1	2/3	0	-	-	-
 issue8707.pdf	1	1/1	5/5	0	same	drawn	drawn
@@ -334,14 +334,14 @@ perf_structure_optional_content.pdf	1	0/0	0/0	0	-	-	-
 perf_text_cff.pdf	1	225/225	11/11	0	same	drawn	drawn
 perf_text_cjk_nonembedded.pdf	1	56/56	11/11	0	same	external	external
 perf_text_office_nonembedded.pdf	1	225/225	11/11	0	same	external	external
-perf_text_transformed.pdf	1	882/882	11/11	0	same	drawn	drawn
+perf_text_transformed.pdf	1	882/882	11/11	0	same	external	external
 perf_text_type3_bitmap.pdf	1	198/198	6/9	0	-	-	-
 perf_transparency_blend_modes.pdf	1	0/0	0/0	0	-	-	-
 perf_transparency_soft_masks.pdf	1	0/0	0/0	0	-	-	-
 poppler-67295-0.pdf	1	1/1	3/3	0	skip:render	skip:render	skip:render
 poppler-90-0-fuzzed.pdf	3	1/13	5/5	0	skip:refused	external	external
 poppler-937-0-fuzzed.pdf	1	0/0	0/0	0	-	-	-
-pr12564.pdf	1	63/63	11/11	0	same	drawn	drawn
+pr12564.pdf	1	62/62	11/11	0	same	drawn	drawn
 pr20043.pdf	1	1/1	3/3	0	skip:rotated	skip:rotated	skip:rotated
 pr6531_2.pdf	1	0/1	0/0	0	-	-	-
 rc_annotation.pdf	2	0/0	0/0	0	-	-	-

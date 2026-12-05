@@ -29,7 +29,7 @@ it.skipIf(files.length === 0)("writes where lines and paragraphs differ from the
       .slice(0, Number(process.env.PAGES ?? 1))
       .forEach((page, pi) => {
         const t = ex.page(page.dict);
-        const layout = layoutText(t.chars, { bounds: pageBounds(doc, page.dict) });
+        const layout = layoutText(t.chars, { bounds: pageBounds(doc, page.dict), shapes: t.shapes });
         const ours = new Map<number, number>();
         layout.paragraphs.forEach((p, i) => {
           for (const l of p.lines) for (const c of l.chars) ours.set(c, i);

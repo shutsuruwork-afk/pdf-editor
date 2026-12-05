@@ -28,13 +28,13 @@ bug793632.pdf	4	4	4	0	0
 chrome-text-selection-markedContent.pdf	1	77	76	1	0
 issue10301.pdf	1	4	4	0	0
 issue11656.pdf	1	4	0	0	4
-issue12706.pdf	1	7	7	0	0
+issue12706.pdf	1	7	6	1	0
 issue14046.pdf	1	1	1	0	0
 issue14130.pdf	1	1	0	1	0
 issue15340.pdf	1	3	3	0	0
 issue15367.pdf	3	3	3	0	0
 issue15372.pdf	1	1	1	0	0
-issue16500.pdf	1	21	16	0	5
+issue16500.pdf	1	21	21	0	0
 issue16553.pdf	1	1	1	0	0
 issue16880.pdf	1	1	1	0	0
 issue17069.pdf	1	1	1	0	0
@@ -51,7 +51,7 @@ page_with_number_and_link.pdf	17	17	17	0	0
 paragraph_and_link.pdf	2	3	3	0	0
 pdfjs_wikipedia.pdf	1	3	3	0	0
 pr20043.pdf	1	1	1	0	0
-prefilled_f1040.pdf	2	392	289	38	70
+prefilled_f1040.pdf	2	392	296	34	68
 structure_form_xobject_mcid.pdf	2	3	3	0	0
 structure_no_parent_tree.pdf	2	4	4	0	0
 structure_simple.pdf	1	4	4	0	0

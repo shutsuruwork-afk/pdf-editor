@@ -2,9 +2,13 @@
 // 行の向きは書体の書字方向ではなく、実際の字の並びから決める（横書き用の書体の字を縦に積んだものは縦書きの行）。
 // 段落は、行と行の関係から決める：大きさが変わる・行送りが広がる・字下げ（ぶら下げ）が変わる・
 // 次の行の最初の語が前の行に収まったのに改行している（意図した改行）。
-// 正解は Chromium の組版（test/fixtures/layout）と、コーパスの構造タグの段落で確かめる。
+// 描いた図形（罫線・枠・塗り）があれば、それも使う：行をまたぐ線は欄の境目、行の間の線は段落の境目、
+// 行の両脇の線はマスの幅（行の幅の限り）。
+// 正解は、見ている人の読み取り・Chromium の組版（test/fixtures/layout）・コーパスの構造タグの段落で確かめる。
 
-import type { TextChar } from "./extract";
+import type { PdfFont } from "../font/font";
+import type { PageShape, TextChar } from "./extract";
+import { pageRules } from "./rules";
 
 export type Vector = readonly [number, number];
 
@@ -95,6 +99,19 @@ const unit = (x: number, y: number): Vector => {
   return [x / l, y / l];
 };
 
+/** 書体ごとの、何も描かない字形（文字コード → そうか） */
+const blanks = new WeakMap<PdfFont, Map<number, boolean>>();
+
+/** 字形が何も描かない字（Unicode が何であっても、見ている人には空白）。空白の字でないのに字形が空のものは、記号の書体の空白など */
+function drawsNothing(c: TextChar): boolean {
+  let known = blanks.get(c.font);
+  if (!known) blanks.set(c.font, (known = new Map()));
+  const key = c.glyph.cid ?? c.glyph.code;
+  let blank = known.get(key);
+  if (blank === undefined) known.set(key, (blank = c.font.presence(c.glyph) === "empty"));
+  return blank;
+}
+
 function glyphOf(c: TextChar, index: number): Glyph | null {
   const m = c.matrix;
   if (!m.every(Number.isFinite)) return null;
@@ -117,7 +134,7 @@ function glyphOf(c: TextChar, index: number): Glyph | null {
   const cy = (y0 + y1) / 2;
   return {
     index,
-    ink: !WHITESPACE.test(c.text),
+    ink: !WHITESPACE.test(c.text) && !drawsNothing(c),
     cjk: CJK.test(c.text),
     size,
     x: unit(m[0], m[1]),
@@ -169,6 +186,153 @@ function follows(prev: Glyph, g: Glyph, d: Vector, spaces: readonly Glyph[], gap
   return b0 >= a0 - 0.2 * em && b0 - reach <= gapLimit * em;
 }
 
+/** 行の向きごとの罫線（rules.ts）を、行の座標（行の向きの位置と、行送りの向きの位置）で引けるようにしたもの */
+class Ruled {
+  /** 行をまたぐ罫線（行の向きに垂直）：at（行の向きの位置）の昇順。lo〜hi は行送りの向きの範囲 */
+  private readonly across: { at: number; lo: number; hi: number; line: boolean }[] = [];
+  /** 行に沿う罫線：position（行送りの向きの位置）の昇順。from〜to は行の向きの範囲 */
+  private readonly along: { position: number; from: number; to: number }[] = [];
+
+  constructor(shapes: readonly PageShape[], d: Vector, bounds: LayoutOptions["bounds"]) {
+    // rules.ts の縦の軸は、横の軸の反時計回り 90°：行送りの向き（時計回り 90°）の逆
+    for (const r of pageRules(shapes, { axis: d, ...(bounds ? { bounds } : {}) })) {
+      if (r.horizontal) this.along.push({ position: -r.at, from: r.from, to: r.to });
+      else this.across.push({ at: r.at, lo: -r.to, hi: -r.from, line: r.kind === "line" });
+    }
+    this.across.sort((a, b) => a.at - b.at);
+    this.along.sort((a, b) => a.position - b.position);
+  }
+
+  get empty(): boolean {
+    return this.across.length === 0 && this.along.length === 0;
+  }
+
+  /**
+   * 行の向きの from〜to の隙間に、行（行送りの向きの lo〜hi）をまたぐ線があるか。行の高さの半分以上に掛かる線で、
+   * その行だけの短い線（字を囲む枠・記入欄の区切りの印）は、隙間が 1em を超えるときだけ。1字ごとのマスの区切り
+   * （comb）は、区切りにしない。
+   */
+  bars(from: number, to: number, lo: number, hi: number, em: number): boolean {
+    for (let k = lowerBound(this.across, (r) => r.at, from); k < this.across.length && this.across[k]!.at <= to; k++) {
+      const r = this.across[k]!;
+      if (!r.line || Math.min(r.hi, hi) - Math.max(r.lo, lo) < 0.5 * (hi - lo)) continue;
+      if (r.hi - r.lo > 2 * em) return true;
+      if (to - from > em && !this.comb(k)) return true;
+    }
+    return false;
+  }
+
+  /**
+   * 1字ごとのマス（櫛形の記入欄：郵便番号・日付の枠など）の区切りか：同じ高さの線が両隣に同じ間隔で並び、
+   * マスの幅が高さの 1.5 倍まで。マスの字は、1つの値として続けて読む。
+   */
+  private comb(k: number): boolean {
+    const r = this.across[k]!;
+    const h = r.hi - r.lo;
+    const alike = (o: { lo: number; hi: number; line: boolean }) => o.line && Math.abs(o.lo - r.lo) <= 0.1 * h && Math.abs(o.hi - r.hi) <= 0.1 * h;
+    const pitch = (step: number): number | null => {
+      for (let i = k + step; i >= 0 && i < this.across.length; i += step) {
+        const o = this.across[i]!;
+        const away = Math.abs(o.at - r.at);
+        if (away > 1.5 * h) break;
+        if (away > 0.25 * h && alike(o)) return away;
+      }
+      return null;
+    };
+    const [before, after] = [pitch(-1), pitch(1)];
+    return before !== null && after !== null && Math.abs(before - after) <= 0.1 * Math.max(before, after);
+  }
+
+  /**
+   * 行 a と、その次の行 b の間に、2行を分ける罫線があるか：行に沿い、2行が重なる範囲の 8 割以上に掛かるもの。
+   * 行の飾り（下線・字の地の色：その行の字の範囲に収まり、字の枠に掛かる）は、境目ではない。
+   */
+  separates(a: TextLine, b: TextLine): boolean {
+    const [lo, hi] = [Math.max(a.start, b.start), Math.min(a.end, b.end)];
+    if (!(hi > lo)) return false;
+    for (let k = lowerBound(this.along, (r) => r.position, a.position); k < this.along.length && this.along[k]!.position < b.position; k++) {
+      const r = this.along[k]!;
+      if (Math.min(r.to, hi) - Math.max(r.from, lo) < 0.8 * (hi - lo)) continue;
+      const within = (l: TextLine) => r.from > l.start - 0.3 * l.size && r.to < l.end + 0.3 * l.size;
+      if (r.position < a.position + 0.6 * a.size && within(a)) continue;
+      if (r.position > b.position - 0.6 * b.size && within(b)) continue;
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * 行 a と次の行 b の脇（行の向きの位置 at にある、行をまたぐ罫線）から、2行の間の高さに、外へ（after なら行の向きへ、
+   * でなければその逆へ）伸びる罫線があるか：脇が、行ごとの枠（記入欄・チェックの枠・表の段）に分かれている。
+   */
+  branches(a: TextLine, b: TextLine, at: number, after: boolean): boolean {
+    const em = Math.max(a.size, b.size);
+    for (let k = lowerBound(this.along, (r) => r.position, a.position); k < this.along.length && this.along[k]!.position < b.position; k++) {
+      const r = this.along[k]!;
+      if (after ? Math.abs(r.from - at) <= 0.5 * em && r.to > at + 0.5 * em : Math.abs(r.to - at) <= 0.5 * em && r.from < at - 0.5 * em) return true;
+    }
+    return false;
+  }
+
+  /**
+   * 行の始まりの手前の罫線（位置 at）が、その行だけの小さな枠（チェックの枠・選択の印）の端か：行の高さの 2 倍までの
+   * 短い線で、その手前 2em までに、同じく短い線（枠の反対の端）がある。
+   */
+  marker(l: TextLine, at: number): boolean {
+    const [lo, hi] = [l.position - 0.5 * l.size, l.position + 0.5 * l.size];
+    const edge = (r: { lo: number; hi: number }) => Math.min(r.hi, hi) - Math.max(r.lo, lo) >= 0.5 * (hi - lo) && r.hi - r.lo <= 2 * l.size;
+    let near = false;
+    let far = false;
+    for (let k = lowerBound(this.across, (r) => r.at, at - 2 * l.size); k < this.across.length && this.across[k]!.at <= at + 0.1 * l.size; k++) {
+      const r = this.across[k]!;
+      if (!edge(r)) continue;
+      if (Math.abs(r.at - at) <= 0.1 * l.size) near = true;
+      else if (r.at < at - 0.3 * l.size) far = true;
+    }
+    return near && far;
+  }
+
+  /** 行の向きの from〜to の間に、行（行送りの向きの lo〜hi）の高さの半分以上に掛かる罫線（面の境目も）があるか */
+  crossed(from: number, to: number, lo: number, hi: number): boolean {
+    for (let k = lowerBound(this.across, (r) => r.at, from); k < this.across.length && this.across[k]!.at <= to; k++) {
+      const r = this.across[k]!;
+      if (Math.min(r.hi, hi) - Math.max(r.lo, lo) >= 0.5 * (hi - lo)) return true;
+    }
+    return false;
+  }
+
+  /**
+   * 行の先（after なら行送りの向き、でなければその逆）で、行の向きの from〜to の 8 割以上に掛かる、最も近い罫線の位置。
+   * なければ null
+   */
+  lid(position: number, from: number, to: number, after: boolean): number | null {
+    const k = lowerBound(this.along, (r) => r.position, position);
+    const covers = (r: { from: number; to: number }) => Math.min(r.to, to) - Math.max(r.from, from) >= 0.8 * (to - from);
+    if (after) {
+      for (let i = k; i < this.along.length; i++) if (covers(this.along[i]!)) return this.along[i]!.position;
+    } else for (let i = k - 1; i >= 0; i--) if (covers(this.along[i]!)) return this.along[i]!.position;
+    return null;
+  }
+
+  /** 行の両脇の、行をまたぐ罫線（面の境目も）の位置：マスの左右。なければ null */
+  cell(l: TextLine): { left: number | null; right: number | null } {
+    const [lo, hi] = [l.position - 0.5 * l.size, l.position + 0.5 * l.size];
+    const crosses = (r: { lo: number; hi: number }) => Math.min(r.hi, hi) - Math.max(r.lo, lo) >= 0.5 * (hi - lo);
+    let left: number | null = null;
+    let right: number | null = null;
+    const from = lowerBound(this.across, (r) => r.at, l.start + 0.1 * l.size);
+    for (let k = from - 1; k >= 0 && left === null; k--) if (crosses(this.across[k]!)) left = this.across[k]!.at;
+    for (let k = lowerBound(this.across, (r) => r.at, l.end - 0.1 * l.size); k < this.across.length && right === null; k++) if (crosses(this.across[k]!)) right = this.across[k]!.at;
+    return { left, right };
+  }
+}
+
+/** 罫線を読む行の向きの数の上限 */
+const MAX_RULED_DIRECTIONS = 8;
+
+/** 行の向き → その向きの罫線（図形がなければ null） */
+type RuledFor = (d: Vector) => Ruled | null;
+
 interface Fragment {
   /** 字（glyphs の添字ではなく Glyph）。コンテンツの順 */
   readonly glyphs: Glyph[];
@@ -213,7 +377,18 @@ function markDuplicates(chars: readonly TextChar[], glyphs: readonly Glyph[]): v
 }
 
 /** コンテンツの順に、続く字をつないだ断片 */
-function fragments(glyphs: readonly Glyph[], gapLimit: number): Fragment[] {
+function fragments(glyphs: readonly Glyph[], gapLimit: number, ruled: RuledFor): Fragment[] {
+  /** prev と g の間（向き d の行）を、線が区切っている */
+  const barred = (prev: Glyph, g: Glyph, d: Vector) => {
+    const r = ruled(d);
+    if (!r) return false;
+    const em = Math.max(prev.size, g.size);
+    const [from, to] = [extent(prev, d)[1], extent(g, d)[0]];
+    if (to - from < 0.1 * em) return false;
+    const n = clockwise(d);
+    const at = (dot(prev.center, n) + dot(g.center, n)) / 2;
+    return r.bars(from, to, at - 0.5 * em, at + 0.5 * em, em);
+  };
   const out: Fragment[] = [];
   let cur: Fragment | null = null;
   let pending: Glyph[] = [];
@@ -230,6 +405,7 @@ function fragments(glyphs: readonly Glyph[], gapLimit: number): Fragment[] {
     // 空白の字と重ね書きの字は、断片の行の高さにあるものだけ断片に入れる（ほかの行の空白を間に挟まない）
     const all = pending;
     pending = cur ? pending.filter((p) => onLine(cur!, p)) : [];
+    const before = cur?.dir ?? null;
     if (cur) {
       const spaced = pending.filter((p) => !p.ink);
       if (cur.dir) ok = follows(cur.last, g, cur.dir, spaced, gapLimit);
@@ -244,6 +420,10 @@ function fragments(glyphs: readonly Glyph[], gapLimit: number): Fragment[] {
           cur.dir = up;
         }
       }
+    }
+    if (ok && cur && barred(cur.last, g, cur.dir!)) {
+      ok = false;
+      cur.dir = before;
     }
     if (ok && cur) {
       cur.glyphs.push(...pending, g);
@@ -332,7 +512,7 @@ const LEADER = /^[.\u00b7\u2024\u2025\u2026\u22ef_\-]$/u;
  * リーダー（リーダーの字が 3 つ以上続く点線。2em までの断片に分かれていてもよい）は、点線どうしと、その前の
  * 断片に 2em までつなぐ。点線の上下の点はそろうので、段の境目の規則ではつながらない。
  */
-function mergeLines(frags: Fragment[], chars: readonly TextChar[]): Building[] {
+function mergeLines(frags: Fragment[], chars: readonly TextChar[], ruled: RuledFor): Building[] {
   const lines = frags.map((f) => measure(f.glyphs, f.dir ?? primary(f.glyphs.find((g) => g.ink)!)));
   const largest = Math.max(0, maxOf(lines, (l) => l.size));
   const byStart = [...lines].sort((a, b) => a.start - b.start);
@@ -396,7 +576,11 @@ function mergeLines(frags: Fragment[], chars: readonly TextChar[]): Building[] {
       return false;
     };
     const dotted = ends[pi]!.only && ends[qi]!.only ? head(qi) >= 3 : head(qi) >= 1 && tail(pi) + head(qi) >= 3;
-    if (gap <= 0.5 * em || (dotted && gap <= 2 * em) || (gap <= 1.5 * em && !gutter())) merged.union(pi, qi);
+    if (!(gap <= 0.5 * em || (dotted && gap <= 2 * em) || (gap <= 1.5 * em && !gutter()))) return;
+    // 間を線が区切っていれば、別の欄
+    const at = (p.position + q.position) / 2;
+    if (q.start - p.end >= 0.1 * em && ruled(p.dir)?.bars(p.end, q.start, at - 0.5 * em, at + 0.5 * em, em)) return;
+    merged.union(pi, qi);
   });
   const groups = new Map<number, Glyph[]>();
   lines.forEach((l, i) => {
@@ -539,11 +723,31 @@ const need = (a: Line, b: Line) => (b.cjkStart ? b.firstWord + a.size : b.firstW
 
 /**
  * 行の連なりを段落に分ける。frame は、行の幅が近くの行から分からないとき（どの2行も終わりがそろわない）に使う、
- * 行（の始まり）ごとの終わりの限り。beside は、同じ高さに離れて並ぶ行のある行（表の欄・書式の項目など）。
+ * 行（の始まり）ごとの終わりの限り。beside は、同じ高さに離れて並ぶ行のある行（表の欄・書式の項目など）、within は
+ * そのうち、並ぶ行との間に罫線がないもの。neighbours は、同じ高さに並ぶ最も近い行。ruled は、この向きの罫線。
  * end は、連なりの最後の行の幅の限り（分からなければ null。次の段への続きの判定に使う）。
  */
-function paragraphsOf(chain: readonly Line[], frame: (start: number, right: number) => number | null, beside: ReadonlySet<Line>): { paragraphs: Line[][]; end: number | null } {
+function paragraphsOf(
+  chain: readonly Line[],
+  frame: (start: number, right: number) => number | null,
+  beside: ReadonlySet<Line>,
+  within: ReadonlySet<Line>,
+  neighbours: ReadonlyMap<Line, { before: number | null; after: number | null }>,
+  ruled: Ruled | null,
+): { paragraphs: Line[][]; end: number | null } {
   const out: Line[][] = [];
+  /** 行のマス（両脇の罫線。行との間にほかの字がある線は、その行のマスの端ではない） */
+  const cells = new Map<Line, { left: number | null; right: number | null }>();
+  const cellOf = (l: Line) => {
+    let c = cells.get(l);
+    if (c) return c;
+    c = ruled ? ruled.cell(l) : { left: null, right: null };
+    const n = neighbours.get(l);
+    if (n && c.left !== null && n.before !== null && n.before > c.left) c = { left: null, right: c.right };
+    if (n && c.right !== null && n.after !== null && n.after < c.right) c = { left: c.left, right: null };
+    cells.set(l, c);
+    return c;
+  };
   let para: Line[] = [chain[0]!];
   const pitch = (i: number) => chain[i + 1]!.position - chain[i]!.position;
   const similar = (a: Line, b: Line) => Math.max(a.size, b.size) <= 1.15 * Math.min(a.size, b.size);
@@ -579,8 +783,10 @@ function paragraphsOf(chain: readonly Line[], frame: (start: number, right: numb
       }
     }
     // この行の幅の手がかり：同じ段落の行と、次の行と、前後の行のうち始まりがそろうもの
+    // （罫線の向こうの行は、別のマス：手がかりにしない）
     const scope = [...para, b];
-    for (const l of [chain[i - 1], chain[i + 2]]) if (l && !scope.includes(l) && (Math.abs(l.start - a.start) < tol || Math.abs(l.start - b.start) < tol)) scope.push(l);
+    const apart = (l: Line) => ruled !== null && (l === chain[i - 1] ? ruled.separates(l, a) : ruled.separates(b, l));
+    for (const l of [chain[i - 1], chain[i + 2]]) if (l && !scope.includes(l) && (Math.abs(l.start - a.start) < tol || Math.abs(l.start - b.start) < tol) && !apart(l)) scope.push(l);
     const startsAligned = Math.abs(a.start - b.start) < tol;
     const endsAligned = Math.abs(a.end - b.end) < tol;
     const centered = !startsAligned && !endsAligned && Math.abs((a.start + a.end) / 2 - (b.start + b.end) / 2) < tol;
@@ -589,12 +795,32 @@ function paragraphsOf(chain: readonly Line[], frame: (start: number, right: numb
     const run = [...para, b];
     const rightAligned =
       run.length >= 3 && run.every((l) => right - l.end < tol) && run.every((l, k) => k === 0 || Math.abs(l.start - run[k - 1]!.start) >= tol);
+    // 罫線：2行の間に線があれば、別のマス。両脇に線があれば、マスの幅が行の幅の限り（左の余白と同じだけ、
+    // 右の線から離れた位置）
+    if (!split && ruled?.separates(a, b)) split = true;
+    const ca = cellOf(a);
+    const cb = cellOf(b);
+    const near = (x: number | null, y: number | null) => x !== null && y !== null && Math.abs(x - y) < 0.1 * em;
+    const boxed = near(ca.left, cb.left) && near(ca.right, cb.right);
+    // 小さな枠（チェックの枠）のすぐ後から始まる行は、新しい項目
+    if (!split && ruled && cb.left !== null && b.start - cb.left < 1.5 * b.size && ruled.marker(b, cb.left)) split = true;
+    // 2行の脇の線が、2行の間で枝分かれしている：脇が行ごとの枠（記入欄・チェックの枠）に分かれた、短い行どうし
+    if (!split && ruled && a.end - a.start < 10 * a.size && b.end - b.start < 10 * b.size) {
+      if (near(ca.right, cb.right) && ruled.branches(a, b, ca.right!, true)) split = true;
+      else if (near(ca.left, cb.left) && ruled.branches(a, b, ca.left!, false)) split = true;
+    }
     // 行の幅の限り：同じ組みの行の終わり（blockRight。右をそろえない組みでも、行は限りの近くまで埋まる）。
     // 分からず、近くの長い2行の終わりが 0.3em 以内でそろうのでもなければ、frame も見る
     const settled = blockRight(a);
-    if (settled !== null) right = Math.max(right, settled);
+    if (boxed) right = Math.max(right, ca.right! - (Math.min(a.start, b.start) - ca.left!));
+    else if (settled !== null) right = Math.max(right, settled);
     else {
-      const limit = frame(a.start, right);
+      let limit = frame(a.start, right);
+      // 右の線より先には書けない
+      if (ca.right !== null && (limit === null || limit > ca.right - 0.25 * em)) limit = ca.right - 0.25 * em;
+      // 同じ高さの先に並ぶ行（隣の欄）の手前まで
+      const beyond = neighbours.get(a)?.after ?? null;
+      if (beyond !== null && (limit === null || limit > beyond - em)) limit = beyond - em;
       if (limit !== null && limit > right && scope.filter((l) => long(l) && right - l.end < 0.3 * l.size).length < 2) right = limit;
     }
     // 次の行の最初の語が、この行に収まった（右寄せの行は終わりがそろうので、ここでは分からない）
@@ -602,12 +828,22 @@ function paragraphsOf(chain: readonly Line[], frame: (start: number, right: numb
       const room = centered ? maxOf(scope, (l) => l.end - l.start) - (a.end - a.start) : right - a.end;
       if (need(a, b) + 0.1 * em <= room) split = true;
     }
-    // 表の欄：同じ高さに離れて短い行が並ぶ、短い（10em 未満の）行どうし
-    if (!split && beside.has(a) && beside.has(b) && a.end - a.start < 10 * a.size && b.end - b.start < 10 * b.size) split = true;
+    // 表の欄：同じ高さに離れて短い行が並ぶ、短い（10em 未満の）行どうし。罫線で囲まれた同じマスの2行は、並ぶ行も
+    // そのマスの中にあるときだけ（隣のマスの行が並ぶのは、マスの中の折り返しでも同じ）
+    if (!split && beside.has(a) && beside.has(b) && (!boxed || (within.has(a) && within.has(b))) && a.end - a.start < 10 * a.size && b.end - b.start < 10 * b.size) split = true;
     // 点線で埋めた行（目次・書式の項目の最後の行）
     if (!split && a.leader) split = true;
-    // 改行できる所のない行（1語だけ）の後の改行は、その語が長くて行が埋まっているのでなければ、意図した改行
-    if (!split && !a.breakable && !(a.end - a.start > 8 * a.size && right - a.end < need(a, b))) split = true;
+    // 改行できる所のない行（1語だけ）の後の改行は、次の語が入らなかったと分かるのでなければ、意図した改行。
+    // 入らなかったと分かるのは：語が長くて行が埋まっている。行の先の罫線（2行に共通で、間にほかの字がない）まで
+    // 使っても入らない。中央寄せなら、マスの幅いっぱいに使っても入らない
+    if (!split && !a.breakable) {
+      const wall = near(ca.right, cb.right) ? ca.right! : null;
+      const forced =
+        centered && boxed
+          ? a.end - a.start + need(a, b) > ca.right! - ca.left!
+          : (a.end - a.start > 8 * a.size && right - a.end < need(a, b)) || (!centered && wall !== null && wall - a.end < need(a, b));
+      if (!forced) split = true;
+    }
     // 字下げ：本文の行（2行目から）の次が、字下げ・字上げしている（最初の行の字下げとぶら下げは段落の中）
     if (!split && para.length >= 2 && !startsAligned && !centered && !rightAligned) split = true;
     if (split) {
@@ -621,9 +857,11 @@ function paragraphsOf(chain: readonly Line[], frame: (start: number, right: numb
   return { paragraphs: out, end };
 }
 
-/** 同じ高さ（0.3em 以内）に、重ならずに短い（10em 未満の）行が並ぶ行（表の欄・書式の項目） */
-function besideLines(lines: readonly Line[]): Set<Line> {
+/** 同じ高さ（0.3em 以内）に、重ならずに短い（10em 未満の）行が並ぶ行（表の欄・書式の項目）と、そのうち同じマスの中に並ぶもの */
+function besideLines(lines: readonly Line[], ruled: RuledFor): { beside: Set<Line>; within: Set<Line> } {
   const out = new Set<Line>();
+  /** そのうち、並ぶ行との間に罫線がない（同じマスの中に並ぶ）もの */
+  const within = new Set<Line>();
   const order = [...lines].sort((a, b) => a.position - b.position);
   const largest = Math.max(0, maxOf(lines, (l) => l.size));
   for (let i = 0; i < order.length; i++) {
@@ -633,8 +871,32 @@ function besideLines(lines: readonly Line[]): Set<Line> {
       if (b.position - a.position > 0.3 * largest) break;
       if (!same(a.direction, b.direction) || b.position - a.position > 0.3 * Math.max(a.size, b.size)) continue;
       if (Math.min(a.end, b.end) - Math.max(a.start, b.start) > 0) continue;
-      if (b.end - b.start < 10 * b.size) out.add(a);
-      if (a.end - a.start < 10 * a.size) out.add(b);
+      const [p, q] = a.start <= b.start ? [a, b] : [b, a];
+      const em = Math.max(a.size, b.size);
+      const at = (a.position + b.position) / 2;
+      const apart = ruled(a.direction)?.crossed(p.end, q.start, at - 0.5 * em, at + 0.5 * em) ?? false;
+      if (b.end - b.start < 10 * b.size) (out.add(a), apart || within.add(a));
+      if (a.end - a.start < 10 * a.size) (out.add(b), apart || within.add(b));
+    }
+  }
+  return { beside: out, within };
+}
+
+/** 同じ高さ（中心の差が 0.5em 以内）で、行の向きの手前と先に並ぶ、最も近い行の終わりと始まり */
+function rowNeighbours(lines: readonly Line[]): Map<Line, { before: number | null; after: number | null }> {
+  const out = new Map<Line, { before: number | null; after: number | null }>(lines.map((l) => [l, { before: null, after: null }]));
+  const order = [...lines].sort((a, b) => a.position - b.position);
+  const largest = Math.max(0, maxOf(lines, (l) => l.size));
+  for (let i = 0; i < order.length; i++) {
+    const a = order[i]!;
+    for (let j = i + 1; j < order.length; j++) {
+      const b = order[j]!;
+      if (b.position - a.position > 0.5 * largest) break;
+      if (!same(a.direction, b.direction) || b.position - a.position > 0.5 * Math.max(a.size, b.size)) continue;
+      const [p, q] = a.start <= b.start ? [a, b] : [b, a];
+      const [np, nq] = [out.get(p)!, out.get(q)!];
+      if (np.after === null || q.start < np.after) np.after = q.start;
+      if (nq.before === null || p.end > nq.before) nq.before = p.end;
     }
   }
   return out;
@@ -643,6 +905,11 @@ function besideLines(lines: readonly Line[]): Set<Line> {
 export interface LayoutOptions {
   /** ページの範囲（ユーザー空間の矩形 [x0, y0, x1, y1]。CropBox など）。行の幅が字から分からないときの手がかり */
   readonly bounds?: readonly [number, number, number, number];
+  /**
+   * ページに描いた図形（TextExtractor の PageText.shapes）。罫線・枠・塗りを、欄・マスの境目として読む。
+   * 字と同じ層（ページの内容・注釈ごとの外観）の図形だけを使う。記入欄（Widget）の図形は、ページの字にも使う
+   */
+  readonly shapes?: readonly PageShape[];
 }
 
 /**
@@ -656,24 +923,52 @@ export function layoutText(chars: readonly TextChar[], options: LayoutOptions = 
     if (g) glyphs.push(g);
   });
   markDuplicates(chars, glyphs);
-  // 注釈の外観は、ページの内容とも、注釈どうしでも、別の層
+  // 注釈の外観は、ページの内容とも、注釈どうしでも、別の層。図形も同じ：その層の字には、その層の図形だけが罫線
+  // （ページの上に重ねた注釈の枠・印は、ページの文を区切らない）。ただし記入欄（Widget）の図形は書式の一部で、
+  // ページの字にも罫線になる
+  const layerOf = (s: { annotation: TextChar["source"]["annotation"]; fromAnnotation: boolean }) => (s.fromAnnotation ? `a${s.annotation ? `${s.annotation.num} ${s.annotation.gen}` : ""}` : "p");
   const layers = new Map<string, Glyph[]>();
   for (const g of glyphs) {
-    const s = chars[g.index]!.source;
-    const key = s.fromAnnotation ? `a${s.annotation ? `${s.annotation.num} ${s.annotation.gen}` : ""}` : "p";
+    const key = layerOf(chars[g.index]!.source);
     const list = layers.get(key);
     if (list) list.push(g);
     else layers.set(key, [g]);
   }
+  const shapes = new Map<string, PageShape[]>();
+  const give = (key: string, shape: PageShape) => {
+    if (!layers.has(key)) return;
+    const list = shapes.get(key);
+    if (list) list.push(shape);
+    else shapes.set(key, [shape]);
+  };
+  for (const shape of options.shapes ?? []) {
+    give(layerOf(shape), shape);
+    if (shape.fromAnnotation && shape.widget) give("p", shape);
+  }
   const paragraphs: { lines: Line[]; first: number }[] = [];
-  for (const layer of layers.values()) {
+  for (const [name, layer] of layers) {
+    // 行の向き（1° ごと）ごとの罫線。その向きを最初に使うときに求める。向きの数には上限を置く（字ごとに向きの違う
+    // ページで、図形を向きの数だけ読み直さない）：超えた向きの行は、罫線なしで推定する
+    const own = shapes.get(name) ?? [];
+    const rules = new Map<string, Ruled | null>();
+    const ruled: RuledFor = (d) => {
+      if (own.length === 0) return null;
+      const key = dirKey(d);
+      let r = rules.get(key);
+      if (r === undefined) {
+        const found = rules.size < MAX_RULED_DIRECTIONS ? new Ruled(own, d, options.bounds) : null;
+        rules.set(key, (r = found && !found.empty ? found : null));
+      }
+      return r;
+    };
     // 語の間に空白の字を書く文書か
     const spaces = layer.filter((g) => !g.ink).length;
     const gapLimit = spaces >= 0.05 * (layer.length - spaces) ? 0.8 : 1.5;
-    const lines = mergeLines(fragments(layer, gapLimit), chars).map((b) => finish(b, chars));
+    const lines = mergeLines(fragments(layer, gapLimit, ruled), chars, ruled).map((b) => finish(b, chars));
     const { next, prev } = link(lines);
     const index = new Map(lines.map((l, i) => [l, i]));
-    const beside = besideLines(lines);
+    const { beside, within } = besideLines(lines, ruled);
+    const neighbours = rowNeighbours(lines);
     // 向きごとの、最も手前に始まる行の始まり（ページの余白の手がかり）
     const margins = new Map<string, number>();
     for (const l of lines) {
@@ -686,11 +981,23 @@ export function layoutText(chars: readonly TextChar[], options: LayoutOptions = 
       if (prev[i]) return;
       const chain = [l];
       for (let n = next[i]; n; n = next[index.get(n)!]) chain.push(n);
-      const { paragraphs: parts, end } = paragraphsOf(chain, frameOf(chain, lines, options.bounds, margins), beside);
+      const { paragraphs: parts, end } = paragraphsOf(chain, frameOf(chain, lines, options.bounds, margins), beside, within, neighbours, ruled(l.direction));
       parts.forEach((p, k) =>
         found.push({ lines: p, head: k === 0, end: k === parts.length - 1 ? end : undefined, first: minOf(p, (l) => l.first), last: maxOf(p, (l) => l.last) }),
       );
     });
+    /** 行が、罫線で閉じたマスの最後（after）・最初の行か */
+    const closed = (l: Line, after: boolean) => {
+      const r = ruled(l.direction);
+      if (!r) return false;
+      const { left, right } = r.cell(l);
+      const n = neighbours.get(l)!;
+      if (left === null || right === null || (n.before !== null && n.before > left) || (n.after !== null && n.after < right)) return false;
+      const lid = r.lid(l.position, left, right, after);
+      if (lid === null) return false;
+      const [lo, hi] = after ? [l.position, lid] : [lid, l.position];
+      return !lines.some((o) => o !== l && same(o.direction, l.direction) && o.position > lo && o.position < hi && o.start < right && o.end > left);
+    };
     // 段をまたぐ段落：連なりの最後の行が埋まっていて、コンテンツの順で次の段落（この段落の字をすべて描いた後に
     // 始まる）が別の連なりの最初（上か右に始まり、字下げせず、大きさが同じ）なら、続き
     found.sort((a, b) => a.first - b.first);
@@ -709,6 +1016,8 @@ export function layoutText(chars: readonly TextChar[], options: LayoutOptions = 
         const indented = q.lines.length >= 2 && b.start - q.lines[1]!.start > 0.5 * em;
         const elsewhere = b.position < a.position || b.start >= a.end;
         if (p.end === undefined || p.end === null || !q.head || q.first < p.last || indented || !elsewhere || a.leader || !same(a.direction, b.direction)) break;
+        // 罫線で閉じたマス（両脇と、行の先に線があり、線までに字がない）の中の字は、マスの外へ続かない
+        if (closed(a, true) || closed(b, false)) break;
         if (need(a, b) + 0.1 * em <= p.end - a.end) break;
         p.lines.push(...q.lines);
         p.end = q.end;

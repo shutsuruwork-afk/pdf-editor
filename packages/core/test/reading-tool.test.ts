@@ -94,7 +94,7 @@ it.skipIf(mode !== "align")("binds the readers' answers to the page, and compare
   for (const e of entries) {
     const { doc } = open(e.file, pw);
     const page = doc.getPages()[e.page - 1]!;
-    const chars = new TextExtractor(doc).page(page.dict).chars;
+    const { chars, shapes } = new TextExtractor(doc).page(page.dict);
     const bounds = pageBounds(doc, page.dict);
     const text = (cs: readonly number[]) => cs.map((c) => chars[c]!.text).join("");
     out.push(`######## ${e.id} ${e.file} page ${e.page}`);
@@ -169,7 +169,7 @@ it.skipIf(mode !== "align")("binds the readers' answers to the page, and compare
       row.push(`tags:${same}/${n}`);
     }
     // 今の推定と比べる
-    const layout = layoutText(chars, { bounds });
+    const layout = layoutText(chars, { bounds, shapes });
     const s = score(layout, labels);
     out.push(`推定：段落 ${s.paragraphs}・一致 ${s.exact}・別の読み方として一致 ${s.open}・分けすぎ ${s.split}・まとめすぎ ${s.merged}・行 ${s.lineExact}/${s.lines}`);
     const ours = new Map<number, number>();

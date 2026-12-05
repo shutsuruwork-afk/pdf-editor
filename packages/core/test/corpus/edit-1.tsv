@@ -274,7 +274,7 @@ issue7074_reduced.pdf	1	1/1	5/5	0	same	drawn	drawn
 issue7180.pdf	1	1/1	5/5	0	same	drawn	drawn
 issue7339_reduced.pdf	1	0/0	0/0	0	-	-	-
 issue7426.pdf	1	16/23	9/11	0	same	drawn	drawn
-issue7454.pdf	1	50/51	9/9	0	-	-	-
+issue7454.pdf	1	52/54	9/9	0	-	-	-
 issue7544.pdf	1	1/1	5/5	0	same	drawn	drawn
 issue7665.pdf	1	1/1	5/5	0	same	external	external
 issue7821.pdf	1	0/0	0/0	0	-	-	-
@@ -315,7 +315,7 @@ operator_list_cycle.pdf	1	0/0	0/0	0	-	-	-
 outlines_for_editor.pdf	3	0/0	0/0	0	-	-	-
 page_with_number_and_link.pdf	3	4/4	14/14	0	same	drawn	drawn
 pattern_text_embedded_font.pdf	1	2/2	8/8	0	same	drawn	nothing:U+45
-pdfjs_wikipedia.pdf	1	63/63	11/11	0	same	drawn	drawn
+pdfjs_wikipedia.pdf	1	64/64	11/11	0	same	drawn	drawn
 pdkids.pdf	3	118/118	29/29	0	same	drawn	drawn
 perf_codecs_jpeg_cmyk.pdf	1	0/0	0/0	0	-	-	-
 perf_codecs_legacy_filters.pdf	1	0/0	0/0	0	-	-	-
@@ -331,7 +331,7 @@ perf_shadings_mesh_patches.pdf	1	0/0	0/0	0	-	-	-
 perf_structure_colorspace_fills.pdf	1	0/0	0/0	0	-	-	-
 perf_structure_forms.pdf	1	738/767	9/9	0	-	-	-
 perf_structure_shared_resources.pdf	3	183/183	29/29	0	same	drawn	drawn
-perf_text_cff_embedded_variants.pdf	1	224/224	9/11	0	same	drawn	drawn
+perf_text_cff_embedded_variants.pdf	1	223/223	9/11	0	same	drawn	drawn
 perf_text_cmap_mixed.pdf	1	50/101	5/5	0	same	drawn	drawn
 perf_text_render_modes.pdf	1	18/24	8/8	0	same	drawn	drawn
 perf_text_truetype.pdf	1	225/225	11/11	0	same	drawn	drawn

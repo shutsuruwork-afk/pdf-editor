@@ -277,7 +277,7 @@ export class PageEditor {
     this.text = editor.extractor.page(entry.dict);
     for (const c of this.text.chars) editor.encoders.of(c.font).observe(c.glyph);
     this.bounds = pageBounds(doc, entry.dict);
-    this.layout = layoutText(this.text.chars, { bounds: this.bounds });
+    this.layout = layoutText(this.text.chars, { bounds: this.bounds, shapes: this.text.shapes });
     const held = editor.held(index);
     this.lines = this.layout.lines.map((l) => {
       const found = editableLine(this.text, this.layout, l);

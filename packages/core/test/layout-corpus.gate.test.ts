@@ -53,7 +53,7 @@ describe("line and paragraph inference on the pdf.js corpus", () => {
         }
         let layout;
         try {
-          layout = layoutText(text.chars, { bounds: pageBounds(doc, page.dict) });
+          layout = layoutText(text.chars, { bounds: pageBounds(doc, page.dict), shapes: text.shapes });
         } catch (err) {
           failures.push(`${file} page ${n + 1}: ${(err as Error)?.stack ?? err}`);
           return;

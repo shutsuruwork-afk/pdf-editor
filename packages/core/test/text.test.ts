@@ -200,6 +200,104 @@ describe("text extraction", () => {
   });
 });
 
+describe("shapes", () => {
+  const lines = (t: PageText, i = 0) => {
+    const l = t.shapes[i]!.lines.map(round);
+    return Array.from({ length: l.length / 4 }, (_, k) => l.slice(4 * k, 4 * k + 4));
+  };
+
+  it("reads painted paths in the user space of the page", () => {
+    const t = pageText("q 2 0 0 2 10 20 cm 3 w 0 0 m 50 0 l S Q 1 0 0 RG [2 1] 0 d 0 0 m 0 5 l 5 5 l s 0.5 g 10 10 20 30 re f");
+    expect(t.shapes.map((s) => [s.op, !!s.fill, !!s.stroke])).toEqual([[5, false, true], [12, false, true], [15, true, false]]);
+    expect(lines(t, 0)).toEqual([[10, 20, 110, 20]]);
+    // 線の太さは、線を引いた時点の座標系で
+    expect(t.shapes[0]!.stroke).toMatchObject({ width: 6, dashed: false, alpha: 1 });
+    expect(t.shapes[0]!.box).toEqual([10, 20, 110, 20]);
+    // s は閉じてから線を引く
+    expect(lines(t, 1)).toEqual([[0, 0, 0, 5], [0, 5, 5, 5], [5, 5, 0, 0]]);
+    expect(t.shapes[1]!.stroke).toMatchObject({ width: 1, dashed: true });
+    expect(t.shapes[1]!.stroke!.color.values).toEqual([1, 0, 0]);
+    expect(lines(t, 2)).toEqual([[10, 10, 30, 10], [30, 10, 30, 40], [30, 40, 10, 40], [10, 40, 10, 10]]);
+    expect(t.shapes[2]!.fill).toMatchObject({ alpha: 1, evenOdd: false });
+    expect(t.shapes[2]!.fill!.color.values).toEqual([0.5]);
+  });
+
+  it("closes open subpaths when filling, not when stroking", () => {
+    const fill = pageText("0 0 m 10 0 l 10 10 l 20 0 m 30 0 l 30 10 l h 40 0 m 50 0 l 50 10 l f*");
+    expect(lines(fill)).toEqual([[0, 0, 10, 0], [10, 0, 10, 10], [20, 0, 30, 0], [30, 0, 30, 10], [30, 10, 20, 0], [40, 0, 50, 0], [50, 0, 50, 10], [10, 10, 0, 0], [50, 10, 40, 0]]);
+    expect(fill.shapes[0]!.fill!.evenOdd).toBe(true);
+    const stroke = pageText("0 0 m 10 0 l 10 10 l S");
+    expect(lines(stroke)).toEqual([[0, 0, 10, 0], [10, 0, 10, 10]]);
+    const both = pageText("0 0 m 10 0 l 10 10 l B 0 0 m 10 0 l 10 10 l b");
+    expect(both.shapes.map((s) => [!!s.fill, !!s.stroke, s.lines.length / 4])).toEqual([[true, true, 3], [true, true, 3]]);
+  });
+
+  it("counts curves, and keeps their control points in the box", () => {
+    const t = pageText("0 0 m 10 0 l 20 0 30 10 30 20 c 30 30 20 40 v 0 50 0 0 y f");
+    expect(t.shapes[0]!.curves).toBe(3);
+    expect(lines(t)).toEqual([[0, 0, 10, 0]]);
+    expect(t.shapes[0]!.box).toEqual([0, 0, 30, 50]);
+  });
+
+  it("keeps the clip, which starts after the path that sets it", () => {
+    const t = pageText("0 0 m 5 0 l S q 10 10 100 100 re W n 0 0 m 5 0 l S 50 50 100 100 re W* f 0 0 m 5 0 l S Q 0 0 m 5 0 l S");
+    expect(t.shapes.map((s) => s.clip)).toEqual([null, [10, 10, 110, 110], [10, 10, 110, 110], [50, 50, 110, 110], null]);
+  });
+
+  it("marks shapes painted through a clip made of glyphs", () => {
+    // 描画モード 4〜7 の字は、テキストオブジェクトの終わりで切り抜きに加わる（Q で戻る）。0〜3 の字は切り抜かない
+    const box = "0 0 5 5 re f";
+    const t = pageText(`${box} q BT /F1 10 Tf 7 Tr 100 700 Td (Clip) Tj ET ${box} q ${box} Q Q ${box} q BT /F1 10 Tf 3 Tr (x) Tj ET ${box} Q q BT /F1 10 Tf 4 Tr ET ${box} Q`);
+    expect(t.shapes.map((s) => s.throughText)).toEqual([false, true, true, false, false, false]);
+    // フォームの中の図形も、呼んだ側の切り抜きの中
+    const form = pageText("q BT /F1 10 Tf 5 Tr 100 700 Td (Clip) Tj ET /X Do Q /X Do", { 11: ["/Type /XObject /Subtype /Form /BBox [0 0 50 10]", box] }, "<< /Font << /F1 10 0 R >> /XObject << /X 11 0 R >> >>");
+    expect(form.shapes.map((s) => s.throughText)).toEqual([true, false]);
+  });
+
+  it("reads inside forms, clipped by their /BBox, and inside annotations", () => {
+    const b = new PdfBuilder();
+    b.obj(1, "<< /Type /Catalog /Pages 2 0 R >>");
+    b.obj(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    b.obj(3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /XObject << /X 11 0 R >> /ExtGState << /G << /LW 4 /D [[3] 0] /ca 0.5 /CA 0.25 >> >> >> /Annots [20 0 R] >>");
+    b.stream(4, "", enc("q 1 0 0 1 100 200 cm /G gs /X Do Q"));
+    b.stream(11, "/Type /XObject /Subtype /Form /BBox [0 0 50 10] /Matrix [2 0 0 2 0 0]", enc("0 0 m 50 0 l B"));
+    b.obj(20, "<< /Type /Annot /Subtype /Widget /Rect [300 300 400 320] /AP << /N 30 0 R >> >>");
+    b.stream(30, "/Type /XObject /Subtype /Form /BBox [0 0 50 10]", enc("0.5 0.5 49 9 re S"));
+    b.xrefTable("<< /Size 31 /Root 1 0 R >>");
+    const doc = PdfDocument.load(b.bytes());
+    const t = new TextExtractor(doc).page(doc.getPages()[0]!.dict);
+    expect(t.shapes.map((s) => [t.executions[s.execution]!.form?.num, t.executions[s.execution]!.fromAnnotation, s.clip])).toEqual([
+      [11, false, [100, 200, 200, 220]],
+      [30, true, [300, 300, 400, 320]],
+    ]);
+    expect(lines(t, 0)).toEqual([[100, 200, 200, 200], [200, 200, 100, 200]]);
+    expect(t.shapes[0]!.stroke).toMatchObject({ width: 8, dashed: true, alpha: 0.25 });
+    expect(t.shapes[0]!.fill).toMatchObject({ alpha: 0.5 });
+    expect(lines(t, 1)[0]).toEqual([301, 301, 399, 301]);
+  });
+
+  it("marks shapes in hidden optional content, and tells what was drawn before which glyph", () => {
+    const b = new PdfBuilder();
+    b.obj(1, "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [11 0 R] /D << /OFF [11 0 R] >> >> >>");
+    b.obj(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    b.obj(3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /F1 10 0 R >> /Properties << /Off 11 0 R >> >> >>");
+    b.stream(4, "", enc("BT /F1 10 Tf (a) Tj ET /OC /Off BDC 0 0 10 10 re f EMC BT (b) Tj ET 0 0 10 10 re f"));
+    b.obj(10, HELVETICA);
+    b.obj(11, "<< /Type /OCG /Name (off) >>");
+    b.xrefTable("<< /Size 12 /Root 1 0 R >>");
+    const doc = PdfDocument.load(b.bytes());
+    const t = new TextExtractor(doc).page(doc.getPages()[0]!.dict);
+    expect(t.shapes.map((s) => [s.hidden, s.before])).toEqual([[true, 1], [false, 2]]);
+  });
+
+  it("reads through broken paths", () => {
+    // 始まりのない l、数でない被演算子、塗らずに終わる経路
+    const t = pageText("10 10 l (x) 5 m 0 0 m 10 0 l n h S 0 0 m /N 0 l 20 0 l S 0 0 m 10 0 l");
+    expect(t.shapes.map((s) => s.lines)).toEqual([[0, 0, 20, 0]]);
+    expect(t.problems).toEqual([]);
+  });
+});
+
 describe("annotations", () => {
   it("read the normal appearance, placed by /Rect, /BBox and /Matrix", () => {
     const b = new PdfBuilder();

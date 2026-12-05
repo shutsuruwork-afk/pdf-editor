@@ -2,6 +2,8 @@
 // 1字ごとに位置・大きさ・書体・色・描画モードと、元の命令・文字列の中のバイトへの対応を出す。
 // フォーム XObject の中（呼んだ時点のグラフィックス状態を受け継ぐ）と、注釈の外観ストリーム
 // （§12.5.5。ページの内容の後に、初期の状態から描かれる）も辿る。
+// 同じ実行で、描いた図形（§8.5 の経路を塗る・線を引く命令）も出す：罫線・枠・塗りは、行と段落の推定の手がかり
+// （src/text/rules.ts）。
 // 壊れた入力は寛容に読み、読めなかったことは problems に残す。
 
 import type { PdfDocument } from "../document";
@@ -149,8 +151,58 @@ export interface TextExecution {
   readonly guessed: string | null;
 }
 
+/** 矩形 [x0, y0, x1, y1]（ユーザー空間。x0 ≤ x1、y0 ≤ y1） */
+export type Box = readonly [number, number, number, number];
+
+/**
+ * 描いた図形：経路（§8.5.2）を塗る・線を引く命令（§8.5.3）の1回。座標はページのユーザー空間（字の matrix と同じ）。
+ * 見えるかどうか（色・不透明度・切り抜き・上に描かれたもの）は、使う側が決める。
+ */
+export interface PageShape {
+  /** 命令のあるコンテンツの実行（PageText.executions の番号）と、塗る・線を引く命令の番号 */
+  readonly execution: number;
+  readonly op: number;
+  /** 注釈の外観の中の図形なら、その注釈（TextSource と同じ約束。字と同じく、注釈ごとに別の層） */
+  readonly annotation: PdfRef | null;
+  readonly fromAnnotation: boolean;
+  /**
+   * 記入欄（Widget。§12.5.6.19）の外観の中の図形：欄の枠・地の色は書式の一部で、ページの字と一緒に見る。
+   * ほかの注釈（校正の印・書き込み）の図形は、ページの上に重ねたもの
+   */
+  readonly widget: boolean;
+  /**
+   * 直線の辺：x0, y0, x1, y1 の並び（経路を作った順）。塗る経路では、閉じていない部分を閉じる辺も、終わりに含む
+   * （塗りは開いた部分を閉じて塗る。§8.5.3.3）。
+   */
+  readonly lines: readonly number[];
+  /** 曲線の辺の数（lines には入らない） */
+  readonly curves: number;
+  /** 経路を囲む矩形（曲線は制御点も含む） */
+  readonly box: Box;
+  /** 塗り（f・F・f*・B・B*・b・b*）。塗らなければ null */
+  readonly fill: { readonly color: Color; readonly alpha: number; readonly evenOdd: boolean } | null;
+  /** 線（S・s・B・B*・b・b*）。width はユーザー空間での太さ（0 は装置の最も細い線）、dashed は破線（§8.4.3.6） */
+  readonly stroke: { readonly color: Color; readonly alpha: number; readonly width: number; readonly dashed: boolean } | null;
+  /**
+   * 切り抜き（§8.5.4）の範囲。切り抜きの経路（と、フォームの /BBox）を囲む矩形の重なりで持つ
+   * （矩形でない切り抜きでは、実際より広い）。切り抜いていなければ null
+   */
+  readonly clip: Box | null;
+  /**
+   * 字の形で切り抜かれている（描画モード 4〜7 の字を描いた後。§9.4.3）：図形は、その字の中にだけ見える
+   * （字の色・模様であって、線や面としては見えない）。
+   */
+  readonly throughText: boolean;
+  /** 既定の構成で表示されない任意コンテンツの中にある */
+  readonly hidden: boolean;
+  /** この図形より前に描かれた字の数（PageText.chars の添字。字との前後が分かる） */
+  readonly before: number;
+}
+
 export interface PageText {
   readonly chars: TextChar[];
+  /** 描いた図形（描いた順） */
+  readonly shapes: PageShape[];
   /** 文字を描く命令の実行（実行した順。字のないものも含む） */
   readonly runs: TextRun[];
   /** コンテンツの実行（TextRun.execution が指す） */
@@ -194,11 +246,18 @@ interface State {
   strokeAlpha: number;
   /** 外側の透明グループを描くときの不透明度（の積） */
   opacity: number;
+  /** 線の太さ（w。その時点の座標系で）と、破線か（d） */
+  lineWidth: number;
+  dashed: boolean;
+  /** 切り抜きの範囲（PageShape.clip） */
+  clip: Box | null;
+  /** 字の形で切り抜いている（PageShape.throughText） */
+  textClip: boolean;
 }
 
 /** 初期のグラフィックス状態（§8.4.1）のうち、文字に関わるもの */
 function initialState(ctm: Matrix): State {
-  return { ctm, font: null, fontSize: 0, charSpacing: 0, wordSpacing: 0, hScale: 1, leading: 0, rise: 0, renderMode: 0, fill: BLACK, stroke: BLACK, fillAlpha: 1, strokeAlpha: 1, opacity: 1 };
+  return { ctm, font: null, fontSize: 0, charSpacing: 0, wordSpacing: 0, hScale: 1, leading: 0, rise: 0, renderMode: 0, fill: BLACK, stroke: BLACK, fillAlpha: 1, strokeAlpha: 1, opacity: 1, lineWidth: 1, dashed: false, clip: null, textClip: false };
 }
 
 /** 1ページで実行する命令の上限の既定値（入れ子のフォームで指数的に増える入力を止める） */
@@ -212,6 +271,8 @@ export interface TextExtractorOptions {
 const MAX_CHARS = 2_000_000;
 /** フォーム XObject の入れ子の上限 */
 const MAX_DEPTH = 32;
+/** 1ページで取り出す図形の辺の上限 */
+const MAX_EDGES = 1_000_000;
 
 export class TextExtractor {
   readonly fonts: FontLoader;
@@ -239,7 +300,7 @@ export class TextExtractor {
     const resources = asDict(this.doc.resolve(inherited(this.doc, page, "Resources")));
     run.execute(parseContent(content.data), resources, null, 0, initialState(IDENTITY), [], null, null, doubt?.error ?? doubt?.guessed ?? null);
     this.annotations(run, page);
-    return { chars: run.chars, runs: run.runs, executions: run.executions, complete: !run.stopped, problems: run.problems };
+    return { chars: run.chars, shapes: run.shapes, runs: run.runs, executions: run.executions, complete: !run.stopped, problems: run.problems };
   }
 
   /**
@@ -279,11 +340,14 @@ export class TextExtractor {
       const sx = x1 > x0 ? (rect[2] - rect[0]) / (x1 - x0) : 1;
       const sy = y1 > y0 ? (rect[3] - rect[1]) / (y1 - y0) : 1;
       const a: Matrix = [sx, 0, 0, sy, rect[0] - x0 * sx, rect[1] - y0 * sy];
+      const subtype = this.doc.resolve(annot.get("Subtype"));
       run.annotation = item instanceof PdfRef ? item : null;
       run.inAnnotation = true;
+      run.widget = subtype instanceof PdfName && subtype.name === "Widget";
       run.drawForm(appearance instanceof PdfRef ? appearance : null, resolved, defaults, initialState(a), 0, "annotation appearance", [], null);
       run.annotation = null;
       run.inAnnotation = false;
+      run.widget = false;
     }
   }
 
@@ -313,12 +377,17 @@ interface FormContent {
 
 class Run {
   readonly chars: TextChar[] = [];
+  readonly shapes: PageShape[] = [];
+  /** 取り出した図形の辺の数 */
+  private edges = 0;
   readonly runs: TextRun[] = [];
   readonly executions: { -readonly [K in keyof TextExecution]: TextExecution[K] }[] = [];
   readonly problems: string[] = [];
   /** 今描いている注釈 */
   annotation: PdfRef | null = null;
   inAnnotation = false;
+  /** 記入欄（Widget）の外観を描いている */
+  widget = false;
   /** 上限で打ち切った */
   stopped = false;
   private ops = 0;
@@ -366,6 +435,93 @@ class Run {
     };
     const fonts = asDict(this.doc.resolve(resources?.get("Font")));
 
+    // 作っている経路（§8.5.2）。グラフィックス状態には入らない（q・Q で変わらない）。点は、作った時点の CTM で
+    // ページのユーザー空間へ移して持つ。closing は、閉じずに終わった部分を閉じる辺（塗るときだけ使う）
+    let path = { lines: [] as number[], closing: [] as number[], curves: 0, box: [Infinity, Infinity, -Infinity, -Infinity], sx: 0, sy: 0, x: 0, y: 0, started: false, open: false, clip: false };
+    // 今のテキストオブジェクトで、切り抜きに加わる字（描画モード 4〜7）を描いた
+    let clipping = false;
+    const grow = (x: number, y: number) => {
+      const b = path.box;
+      if (x < b[0]!) b[0] = x;
+      if (y < b[1]!) b[1] = y;
+      if (x > b[2]!) b[2] = x;
+      if (y > b[3]!) b[3] = y;
+    };
+    /** 経路の命令の被演算子の点（k 番目から）を、ページのユーザー空間へ。数でなければ null */
+    const point = (a: readonly PdfObject[], k: number): [number, number] | null => {
+      const x = a[k];
+      const y = a[k + 1];
+      if (typeof x !== "number" || typeof y !== "number" || !Number.isFinite(x) || !Number.isFinite(y)) return null;
+      const m = s.ctm;
+      return [x * m[0] + y * m[2] + m[4], x * m[1] + y * m[3] + m[5]];
+    };
+    /** 今の部分を終える */
+    const endSubpath = () => {
+      if (path.open && (path.x !== path.sx || path.y !== path.sy)) path.closing.push(path.x, path.y, path.sx, path.sy);
+      path.open = false;
+    };
+    const moveTo = (p: readonly [number, number]) => {
+      endSubpath();
+      [path.sx, path.sy] = [path.x, path.y] = p;
+      path.started = true;
+    };
+    const lineTo = (p: readonly [number, number]) => {
+      if (!path.started) return;
+      if (this.edges < MAX_EDGES) {
+        path.lines.push(path.x, path.y, p[0], p[1]);
+        this.edges++;
+      } else if (this.edges === MAX_EDGES) {
+        this.edges++;
+        this.problems.push(`more than ${MAX_EDGES} path segments; the rest of the shapes is not read`);
+      }
+      grow(path.x, path.y);
+      grow(p[0], p[1]);
+      [path.x, path.y] = p;
+      path.open = true;
+    };
+    const curveTo = (...points: (readonly [number, number] | null)[]) => {
+      const end = points[points.length - 1];
+      if (!path.started || !end || points.some((p) => !p)) return;
+      path.curves++;
+      grow(path.x, path.y);
+      for (const p of points) grow(p![0], p![1]);
+      [path.x, path.y] = end;
+      path.open = true;
+    };
+    const closePath = () => {
+      if (!path.open) return;
+      if (path.x !== path.sx || path.y !== path.sy) lineTo([path.sx, path.sy]);
+      path.open = false;
+    };
+    /** 経路を塗る・線を引く（どちらもしなければ、切り抜きのためだけの経路）。経路はここで終わる */
+    const paint = (op: number, fill: "nonzero" | "evenodd" | null, stroke: boolean) => {
+      endSubpath();
+      const lines = fill && path.closing.length > 0 ? path.lines.concat(path.closing) : path.lines;
+      const box = path.box as unknown as Box;
+      if ((fill || stroke) && (lines.length > 0 || path.curves > 0)) {
+        const m = s.ctm;
+        this.shapes.push({
+          execution,
+          op,
+          annotation: this.annotation,
+          fromAnnotation: this.inAnnotation,
+          widget: this.widget,
+          lines,
+          curves: path.curves,
+          box,
+          fill: fill ? { color: s.fill, alpha: s.opacity * s.fillAlpha, evenOdd: fill === "evenodd" } : null,
+          stroke: stroke ? { color: s.stroke, alpha: s.opacity * s.strokeAlpha, width: s.lineWidth * Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2])), dashed: s.dashed } : null,
+          clip: s.clip,
+          throughText: s.textClip,
+          hidden,
+          before: this.chars.length,
+        });
+      }
+      // W・W*（§8.5.4）：切り抜きは、この経路を描いた後から効く
+      if (path.clip && box[0] <= box[2]) s.clip = intersect(s.clip, box);
+      path = { lines: [], closing: [], curves: 0, box: [Infinity, Infinity, -Infinity, -Infinity], sx: 0, sy: 0, x: 0, y: 0, started: false, open: false, clip: false };
+    };
+
     /** 文字を描く命令の1回の実行。items は文字列（element は TJ の配列の中の番号）と、TJ の数 */
     const show = (op: number, items: readonly (readonly [Uint8Array, number] | number)[]) => {
       // 書体を決める前に字を描いた（数だけの TJ は、書体がなくても意味が決まるので問題にしない）
@@ -409,6 +565,7 @@ class Run {
         let at = 0;
         for (const g of font.decode(bytes)) {
           const [tx, ty] = glyphAdvance(g, font, fs, s.charSpacing, s.wordSpacing, s.hScale);
+          if (s.renderMode >= 4 && s.renderMode <= 7) clipping = true;
           if (this.chars.length < MAX_CHARS) {
             this.chars.push({
               text: g.unicode,
@@ -461,8 +618,88 @@ class Run {
           if (m) s.ctm = multiply(m, s.ctm);
           break;
         }
+        case "w":
+          s.lineWidth = Math.abs(number(a[0], s.lineWidth));
+          break;
+        case "d":
+          s.dashed = dashed(this.doc, a[0]);
+          break;
+        case "m": {
+          const p = point(a, 0);
+          if (p) moveTo(p);
+          break;
+        }
+        case "l": {
+          const p = point(a, 0);
+          if (p) lineTo(p);
+          break;
+        }
+        case "c":
+          curveTo(point(a, 0), point(a, 2), point(a, 4));
+          break;
+        case "v":
+        case "y":
+          curveTo(point(a, 0), point(a, 2));
+          break;
+        case "h":
+          closePath();
+          break;
+        case "re": {
+          // §8.5.2.1：x y m、(x+w) y l、(x+w) (y+h) l、x (y+h) l、h
+          const [x, y, w, h] = [a[0], a[1], a[2], a[3]];
+          if (typeof x !== "number" || typeof y !== "number" || typeof w !== "number" || typeof h !== "number" || ![x, y, w, h].every(Number.isFinite)) break;
+          const corner = (px: number, py: number) => point([px, py], 0)!;
+          moveTo(corner(x, y));
+          lineTo(corner(x + w, y));
+          lineTo(corner(x + w, y + h));
+          lineTo(corner(x, y + h));
+          lineTo([path.sx, path.sy]);
+          path.open = false;
+          break;
+        }
+        case "W":
+        case "W*":
+          path.clip = true;
+          break;
+        case "n":
+          paint(i, null, false);
+          break;
+        case "S":
+          paint(i, null, true);
+          break;
+        case "s":
+          closePath();
+          paint(i, null, true);
+          break;
+        case "f":
+        case "F":
+          paint(i, "nonzero", false);
+          break;
+        case "f*":
+          paint(i, "evenodd", false);
+          break;
+        case "B":
+          paint(i, "nonzero", true);
+          break;
+        case "B*":
+          paint(i, "evenodd", true);
+          break;
+        case "b":
+          closePath();
+          paint(i, "nonzero", true);
+          break;
+        case "b*":
+          closePath();
+          paint(i, "evenodd", true);
+          break;
         case "BT":
           moveLine(IDENTITY);
+          clipping = false;
+          break;
+        case "ET":
+          // 描画モード 4〜7 の字の形は、テキストオブジェクトの終わりで切り抜きに加わる（§9.4.3）
+          if (clipping) s.textClip = true;
+          clipping = false;
           break;
         case "Tc": s.charSpacing = number(a[0], s.charSpacing); break;
         case "Tw": s.wordSpacing = number(a[0], s.wordSpacing); break;
@@ -530,6 +767,9 @@ class Run {
             };
             s.fillAlpha = alpha(gs.get("ca"), s.fillAlpha);
             s.strokeAlpha = alpha(gs.get("CA"), s.strokeAlpha);
+            s.lineWidth = Math.abs(number(this.doc.resolve(gs.get("LW")), s.lineWidth));
+            const dash = this.doc.resolve(gs.get("D"));
+            if (Array.isArray(dash)) s.dashed = dashed(this.doc, dash[0]);
           }
           break;
         }
@@ -643,6 +883,14 @@ class Run {
     const own = asDict(this.doc.resolve(stream.dict.get("Resources")));
     if (key) this.active.set(key, this.executions.length);
     const inner: State = { ...state, ctm: multiply(m, state.ctm) };
+    // 中は /BBox で切り抜かれる（§8.10.1）
+    const bbox = box(this.doc, stream.dict.get("BBox"));
+    if (bbox) {
+      const c = inner.ctm;
+      const xs = [bbox[0], bbox[2]].flatMap((x) => [bbox[1], bbox[3]].map((y) => x * c[0] + y * c[2] + c[4]));
+      const ys = [bbox[0], bbox[2]].flatMap((x) => [bbox[1], bbox[3]].map((y) => x * c[1] + y * c[3] + c[5]));
+      if ([...xs, ...ys].every(Number.isFinite)) inner.clip = intersect(state.clip, [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]);
+    }
     // 透明グループ（§11.6.6）：中は不透明度 1 から始まり、描いた全体に、呼んだ時点の（塗りの）不透明度が掛かる
     const group = asDict(this.doc.resolve(stream.dict.get("Group")));
     const kind = group ? this.doc.resolve(group.get("S")) : null;
@@ -668,6 +916,20 @@ function box(doc: PdfDocument, o: PdfObject | undefined): [number, number, numbe
   if (!n.every((x) => typeof x === "number" && Number.isFinite(x))) return null;
   const [a, b, c, d] = n as number[];
   return [Math.min(a!, c!), Math.min(b!, d!), Math.max(a!, c!), Math.max(b!, d!)];
+}
+
+/** 2つの切り抜きの範囲の重なり（null は切り抜きなし） */
+function intersect(a: Box | null, b: Box): Box {
+  return a ? [Math.max(a[0], b[0]), Math.max(a[1], b[1]), Math.min(a[2], b[2]), Math.min(a[3], b[3])] : b;
+}
+
+/** 破線の配列（§8.4.3.6）が、実際に線を切るか（空の配列・すべて 0 は実線） */
+function dashed(doc: PdfDocument, o: PdfObject | undefined): boolean {
+  const v = doc.resolve(o);
+  return Array.isArray(v) && v.some((x) => {
+    const n = doc.resolve(x);
+    return typeof n === "number" && n > 0;
+  });
 }
 
 /** ページ木の親から受け継ぐ属性（§7.7.3.4）。 */
