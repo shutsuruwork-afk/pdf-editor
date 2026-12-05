@@ -11,8 +11,10 @@ grid-en	28	28	0	0	0	40	40	same	27	0	0	0	28	28
 inline-en	4	4	0	0	0	4	4	same	3	0	1	0	4	4
 letter-ja	14	12	0	0	2	18	18	differs	11	1	2	1	14	14
 narrow-en	18	17	0	1	0	62	62	differs	60	0	0	0	17	17
-rtl-ar	5	4	0	1	0	10	10	differs	9	1	0	0	4	5
-rtl-he	5	5	0	0	0	10	10	differs	9	0	0	0	5	5
+rtl-ar	5	5	0	0	0	10	10	same	9	0	0	0	5	5
+rtl-he	5	5	0	0	0	10	10	same	9	0	0	0	5	5
+rtl-mix-ar	16	16	0	0	0	24	24	same	18	0	3	0	16	16
+rtl-mix-he	16	16	0	0	0	23	23	same	17	0	3	0	16	16
 spacing-en	3	3	0	0	0	6	6	same	5	0	0	0	3	3
 structure-en	10	10	0	0	0	14	14	same	13	0	0	0	10	10
 table-en	13	13	0	0	0	14	14	same	9	0	0	0	13	13

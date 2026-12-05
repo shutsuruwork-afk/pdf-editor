@@ -15,7 +15,7 @@
 // コーパスのPDFの文章は配れないので、正解には字の番号（抽出の添字）だけを残す（labels）。
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { rebreakText, type TextChar, type TextLayout } from "../../src";
+import { bidiClass, bidiLevels, bidiMirror, rebreakText, visualOrder, type TextChar, type TextLayout } from "../../src";
 
 /** 読み手の答え。段落ごとの、見たままの行。prev: "maybe" は「前の段落とつながっているかもしれない」 */
 export interface ReadParagraph {
@@ -48,6 +48,21 @@ interface Ink {
 
 const UNKNOWN = "\uFFFD";
 const RTL = /[\p{Script=Arabic}\p{Script=Hebrew}]/u;
+
+/**
+ * 読む順の行の文字列を、見える順（左から右）に並べる（UAX #9 の規則そのもの。推定の側の「見える順 → 読む順」は使わない）。
+ * base は行の向き（1 は右から左）、shaped は右から左の並びの中の括弧などを、見える形の字にするか
+ */
+function shown(text: string, base: 0 | 1, shaped: boolean): string[] {
+  const chars = Array.from(text.normalize("NFKC"));
+  const codes = chars.map((c) => c.codePointAt(0)!);
+  const levels = bidiLevels(codes.map(bidiClass), base, codes).levels;
+  return fold(
+    visualOrder(levels)
+      .map((i) => (shaped && levels[i]! & 1 ? String.fromCodePoint(bidiMirror(codes[i]!) ?? codes[i]!) : chars[i]!))
+      .join(""),
+  );
+}
 
 /** 比べる前に文字をそろえる：合字・全角は NFKC、空白は落とす、引用符・ハイフンの類は1つに */
 export function fold(s: string): string[] {
@@ -427,8 +442,18 @@ export function align(chars: readonly TextChar[], reading: Reading, bounds?: Box
       });
     };
     add(s.pattern);
-    // 右から左の文字は、並び（左から右）では逆の順
-    if (RTL.test(s.text)) add([...s.pattern].reverse());
+    // 右から左の文字は、並び（左から右）では逆の順。数・英字が混ざる行は、見える順（Unicode の双方向の規則。行の向きは
+    // どちらもありうる。右から左の並びの中の括弧は、見える形の字で入っている文書と、読む順の字のままの文書がある）
+    if (RTL.test(s.text)) {
+      add([...s.pattern].reverse());
+      for (const base of [1, 0] as const) for (const shaped of [false, true]) add(shown(s.text, base, shaped));
+      // 同じ場所を、合い方の悪い並べ方でも見つけたものは落とす（その場所の候補は、最もよく合う並べ方のものだけ。
+      // 同じだけ合うなら、字を多く拾うほう：行の向きを逆に見た並べ方は、行の端の点を落として合う）
+      const sets = candidates.map((c) => new Set(c.inks));
+      const better = (o: Candidate, c: Candidate) => o.cost < c.cost || (o.cost === c.cost && o.inks.length > c.inks.length);
+      const worse = candidates.map((c, i) => candidates.some((o, j) => j !== i && better(o, c) && o.inks.some((k) => sets[i]!.has(k))));
+      candidates.splice(0, candidates.length, ...candidates.filter((_, i) => !worse[i]));
+    }
     if (candidates.length === 0) add(s.pattern, stackedRows().texts, true);
     s.candidates = candidates;
     s.placed = null;

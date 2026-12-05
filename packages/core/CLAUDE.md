@@ -23,6 +23,9 @@
   `loadPredefined()` で待ってから字を読む（読み込んでいない表は `problems` に残る）。gate が元データの全対応を引き直し
   （`cjk-data.gate.test.ts`）、pdf.js・poppler（poppler-data）と字を1つずつ突き合わせる（`cjk.external.gate.test.ts`、
   基準は `test/corpus/cjk.tsv`）。
+- 双方向の文字の表（`src/text/data/bidi.ts`：字の類・対の括弧・鏡に映る字）は `scripts/bidi-data.ts` が Unicode の元データ
+  （版とハッシュ）から作る。手で直さない。規則（`src/text/bidi.ts`、UAX #9）は、gate が Unicode の適合テストの全件で
+  確かめる（`bidi.gate.test.ts`。元データと適合テストは `scripts/corpus.sh` が取る）。
 - フォントのライセンスの印（`src/font/license.ts`）は守る。印がなければ制限なし。「表示・印刷のみ」「埋め込み禁止」の
   フォントを含む文書は編集させない。字の取り寄せ先には「制限なし」「編集可」のものだけを使う（docs/plan.md）。
 - CFF の字形は `src/font/type2.ts` で実行する（輪郭・送り幅・サブルーチンの展開）。gate がコーパスの全グリフを
@@ -47,7 +50,11 @@
   字だけで決める。使う側（編集・検査）は `shapes` を渡す。行は見えている並びで決める：欄の境目（広い隙間・
   ほかの行の始まりとそろう隙間）では、続けて描いた字も別の行。項目の番号は、後ろの文と同じ行（書式の行を除く）。上下に隣り合う2行ごとの判断を理由と一緒に返し
   （`breaks`）、判断の元が弱い所には「どちらとも言える」の印（`open`）を付ける。別の読み方は `rebreakText`
-  （推定し直さず、変えた切れ目だけが変わる）。正解は3つで、どれも gate が確かめる：見ている人の読み取り
+  （推定し直さず、変えた切れ目だけが変わる）。行の文字列（`text`）は読む順：右から左の文字は、見える並びから
+  双方向の規則の逆をたどって並べ直す（`bidi.ts` の `readingOrder`。規則どおりに並べると見える並びになることを確かめる）。
+  右から左に読む行（`rtl`）は、鏡に映して左から右の行と同じ規則に通す：右始まり用の規則を別に書かない（規則を
+  足すときは、行の向きの位置と `Glyph.order` だけで書けば、どちらの向きにも効く）。`chars`・`start`・`end` は
+  見えている向きのまま。正解は3つで、どれも gate が確かめる：見ている人の読み取り
   （コーパスのページの画を読み手が書き起こしたもの。`test/corpus/reading/`・`layout-reading.gate.test.ts`、基準
   `test/corpus/layout-reading.tsv`。作り方は `test/reading/CLAUDE.md`）、Chromium で HTML から作った構造タグ付きのPDF
   （`test/fixtures/layout/`。作り方は `make.mjs`、正解はブラウザの組版から取った JSON。合わない文書も、結果を

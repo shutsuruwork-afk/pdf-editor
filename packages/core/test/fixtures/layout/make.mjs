@@ -32,6 +32,33 @@ const ja = {
   d: "短い段落。",
 };
 
+const mixHe = {
+  h: "בדיקת סדר הקריאה",
+  a: "לפי סעיף 15(ב)(4) לחוק מבקר המדינה [נוסח משולב], הדוח פורסם ביום 12/05/2026 בשעה 10:30, ועלה 50% יותר (כ-$100) מהשנה שעברה.",
+  b: "מערכת Windows 10 ותוכנת Adobe Acrobat 9.5 פותחות קובצי PDF 1.7; ראו https://example.com/docs/page.html או כתבו אל info@example.com לפרטים.",
+  c: "הטווח 10–20 (כלומר, עשר עד עשרים) מופיע בטבלה 3.2, והמספר 1,234.56 מופיע בעמוד 7.",
+  i1: "1. הסעיף הראשון ברשימה, שהוא ארוך מספיק כדי לעבור לשורה השנייה כך שאפשר לראות איך השורות מיושרות זו לזו.",
+  i2: "2. הסעיף השני (קצר).",
+  i3: "3. הסעיף השלישי, עם המילה PDF והמספר 2026.",
+  en: "This English paragraph sits inside a right-to-left page. It mentions the Hebrew word שלום and the year 2026, and it is long enough to wrap onto a second line.",
+};
+const mixAr = {
+  h: "اختبار ترتيب القراءة",
+  a: "وفقاً للمادة 15(ب)(4) من القانون [النص الموحد]، نُشر التقرير في 12/05/2026 الساعة 10:30، وارتفع بنسبة 50% (حوالي $100) عن العام الماضي.",
+  b: "نظام Windows 10 وبرنامج Adobe Acrobat 9.5 يفتحان ملفات PDF 1.7؛ انظر https://example.com/docs/page.html أو اكتب إلى info@example.com للتفاصيل.",
+  c: "المدى 10–20 (أي من عشرة إلى عشرين) يظهر في الجدول 3.2، والرقم 1,234.56 يظهر في الصفحة 7، والأرقام ٤٥٦ و ١٢٫٥ عربية.",
+  i1: "1. البند الأول في القائمة، وهو طويل بما يكفي لينتقل إلى السطر الثاني حتى نرى كيف تصطف الأسطر بعضها مع بعض.",
+  i2: "2. البند الثاني (قصير).",
+  i3: "3. البند الثالث، مع الكلمة PDF والرقم 2026.",
+  en: "This English paragraph sits inside a right-to-left page. It mentions the Arabic word سلام and the year 2026, and it is long enough to wrap onto a second line.",
+};
+const mixed = (x) => `<style>body { font: 15px/1.6 "DejaVu Sans" } h1 { font-size: 21px; margin: 0 0 10px } p { margin: 0 0 12px } .i { margin: 0 0 4px; padding-right: 1.6em; text-indent: -1.6em } .j { text-align: justify; text-indent: 2em; margin: 0 }
+    table { border-collapse: collapse; margin: 12px 0 } td { border: 1px solid #444; padding: 4px 8px; font-size: 13px }</style>
+    <h1>${x.h}</h1><p>${x.a}</p><p>${x.b}</p><p class="i">${x.i1}</p><p class="i">${x.i2}</p><p class="i">${x.i3}</p>
+    <p dir="ltr" style="margin-top: 12px">${x.en}</p>
+    <p class="j">${x.c} ${x.a}</p><p class="j">${x.b}</p><p class="j">${x.c}</p>
+    <table><tr><td>${x.h}</td><td>2026</td><td>PDF 1.7</td></tr><tr><td>${x.i2.slice(3)}</td><td>50%</td><td>(4)</td></tr></table>`;
+
 const docs = {
   "basic-en": `<style>body { font: 15px/1.4 "Liberation Serif" } p { margin: 0 0 12px }</style>
     <p>${en.a}</p><p>${en.b}</p><p>${en.d}</p><p>${en.c} ${en.a}</p>`,
@@ -177,6 +204,11 @@ Object.assign(docs, {
     <h1>${ar.h}</h1><p>${ar.a}</p><p>${ar.b} ${ar.c}</p><p>${ar.d}</p><p>${ar.c} ${ar.a}</p>`,
   "rtl-he": `<style>body { font: 16px/1.7 "DejaVu Sans" } h1 { font-size: 22px; margin: 0 0 10px } p { margin: 0 0 12px }</style>
     <h1>${he.h}</h1><p>${he.a}</p><p>${he.b} ${he.c}</p><p>${he.d}</p><p>${he.c} ${he.a}</p>`,
+  // 右から左の組みの中の、読む順の難しい並び：続けて並ぶ括弧・日付・時刻・割合・金額、英語の語と数（"Windows 10"）、
+  // URL とメールアドレス（左から右の字のほうが多い行）、番号つきの項目（ぶら下げ）、左から右の段落、字下げした
+  // 両端ぞろえの段落、罫線の表（数だけ・英字だけのマス）
+  "rtl-mix-he": mixed(mixHe),
+  "rtl-mix-ar": mixed(mixAr),
   // 日本語の手紙：右寄せ・中央寄せの1行、字下げの本文、記と箇条書き
   "letter-ja": `<style>body { font: 14px/1.8 "IPAPGothic" } p { margin: 0 } .r { text-align: right } .c { text-align: center; font-size: 18px; margin: 14px 0 } .b { text-indent: 1em; text-align: justify }
     .k { text-align: center; margin: 10px 0 } ul { list-style: none; padding-left: 2em; margin: 0 } li { padding-left: 3em; text-indent: -3em }</style>

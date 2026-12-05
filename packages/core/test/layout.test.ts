@@ -7,7 +7,7 @@
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { PdfDocument, TextExtractor, layoutText, rebreakText, type PageText, type TextBreak, type TextLayout, type TextLine } from "../src";
+import { PdfDocument, TextExtractor, bidiClass, bidiLevels, bidiMirror, layoutText, rebreakText, visualOrder, type PageText, type TextBreak, type TextLayout, type TextLine } from "../src";
 import { PdfBuilder, enc } from "./helpers/build";
 import { align, breakScore, combine, labelsOf, score, type Reading } from "./helpers/reading";
 import { pageBounds } from "./helpers/structure";
@@ -436,7 +436,7 @@ describe("breaks that could be read either way", () => {
 
   it("keeps lines joined by a break in one paragraph, whatever the breaks are", () => {
     // 手で作った読み方：行 2 は、行 0 からも行 1 からも続きうる（別々の段の終わりから、同じ行へ）
-    const line = (text: string, chars: number[]): TextLine => ({ chars, text, direction: [1, 0], size: 10, start: 0, end: 10, position: 0, gaps: [] });
+    const line = (text: string, chars: number[]): TextLine => ({ chars, text, rtl: false, direction: [1, 0], size: 10, start: 0, end: 10, position: 0, gaps: [] });
     const lines = [line("a", [0]), line("b", [1]), line("c", [2]), line("d", [3])];
     const between = (after: number, before: number): TextBreak => ({ after, before, split: true, reason: "room", width: "frame", slack: 1, open: true });
     const layout: TextLayout = { lines, paragraphs: lines.map((l) => ({ lines: [l] })), breaks: [between(0, 2), between(1, 2), between(2, 3), between(3, 0)], duplicates: new Map() };
@@ -593,5 +593,124 @@ describe("line and paragraph inference with rules and boxes", () => {
     expect(layout.lines.map((l) => l.text)).toEqual(["Total amount of", "income received"]);
     // 字は行に残る（編集の書き戻しが、行の字をすべて持つ）
     expect(layout.lines.map((l) => l.chars.length)).toEqual([15, 15]);
+  });
+});
+
+// 右から左に読む行。字は Courier（どの字も 0.6em）で、小文字はヘブライ文字（a → א …）、"~" は幅のない結合する印
+// （U+05B4）として読ませる（ラテン文字は大文字で書く）。文は読む順で書き、見える順（Unicode の規則で並べたもの）に描く。
+// ページは幅 600 で、66 字の行（104〜500）が左右の余白 100 の間を埋める
+describe("right-to-left lines", () => {
+  const widths = Array.from({ length: 95 }, (_, i) => (i + 32 === 0x7e ? 0 : 600)).join(" ");
+  const fonts = {
+    20: `<< /Type /Font /Subtype /Type1 /BaseFont /Courier /FirstChar 32 /LastChar 126 /Widths [${widths}] /ToUnicode 21 0 R >>`,
+    21: ["", "1 begincodespacerange <00> <FF> endcodespacerange 3 beginbfrange <20> <60> <0020> <61> <7A> <05D0> <7E> <7E> <05B4> endbfrange"] as [string, string],
+  };
+  const rtlPage = (content: string) => page(content, fonts, "<< /Font << /F1 10 0 R /F2 20 0 R >> >>");
+  /** 読ませる文字列：小文字をヘブライ文字に */
+  const he = (s: string) => s.replace(/[a-z]/g, (c) => String.fromCharCode(0x5d0 + c.charCodeAt(0) - 97)).replace(/~/g, "\u05b4");
+  /** 読む順の文を、見える順（左から右）に。shaped は、右から左の並びの中の括弧を見える形の字にするか */
+  const seen = (logical: string, base: 0 | 1 = 1, shaped = false) => {
+    const codes = Array.from(he(logical)).map((c) => c.codePointAt(0)!);
+    const levels = bidiLevels(codes.map(bidiClass), base, codes).levels;
+    return visualOrder(levels)
+      .map((i) => (shaped && levels[i]! & 1 && bidiMirror(codes[i]!) !== null ? String.fromCodePoint(bidiMirror(codes[i]!)!) : logical[i]!))
+      .join("");
+  };
+  const lit = (s: string) => s.replace(/[()\\]/g, "\\$&");
+  /** 右端を right にそろえて描く */
+  const right = (x: number, y: number, s: string) => `BT /F2 10 Tf ${x - 6 * s.length} ${y} Td (${lit(s)}) Tj ET`;
+  const left = (x: number, y: number, s: string) => `BT /F2 10 Tf ${x} ${y} Td (${lit(s)}) Tj ET`;
+  /** n 字の文（3字の語を並べたもの。k で語を変える） */
+  const words = (n: number, k = 0) => Array.from({ length: 30 }, (_, i) => "abcdefghijklmnopqrstuvwxyz".slice((3 * (i + k)) % 24, ((3 * (i + k)) % 24) + 3)).join(" ").slice(0, n).replace(/ $/, "a");
+
+  it("reads a paragraph from its right edge: the last line is short on the left", () => {
+    const a = ["abc def ghi jkl mno pqr stu vw", "bcd efg hij klm nop qrs tuv wx", "cde fgh ij."];
+    const b = ["def ghi jkl mno pqr stu vwx ab", "efg hi."];
+    const { text, layout } = rtlPage([...a, ...b].map((s, i) => right(500, 700 - 12 * i, seen(s))).join(" "));
+    expect(paragraphs(layout)).toEqual([a.map(he), b.map(he)]);
+    expect(layout.lines.map((l) => l.rtl)).toEqual([true, true, true, true, true]);
+    // 行の範囲と字の順は、見えている向き（左から右）のまま
+    expect(layout.lines.map((l) => [Math.round(l.start), Math.round(l.end)])).toEqual([[320, 500], [320, 500], [434, 500], [320, 500], [458, 500]]);
+    expect(layout.lines[2]!.chars.map((i) => text.chars[i]!.text).join("")).toBe(he(seen(a[2]!)));
+    expect(layout.lines[0]!.direction).toEqual([1, 0]);
+    // 3行目の後ろ（左）には、次の行の最初の語の入る場所がある：意図した改行
+    expect(layout.breaks.map((x) => [x.split, x.reason])).toEqual([[false, "full"], [false, "full"], [true, "room"], [false, "full"]]);
+  });
+
+  it("starts a paragraph where the first line is indented from the right", () => {
+    const a = ["abc def ghi jkl mno pqr stu", "bcd efg hij klm nop qrs tuv wx", "cde fgh ijk lmn opq rst uvw xa"];
+    const b = ["def ghi jkl mno pqr stu vwx", "efg hij klm nop qrs tuv wxa bc"];
+    // 両端のそろった組み：段落の最初の行だけ、右から 3 字ぶん下げる（左端はそろう）
+    const draw = (s: string, i: number, first: boolean) => right(first ? 482 : 500, 700 - 12 * i, seen(s));
+    const { layout } = rtlPage([...a.map((s, i) => draw(s, i, i === 0)), ...b.map((s, i) => draw(s, 3 + i, i === 0))].join(" "));
+    expect(paragraphs(layout)).toEqual([a.map(he), b.map(he)]);
+    expect(layout.breaks.filter((x) => x.split).map((x) => x.reason)).toEqual(["indent"]);
+  });
+
+  it("puts numbers and Latin words in reading order", () => {
+    const lines = ["abc WINDOWS 10 def PDF 1.7; ghi", "jkl 12/05/2026 mno 10:30, pqr 50%", "stu 1,234.56 vwx."];
+    const { layout } = rtlPage(lines.map((s, i) => right(500, 700 - 12 * i, seen(s))).join(" "));
+    expect(layout.lines.map((l) => l.text)).toEqual(lines.map(he));
+    expect(layout.lines.every((l) => l.rtl)).toBe(true);
+  });
+
+  it("reads brackets in order, whether the document carries them as read or as seen", () => {
+    const lines = ["abc 15(b)(4) def [ghi jkl], mno", "pqr (s-$100) tuv."];
+    for (const shaped of [false, true]) {
+      const { layout } = rtlPage(lines.map((s, i) => right(500, 700 - 12 * i, seen(s, 1, shaped))).join(" "));
+      expect(layout.lines.map((l) => l.text), `shaped ${shaped}`).toEqual(lines.map(he));
+    }
+  });
+
+  it("reads a line with more Latin than right-to-left words as its block does", () => {
+    // 2行目は URL とメールアドレスが多い（自分の語は左から右のほうが多い）が、上下の行と右端がそろう
+    const lines = ["abc def ghi jkl mno pqr stu vw", "EXAMPLE.COM/DOCS INFO@EXAMPLE.COM abc.", "cde fgh ijk lmn."];
+    const { layout } = rtlPage(lines.map((s, i) => right(500, 700 - 12 * i, seen(s))).join(" "));
+    expect(layout.lines.map((l) => [l.rtl, l.text])).toEqual(lines.map((s) => [true, he(s)]));
+    // 1行だけなら、語の多いほうの向き：文の終わりの点が左端に来る
+    const alone = rtlPage(right(500, 700, seen(lines[1]!))).layout;
+    expect(alone.lines.map((l) => [l.rtl, l.text])).toEqual([[false, `.${he("abc")} EXAMPLE.COM/DOCS INFO@EXAMPLE.COM`]]);
+  });
+
+  it("keeps a left-to-right paragraph on a right-to-left page as it is", () => {
+    const rtl = [words(66), "bcd efg hi."];
+    const ltr = ["THE PARAGRAPH IS READ FROM THE LEFT AND HAS THE WORD abc IN IT, SO", "DOES THE YEAR 2026."];
+    expect(ltr[0]!.length).toBe(66);
+    const { layout } = rtlPage([...rtl.map((s, i) => right(500, 700 - 12 * i, seen(s))), ...ltr.map((s, i) => left(100, 660 - 12 * i, seen(s, 0)))].join(" "));
+    expect(paragraphs(layout)).toEqual([rtl.map(he), ltr.map(he)]);
+    expect(layout.lines.map((l) => l.rtl)).toEqual([true, true, false, false]);
+  });
+
+  it("keeps the number of an item with its text, on the right", () => {
+    const items = [[`1. ${words(63)}`, "bcd efg."], ["2. cde fgh."], ["3. def ghi jkl."]];
+    let y = 712;
+    // 番号は右端、2行目からは番号の幅だけ下げる（ぶら下げ）
+    const content = items.flatMap((lines) => lines.map((s, i) => right(i === 0 ? 500 : 482, (y -= 12), seen(s))));
+    const { layout } = rtlPage(content.join(" "));
+    expect(paragraphs(layout)).toEqual(items.map((lines) => lines.map(he)));
+    expect(layout.breaks.filter((x) => x.split).map((x) => x.reason)).toEqual(["marker", "marker"]);
+  });
+
+  it("reads text drawn in reading order, glyph by glyph from the right", () => {
+    // 読む順に、右から左へ1字ずつ置く文書（コンテンツの順が読む順）
+    const lines = [words(66), words(66, 1), "bcd efg."];
+    const draw = (s: string, y: number) => Array.from(s, (c, k) => (c === " " ? "" : left(500 - 6 * (k + 1), y, c))).join(" ");
+    const { layout } = rtlPage(lines.map((s, i) => draw(s, 700 - 12 * i)).join(" "));
+    expect(paragraphs(layout)).toEqual([lines.map(he)]);
+    expect(layout.lines.map((l) => l.rtl)).toEqual([true, true, true]);
+  });
+
+  it("puts a combining mark on its base, by the order the glyphs are drawn in", () => {
+    // 見える順に描いた行では、印は台の字の前に描かれ、幅がないので左隣の字との境目に置かれる
+    const { layout } = rtlPage(`${right(500, 700, seen("abc de~f ghi"))} ${right(500, 688, seen("jkl mno."))}`);
+    expect(layout.lines.map((l) => l.text)).toEqual([he("abc de~f ghi"), he("jkl mno.")]);
+    // 読む順に描いた左から右の行では、印は台の字の後ろ
+    const ltr = page("BT /F2 10 Tf 100 700 Td (WORD E~X) Tj ET", fonts, "<< /Font << /F1 10 0 R /F2 20 0 R >> >>").layout;
+    expect(ltr.lines.map((l) => l.text)).toEqual(["WORD E\u05b4X"]);
+  });
+
+  it("reads right-to-left words inside a left-to-right line", () => {
+    const { layout } = rtlPage(`${left(100, 700, seen("THE WORDS abc def ARE READ FROM THE RIGHT.", 0))} ${left(100, 688, seen("SO IS abc, BUT 2026 IS NOT.", 0))}`);
+    expect(layout.lines.map((l) => [l.rtl, l.text])).toEqual([[false, he("THE WORDS abc def ARE READ FROM THE RIGHT.")], [false, he("SO IS abc, BUT 2026 IS NOT.")]]);
   });
 });

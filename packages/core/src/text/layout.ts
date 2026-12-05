@@ -4,19 +4,34 @@
 // 次の行の最初の語が前の行に収まったのに改行している（意図した改行）。
 // 描いた図形（罫線・枠・塗り）があれば、それも使う：行をまたぐ線は欄の境目、行の間の線は段落の境目、
 // 行の両脇の線はマスの幅（行の幅の限り）。
+// 右から左に読む行（アラビア文字・ヘブライ文字の組み）は、鏡に映して（行の向きの位置の符号を変えて）同じ規則で読む：
+// 行の始まりは右、字下げ・行の終わりの余りも左右が逆になるだけ。行の文字列は、読む順（bidi.ts）。
 // 正解は、見ている人の読み取り・Chromium の組版（test/fixtures/layout）・コーパスの構造タグの段落で確かめる。
 
 import type { PdfFont } from "../font/font";
+import { bidiClass, bidiClassIndex, bidiMirror, bracketPairs, readingOrder, type ReadingOrder } from "./bidi";
 import type { PageShape, TextChar } from "./extract";
 import { pageRules } from "./rules";
 
 export type Vector = readonly [number, number];
 
 export interface TextLine {
-  /** 行の字（layoutText に渡した配列の添字）。行の向きに沿った順で、語の間の空白の字・重ね書きの字も含む */
+  /**
+   * 行の字（layoutText に渡した配列の添字）。行の向きに沿った順（見える順）で、語の間の空白の字・重ね書きの字も含む。
+   * 右から左の文字を含む行では、text の字の順（読む順）とは違う
+   */
   readonly chars: readonly number[];
-  /** 行の文字列。空白の字と推定した語の区切りは1つの " " にし、前後の空白は落とす */
+  /**
+   * 行の文字列（読む順）。空白の字と推定した語の区切りは1つの " " にし、前後の空白は落とす。右から左の文字は、見える
+   * 並びになる読む順に並べ直す（bidi.ts の readingOrder）。右から左の並びの中の括弧が「見えている形」の字で入っている
+   * 文書では、読む順の字（開く・閉じるが逆）に映し直す
+   */
   readonly text: string;
+  /**
+   * 右から左に読む行（アラビア文字・ヘブライ文字の組み）：読み始めは end の側で、字下げ・行の終わりの余りは左右が逆。
+   * direction・start・end・chars は、ほかの行と同じく見えている向き（左から右）のまま
+   */
+  readonly rtl: boolean;
   /** 字の進む向き（ユーザー空間の単位ベクトル。横書きは右、縦書きは下） */
   readonly direction: Vector;
   /** 字の大きさ（ユーザー空間の em。字数の最も多い大きさ） */
@@ -94,6 +109,13 @@ export interface TextLayout {
 /** 字の形。em は字の大きさ（ユーザー空間） */
 interface Glyph {
   readonly index: number;
+  /**
+   * コンテンツの順。ふつうは index。鏡に映した字（右から左に読む行）では、左から右へ続けて描いた字の順を逆にしたもの
+   * （見える順に描いた行は、鏡の中では読む順に描いた行になる）
+   */
+  readonly order: number;
+  /** 字の類（bidi.ts の bidiClass。文字列の最初の字） */
+  readonly bidi: number;
   readonly ink: boolean;
   readonly cjk: boolean;
   readonly size: number;
@@ -111,6 +133,9 @@ interface Glyph {
 }
 
 const WHITESPACE = /^\s+$/u;
+// 字の類（bidi.ts）：左から右の字・右から左の字（ヘブライ文字など・アラビア文字など）・アラビア文字の数字・結合する印
+const [BIDI_L, BIDI_R, BIDI_AL, BIDI_AN, BIDI_NSM] = (["L", "R", "AL", "AN", "NSM"] as const).map(bidiClassIndex) as [number, number, number, number, number];
+const rightToLeftChar = (g: Glyph) => g.bidi === BIDI_R || g.bidi === BIDI_AL;
 const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}　-〿＀-￯]/u;
 
 const dot = (a: Vector, b: Vector) => a[0] * b[0] + a[1] * b[1];
@@ -182,6 +207,8 @@ function glyphOf(c: TextChar, index: number): Glyph | null {
   const cy = (y0 + y1) / 2;
   return {
     index,
+    order: index,
+    bidi: bidiClass(c.text.codePointAt(0) ?? -1),
     ink: !WHITESPACE.test(c.text) && !drawsNothing(c),
     cjk: CJK.test(c.text),
     size,
@@ -241,11 +268,12 @@ class Ruled {
   /** 行に沿う罫線：position（行送りの向きの位置）の昇順。from〜to は行の向きの範囲 */
   private readonly along: { position: number; from: number; to: number }[] = [];
 
-  constructor(shapes: readonly PageShape[], d: Vector, bounds: LayoutOptions["bounds"]) {
+  /** mirror：鏡に映した字（右から左に読む行）のための罫線。行の向きの位置の符号を変える */
+  constructor(shapes: readonly PageShape[], d: Vector, bounds: LayoutOptions["bounds"], mirror = false) {
     // rules.ts の縦の軸は、横の軸の反時計回り 90°：行送りの向き（時計回り 90°）の逆
     for (const r of pageRules(shapes, { axis: d, ...(bounds ? { bounds } : {}) })) {
-      if (r.horizontal) this.along.push({ position: -r.at, from: r.from, to: r.to });
-      else this.across.push({ at: r.at, lo: -r.to, hi: -r.from, line: r.kind === "line" });
+      if (r.horizontal) this.along.push(mirror ? { position: -r.at, from: -r.to, to: -r.from } : { position: -r.at, from: r.from, to: r.to });
+      else this.across.push({ at: mirror ? -r.at : r.at, lo: -r.to, hi: -r.from, line: r.kind === "line" });
     }
     this.across.sort((a, b) => a.at - b.at);
     this.along.sort((a, b) => a.position - b.position);
@@ -588,7 +616,12 @@ const NUMERIC = /^[\p{Nd}\p{Sc}\p{Pd}.,:;%+*/()\[\]\s]+$/u;
  * 断片に 2em までつなぐ。点線の上下の点はそろうので、段の境目の規則ではつながらない。
  * まとめた後で、行の中の欄の境目で分け直し（splitColumns）、項目の番号を後ろの文につなぐ（joinEnumerators）。
  */
-function mergeLines(frags: Fragment[], chars: readonly TextChar[], ruled: RuledFor): Building[] {
+function mergeLines(frags: Fragment[], chars: readonly TextChar[], ruled: RuledFor, mirror = false): Building[] {
+  return joinEnumerators(splitColumns(mergeRows(frags, chars, ruled), chars), chars, ruled, mirror);
+}
+
+/** mergeLines の前半：同じ行にある断片をまとめたもの（欄の境目で分け直す前） */
+function mergeRows(frags: Fragment[], chars: readonly TextChar[], ruled: RuledFor): Building[] {
   const lines = frags.map((f) => measure(f.glyphs, f.dir ?? primary(f.glyphs.find((g) => g.ink)!)));
   const byStart = [...lines].sort((a, b) => a.start - b.start);
   const eachPair = (visit: (p: number, q: number, gap: number, em: number) => void) => rowPairs(lines, visit);
@@ -647,8 +680,7 @@ function mergeLines(frags: Fragment[], chars: readonly TextChar[], ruled: RuledF
     if (list) list.push(...l.glyphs);
     else groups.set(r, [...l.glyphs]);
   });
-  const built = [...groups.entries()].map(([r, glyphs]) => measure(glyphs, lines[r]!.dir));
-  return joinEnumerators(splitColumns(built, chars), chars, ruled);
+  return [...groups.entries()].map(([r, glyphs]) => measure(glyphs, lines[r]!.dir));
 }
 
 /** 同じ行に並びうる片の組（p が先、q が後）と、その間の隙間（空白の字の後ろから） */
@@ -671,13 +703,118 @@ function rowPairs(lines: readonly Building[], visit: (p: number, q: number, gap:
   }
 }
 
-/** 片の字（インクのある字を行の向きの順に。空白は入れない） */
-function inkText(b: Building, chars: readonly TextChar[]): string {
-  return b.glyphs
-    .filter((g) => g.ink && !g.duplicate)
-    .sort((x, y) => extent(x, b.dir)[0] - extent(y, b.dir)[0])
-    .map((g) => chars[g.index]!.text)
-    .join("");
+/**
+ * 片の字（インクのある字を行の向きの順に。空白は入れない）。鏡に映した片（右から左に読む行）は、読む順の文字列で、
+ * 括弧が読む順の字のときと、見えている形の字のとき（映し直したもの）の2つ（どちらの文書かは、後で決まる）
+ */
+function inkTexts(b: Building, chars: readonly TextChar[], mirror: boolean): string[] {
+  const inks = b.glyphs.filter((g) => g.ink && !g.duplicate).sort((x, y) => extent(x, b.dir)[0] - extent(y, b.dir)[0]);
+  if (!mirror) return [inks.map((g) => chars[g.index]!.text).join("")];
+  const seen = seenOf(inks, chars, b.dir, true);
+  const [plain, shaped] = [readSeen(seen, false).parts.join(""), readSeen(seen, true).parts.join("")];
+  return plain === shaped ? [plain] : [plain, shaped];
+}
+
+/** 見える順（左から右）に並んだ行の字：字のまとまりと語の区切り。読む順に並べ直すときの単位 */
+interface Seen {
+  /** 字のまとまり（字と、それに重なる結合する印）の文字列。語の区切りは " " */
+  readonly texts: string[];
+  /** まとまりの字の類と、コードポイント（1字でなければ -1） */
+  readonly classes: number[];
+  readonly codes: number[];
+  /** 行の向き：0 は左から右に読む行、1 は右から左に読む行 */
+  readonly base: 0 | 1;
+}
+
+/**
+ * tokens（行の向きの順の字。null は語の区切り）を、見える順のまとまりにする。mirror は鏡に映した行（行の向きの順が、
+ * 見える順の逆）。結合する印（NSM）は、台の字のまとまりに入れる：印は台の字の上に描かれ、幅がないことも多いので、
+ * 字の枠（送り幅）の左右の順からは、どちらの字の印か分からない（隣の字の枠や、語の間の空白の範囲に入ることもある）。
+ * そこで、描いた順で決める（印は台の字に続けて描く）。続けて描いていなければ、字の枠の重なりの大きいほう。
+ */
+function seenOf(tokens: readonly (Glyph | null)[], chars: readonly TextChar[], d: Vector, mirror: boolean): Seen {
+  const seq = mirror ? [...tokens].reverse() : tokens;
+  const groups: { base: Glyph | null; marks: Glyph[] }[] = [];
+  const groupOf = new Map<Glyph, { base: Glyph | null; marks: Glyph[] }>();
+  const isMark = (g: Glyph | null): g is Glyph => g !== null && g.bidi === BIDI_NSM;
+  const bases = seq.filter((g): g is Glyph => g !== null && !isMark(g));
+  if (bases.length === 0) {
+    // 台の字のない行（印だけ）：印を字として扱う
+    for (const g of seq) groups.push({ base: g, marks: [] });
+  } else {
+    for (const g of seq) {
+      if (isMark(g)) continue;
+      const group = { base: g, marks: [] as Glyph[] };
+      groups.push(group);
+      if (g) groupOf.set(g, group);
+    }
+    const overlap = (a: Glyph, b: Glyph) => {
+      const [a0, a1] = extent(a, d);
+      const [b0, b1] = extent(b, d);
+      return Math.min(a1, b1) - Math.max(a0, b0);
+    };
+    /** a が b の左に見える（鏡に映した行では、行の向きの位置が逆） */
+    const leftOf = (a: Glyph, b: Glyph) => (mirror ? extent(a, d)[0] > extent(b, d)[0] : extent(a, d)[0] < extent(b, d)[0]);
+    const drawn = [...bases].sort((x, y) => x.index - y.index);
+    let before: Glyph | null = null;
+    seq.forEach((g, i) => {
+      if (!isMark(g)) {
+        if (g) before = g;
+        return;
+      }
+      // 印は台の字に続けて描く：すぐ前に描いた字が台。見える順に描いた右から左の文字（すぐ後に描いた字が右から左の
+      // 字で、すぐ前に描いた字の右にある）では、印が台の字の前に入っているので、すぐ後に描いた字
+      const k = lowerBound(drawn, (x) => x.index, g.index);
+      const [earlier, later] = [drawn[k - 1] ?? null, drawn[k] ?? null];
+      let base = later && rightToLeftChar(later) && (!earlier || leftOf(earlier, later)) ? later : (earlier ?? later!);
+      // 続けて描いていない・離れている（印をまとめて後から描いた文書など）なら、両隣の字（語の区切りは飛ばす）の
+      // うち、字の枠の重なりの大きいほう（重ならなければ、近いほう）
+      if (Math.abs(base.index - g.index) > 3 || overlap(g, base) < -0.5 * g.size) {
+        let after: Glyph | null = null;
+        for (let n = i + 1; n < seq.length && !after; n++) if (seq[n] && !isMark(seq[n]!)) after = seq[n]!;
+        base = before && after ? (overlap(g, after) > overlap(g, before) + 0.01 * g.size ? after : before) : (before ?? after!);
+      }
+      groupOf.get(base)!.marks.push(g);
+    });
+  }
+  const texts: string[] = [];
+  const classes: number[] = [];
+  const codes: number[] = [];
+  const ws = bidiClassIndex("WS");
+  for (const { base, marks } of groups) {
+    if (base === null) {
+      texts.push(" ");
+      classes.push(ws);
+      codes.push(0x20);
+      continue;
+    }
+    const text = chars[base.index]!.text;
+    // 印は台の字の後ろに、コンテンツの順で台の字に近いものから（見える順に描いた右から左の文字では、印が台の字の前に、
+    // 逆の順で入っている）
+    const near = (m: Glyph) => Math.abs(m.index - base.index);
+    texts.push(text + marks.sort((x, y) => near(x) - near(y)).map((m) => chars[m.index]!.text).join(""));
+    classes.push(base.bidi);
+    const cp = text.codePointAt(0) ?? -1;
+    codes.push(cp >= 0 && text.length === String.fromCodePoint(cp).length ? cp : -1);
+  }
+  return { texts, classes, codes, base: mirror ? 1 : 0 };
+}
+
+/**
+ * 見える順のまとまりを、読む順に並べる。shaped は、鏡に映る字（括弧など）が「見えている形」の字で入っている文書か：
+ * そうなら、右から左の並び（奇数の水準）の中のものを、読む順の字に映し直す。
+ */
+function readSeen(seen: Seen, shaped: boolean): { parts: string[]; logical: number[]; reading: ReadingOrder } {
+  const reading = readingOrder(seen.classes, seen.codes, seen.base, shaped);
+  const parts: string[] = [];
+  const logical: number[] = [];
+  for (const i of reading.order) {
+    const mirror = shaped && reading.levels[i]! & 1 && seen.codes[i]! >= 0 ? bidiMirror(seen.codes[i]!) : null;
+    // まとまりの最初の字（括弧）だけを映し直す。後ろに付いた印はそのまま
+    parts.push(mirror === null ? seen.texts[i]! : String.fromCodePoint(mirror) + seen.texts[i]!.slice(String.fromCodePoint(seen.codes[i]!).length));
+    logical.push(mirror ?? seen.codes[i]!);
+  }
+  return { parts, logical, reading };
 }
 
 const isEnumerator = (text: string) => ENUMERATOR.test(text) || BULLET.test(text) || DASH.test(text);
@@ -811,7 +948,13 @@ function splitColumns(lines: Building[], chars: readonly TextChar[]): Building[]
  * 点線（リーダーの字が 3 つ以上）で終わる片の、すぐ後ろの数だけの短い片（目次のページ番号）も、2em までつなぐ。
  * 同じく、コンテンツの順で続いていて、間に線がないとき（書式の点線の先の番号は、線の向こうのマス）。
  */
-function joinEnumerators(lines: Building[], chars: readonly TextChar[], ruled: RuledFor): Building[] {
+function joinEnumerators(lines: Building[], chars: readonly TextChar[], ruled: RuledFor, mirror = false): Building[] {
+  const texts = new Map<Building, string[]>();
+  const some = (b: Building, test: (text: string) => boolean) => {
+    let t = texts.get(b);
+    if (!t) texts.set(b, (t = inkTexts(b, chars, mirror)));
+    return t.some(test);
+  };
   const nearest = lines.map(() => ({ before: Infinity, after: Infinity, next: -1 }));
   rowPairs(lines, (p, q, gap) => {
     if (gap < nearest[p]!.after) [nearest[p]!.after, nearest[p]!.next] = [gap, q];
@@ -819,8 +962,8 @@ function joinEnumerators(lines: Building[], chars: readonly TextChar[], ruled: R
   });
   /** p を描いて、すぐに q を描いている（間にほかの字を描いていない。空白の字はあってよい） */
   const drawnNext = (p: Building, q: Building) => {
-    const from = maxOf(p.glyphs, (g) => (g.ink ? g.index : -Infinity));
-    const to = minOf(q.glyphs, (g) => (g.ink ? g.index : Infinity));
+    const from = maxOf(p.glyphs, (g) => (g.ink ? g.order : -Infinity));
+    const to = minOf(q.glyphs, (g) => (g.ink ? g.order : Infinity));
     return to > from && to - from <= 8;
   };
   const band = (l: Building): [number, number] => [l.position - 0.5 * l.size, l.position + 0.5 * l.size];
@@ -837,7 +980,7 @@ function joinEnumerators(lines: Building[], chars: readonly TextChar[], ruled: R
     if (gap > 3 * em || nearest[qi]!.before < gap) return;
     const r = ruled(p.dir);
     if (p.end - p.start <= 6 * p.size && nearest[pi]!.before > gap) {
-      if (!isEnumerator(inkText(p, chars)) || !isBody(inkText(q, chars)) || !drawnNext(p, q)) return;
+      if (!some(p, isEnumerator) || !some(q, isBody) || !drawnNext(p, q)) return;
       if (r?.crossed(p.end, q.start, ...band(q))) return;
       let cell = false;
       for (let i = qi, n = 0; r && n < 8; n++) {
@@ -851,7 +994,7 @@ function joinEnumerators(lines: Building[], chars: readonly TextChar[], ruled: R
       }
       items.push({ p: pi, q: qi, cell });
     } else if (gap <= 2 * em && q.end - q.start <= 4 * q.size) {
-      if (!LEADER_END.test(inkText(p, chars)) || !NUMERIC.test(inkText(q, chars)) || !drawnNext(p, q)) return;
+      if (!some(p, (t) => LEADER_END.test(t)) || !some(q, (t) => NUMERIC.test(t)) || !drawnNext(p, q)) return;
       if (r?.crossed(p.end, q.start, ...band(q))) return;
       pages.set(qi, pi);
     }
@@ -909,35 +1052,60 @@ interface Line extends TextLine {
   readonly colon: boolean;
   /** 項目の印で始まる：箇条の印（• など。線は、後ろに空白があるとき）、項目の番号（ITEM_HEAD、番号をつないだ行） */
   readonly bullet: boolean;
-  /** コンテンツで最初・最後に出る字の添字 */
+  /** コンテンツで最初・最後に出る字の順（Glyph.order） */
   readonly first: number;
   readonly last: number;
+  /** コンテンツで最初に出る字の添字（段落を並べる順） */
+  readonly begin: number;
 }
 
-function finish(b: Building, chars: readonly TextChar[]): Line {
+/** 行の字の並びを読んだもの（scan）。文字列は、鏡に映る字の扱いが決まってから（finish） */
+interface Scanned {
+  readonly b: Building;
+  /** 鏡に映した行（右から左に読む行） */
+  readonly mirror: boolean;
+  /** 行の向きの順の字（空白の字・重ね書きの字も） */
+  readonly sorted: readonly Glyph[];
+  readonly inks: readonly Glyph[];
+  /** 行の向きの順の、字（重ね書きは除く）と語の区切り（null） */
+  readonly tokens: readonly (Glyph | null)[];
+  readonly gaps: readonly number[];
+  readonly firstWord: number;
+  readonly breakable: boolean;
+  /** 最初の字の後ろに、語の区切りがある */
+  readonly apartFromHead: boolean;
+  readonly leader: boolean;
+  /** 読む順に並べ直す：右から左に読む行と、右から左の文字を含む行。見える順のまとまり */
+  readonly seen: Seen | null;
+}
+
+function scan(b: Building, chars: readonly TextChar[], mirror: boolean): Scanned {
   const d = b.dir;
   const at = new Map(b.glyphs.map((g) => [g, extent(g, d)] as const));
-  const sorted = [...b.glyphs].sort((p, q) => at.get(p)![0] - at.get(q)![0] || p.index - q.index);
+  const sorted = [...b.glyphs].sort((p, q) => at.get(p)![0] - at.get(q)![0] || p.order - q.order);
   const inks = sorted.filter((g) => g.ink && !g.duplicate);
   // 空白の字のない行では、字の間の隙間から語の区切りを推定する。字間のふつうの隙間（中央値）より 0.1em 以上広く、
   // 0.15em 以上なら区切り。空白の字を書く行では、それより広い隙間（タブなど）だけ
   const explicit = sorted.some((g) => !g.ink);
+  // 結合する印（幅がなく、台の字の枠の中に置かれる）は、隙間に数えない
+  const letters = inks.filter((g) => g.bidi !== BIDI_NSM);
   const gaps: number[] = [];
-  for (let i = 1; i < inks.length; i++) {
-    const p = inks[i - 1]!;
-    const q = inks[i]!;
+  for (let i = 1; i < letters.length; i++) {
+    const p = letters[i - 1]!;
+    const q = letters[i]!;
     if (p.cjk || q.cjk) continue;
     const gap = (at.get(q)![0] - at.get(p)![1]) / Math.max(p.size, q.size);
     if (gap >= 0 && gap < 1) gaps.push(gap);
   }
   gaps.sort((a, b) => a - b);
   const usual = gaps.length > 0 ? gaps[gaps.length >> 1]! : 0;
-  let text = "";
+  const tokens: (Glyph | null)[] = [];
   let spaced = false;
   let prev: Glyph | null = null;
+  /** prev の終わり（後ろに付いた印がその先まであれば、印の終わり） */
+  let reach = -Infinity;
   let firstWordEnd: number | null = null;
   let breakable = false;
-  /** 最初の字の後ろに、語の区切りがある */
   let apartFromHead = false;
   const implied: number[] = [];
   for (const g of sorted) {
@@ -946,19 +1114,27 @@ function finish(b: Building, chars: readonly TextChar[]): Line {
       spaced = true;
       continue;
     }
+    // 字の後ろの印は、前の字に付く：語の区切りにしない（印の位置から次の字までを、隙間に数えない）
+    if (prev && !spaced && g.bidi === BIDI_NSM) {
+      tokens.push(g);
+      reach = Math.max(reach, at.get(g)![1]);
+      continue;
+    }
     if (prev) {
       const em = Math.max(prev.size, g.size);
-      const gap = (at.get(g)![0] - at.get(prev)![1]) / em;
+      const gap = (at.get(g)![0] - reach) / em;
       const threshold = prev.cjk || g.cjk ? 1 : explicit ? 0.6 : Math.max(0.15, usual + 0.1);
       const space = spaced || gap > threshold;
       if (space || prev.cjk || g.cjk) breakable = true;
       if (firstWordEnd === null && (space || prev.cjk || g.cjk)) firstWordEnd = at.get(prev)![1];
-      if (space) text += " ";
+      if (space) tokens.push(null);
       if (space && prev === inks[0]) apartFromHead = true;
-      if (space && !spaced) implied.push(g.index);
+      // 区切りは「この字の前」：見える順（左から右）で、隙間の後ろの字（鏡に映した行では、手前の字）
+      if (space && !spaced) implied.push((mirror ? prev : g).index);
     }
-    text += chars[g.index]!.text;
+    tokens.push(g);
     prev = g;
+    reach = at.get(g)![1];
     spaced = false;
   }
   if (firstWordEnd === null) firstWordEnd = b.end;
@@ -982,43 +1158,84 @@ function finish(b: Building, chars: readonly TextChar[]): Line {
     const one = rest.every((r, k) => k === 0 || (at.get(r)![0] - at.get(rest[k - 1]!)![1]) / Math.max(r.size, rest[k - 1]!.size) <= 0.6);
     leader = rest.length === 0 || (one && rest.some((r) => /\p{Nd}/u.test(chars[r.index]!.text)));
   }
-  const head = inks[0] ? chars[inks[0].index]!.text : "";
-  const tail = inks.length > 0 ? chars[inks[inks.length - 1]!.index]!.text : "";
+  const bidi = mirror || inks.some((g) => rightToLeftChar(g) || g.bidi === BIDI_AN);
+  return { b, mirror, sorted, inks, tokens, gaps: implied, firstWord: firstWordEnd - b.start, breakable, apartFromHead, leader, seen: bidi ? seenOf(tokens, chars, d, mirror) : null };
+}
+
+/**
+ * 鏡に映る字（括弧など）が、この層では「見えている形」の字で入っているか：右から左の並びの中の括弧を、描いた字形
+ * から引いた文書（Chromium など）。読む順に並べたとき、開く・閉じるの順に対になる括弧が多いほうに決める（同じなら、
+ * 読む順の字そのまま）。
+ */
+function bracketsShaped(lines: readonly Scanned[]): boolean {
+  let plain = 0;
+  let shaped = 0;
+  for (const { seen } of lines) {
+    if (!seen || !seen.codes.some((c) => c >= 0 && bidiMirror(c) !== null)) continue;
+    plain += bracketPairs(readSeen(seen, false).logical);
+    shaped += bracketPairs(readSeen(seen, true).logical);
+  }
+  return shaped > plain;
+}
+
+function finish(s: Scanned, chars: readonly TextChar[], shaped: boolean): Line {
+  const { b, inks } = s;
+  let text: string;
+  let head: string;
+  let tail: string;
+  if (s.seen) {
+    // 読む順に並べ直す。最初・最後の字も、読む順で
+    const parts = readSeen(s.seen, shaped).parts;
+    text = parts.join("");
+    const said = parts.filter((t) => t !== " ");
+    head = said[0] ?? "";
+    tail = said[said.length - 1] ?? "";
+  } else {
+    text = s.tokens.map((g) => (g ? chars[g.index]!.text : " ")).join("");
+    head = inks[0] ? chars[inks[0].index]!.text : "";
+    tail = inks.length > 0 ? chars[inks[inks.length - 1]!.index]!.text : "";
+  }
+  text = text.replace(/\s+/gu, " ").trim();
   return {
-    chars: sorted.map((g) => g.index),
-    text: text.replace(/\s+/gu, " ").trim(),
-    direction: d,
+    chars: s.sorted.map((g) => g.index),
+    text,
+    rtl: s.mirror,
+    direction: b.dir,
     size: b.size,
     start: b.start,
     end: b.end,
     position: b.position,
-    gaps: implied,
-    firstWord: firstWordEnd - b.start,
+    gaps: s.gaps,
+    firstWord: s.firstWord,
     cjkStart: inks[0]?.cjk ?? false,
-    breakable,
-    leader,
+    breakable: s.breakable,
+    leader: s.leader,
     unfinished: UNFINISHED.test(tail),
-    lower: inks.length > 1 && LOWER_WORD.test(text.trimStart().split(/\s/u, 1)[0]!),
+    lower: inks.length > 1 && LOWER_WORD.test(text.split(/\s/u, 1)[0]!),
     colon: /[:\uff1a]$/u.test(tail),
-    bullet: inks.length > 1 && (BULLET.test(head) || (DASH.test(head) && apartFromHead) || b.item === true || (/\s/u.test(text.trim()) && ITEM_HEAD.test(text.trimStart().split(/\s/u, 1)[0]!))),
-    first: minOf(b.glyphs, (g) => g.index),
-    last: maxOf(b.glyphs, (g) => g.index),
+    bullet: inks.length > 1 && (BULLET.test(head) || (DASH.test(head) && s.apartFromHead) || b.item === true || (/\s/u.test(text) && ITEM_HEAD.test(text.split(/\s/u, 1)[0]!))),
+    first: minOf(b.glyphs, (g) => g.order),
+    last: maxOf(b.glyphs, (g) => g.order),
+    begin: minOf(b.glyphs, (g) => g.index),
   };
 }
 
+/** 行の置かれ方（向き・大きさ・範囲・行送りの向きの位置） */
+type Placed = Pick<TextLine, "direction" | "size" | "start" | "end" | "position">;
+
 /** 次の行（行送りの向きに近く、行の向きに重なる）を、互いに最も近いものどうしで結ぶ */
-function link(lines: readonly Line[]): { next: (Line | null)[]; prev: (Line | null)[] } {
-  const next: (Line | null)[] = lines.map(() => null);
-  const prev: (Line | null)[] = lines.map(() => null);
+function link<T extends Placed>(lines: readonly T[]): { next: (T | null)[]; prev: (T | null)[] } {
+  const next: (T | null)[] = lines.map(() => null);
+  const prev: (T | null)[] = lines.map(() => null);
   const index = new Map(lines.map((l, i) => [l, i]));
-  const best = (a: Line, b: Line, cur: Line | null): boolean => {
+  const best = (a: T, b: T, cur: T | null): boolean => {
     if (!cur) return true;
     const pc = Math.abs(cur.position - a.position);
     const pb = Math.abs(b.position - a.position);
     if (Math.abs(pc - pb) > 0.05 * a.size) return pb < pc;
     return overlap(a, b) > overlap(a, cur);
   };
-  const overlap = (a: Line, b: Line) => Math.min(a.end, b.end) - Math.max(a.start, b.start);
+  const overlap = (a: T, b: T) => Math.min(a.end, b.end) - Math.max(a.start, b.start);
   const largest = Math.max(0, maxOf(lines, (l) => l.size));
   const order = lines.map((_, i) => i).sort((a, b) => lines[a]!.position - lines[b]!.position);
   for (let oi = 0; oi < order.length; oi++) {
@@ -1270,6 +1487,131 @@ function rowNeighbours(lines: readonly Line[]): Map<Line, { before: number | nul
   return out;
 }
 
+/**
+ * 右から左に読む行の字（字 → その行の向き）。右から左の文字がなければ null。
+ *
+ * 行の読む向きは、行の字だけでは決まらない（ヘブライ語の段落の中の、URL ばかりの行は右から左。英語の段落の中の、
+ * ヘブライ語の語を含む行は左から右）。見ている人は、組み（ブロック）で読む：どの文字が多いかと、上下の行とどちらの
+ * 端がそろっているか。そこで行（同じ高さの断片をまとめたもの）ごとに、
+ * - 自分の語：右から左の字の語と左から右の字の語の、多いほうへ（片方だけなら 3、混ざっていれば 1〜3、同じ数か
+ *   どちらもなければ 0）
+ * - 上下に隣り合う行：その行の読み始めの側（右から左なら右端）がそろっていれば、その向きへ（そちらの端だけが
+ *   そろえば 2、両端ともそろえば 1）
+ * - 強い字のない行（数だけ・記号だけ）は、同じ高さに並ぶ最も近い行からも 1
+ * を足して、多いほうに決める（決まらなくなるまで、4回まで）。それでも決まらない行は、層の字の多いほうの向き。
+ */
+function rightToLeft(layer: readonly Glyph[], chars: readonly TextChar[], gapLimit: number, ruled: RuledFor): Map<Glyph, Vector> | null {
+  if (!layer.some(rightToLeftChar)) return null;
+  const rows = mergeRows(fragments(layer, gapLimit, ruled), chars, ruled);
+  const placed = rows.map((b) => ({ direction: b.dir, size: b.size, start: b.start, end: b.end, position: b.position }));
+  const index = new Map(placed.map((l, i) => [l, i]));
+  const { next, prev } = link(placed);
+  // 自分の語：字の数でなく語の数で比べる（長い URL・メールアドレスは、1語）
+  const own = rows.map((b) => {
+    let r = 0;
+    let l = 0;
+    let word = 0;
+    const close = () => {
+      if (word > 0) r++;
+      else if (word < 0) l++;
+      word = 0;
+    };
+    const at = new Map(b.glyphs.map((g) => [g, extent(g, b.dir)] as const));
+    let prev: Glyph | null = null;
+    for (const g of [...b.glyphs].sort((p, q) => at.get(p)![0] - at.get(q)![0])) {
+      if (g.duplicate) continue;
+      if (!g.ink || (prev && at.get(g)![0] - at.get(prev)![1] > 0.25 * Math.max(prev.size, g.size))) close();
+      if (!g.ink) continue;
+      if (rightToLeftChar(g)) word++;
+      else if (g.bidi === BIDI_L) word--;
+      prev = g;
+    }
+    close();
+    return { r, l, weight: r + l === 0 ? 0 : (1 + (2 * Math.abs(r - l)) / (r + l)) * Math.sign(r - l) };
+  });
+  // 同じ高さに並ぶ、最も近い行
+  const beside: number[][] = rows.map(() => []);
+  {
+    const nearest = rows.map(() => ({ before: Infinity, after: Infinity, b: -1, a: -1 }));
+    rowPairs(rows, (p, q, gap) => {
+      if (gap < nearest[p]!.after) [nearest[p]!.after, nearest[p]!.a] = [gap, q];
+      if (gap < nearest[q]!.before) [nearest[q]!.before, nearest[q]!.b] = [gap, p];
+    });
+    nearest.forEach((n, i) => {
+      if (n.b >= 0) beside[i]!.push(n.b);
+      if (n.a >= 0) beside[i]!.push(n.a);
+    });
+  }
+  let state = own.map((o) => Math.sign(o.weight));
+  for (let round = 0; round < 4; round++) {
+    const after = state.map((cur, i) => {
+      let score = own[i]!.weight;
+      const a = placed[i]!;
+      for (const n of [prev[i], next[i]]) {
+        if (!n) continue;
+        const j = index.get(n)!;
+        if (state[j] === 0) continue;
+        const tol = 0.5 * Math.max(a.size, n.size);
+        const starts = Math.abs(a.start - n.start) < tol;
+        const ends = Math.abs(a.end - n.end) < tol;
+        // 隣の行の読み始めの側がそろっているか
+        const lead = state[j]! > 0 ? ends : starts;
+        const other = state[j]! > 0 ? starts : ends;
+        if (lead) score += state[j]! * (other ? 1 : 2);
+      }
+      if (own[i]!.weight === 0) for (const j of beside[i]!) score += state[j]!;
+      return score === 0 ? cur : Math.sign(score);
+    });
+    if (after.every((v, i) => v === state[i])) break;
+    state = after;
+  }
+  let lean = 0;
+  rows.forEach((_, i) => (lean += state[i]! * (own[i]!.r + own[i]!.l)));
+  const out = new Map<Glyph, Vector>();
+  rows.forEach((b, i) => {
+    if (state[i]! > 0 || (state[i] === 0 && lean > 0)) for (const g of b.glyphs) out.set(g, b.dir);
+  });
+  return out.size > 0 ? out : null;
+}
+
+/**
+ * 右から左に読む行の字を、鏡に映す：行の向き d に垂直な（原点を通る）線で折り返し、行の向きの位置の符号を変える。
+ * 字の座標軸は変えない（鏡の中でも、字は左から右へ進む行に並ぶ）。コンテンツの順は、同じ高さに左から右へ続けて
+ * 描いたひと続き（見える順に描いた行）ごとに逆にする：鏡の中では、読む順に描いた行になる。右から左へ描いた字
+ * （読む順に描いた行）は、鏡の中で左から右へ進むので、そのまま。返す字は、鏡の中のコンテンツの順。
+ */
+function reflect(rtl: ReadonlyMap<Glyph, Vector>): Glyph[] {
+  const out: Glyph[] = [];
+  let run: Glyph[] = [];
+  let last: { at: number; position: number; size: number; d: Vector } | null = null;
+  const flush = () => {
+    const orders = run.map((g) => g.order).reverse();
+    run.forEach((g, k) => {
+      const d = rtl.get(g)!;
+      const flip = (p: Vector): Vector => {
+        const t = 2 * dot(p, d);
+        return [p[0] - t * d[0], p[1] - t * d[1]];
+      };
+      out.push({ ...g, order: orders[k]!, corners: g.corners.map(flip), center: flip(g.center) });
+    });
+    run = [];
+    last = null;
+  };
+  // Map は入れた順（行ごと）なので、コンテンツの順に並べ直す
+  for (const g of [...rtl.keys()].sort((x, y) => x.index - y.index)) {
+    const d = rtl.get(g)!;
+    if (g.ink && !g.duplicate) {
+      const at = extent(g, d)[0];
+      const position = dot(g.center, clockwise(d));
+      if (last && (!same(last.d, d) || Math.abs(position - last.position) > 0.5 * Math.max(last.size, g.size) || at < last.at - 0.01 * g.size)) flush();
+      last = { at, position, size: g.size, d };
+    } else if (last && !same(last.d, d)) flush();
+    run.push(g);
+  }
+  flush();
+  return out.sort((x, y) => x.order - y.order);
+}
+
 export interface LayoutOptions {
   /** ページの範囲（ユーザー空間の矩形 [x0, y0, x1, y1]。CropBox など）。行の幅が字から分からないときの手がかり */
   readonly bounds?: readonly [number, number, number, number];
@@ -1319,21 +1661,38 @@ export function layoutText(chars: readonly TextChar[], options: LayoutOptions = 
     // 行の向き（1° ごと）ごとの罫線。その向きを最初に使うときに求める。向きの数には上限を置く（字ごとに向きの違う
     // ページで、図形を向きの数だけ読み直さない）：超えた向きの行は、罫線なしで推定する
     const own = shapes.get(name) ?? [];
-    const rules = new Map<string, Ruled | null>();
-    const ruled: RuledFor = (d) => {
-      if (own.length === 0) return null;
-      const key = dirKey(d);
-      let r = rules.get(key);
-      if (r === undefined) {
-        const found = rules.size < MAX_RULED_DIRECTIONS ? new Ruled(own, d, options.bounds) : null;
-        rules.set(key, (r = found && !found.empty ? found : null));
-      }
-      return r;
+    const ruledIn = (mirror: boolean): RuledFor => {
+      const rules = new Map<string, Ruled | null>();
+      return (d) => {
+        if (own.length === 0) return null;
+        const key = dirKey(d);
+        let r = rules.get(key);
+        if (r === undefined) {
+          const found = rules.size < MAX_RULED_DIRECTIONS ? new Ruled(own, d, options.bounds, mirror) : null;
+          rules.set(key, (r = found && !found.empty ? found : null));
+        }
+        return r;
+      };
     };
+    const ruled = ruledIn(false);
     // 語の間に空白の字を書く文書か
     const spaces = layer.filter((g) => !g.ink).length;
     const gapLimit = spaces >= 0.05 * (layer.length - spaces) ? 0.8 : 1.5;
-    const lines = mergeLines(fragments(layer, gapLimit, ruled), chars, ruled).map((b) => finish(b, chars));
+    // 右から左に読む行は、鏡に映して（行の向きの位置の符号を変えて）、左から右に読む行と同じ規則で読む。鏡の中と外は
+    // 別の組み：行も段落も、またがない
+    const rtl = rightToLeft(layer, chars, gapLimit, ruled);
+    const worlds = rtl
+      ? [
+          { glyphs: layer.filter((g) => !rtl.has(g)), ruled, mirror: false },
+          { glyphs: reflect(rtl), ruled: ruledIn(true), mirror: true },
+        ]
+      : [{ glyphs: layer, ruled, mirror: false }];
+    const scanned = worlds.map((w) => mergeLines(fragments(w.glyphs, gapLimit, w.ruled), chars, w.ruled, w.mirror).map((b) => scan(b, chars, w.mirror)));
+    const shaped = bracketsShaped(scanned.flat());
+    worlds.forEach((w, k) => arrange(scanned[k]!.map((s) => finish(s, chars, shaped)), w.ruled, w.mirror));
+  }
+  /** 行（1つの層の、鏡の中か外）を段落にまとめる */
+  function arrange(lines: Line[], ruled: RuledFor, mirror: boolean): void {
     const { next, prev } = link(lines);
     const index = new Map(lines.map((l, i) => [l, i]));
     const { beside, within } = besideLines(lines, ruled);
@@ -1353,7 +1712,7 @@ export function layoutText(chars: readonly TextChar[], options: LayoutOptions = 
       const chain = [l];
       for (let n = next[i]; n; n = next[index.get(n)!]) chain.push(n);
       for (const c of chain) chainOf.set(c, i);
-      const { paragraphs: parts, end, decisions: made } = paragraphsOf(chain, frameOf(chain, lines, options.bounds, margins), beside, within, neighbours, ruled(l.direction));
+      const { paragraphs: parts, end, decisions: made } = paragraphsOf(chain, frameOf(chain, lines, options.bounds, margins, mirror), beside, within, neighbours, ruled(l.direction));
       decisions.push(...made);
       parts.forEach((p, k) =>
         found.push({ lines: p, head: k === 0, end: k === parts.length - 1 ? end : undefined, first: minOf(p, (l) => l.first), last: maxOf(p, (l) => l.last) }),
@@ -1408,11 +1767,16 @@ export function layoutText(chars: readonly TextChar[], options: LayoutOptions = 
         p.last = Math.max(p.last, q.last);
         found.splice(j, 1);
       }
-      paragraphs.push({ lines: p.lines, first: p.first });
+      // 段落の順は、コンテンツで最初の字が出る順（鏡の中の順でなく、元の添字）
+      paragraphs.push({ lines: p.lines, first: minOf(p.lines, (l) => l.begin) });
     }
   }
   paragraphs.sort((a, b) => a.first - b.first);
-  const strip = (l: Line): TextLine => ({ chars: l.chars, text: l.text, direction: l.direction, size: l.size, start: l.start, end: l.end, position: l.position, gaps: l.gaps });
+  // 鏡に映した行は、元の向きに戻す（字の順と範囲が逆）
+  const strip = (l: Line): TextLine =>
+    l.rtl
+      ? { chars: [...l.chars].reverse(), text: l.text, rtl: true, direction: l.direction, size: l.size, start: -l.end, end: -l.start, position: l.position, gaps: l.gaps }
+      : { chars: l.chars, text: l.text, rtl: false, direction: l.direction, size: l.size, start: l.start, end: l.end, position: l.position, gaps: l.gaps };
   const result = paragraphs.map((p) => ({ lines: p.lines.map(strip) }));
   const order = new Map(paragraphs.flatMap((p) => p.lines).map((l, i) => [l, i]));
   const breaks = decisions
@@ -1427,7 +1791,13 @@ export function layoutText(chars: readonly TextChar[], options: LayoutOptions = 
  * 連なりの行の終わりの限り：同じ高さの範囲で右（行の向きの先）に並ぶ行があれば、そのうち最も近いものの始まりの
  * 2em 手前（段の間）。なければ、行の始まりの側の余白と同じだけ、ページの端から離れた位置（ページの範囲が分かるとき）。
  */
-function frameOf(chain: readonly Line[], lines: readonly Line[], bounds: LayoutOptions["bounds"], margins: ReadonlyMap<string, number>): (start: number, right: number) => number | null {
+function frameOf(
+  chain: readonly Line[],
+  lines: readonly Line[],
+  bounds: LayoutOptions["bounds"],
+  margins: ReadonlyMap<string, number>,
+  mirror: boolean,
+): (start: number, right: number) => number | null {
   const d = chain[0]!.direction;
   const size = maxOf(chain, (l) => l.size);
   const top = minOf(chain, (l) => l.position) - 0.5 * size;
@@ -1438,7 +1808,8 @@ function frameOf(chain: readonly Line[], lines: readonly Line[], bounds: LayoutO
   if (beside < Infinity) return () => beside - 2 * size;
   if (!bounds) return () => null;
   const [x0, y0, x1, y1] = bounds;
-  const along = [dot([x0, y0], d), dot([x1, y0], d), dot([x0, y1], d), dot([x1, y1], d)];
+  // 鏡に映した行では、ページの範囲も映す
+  const along = [dot([x0, y0], d), dot([x1, y0], d), dot([x0, y1], d), dot([x1, y1], d)].map((v) => (mirror ? -v : v));
   const lo = Math.min(...along);
   const hi = Math.max(...along);
   // 行の始まりの側の余白と同じだけ離れた位置。それが行の終わりより手前なら（ページの右側の組み）、ページで最も
