@@ -20,8 +20,10 @@
 //    - 各命令の範囲だけを読み直すと同じ命令になり、書き出して読み直すと同じ列になる。
 //    - qpdf（pikepdf 経由、test/tools/content_ops.py）が読んだ列と比べ、食い違うページの数を記録する
 //      （食い違いには、こちらが pdf.js に合わせて読むもの・長さの分かるインライン画像を正しく区切るものがある）。
+// 6. 文書の中のフォント（/Type /Font の辞書）をすべて読み込み、文字列を区切る（PdfError 以外の例外を出さない）。
+//    読めなかったこと（problems）のあるフォントの数を記録する。
 // さらに、ファイルごとの結果（状態・ページ数・組み立て直し・オブジェクト数・展開できないストリーム数・書き直しで残る数・
-// 命令の列が qpdf と食い違うページ数/比べたページ数）を
+// 命令の列が qpdf と食い違うページ数/比べたページ数・読めなかったことのあるフォント数/フォント数）を
 // test/corpus/ の基準と比べる。変わったら（改善でも）基準を更新して差分をコミットする：
 //   UPDATE_CORPUS_BASELINE=1 GATE=1 pnpm --filter @pdf-editor/core test corpus
 import { spawnSync } from "node:child_process";
@@ -31,7 +33,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
-import { PdfDocument, PdfError, PdfRef, PdfStream, pageContent, parseContent, writeContent, type PdfObject } from "../../src";
+import {
+  FontLoader, PdfDict, PdfDocument, PdfError, PdfName, PdfRef, PdfStream, pageContent, parseContent, writeContent,
+  type PdfFont, type PdfObject,
+} from "../../src";
 import { canonicalOp, opKey, writtenKey } from "./content";
 import { listed, live, valueKey } from "./live";
 import { randomBytesFrom, rng } from "./random";
@@ -85,10 +90,12 @@ interface Row {
   kept: number | "-";
   /** 命令の列が qpdf と食い違うページ数/比べたページ数（qpdf が開けないときは -） */
   ops: string;
+  /** 読めなかったことのあるフォントの数/フォントの数 */
+  fonts: string;
 }
 
 const rowText = (file: string, r: Row) =>
-  [file, r.status, r.pages, r.recovered, r.objects, r.undecodable, r.kept, r.ops].join("\t");
+  [file, r.status, r.pages, r.recovered, r.objects, r.undecodable, r.kept, r.ops, r.fonts].join("\t");
 
 const sha1 = (b: Uint8Array | string) => createHash("sha1").update(b).digest("hex");
 
@@ -140,7 +147,7 @@ export function corpusShard(shard: number, shards: number): void {
   describe(`pdf.js corpus, shard ${shard + 1}/${shards}`, () => {
     it("reads, saves and re-saves every file faithfully", () => {
       expect(existsSync(join(pdfjs, ".commit")), "コーパスがない：bash scripts/corpus.sh").toBe(true);
-      expect(readFileSync(join(pdfjs, ".commit"), "utf8").trim()).toBe(sources.pdfjs.commit);
+      expect(readFileSync(join(pdfjs, ".commit"), "utf8").split(" ")[0]!.trim()).toBe(sources.pdfjs.commit);
       const pw = passwords();
       const files = readdirSync(pdfDir).filter((f) => f.endsWith(".pdf")).sort().filter((_, i) => i % shards === shard);
       expect(files.length).toBeGreaterThan(200);
@@ -152,7 +159,7 @@ export function corpusShard(shard: number, shards: number): void {
         const fail = (what: string) => failures.push(`${file}: ${what}`);
         const data = new Uint8Array(readFileSync(join(pdfDir, file)));
         const password = pw.get(file) ?? "";
-        const row: Row = { status: "ok", pages: 0, recovered: false, objects: 0, undecodable: 0, kept: "-", ops: "-" };
+        const row: Row = { status: "ok", pages: 0, recovered: false, objects: 0, undecodable: 0, kept: "-", ops: "-", fonts: "-" };
         let doc: PdfDocument | null = null;
         try {
           doc = PdfDocument.load(data, { password });
@@ -264,6 +271,41 @@ export function corpusShard(shard: number, shards: number): void {
           }
         } catch (err) {
           fail(`could not read the content streams: ${(err as Error)?.stack ?? err}`);
+        }
+
+        // 6. フォント
+        try {
+          const loader = new FontLoader(doc);
+          const random = rng(file.length + 1);
+          let total = 0;
+          let withProblems = 0;
+          for (const [num, e] of doc.entries) {
+            if (e.type === 0) continue;
+            const ref = new PdfRef(num, e.type === 1 ? e.gen : 0);
+            const v = doc.getObject(ref.num, ref.gen);
+            if (!(v instanceof PdfDict) || !(doc.resolve(v.get("Type")) instanceof PdfName)) continue;
+            if ((doc.resolve(v.get("Type")) as PdfName).name !== "Font") continue;
+            const subtype = doc.resolve(v.get("Subtype"));
+            if (subtype instanceof PdfName && subtype.name.startsWith("CIDFontType")) continue; // 合成フォントの子
+            let font: PdfFont;
+            try {
+              font = loader.load(ref);
+            } catch (err) {
+              if (!(err instanceof PdfError)) throw err;
+              total++;
+              withProblems++;
+              continue;
+            }
+            total++;
+            if (font.problems.length > 0) withProblems++;
+            const bytes = Uint8Array.from({ length: 512 }, (_, i) => (i < 256 ? i : Math.floor(random() * 256)));
+            const glyphs = font.decode(bytes);
+            if (glyphs.reduce((n, g) => n + g.length, 0) !== bytes.length) fail(`font ${num}: the codes do not cover the string`);
+            if (glyphs.some((g) => !Number.isFinite(g.width))) fail(`font ${num}: a width is not a number`);
+          }
+          row.fonts = `${withProblems}/${total}`;
+        } catch (err) {
+          fail(`could not read the fonts: ${(err as Error)?.stack ?? err}`);
         }
         rows.push(rowText(file, row));
 
