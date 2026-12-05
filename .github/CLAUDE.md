@@ -2,7 +2,8 @@
 
 ## main への反映
 - main を直接 push しない。main を更新するのは `promote` ワークフローだけ。
-- 手順：作業ブランチを `origin/main` の上に揃え（merge か rebase）、`pnpm gate` と監査テスト（下記）を手元で通してから、
+- main はマージコミットを受け付けない（リポジトリの規則。履歴は1列）。ほかの作業を取り込むときも merge せず rebase する。
+- 手順：作業ブランチを `origin/main` の上に rebase で揃え、`pnpm gate` と監査テスト（下記）を手元で通してから、
   同じコミットを `promote/<topic>` に push する。CI が gate を通せば main がそのコミットへ早送りされる。
 - 結果は Actions で確認する。失敗したら直して作業ブランチから出し直す。
 - main は保護されている（`gate` の成功が必須・強制 push と削除は不可）。直接 push は拒否される。
