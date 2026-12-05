@@ -35,6 +35,7 @@
   構造タグ付きのPDF（`test/fixtures/layout/`。作り方は `make.mjs`、正解はブラウザの組版から取った JSON）と、
   コーパスの構造タグの段落（`test/helpers/structure.ts`・`layout-corpus.gate.test.ts`、基準 `test/corpus/layout.tsv`）。
   規則を足すときは両方の数を見る。1つの文書に合わせ込まない（コーパスの段落の半分は IRS の書式1つ）。
+  経緯・食い違いの見立て・研究の課題は `docs/layout.md`。
 - 抽出は gate でコーパスの全ページを pdf.js（getTextContent）・poppler（pdftotext -raw）と比べる
   （`test/helpers/text-compare.ts`）。比べる前に、各実装の決まり（どの字を捨てるか・並べ替えるか）をこちらの側で
   まねる。実装の癖で合わないページは、別の実装がこちらと合うことを確かめてから基準に残す。

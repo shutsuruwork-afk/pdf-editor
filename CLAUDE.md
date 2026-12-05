@@ -9,6 +9,7 @@
 - `packages/core/` — PDFの解析・オブジェクトモデル・書き出し（自作）
 - `docs/plan.md` — 設計とロードマップ。作業の前に読み、終えたら進捗を更新する
 - `docs/product/` — ユーザーのプロダクトデザイン（要件の一次情報）
+- `docs/layout.md` — 行・段落の推定の経緯と研究の課題
 - `.github/` — CI。main への反映方法とテストの強さはここの `CLAUDE.md`
 - pnpm workspace。`pnpm check`（変更分）/ `pnpm gate`（main 用の全検査）/ `pnpm dev`
 
