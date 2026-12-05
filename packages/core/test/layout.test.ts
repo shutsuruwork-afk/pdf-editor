@@ -159,6 +159,39 @@ describe("line and paragraph inference", () => {
       ["Excepteur sint occaecat."],
     ]);
   });
+
+  it("says why it split or joined each pair of neighbouring lines", () => {
+    const { layout } = page(
+      [
+        "BT /F1 16 Tf 100 740 Td (Heading) Tj ET",
+        at(100, 715, "Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do"),
+        at(100, 703, "eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut"),
+        at(100, 691, "enim ad minim veniam, quis nostrud exercitation ullamco laboris"),
+        at(100, 679, "nisi ut aliquip."),
+        at(100, 656, "Duis aute irure dolor in reprehenderit in voluptate velit esse"),
+        at(100, 644, "cillum dolore."),
+        at(100, 632, "Excepteur sint occaecat."),
+      ].join(" "),
+    );
+    const first = (i: number) => layout.lines[i]!.text.split(" ")[0];
+    expect(layout.breaks.map((b) => `${first(b.after)} | ${first(b.before)}: ${b.split ? "split" : "join"}, ${b.reason}`)).toEqual([
+      "Heading | Lorem: split, size",
+      "Lorem | eiusmod: join, full",
+      "eiusmod | enim: join, full",
+      "enim | nisi: join, full",
+      "nisi | Duis: split, spacing",
+      "Duis | cillum: join, full",
+      "cillum | Excepteur: split, room",
+    ]);
+    // 段落は、つないだ切れ目でつながる行の集まり
+    const para = new Map(layout.paragraphs.flatMap((p, i) => p.lines.map((l) => [l, i] as const)));
+    for (const b of layout.breaks) expect(para.get(layout.lines[b.after]!) === para.get(layout.lines[b.before]!)).toBe(!b.split);
+    // 幅の限りの元（同じ組みの長い行の終わり）と、余った幅（em）：最後の行の後ろには、次の行の最初の語が十分に入る
+    const last = layout.breaks[layout.breaks.length - 1]!;
+    expect(last.width).toBe("block");
+    expect(last.slack).toBeGreaterThan(10);
+    expect(layout.breaks[1]!.slack).toBeLessThan(0);
+  });
 });
 
 // 罫線・枠（描いた図形から。src/text/rules.ts）：表のマス・記入欄・チェックの枠・行の間の線

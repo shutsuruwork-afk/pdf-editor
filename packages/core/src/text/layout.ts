@@ -34,11 +34,47 @@ export interface TextParagraph {
   readonly lines: readonly TextLine[];
 }
 
+/**
+ * 隣り合う2行の間を、分けた・つないだ理由。
+ * 分けた：size（字の大きさが変わる）・spacing（行送りが前後より広い）・rule（間に罫線、閉じたマス）・marker（チェックの
+ * 枠の後から始まる）・branches（行ごとの枠）・room（次の行の最初の語が、この行に収まった）・column（表の欄）・
+ * leader（点線で埋めた行）・word（改行できる所のない行）・indent（字下げが変わる）。
+ * つないだ：full（行が埋まっていて、分ける理由がない）・continued（段をまたいで続く）。
+ */
+export type BreakReason = "size" | "spacing" | "rule" | "marker" | "branches" | "room" | "column" | "leader" | "word" | "indent" | "full" | "continued";
+
+/**
+ * 行の幅の限り（次の語が収まるかを測る相手）を、何から決めたか：lines（近くの行の終わり）・block（同じ組みの長い行の
+ * 終わり）・cell（罫線のマス）・frame（ページの余白・隣の段・隣の字）・centered（中央寄せ：近くの最も長い行の幅）。
+ */
+export type WidthSource = "lines" | "block" | "cell" | "frame" | "centered";
+
+/** 行と行の間の判断：after の行の次に before の行が続くとして、そこで段落を分けたか */
+export interface TextBreak {
+  /** 前の行と後ろの行（TextLayout.lines の添字） */
+  readonly after: number;
+  readonly before: number;
+  readonly split: boolean;
+  readonly reason: BreakReason;
+  /** 行の幅の限りを何から決めたか（room・full・word・continued の判断の元） */
+  readonly width: WidthSource;
+  /**
+   * 次の行の最初の語を置くのに、前の行の後ろに余った幅（em。負なら足りない）。room は 0 以上、full・continued は負。
+   * 幅の限りが分からないときは null
+   */
+  readonly slack: number | null;
+}
+
 export interface TextLayout {
   /** 読む順（段落の順、段落の中は行の順） */
   readonly lines: readonly TextLine[];
   /** 読む順（コンテンツで最初の字が出る順） */
   readonly paragraphs: readonly TextParagraph[];
+  /**
+   * 上下に隣り合う行の間ごとの判断（before の順）。段をまたぐ続きの判断も含む。隣り合わない行の間
+   * （別の段・別の欄の始まり）は、ここにない
+   */
+  readonly breaks: readonly TextBreak[];
   /** 重ね書き（太字に見せるなど、同じ字を同じ場所にもう一度描いたもの）：重ねた字の添字 → 先に描いた字の添字 */
   readonly duplicates: ReadonlyMap<number, number>;
 }
@@ -721,6 +757,16 @@ function link(lines: readonly Line[]): { next: (Line | null)[]; prev: (Line | nu
 /** b の最初の語が a の後ろに入るのに要る長さ */
 const need = (a: Line, b: Line) => (b.cjkStart ? b.firstWord + a.size : b.firstWord + 0.25 * a.size);
 
+/** 行と行の間の判断（TextBreak の、行を添字でなく行そのもので持つもの） */
+interface Decision {
+  readonly a: Line;
+  readonly b: Line;
+  readonly split: boolean;
+  readonly reason: BreakReason;
+  readonly width: WidthSource;
+  readonly slack: number | null;
+}
+
 /**
  * 行の連なりを段落に分ける。frame は、行の幅が近くの行から分からないとき（どの2行も終わりがそろわない）に使う、
  * 行（の始まり）ごとの終わりの限り。beside は、同じ高さに離れて並ぶ行のある行（表の欄・書式の項目など）、within は
@@ -734,8 +780,9 @@ function paragraphsOf(
   within: ReadonlySet<Line>,
   neighbours: ReadonlyMap<Line, { before: number | null; after: number | null }>,
   ruled: Ruled | null,
-): { paragraphs: Line[][]; end: number | null } {
+): { paragraphs: Line[][]; end: number | null; decisions: Decision[] } {
   const out: Line[][] = [];
+  const decisions: Decision[] = [];
   /** 行のマス（両脇の罫線。行との間にほかの字がある線は、その行のマスの端ではない） */
   const cells = new Map<Line, { left: number | null; right: number | null }>();
   const cellOf = (l: Line) => {
@@ -770,16 +817,18 @@ function paragraphsOf(
     const b = chain[i + 1]!;
     const em = Math.max(a.size, b.size);
     const tol = 0.5 * em;
+    // 分けた理由（最初に当てはまったもの）
+    let why: BreakReason | null = null;
     // 大きさが変わる
-    let split = !similar(a, b);
+    if (!similar(a, b)) why = "size";
     // 行送りが前後の行送りより広い
-    if (!split) {
+    if (!why) {
       const around: number[] = [];
       if (i > 0 && similar(chain[i - 1]!, a)) around.push(pitch(i - 1));
       if (i + 2 < chain.length && similar(b, chain[i + 2]!)) around.push(pitch(i + 1));
       if (around.length > 0) {
         const ref = Math.min(...around);
-        if (pitch(i) > ref * 1.1 && pitch(i) - ref > 0.15 * em) split = true;
+        if (pitch(i) > ref * 1.1 && pitch(i) - ref > 0.15 * em) why = "spacing";
       }
     }
     // この行の幅の手がかり：同じ段落の行と、次の行と、前後の行のうち始まりがそろうもの
@@ -797,23 +846,27 @@ function paragraphsOf(
       run.length >= 3 && run.every((l) => right - l.end < tol) && run.every((l, k) => k === 0 || Math.abs(l.start - run[k - 1]!.start) >= tol);
     // 罫線：2行の間に線があれば、別のマス。両脇に線があれば、マスの幅が行の幅の限り（左の余白と同じだけ、
     // 右の線から離れた位置）
-    if (!split && ruled?.separates(a, b)) split = true;
+    if (!why && ruled?.separates(a, b)) why = "rule";
     const ca = cellOf(a);
     const cb = cellOf(b);
     const near = (x: number | null, y: number | null) => x !== null && y !== null && Math.abs(x - y) < 0.1 * em;
     const boxed = near(ca.left, cb.left) && near(ca.right, cb.right);
     // 小さな枠（チェックの枠）のすぐ後から始まる行は、新しい項目
-    if (!split && ruled && cb.left !== null && b.start - cb.left < 1.5 * b.size && ruled.marker(b, cb.left)) split = true;
+    if (!why && ruled && cb.left !== null && b.start - cb.left < 1.5 * b.size && ruled.marker(b, cb.left)) why = "marker";
     // 2行の脇の線が、2行の間で枝分かれしている：脇が行ごとの枠（記入欄・チェックの枠）に分かれた、短い行どうし
-    if (!split && ruled && a.end - a.start < 10 * a.size && b.end - b.start < 10 * b.size) {
-      if (near(ca.right, cb.right) && ruled.branches(a, b, ca.right!, true)) split = true;
-      else if (near(ca.left, cb.left) && ruled.branches(a, b, ca.left!, false)) split = true;
+    if (!why && ruled && a.end - a.start < 10 * a.size && b.end - b.start < 10 * b.size) {
+      if (near(ca.right, cb.right) && ruled.branches(a, b, ca.right!, true)) why = "branches";
+      else if (near(ca.left, cb.left) && ruled.branches(a, b, ca.left!, false)) why = "branches";
     }
     // 行の幅の限り：同じ組みの行の終わり（blockRight。右をそろえない組みでも、行は限りの近くまで埋まる）。
     // 分からず、近くの長い2行の終わりが 0.3em 以内でそろうのでもなければ、frame も見る
     const settled = blockRight(a);
-    if (boxed) right = Math.max(right, ca.right! - (Math.min(a.start, b.start) - ca.left!));
-    else if (settled !== null) right = Math.max(right, settled);
+    let width: WidthSource = "lines";
+    const widen = (to: number, source: WidthSource) => {
+      if (to > right) [right, width] = [to, source];
+    };
+    if (boxed) widen(ca.right! - (Math.min(a.start, b.start) - ca.left!), "cell");
+    else if (settled !== null) widen(settled, "block");
     else {
       let limit = frame(a.start, right);
       // 右の線より先には書けない
@@ -821,32 +874,33 @@ function paragraphsOf(
       // 同じ高さの先に並ぶ行（隣の欄）の手前まで
       const beyond = neighbours.get(a)?.after ?? null;
       if (beyond !== null && (limit === null || limit > beyond - em)) limit = beyond - em;
-      if (limit !== null && limit > right && scope.filter((l) => long(l) && right - l.end < 0.3 * l.size).length < 2) right = limit;
+      if (limit !== null && scope.filter((l) => long(l) && right - l.end < 0.3 * l.size).length < 2) widen(limit, "frame");
     }
     // 次の行の最初の語が、この行に収まった（右寄せの行は終わりがそろうので、ここでは分からない）
-    if (!split) {
-      const room = centered ? maxOf(scope, (l) => l.end - l.start) - (a.end - a.start) : right - a.end;
-      if (need(a, b) + 0.1 * em <= room) split = true;
-    }
+    if (centered) width = "centered";
+    const room = centered ? maxOf(scope, (l) => l.end - l.start) - (a.end - a.start) : right - a.end;
+    const slack = (room - need(a, b) - 0.1 * em) / em;
+    if (!why && need(a, b) + 0.1 * em <= room) why = "room";
     // 表の欄：同じ高さに離れて短い行が並ぶ、短い（10em 未満の）行どうし。罫線で囲まれた同じマスの2行は、並ぶ行も
     // そのマスの中にあるときだけ（隣のマスの行が並ぶのは、マスの中の折り返しでも同じ）
-    if (!split && beside.has(a) && beside.has(b) && (!boxed || (within.has(a) && within.has(b))) && a.end - a.start < 10 * a.size && b.end - b.start < 10 * b.size) split = true;
+    if (!why && beside.has(a) && beside.has(b) && (!boxed || (within.has(a) && within.has(b))) && a.end - a.start < 10 * a.size && b.end - b.start < 10 * b.size) why = "column";
     // 点線で埋めた行（目次・書式の項目の最後の行）
-    if (!split && a.leader) split = true;
+    if (!why && a.leader) why = "leader";
     // 改行できる所のない行（1語だけ）の後の改行は、次の語が入らなかったと分かるのでなければ、意図した改行。
     // 入らなかったと分かるのは：語が長くて行が埋まっている。行の先の罫線（2行に共通で、間にほかの字がない）まで
     // 使っても入らない。中央寄せなら、マスの幅いっぱいに使っても入らない
-    if (!split && !a.breakable) {
+    if (!why && !a.breakable) {
       const wall = near(ca.right, cb.right) ? ca.right! : null;
       const forced =
         centered && boxed
           ? a.end - a.start + need(a, b) > ca.right! - ca.left!
           : (a.end - a.start > 8 * a.size && right - a.end < need(a, b)) || (!centered && wall !== null && wall - a.end < need(a, b));
-      if (!forced) split = true;
+      if (!forced) why = "word";
     }
     // 字下げ：本文の行（2行目から）の次が、字下げ・字上げしている（最初の行の字下げとぶら下げは段落の中）
-    if (!split && para.length >= 2 && !startsAligned && !centered && !rightAligned) split = true;
-    if (split) {
+    if (!why && para.length >= 2 && !startsAligned && !centered && !rightAligned) why = "indent";
+    decisions.push({ a, b, split: why !== null, reason: why ?? "full", width, slack });
+    if (why) {
       out.push(para);
       para = [b];
     } else para.push(b);
@@ -854,7 +908,7 @@ function paragraphsOf(
   out.push(para);
   const last = chain[chain.length - 1]!;
   const end = blockRight(last) ?? (para.length >= 2 ? maxOf(para, (l) => l.end) : null);
-  return { paragraphs: out, end };
+  return { paragraphs: out, end, decisions };
 }
 
 /** 同じ高さ（0.3em 以内）に、重ならずに短い（10em 未満の）行が並ぶ行（表の欄・書式の項目）と、そのうち同じマスの中に並ぶもの */
@@ -946,6 +1000,7 @@ export function layoutText(chars: readonly TextChar[], options: LayoutOptions = 
     if (shape.fromAnnotation && shape.widget) give("p", shape);
   }
   const paragraphs: { lines: Line[]; first: number }[] = [];
+  const decisions: Decision[] = [];
   for (const [name, layer] of layers) {
     // 行の向き（1° ごと）ごとの罫線。その向きを最初に使うときに求める。向きの数には上限を置く（字ごとに向きの違う
     // ページで、図形を向きの数だけ読み直さない）：超えた向きの行は、罫線なしで推定する
@@ -981,7 +1036,8 @@ export function layoutText(chars: readonly TextChar[], options: LayoutOptions = 
       if (prev[i]) return;
       const chain = [l];
       for (let n = next[i]; n; n = next[index.get(n)!]) chain.push(n);
-      const { paragraphs: parts, end } = paragraphsOf(chain, frameOf(chain, lines, options.bounds, margins), beside, within, neighbours, ruled(l.direction));
+      const { paragraphs: parts, end, decisions: made } = paragraphsOf(chain, frameOf(chain, lines, options.bounds, margins), beside, within, neighbours, ruled(l.direction));
+      decisions.push(...made);
       parts.forEach((p, k) =>
         found.push({ lines: p, head: k === 0, end: k === parts.length - 1 ? end : undefined, first: minOf(p, (l) => l.first), last: maxOf(p, (l) => l.last) }),
       );
@@ -1016,9 +1072,18 @@ export function layoutText(chars: readonly TextChar[], options: LayoutOptions = 
         const indented = q.lines.length >= 2 && b.start - q.lines[1]!.start > 0.5 * em;
         const elsewhere = b.position < a.position || b.start >= a.end;
         if (p.end === undefined || p.end === null || !q.head || q.first < p.last || indented || !elsewhere || a.leader || !same(a.direction, b.direction)) break;
+        const slack = (p.end - a.end - need(a, b) - 0.1 * em) / em;
+        const decide = (split: boolean, reason: BreakReason) => decisions.push({ a, b, split, reason, width: "block", slack });
         // 罫線で閉じたマス（両脇と、行の先に線があり、線までに字がない）の中の字は、マスの外へ続かない
-        if (closed(a, true) || closed(b, false)) break;
-        if (need(a, b) + 0.1 * em <= p.end - a.end) break;
+        if (closed(a, true) || closed(b, false)) {
+          decide(true, "rule");
+          break;
+        }
+        if (need(a, b) + 0.1 * em <= p.end - a.end) {
+          decide(true, "room");
+          break;
+        }
+        decide(false, "continued");
         p.lines.push(...q.lines);
         p.end = q.end;
         p.last = Math.max(p.last, q.last);
@@ -1030,9 +1095,13 @@ export function layoutText(chars: readonly TextChar[], options: LayoutOptions = 
   paragraphs.sort((a, b) => a.first - b.first);
   const strip = (l: Line): TextLine => ({ chars: l.chars, text: l.text, direction: l.direction, size: l.size, start: l.start, end: l.end, position: l.position, gaps: l.gaps });
   const result = paragraphs.map((p) => ({ lines: p.lines.map(strip) }));
+  const order = new Map(paragraphs.flatMap((p) => p.lines).map((l, i) => [l, i]));
+  const breaks = decisions
+    .map((d): TextBreak => ({ after: order.get(d.a)!, before: order.get(d.b)!, split: d.split, reason: d.reason, width: d.width, slack: d.slack }))
+    .sort((x, y) => x.before - y.before || x.after - y.after);
   const duplicates = new Map<number, number>();
   for (const g of glyphs) if (g.duplicateOf !== null) duplicates.set(g.index, g.duplicateOf);
-  return { lines: result.flatMap((p) => p.lines), paragraphs: result, duplicates };
+  return { lines: result.flatMap((p) => p.lines), paragraphs: result, breaks, duplicates };
 }
 
 /**
