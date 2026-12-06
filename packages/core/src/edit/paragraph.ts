@@ -25,6 +25,7 @@ import { glyphAdvance, type Box, type PageShape, type PageText, type TextChar, t
 import { drawsNothing, type TextLayout, type Vector } from "../text/layout";
 import { codeBytes, type FontEncoders } from "./encode";
 import { flowBelow, flowExceeds, flowShifts, type FlowAnnotation, type FlowStop } from "./flow";
+import type { PageGraphics } from "./graphics";
 import { elementText, encodeIn, inferAnchor, penScale, steadyLead, usualLead, type EditableLine, type LineCell, type LineElement } from "./line";
 import { EditError, type PlacedGlyph } from "./patch";
 
@@ -131,6 +132,9 @@ export interface ParagraphPage {
   pinned?(): ReadonlySet<number>;
   /** ページの注釈：後ろを送るときに、流れのものとして扱う */
   annotations?(): readonly FlowAnnotation[];
+  graphics?(execution: number): PageGraphics | null;
+  /** 動かさない図形・画像（どのページにも同じ所にあるもの。graphics(execution) の運び手の番号） */
+  pinnedGraphics?(execution: number): ReadonlySet<number>;
 }
 
 export interface ParagraphPlan {
@@ -175,6 +179,12 @@ export interface ParagraphPlan {
   readonly carried: ReadonlyMap<number, number>;
   /** 一緒に送る注釈（page.annotations() の番号）→ 送る向きと長さ（ユーザー空間） */
   readonly annotations: ReadonlyMap<number, readonly [number, number]>;
+  /**
+   * 一緒に送る図形・画像（page.graphics(実行) の運び手の番号）→ 送る向きと長さ（ユーザー空間）と、それが運ぶ行
+   * （フォームの中の字の行。lines の番号 → 行送りの向きに送る長さ。字を描く命令は書き換えない）
+   */
+  readonly graphics: ReadonlyMap<number, readonly [number, number]>;
+  readonly borne: ReadonlyMap<number, number>;
   /**
    * 送ったかたまり：見えるものを囲む矩形（編集の前の位置。ユーザー空間の4点）と、送る向きと長さ。矩形の中に見える
    * ものは、すべて同じだけ動く
@@ -384,7 +394,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     const lines = page.paragraphs[p]!;
     lines.forEach((index, k) => group.push({ line: page.lines[index]!, index, para: p - pa, first: k === 0, last: k === lines.length - 1 }));
   }
-  const failed = (problem: ReflowProblem): ParagraphPlan => ({ problem, patches: new Map(), rejected: [], missing: new Map(), caret: [0, 0], caretAt: { line: 0, index: 0 }, lines: [], shapes: [], prefer: [], open: 0, anchor: [0, 0], added: 0, overlap: false, outside: false, sent: 0, carried: new Map(), annotations: new Map(), moved: [], stop: null, trailing: [], last: null, splits: [] });
+  const failed = (problem: ReflowProblem): ParagraphPlan => ({ problem, patches: new Map(), rejected: [], missing: new Map(), caret: [0, 0], caretAt: { line: 0, index: 0 }, lines: [], shapes: [], prefer: [], open: 0, anchor: [0, 0], added: 0, overlap: false, outside: false, sent: 0, carried: new Map(), annotations: new Map(), graphics: new Map(), borne: new Map(), moved: [], stop: null, trailing: [], last: null, splits: [] });
   if (group.some((g) => g.line.locked)) return failed("locked");
   const d = group[0]!.line.direction;
   const n = group[0]!.line.normal;
@@ -912,6 +922,8 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
   /** 送る行（lines の番号）→ 送る長さ（行送りの向き。下へが正）・送りきれなかったときに流れを止めたもの・組んだ後の、落ち着いた最後の行 */
   const carriedLines = new Map<number, number>();
   const carriedAnnotations = new Map<number, readonly [number, number]>();
+  const carriedGraphics = new Map<number, readonly [number, number]>();
+  const borneLines = new Map<number, number>();
   const movedBlocks: MovedBlock[] = [];
   /** いちばん長く送った長さ（行・注釈） */
   let sent = 0;
@@ -937,6 +949,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
         first: head ? { baseline: head.line.baseline, start: head.line.stops[0] ?? 0, end: inkEnd(head.line) } : null,
       },
       page.pinned?.() ?? new Set(),
+      page.pinnedGraphics?.([...executions][0]!) ?? new Set(),
     );
     settledBottom = rest;
     flowColumn = flow.column;
@@ -955,9 +968,11 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     const shifts = flowShifts(flow, settledBottom + descent);
     flow.tiers.forEach((tier, k) => {
       if (!(Math.abs(shifts[k]!) > tiny)) return;
-      if (tier.lines.length + tier.annotations.length > 0 && Math.abs(shifts[k]!) > Math.abs(sent)) sent = shifts[k]!;
+      if (tier.lines.length + tier.annotations.length + tier.graphics.length > 0 && Math.abs(shifts[k]!) > Math.abs(sent)) sent = shifts[k]!;
       for (const i of tier.lines) carriedLines.set(i, shifts[k]!);
       for (const i of tier.annotations) carriedAnnotations.set(i, [shifts[k]! * n[0], shifts[k]! * n[1]]);
+      for (const i of tier.graphics) carriedGraphics.set(i, [shifts[k]! * n[0], shifts[k]! * n[1]]);
+      for (const i of tier.borne) borneLines.set(i, shifts[k]!);
       for (const c of tier.cells) {
         movedBlocks.push({ quad: [point2(d, n, c.s0, c.t0), point2(d, n, c.s1, c.t0), point2(d, n, c.s1, c.t1), point2(d, n, c.s0, c.t1)], by: [shifts[k]! * n[0], shifts[k]! * n[1]] });
       }
@@ -1155,7 +1170,13 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
 
   // 足した行（前の編集で足した行も）のうち、後ろを送れていないものが、ほかの字・図形に重なるか（送ったものは、送った先で見る）
   const addedRows = rows.filter((r) => unsettled(r) && r.items.some(isInk));
-  const overlap = addedRows.some((r) => overlaps(page, r, d, n, new Set(group.map((g) => g.index)), carriedLines));
+  const movedLines = new Map([...carriedLines, ...borneLines]);
+  const sentGraphics = carriedGraphics.size > 0 ? (page.graphics?.([...executions][0]!) ?? null) : null;
+  /** 送る図形・画像は、送った先で見る */
+  const sentBy = (carrier: number | undefined): readonly [number, number] | undefined => (carrier === undefined ? undefined : carriedGraphics.get(carrier));
+  const sentShape = (i: number) => sentBy(sentGraphics?.ofShape.get(i));
+  const sentImage = (i: number) => sentBy(sentGraphics?.ofImage.get(i));
+  const overlap = addedRows.some((r) => overlaps(page, r, d, n, new Set(group.map((g) => g.index)), movedLines, sentShape, sentImage));
   const outside = addedRows.some((r) => leaves(page, r, d, n));
 
   // キャレットのある行の終わりの、文書に書けない隙間
@@ -1210,7 +1231,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     }
     return [...cells].map(refOf);
   });
-  return { problem: null, patches, rejected, missing: new Map(), caret, caretAt: caretRowAt, lines: composed, shapes: composedShapes, prefer, open, anchor, added: rows.filter((r) => r.slot.own === null).length, overlap, outside, sent, carried: carriedLines, annotations: carriedAnnotations, moved: movedBlocks, stop, trailing: last ? trailing : [], last, splits };
+  return { problem: null, patches, rejected, missing: new Map(), caret, caretAt: caretRowAt, lines: composed, shapes: composedShapes, prefer, open, anchor, added: rows.filter((r) => r.slot.own === null).length, overlap, outside, sent, carried: carriedLines, annotations: carriedAnnotations, graphics: carriedGraphics, borne: borneLines, moved: movedBlocks, stop, trailing: last ? trailing : [], last, splits };
 }
 
 /**
@@ -1600,7 +1621,16 @@ function leaves(page: ParagraphPage, row: Row, d: Vector, n: Vector): boolean {
 }
 
 /** 足した行（row）の帯が、ほかの行の字か、図形・画像に重なるか */
-function overlaps(page: ParagraphPage, row: Row, d: Vector, n: Vector, own: ReadonlySet<number>, carried: ReadonlyMap<number, number> = new Map()): boolean {
+function overlaps(
+  page: ParagraphPage,
+  row: Row,
+  d: Vector,
+  n: Vector,
+  own: ReadonlySet<number>,
+  carried: ReadonlyMap<number, number> = new Map(),
+  sentShape: (i: number) => readonly [number, number] | undefined = () => undefined,
+  sentImage: (i: number) => readonly [number, number] | undefined = () => undefined,
+): boolean {
   const [s0, s1] = [row.start, row.end];
   const [t0, t1] = [row.slot.baseline - row.slot.ascent, row.slot.baseline + row.slot.descent];
   const inside = (x: number, y: number) => {
@@ -1626,17 +1656,22 @@ function overlaps(page: ParagraphPage, row: Row, d: Vector, n: Vector, own: Read
   // 図形：帯にかかり、帯の全体を覆ってはいないもの（帯の全体を覆う面は、下地）
   const corners = [point2(d, n, s0, t0), point2(d, n, s1, t0), point2(d, n, s0, t1), point2(d, n, s1, t1)];
   const box: readonly [number, number, number, number] = [Math.min(...corners.map((c) => c[0])), Math.min(...corners.map((c) => c[1])), Math.max(...corners.map((c) => c[0])), Math.max(...corners.map((c) => c[1]))];
-  const crosses = (b: Box) => {
+  const crosses = (at: Box, by: readonly [number, number] | undefined) => {
+    const b: Box = by ? [at[0] + by[0], at[1] + by[1], at[2] + by[0], at[3] + by[1]] : at;
     if (!(b[0] < box[2] && b[2] > box[0] && b[1] < box[3] && b[3] > box[1])) return false;
     // 面で塗った図形・画像が帯を覆うなら下地（色を敷いた欄・読み取った紙の画像）。線だけの枠は、帯が枠の中に
     // 収まっていれば重ならない
     return !(b[0] <= box[0] && b[1] <= box[1] && b[2] >= box[2] && b[3] >= box[3]);
   };
-  for (const shape of page.text.shapes) if (painted(shape) && crosses(shape.box)) return true;
+  for (let i = 0; i < page.text.shapes.length; i++) {
+    const shape = page.text.shapes[i]!;
+    if (painted(shape) && crosses(shape.box, sentShape(i))) return true;
+  }
   // 画像：範囲の決まらないもの（切り抜きのないシェーディング：ページの全体を塗る）は下地
-  for (const image of page.text.images) {
+  for (let i = 0; i < page.text.images.length; i++) {
+    const image = page.text.images[i]!;
     if (image.hidden || image.fromAnnotation || image.throughText || !(image.alpha > 0) || !image.box) continue;
-    if (crosses(image.box)) return true;
+    if (crosses(image.box, sentImage(i))) return true;
   }
   return false;
 }

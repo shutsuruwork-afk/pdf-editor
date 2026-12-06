@@ -30,7 +30,8 @@ import { GlyphSources, familyOf } from "./sources";
 import { extendFont, type FontAddition } from "./supplement";
 import type { PdfFont } from "../font/font";
 import { editableLine, inferAnchor, lineText, planLineEdit, withGaps, withHeld, type Anchor, type EditableLine, type HeldGap, type LineChange } from "./line";
-import { lineMarks, pinnedLines, type FlowStop, type LineMark } from "./flow";
+import { clipped, graphicMarks, lineMarks, pinnedGraphics, pinnedLines, type FlowStop, type PageMarks } from "./flow";
+import { carrierShift, moveGraphics, readGraphics, type PageGraphics } from "./graphics";
 import { planParagraphEdit, textBetween, type ComposedLine, type Composition, type MovedBlock, type ParagraphPlan, type Position, type ReflowProblem } from "./paragraph";
 import { EditError, originalGlyphs, patchContent, type PlacedGlyph } from "./patch";
 
@@ -213,7 +214,7 @@ export class DocumentEditor {
    */
   private pending: { readonly page: number; readonly gaps: readonly HeldGap[] } | null = null;
   /** ページ（の辞書）ごとの、行の場所と文：隣のページと比べて、どのページにも同じ所にある行を見分ける。ページが変わるまで使い回す */
-  private readonly marks = new WeakMap<PdfDict, readonly LineMark[]>();
+  private readonly marks = new WeakMap<PdfDict, PageMarks>();
 
   /** 文書の編集を禁じるフォント（ライセンスの印が「表示・印刷のみ」か「埋め込み禁止」）。あれば、すべての行を編集させない */
   readonly license: ForbiddingFont | null;
@@ -457,20 +458,21 @@ export class DocumentEditor {
   }
 
   /**
-   * ページ index の行の場所と文（lineMarks）。ページがなければ null。読めないページは、行がないものとして扱う
-   * （隣のページが読めないことで、このページの編集を止めない）。同じページは一度だけ読む：画面は、手の空いた
-   * ときに先に呼んでおける
+   * ページ index の、隣のページと比べるもの（行の場所と文・見える図形と画像の場所）。ページがなければ null。
+   * 読めないページは、何もないものとして扱う（隣のページが読めないことで、このページの編集を止めない）。
+   * 同じページは一度だけ読む：画面は、手の空いたときに先に呼んでおける
    */
-  marksOf(index: number): readonly LineMark[] | null {
+  marksOf(index: number): PageMarks | null {
     const entry = this.pages[index];
     if (!entry) return null;
     let marks = this.marks.get(entry.dict);
     if (!marks) {
       try {
-        marks = lineMarks(this.page(index).lines);
+        const page = this.page(index);
+        marks = { lines: lineMarks(page.lines), graphics: graphicMarks(page.text) };
       } catch (e) {
         if (!(e instanceof PdfError)) throw e;
-        marks = [];
+        marks = { lines: [], graphics: [] };
       }
       this.marks.set(entry.dict, marks);
     }
@@ -514,6 +516,9 @@ export class PageEditor {
   private words: Set<string> | null = null;
   private charLine: Map<number, number> | null = null;
   private fixed: Set<number> | null = null;
+  /** 実行ごとの、動かせる図形・画像（読めなければ null）と、そのうち、どのページにも同じ所にあるもの */
+  private readonly drawn = new Map<number, PageGraphics | null>();
+  private readonly fixedGraphics = new Map<number, ReadonlySet<number>>();
   private readonly placed: readonly PlacedAnnotation[];
   /** 段落（paragraphs の番号）ごとの、覚えた組みの形と、その項目（覚えた読み方の composed の番号） */
   private readonly compositions = new Map<number, Composition>();
@@ -593,10 +598,42 @@ export class PageEditor {
    */
   pinned(): ReadonlySet<number> {
     if (!this.fixed) {
-      const others = [-2, -1, 1, 2].map((k) => this.editor.marksOf(this.index + k)).filter((m): m is readonly LineMark[] => m !== null);
-      this.fixed = pinnedLines(this.lines, others);
+      const others = [-2, -1, 1, 2].map((k) => this.editor.marksOf(this.index + k)).filter((m): m is PageMarks => m !== null);
+      this.fixed = pinnedLines(this.lines, others.map((m) => m.lines));
     }
     return this.fixed;
+  }
+
+  /**
+   * 実行 execution（ページの内容か、ページが描くフォームの1回）の、動かせる図形・画像（graphics.ts）。
+   * 内容を読めなければ null
+   */
+  graphics(execution: number): PageGraphics | null {
+    let found = this.drawn.get(execution);
+    if (found === undefined) {
+      found = null;
+      const at = this.text.executions[execution];
+      try {
+        if (execution === 0) found = readGraphics(this.text, parseContent(this.content()), 0);
+        else if (at?.stream && at.caller && !at.fromAnnotation) found = readGraphics(this.text, parseContent(this.decode(at.stream)), execution);
+      } catch (e) {
+        if (!(e instanceof EditError)) throw e;
+      }
+      this.drawn.set(execution, found);
+    }
+    return found;
+  }
+
+  /** 実行 execution の図形・画像のうち、どのページにも同じ所にあるもの（柱の罫線・ロゴ。graphics の運び手の番号） */
+  pinnedGraphics(execution: number): ReadonlySet<number> {
+    let found = this.fixedGraphics.get(execution);
+    if (!found) {
+      const graphics = this.graphics(execution);
+      const others = [-2, -1, 1, 2].map((k) => this.editor.marksOf(this.index + k)).filter((m): m is PageMarks => m !== null);
+      found = graphics ? pinnedGraphics(this.text, graphics, others.map((m) => m.graphics)) : new Set<number>();
+      this.fixedGraphics.set(execution, found);
+    }
+    return found;
   }
 
   /** 行のある段落の番号 */
@@ -808,10 +845,10 @@ export class PageEditor {
     /** 後ろを送る書き戻しができなかった */
     let unsent = false;
     try {
-      written = plan.patches.size > 0 ? this.write(plan.patches, plan.annotations) : null;
+      written = plan.patches.size > 0 ? this.write(plan.patches, plan.annotations, plan.graphics) : null;
     } catch (e) {
-      // 後ろに続く行を運ぶ書き戻しが、決めたとおりにならなかった：送らずに組み直す（足した行は、下に重なりうる）
-      if (!(e instanceof EditError) || (plan.carried.size === 0 && plan.annotations.size === 0)) throw e;
+      // 後ろに続くものを運ぶ書き戻しが、決めたとおりにならなかった：送らずに組み直す（足した行は、下に重なりうる）
+      if (!(e instanceof EditError) || (plan.carried.size === 0 && plan.annotations.size === 0 && plan.graphics.size === 0)) throw e;
       plan = planParagraphEdit(this, from, to, text, editor.encoders, options.erase ?? 0, { flow: false });
       written = plan.patches.size > 0 ? this.write(plan.patches) : null;
       unsent = true;
@@ -948,17 +985,17 @@ export class PageEditor {
     const stale = (k: LineKey) => touched.some((l) => matches(l, k));
     // 後ろへ送った行：覚えた組みの行の高さと、覚えた読み替えの行の場所を、送った分だけ動かす
     const normal = this.lines[first]!.normal;
-    const sent = [...plan.carried.keys()];
+    const sent = [...plan.carried.keys(), ...plan.borne.keys()];
     /** 送った行 i の、その行の行送りの向きでの動き */
     const shiftOf = (i: number) => {
       const l = this.lines[i]!;
-      return (plan.carried.get(i) ?? 0) * (l.normal[0] * normal[0] + l.normal[1] * normal[1]);
+      return (plan.carried.get(i) ?? plan.borne.get(i) ?? 0) * (l.normal[0] * normal[0] + l.normal[1] * normal[1]);
     };
     const remembered = current.composed.map((c): Composed => {
       if (sent.length === 0) return c;
       const offs = c.rows.map((row) => {
         const l = row.length > 0 ? this.lineOf(row[0]!) : -1;
-        return plan.carried.has(l) ? shiftOf(l) : 0;
+        return plan.carried.has(l) || plan.borne.has(l) ? shiftOf(l) : 0;
       });
       return offs.some((v) => v !== 0) ? { ...c, baselines: c.baselines.map((b, k) => b + (offs[k] ?? 0)) } : c;
     });
@@ -995,9 +1032,14 @@ export class PageEditor {
   /**
    * 命令ごとの新しい字の並びを、文書に書き戻す（まだ履歴には入れない）。触ったページの道筋だけを複製し、読み直して
    * 確かめ、合わなければ元に戻して EditError。書いても同じバイト列になるなら null（文書は変わらない）。
-   * annotations は、一緒に送る注釈（annotations() の番号 → 送る向きと長さ）：辞書の、場所を表す項目をずらす
+   * annotations は、一緒に送る注釈（annotations() の番号 → 送る向きと長さ）：辞書の、場所を表す項目をずらす。
+   * graphics は、一緒に送る図形・画像（graphics(実行) の運び手の番号 → 送る向きと長さ）：描く命令の前で、座標系を移す
    */
-  private write(patches: Map<TextRun, PlacedGlyph[]>, annotations: ReadonlyMap<number, readonly [number, number]> = new Map()): { changes: Change[]; placedAt: Map<PlacedGlyph, number> } | null {
+  private write(
+    patches: Map<TextRun, PlacedGlyph[]>,
+    annotations: ReadonlyMap<number, readonly [number, number]> = new Map(),
+    graphics: ReadonlyMap<number, readonly [number, number]> = new Map(),
+  ): { changes: Change[]; placedAt: Map<PlacedGlyph, number> } | null {
     const { editor, text } = this;
     const doc = editor.doc;
     // 書き換える命令のあるコンテンツ：ページの内容（最初の実行）か、フォームの1回の描画
@@ -1008,9 +1050,25 @@ export class PageEditor {
     const execution = first.execution;
     const runs = text.runs.filter((r) => r.execution === execution);
     const page = new PdfDict(new Map(this.entry.dict.map));
+    // 図形・画像を動かす書き換えと、動いた先（書いた値は丸めてある：確かめは、書いた値から）
+    const drawn = graphics.size > 0 ? this.graphics(execution) : null;
+    if (graphics.size > 0 && !drawn) throw new EditError("the shapes to send on cannot be read");
+    const edits = drawn ? moveGraphics(drawn, graphics) : [];
+    const borne: SentGraphics = { shapes: new Map(), images: new Map(), executions: new Map() };
+    if (drawn) {
+      for (const [k, by] of graphics) {
+        const carrier = drawn.carriers[k]!;
+        const t = carrierShift(carrier, by);
+        const m = carrier.matrix;
+        const actual = [t[0] * m[0] + t[1] * m[2], t[0] * m[1] + t[1] * m[3]] as const;
+        for (const i of carrier.shapes) borne.shapes.set(i, actual);
+        for (const i of carrier.images) borne.images.set(i, actual);
+        for (const e of carrier.executions) borne.executions.set(e, actual);
+      }
+    }
     if (execution === 0) {
       const content = this.content();
-      const patched = patchContent(content, parseContent(content), runs, text.chars, patches);
+      const patched = patchContent(content, parseContent(content), runs, text.chars, patches, { edits });
       if (patched === content) return null;
       page.map.set("Contents", doc.createObject(contentStream(new PdfDict(), patched)));
     } else {
@@ -1018,7 +1076,7 @@ export class PageEditor {
       let at = text.executions[execution];
       if (!at?.stream || !at.caller || at.fromAnnotation) throw new EditError("the text is not in a form XObject drawn by the page");
       const data = this.decode(at.stream);
-      const patched = patchContent(data, parseContent(data), runs, text.chars, patches);
+      const patched = patchContent(data, parseContent(data), runs, text.chars, patches, { edits });
       if (patched === data) return null;
       let copy = doc.createObject(contentStream(at.stream.dict, patched));
       // 呼んだ側を、ページまで辿る
@@ -1053,7 +1111,7 @@ export class PageEditor {
     try {
       const after = editor.page(this.index);
       const shifts = new Map(sent.map(({ annotation, by }) => [`${annotation.ref!.num} ${annotation.ref!.gen}`, by]));
-      let problem = verifyWritten(text, after.text, patches, placedAt, shifts);
+      let problem = verifyWritten(text, after.text, patches, placedAt, shifts, borne);
       // 注釈：送ったものは、送った先に。ほかは、元のまま
       const moved = new Map(sent.map(({ annotation, by }) => [annotation, by]));
       const now = after.annotations();
@@ -1286,6 +1344,13 @@ function indexAfter(before: PageText, patches: ReadonlyMap<TextRun, readonly Pla
   return char + shift;
 }
 
+/** 一緒に送った図形・画像・フォームの実行（PageText の番号）→ 送った向きと長さ（ユーザー空間） */
+export interface SentGraphics {
+  readonly shapes: Map<number, readonly [number, number]>;
+  readonly images: Map<number, readonly [number, number]>;
+  readonly executions: Map<number, readonly [number, number]>;
+}
+
 /**
  * 書き戻した後のページ（after）が、決めたとおりか。字を、描く順に1つずつ突き合わせる：
  * 書き換えた実行の字は patches の字が、決めた状態（PlacedGlyph.style。なければ置いた実行の状態）で決めた位置に、
@@ -1293,6 +1358,8 @@ function indexAfter(before: PageText, patches: ReadonlyMap<TextRun, readonly Pla
  * 残っていないことは、後ろの字の状態と、図形（色・切り抜き）が元のままであることで確かめる。
  * 合わなければ、その説明を返す。placedAt には、patches の字 → 書き戻した後の字の番号 を入れる。
  * sent は、一緒に送った注釈（参照の「番号 世代」→ 送った向きと長さ）：その外観の字・図形・画像は、送った分だけ先にあること。
+ * borne は、一緒に送った図形・画像・フォームの実行（before の番号 → 送った向きと長さ）：範囲と、切り抜きの中に見える
+ * 部分が、送った分だけ先にあること。フォームの中の字は、フォームの中では元のまま、ページの上では送った分だけ先。
  */
 export function verifyWritten(
   before: PageText,
@@ -1300,6 +1367,7 @@ export function verifyWritten(
   patches: ReadonlyMap<TextRun, readonly PlacedGlyph[]>,
   placedAt: Map<PlacedGlyph, number>,
   sent: ReadonlyMap<string, readonly [number, number]> = new Map(),
+  borne: SentGraphics = { shapes: new Map(), images: new Map(), executions: new Map() },
 ): string | null {
   if (!after.complete) return "the page is not read to the end";
   /** 送った注釈の外観のものなら、送った向きと長さ */
@@ -1312,7 +1380,9 @@ export function verifyWritten(
     const glyphs = patches.get(run) ?? originalGlyphs(run, before.chars);
     const hidden = run.count > 0 ? before.chars[run.first]!.hidden : null;
     const scale = Math.max(Math.abs(run.matrix[0]) + Math.abs(run.matrix[2]), Math.abs(run.matrix[1]) + Math.abs(run.matrix[3]));
-    const by = sentBy(run.annotation);
+    /** 一緒に送ったフォームの中の字：切り抜きの場所が動くので、文脈の印は変わる（比べない） */
+    const inForm = borne.executions.get(run.execution);
+    const by = sentBy(run.annotation) ?? inForm;
     for (let k = 0; k < glyphs.length; k++, at++) {
       const want = glyphs[k]!;
       const c = after.chars[at];
@@ -1329,14 +1399,14 @@ export function verifyWritten(
       if (
         !sameFont || got.fontSize !== style.fontSize || got.scaling !== style.scaling || (lift !== 0 && ((!want.edited && !want.carried) || style.font.vertical)) || got.renderMode !== style.renderMode ||
         !sameColor(got.fill, style.fill) || !sameColor(got.stroke, style.stroke) || got.fillAlpha !== style.fillAlpha || got.strokeAlpha !== style.strokeAlpha ||
-        got.charSpacing !== run.charSpacing || got.wordSpacing !== run.wordSpacing || got.context !== run.context || got.execution !== run.execution ||
+        got.charSpacing !== run.charSpacing || got.wordSpacing !== run.wordSpacing || (inForm === undefined && got.context !== run.context) || got.execution !== run.execution ||
         (hidden !== null && c.hidden !== hidden)
       )
         return `${where}: the text state changed`;
       const unit = Math.abs(style.font.vertical ? style.fontSize : style.fontSize * style.hScale);
       if (by) {
-        // 送った注釈の外観の字：外観の中では元のまま、ページの上では送った分だけ先
-        if (!got.matrix.every((v, i) => near(v, run.matrix[i]!, i < 4 ? 0 : by[i - 4]!))) return `${where}: the appearance of an annotation is not where it was sent`;
+        // 送った注釈の外観・送ったフォームの字：その中では元のまま、ページの上では送った分だけ先
+        if (!got.matrix.every((v, i) => near(v, run.matrix[i]!, i < 4 ? 0 : by[i - 4]!))) return `${where}: ${inForm ? "a form" : "the appearance of an annotation"} is not where it was sent`;
         for (const axis of [0, 1] as const) {
           if (!(Math.abs(c.pen[axis] - want.pen[axis]) <= 1e-9 * Math.max(1, Math.abs(want.pen[axis])))) return `${where}: at ${c.pen[axis]}, expected ${want.pen[axis]}`;
         }
@@ -1378,18 +1448,24 @@ export function verifyWritten(
     const a = before.shapes[i]!;
     const b = after.shapes[i]!;
     const paint = (x: { color: Color; alpha: number } | null, y: { color: Color; alpha: number } | null) => (x === null || y === null ? x === y : sameColor(x.color, y.color) && x.alpha === y.alpha);
-    const box = boxes(sentBy(a.annotation));
+    const carried = borne.shapes.get(i);
+    const box = boxes(sentBy(a.annotation) ?? carried);
+    // 一緒に送った図形：切り抜きは、一緒に動いたものと、動かない窓の重なり。切り抜きの中に見える部分で比べる
+    const clip = carried ? box(clipped(a.box, a.clip), clipped(b.box, b.clip)) : box(a.clip, b.clip);
     // （命令の番号は、状態を設定する命令を足すとずれるので比べない）
-    if (a.execution !== b.execution || !paint(a.fill, b.fill) || !paint(a.stroke, b.stroke) || !box(a.box, b.box) || !box(a.clip, b.clip) || a.lines.length !== b.lines.length || a.throughText !== b.throughText || a.hidden !== b.hidden)
-      return `shape ${i} changed`;
+    if (a.execution !== b.execution || !paint(a.fill, b.fill) || !paint(a.stroke, b.stroke) || !box(a.box, b.box) || !clip || a.lines.length !== b.lines.length || a.throughText !== b.throughText || a.hidden !== b.hidden)
+      return `shape ${i} ${carried ? "is not where it was sent" : "changed"}`;
   }
   // 画像：数・範囲・不透明度・切り抜きが元のまま
   if (after.images.length !== before.images.length) return `${after.images.length} images, expected ${before.images.length}`;
   for (let i = 0; i < before.images.length; i++) {
     const a = before.images[i]!;
     const b = after.images[i]!;
-    const box = boxes(sentBy(a.annotation));
-    if (a.execution !== b.execution || a.kind !== b.kind || !box(a.box, b.box) || !box(a.clip, b.clip) || a.alpha !== b.alpha || a.throughText !== b.throughText || a.hidden !== b.hidden) return `image ${i} changed`;
+    const carried = borne.images.get(i);
+    const box = boxes(sentBy(a.annotation) ?? carried);
+    const clip = carried ? (a.box === null || b.box === null ? a.box === b.box : box(clipped(a.box, a.clip), clipped(b.box, b.clip))) : box(a.clip, b.clip);
+    if (a.execution !== b.execution || a.kind !== b.kind || !box(a.box, b.box) || !clip || a.alpha !== b.alpha || a.throughText !== b.throughText || a.hidden !== b.hidden)
+      return `image ${i} ${carried ? "is not where it was sent" : "changed"}`;
   }
   return null;
 }

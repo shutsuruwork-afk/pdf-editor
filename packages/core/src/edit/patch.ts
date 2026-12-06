@@ -33,6 +33,7 @@ import { PdfString, type PdfObject } from "../objects";
 import { adjustAdvance, glyphAdvance, type TextChar, type TextRun } from "../text/extract";
 import { sameColor, type Color } from "../text/color";
 import { formatName, formatNumber, formatString } from "../writer";
+import type { ContentEdit } from "./graphics";
 import { codeBytes } from "./encode";
 
 /** 編集できない・書き戻せないときの例外 */
@@ -94,6 +95,7 @@ export function originalGlyphs(run: TextRun, chars: readonly TextChar[]): Placed
  * @param patches 書き換える実行と、その新しい字の並び
  * @param options.verbatim false にすると、書き直しても同じになる命令も、元のバイトを残さずに書き直す
  *   （書き出しそのものを確かめるためのもの。既定は true）
+ * @param options.edits 一緒に当てる、字を描く命令の外の書き換え（図形・画像を動かす命令。graphics.ts の moveGraphics）
  */
 export function patchContent(
   data: Uint8Array,
@@ -101,7 +103,7 @@ export function patchContent(
   runs: readonly TextRun[],
   chars: readonly TextChar[],
   patches: RunPatches,
-  options: { verbatim?: boolean } = {},
+  options: { verbatim?: boolean; edits?: readonly ContentEdit[] } = {},
 ): Uint8Array {
   const verbatim = options.verbatim ?? true;
   const segments = new Map<number, TextRun[]>();
@@ -189,7 +191,8 @@ export function patchContent(
       replacements.push({ start, end: stop, bytes });
     }
   }
-  return splice(data, replacements);
+  // 図形・画像を動かす書き換え（graphics.ts）は、字を描く命令の外：同じ所から始まるものは、こちらを先に置く
+  return splice(data, [...(options.edits ?? []), ...replacements]);
 }
 
 const SHOW = new Set(["Tj", "TJ", "'", '"']);

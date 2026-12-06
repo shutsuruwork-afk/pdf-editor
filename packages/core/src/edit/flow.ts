@@ -6,8 +6,9 @@
 //
 //   段落の最後の行の下で、ページを横に切る。切れ目の下の、段落の「列」の中にあるものが、まとまって動く。
 //
-//   - もの：字は段落（の、同じ列に続く行）ごと、見える図形・画像・注釈は1つずつ。1つのものを、動く部分と動かない
-//     部分に分けない。
+//   - もの：字は段落（の、同じ列に続く行）ごと、注釈は1つずつ、見える図形・画像は、まとめて動かす単位ごと
+//     （graphics.ts の運び手：塗る命令の1回・切り抜きを共にする q…Q のまとまり・フォームの描いたもの全部）。
+//     1つのものを、動く部分と動かない部分に分けない。
 //   - 列は、段落の行の範囲から始める。下のものが列に掛かるたびに、それを含む幅に広げる。掛かったものと、その横に
 //     並ぶ項目（下の「行」）は、まとまり（房）：全部が動くか、全部が動かない。動くのは、列と切れ目で囲んだ中の
 //     すべて：その辺は、何もない所を通る。
@@ -23,11 +24,13 @@
 //     送る量は、元の配置と、段落の下の端の位置だけで決まる（1字ずつ打っても、まとめて入れても、同じ。打って
 //     消せば、元に戻る）。送った後の配置から決め直すと答えが変わる規則は、置かない。
 //   - 段落を囲む図形・画像は、段落を入れている枠・面：動かず、その下の端より先へは送らない。
-//   - どのページにも同じ所にあるもの（柱・ページ番号。呼ぶ側が渡す）は、動かない。
+//   - どのページにも同じ所にあるもの（柱・ページ番号・その罫線や印。呼ぶ側が渡す）は、動かない。
+//   - 図形・画像（下線・罫線・図）も、流れのもの：字と同じだけ動く。切り抜きの窓・パターン・マスクに縛られて
+//     動かせないものは、流れを止める。
 //   - 注釈（リンクの範囲・記入欄・書き込み）も、流れのもの。場所を表す項目をずらせる注釈は、字と一緒に動く
 //     （外観は /Rect に合わせて描かれるので、外観ごと動く）。
 //   - 見えないもの（描かない字・画面に出ない注釈）は、流れを決めない：動くものの範囲の中にあれば、一緒に動く。
-//   - まだ動かせないもの（図形・画像・動かせない注釈・編集できない行・別のコンテンツの字）は、流れを止める。
+//   - 動かせないもの（縛られた図形・画像・動かせない注釈・編集できない行・別のコンテンツの字と図形）は、流れを止める。
 //
 // 流れが止まる所（限り）より先へは、送らない。迷う所では、送らない側に倒す：送らなければ、足した行が下に重なって
 // 見え、知らせも出る。間違って送ると、見ていない所が黙って変わる。
@@ -35,6 +38,7 @@
 import type { PdfRef } from "../objects";
 import type { Box, PageText, TextChar } from "../text/extract";
 import type { Vector } from "../text/layout";
+import type { PageGraphics } from "./graphics";
 import type { EditableLine } from "./line";
 
 /** 流れを止めたもの */
@@ -44,7 +48,7 @@ export type FlowStop =
   | "pinned" // どのページにも同じ所にあるもの（柱・ページ番号）
   | "held" // 動かないものにも支えられているもの（別の流れにも属する）
   | "annotation" // 送れない注釈：段落の行から下のものにまたがるもの（複数行の蛍光ペンなど）・場所を動かせない種類のもの
-  | "fixed"; // まだ動かせないもの（図形・画像・編集できない行・別のコンテンツの字・切り抜きの決まらない字）
+  | "fixed"; // 動かせないもの（切り抜き・パターン・マスクに縛られた図形と画像・切れ目をまたぐ図形と画像・編集できない行・別のコンテンツのもの）
 
 /** ページの注釈（edit/annotations の PlacedAnnotation） */
 export interface FlowAnnotation {
@@ -62,6 +66,8 @@ export interface FlowPage {
   readonly bounds: readonly [number, number, number, number];
   /** ページの注釈（なければ、注釈のないページとして扱う） */
   annotations?(): readonly FlowAnnotation[];
+  /** 実行 execution の、動かせる図形・画像（graphics.ts。なければ、図形・画像は動かせないものとして扱う） */
+  graphics?(execution: number): PageGraphics | null;
 }
 
 /** 流れの始まり：行の増えた・減った段落 */
@@ -92,6 +98,9 @@ export interface FlowTier {
   readonly lines: readonly number[];
   /** 送る注釈（FlowPage.annotations の番号） */
   readonly annotations: readonly number[];
+  /** 送る図形・画像（FlowPage.graphics の運び手の番号）と、それが運ぶ行（フォームの中の字の行。lines の番号） */
+  readonly graphics: readonly number[];
+  readonly borne: readonly number[];
   /** この層のもののいちばん下（元の位置。ものがなければ -Infinity） */
   readonly bottom: number;
   /**
@@ -134,7 +143,7 @@ export function flowShifts(flow: Flow, bottom: number): number[] {
   for (const tier of flow.tiers) {
     const press = Math.max(before, tier.floor);
     let by = Math.max(after, tier.floor) - press;
-    if (by < 0 && tier.lines.length + tier.annotations.length > 0) by = Math.max(by, -tier.up);
+    if (by < 0 && tier.lines.length + tier.annotations.length + tier.graphics.length > 0) by = Math.max(by, -tier.up);
     out.push(by);
     before = Math.max(press, tier.bottom);
     after = before + by;
@@ -147,7 +156,7 @@ export function flowExceeds(flow: Flow, bottom: number, shifts: readonly number[
   if (bottom > flow.limit + tolerance) return flow.stop;
   for (let k = 0; k < flow.tiers.length; k++) {
     const tier = flow.tiers[k]!;
-    if (tier.lines.length + tier.annotations.length === 0) continue;
+    if (tier.lines.length + tier.annotations.length + tier.graphics.length === 0) continue;
     if (tier.bottom + shifts[k]! > flow.limit + tolerance) return flow.stop;
     if (shifts[k]! > tier.down + tolerance) return "container";
   }
@@ -164,6 +173,9 @@ interface Thing {
   readonly lines: readonly number[];
   /** 注釈：FlowPage.annotations の番号 */
   readonly annotations: readonly number[];
+  /** 図形・画像：運び手の番号と、それが運ぶ行 */
+  readonly graphics: readonly number[];
+  readonly borne: readonly number[];
   readonly first: { readonly baseline: number; readonly start: number; readonly end: number; readonly size: number } | null;
   /** 字：それぞれの行（first と同じ形。段落の向きの行だけ） */
   readonly heads: readonly NonNullable<Thing["first"]>[];
@@ -179,9 +191,10 @@ interface Thing {
 }
 
 /**
- * 段落の後ろに続くもの。pinned は、動かさない行（lines の番号：どのページにも同じ所にあるもの）
+ * 段落の後ろに続くもの。pinned は、動かさない行（lines の番号：どのページにも同じ所にあるもの）、pinnedGraphics は、
+ * 動かさない図形・画像（運び手の番号）
  */
-export function flowBelow(page: FlowPage, origin: FlowOrigin, pinned: ReadonlySet<number> = new Set()): Flow {
+export function flowBelow(page: FlowPage, origin: FlowOrigin, pinned: ReadonlySet<number> = new Set(), pinnedGraphics: ReadonlySet<number> = new Set()): Flow {
   const d = origin.direction;
   const n = origin.normal;
   const size = origin.size;
@@ -206,6 +219,8 @@ export function flowBelow(page: FlowPage, origin: FlowOrigin, pinned: ReadonlySe
       const unit = r.font.vertical ? r.fontSize : r.fontSize * r.hScale;
       const det = r.matrix[0] * r.matrix[3] - r.matrix[1] * r.matrix[2];
       if (r.execution !== origin.execution || c.source.fromAnnotation || !(Math.abs(unit) > 0) || !Number.isFinite(unit) || !(Math.abs(det) > 0) || !Number.isFinite(det)) return { movable: false, down: 0, up: 0 };
+      // ソフトマスク・パターンの塗りは、字を動かしても動かない（graphics.ts）：字の見え方が変わる
+      if (r.mask !== null || r.fill.space === "Pattern" || r.stroke.space === "Pattern") return { movable: false, down: 0, up: 0 };
       if (r.clip) {
         if (!r.clipExact || !upright) return { movable: false, down: 0, up: 0 };
         const clip = spanOf(r.clip);
@@ -224,6 +239,19 @@ export function flowBelow(page: FlowPage, origin: FlowOrigin, pinned: ReadonlySe
     const cs = charsOf(l);
     return cs.length > 0 && cs.every((c) => c.source.fromAnnotation && placed.has(keyOf(c.source.annotation)));
   };
+
+  // 図形・画像の運び手と、それが運ぶ行（中のフォームが描いた字だけの行）。字の一部だけが運び手のものである行は、
+  // 動かない字とつながっている：その運び手は、動かせない
+  const graphics = page.graphics?.(origin.execution) ?? null;
+  const borneBy = new Map<number, number>();
+  const tangled = new Set<number>();
+  if (graphics && graphics.ofExecution.size > 0) {
+    page.lines.forEach((l, i) => {
+      const owners = new Set(charsOf(l).map((c) => graphics.ofExecution.get(c.run.execution) ?? -1));
+      if (owners.size === 1 && !owners.has(-1)) borneBy.set(i, [...owners][0]!);
+      else for (const k of owners) if (k >= 0) tangled.add(k);
+    });
+  }
 
   // 字のまとまり：段落の、同じ列に続く行
   const things: Thing[] = [];
@@ -245,6 +273,8 @@ export function flowBelow(page: FlowPage, origin: FlowOrigin, pinned: ReadonlySe
         t1: Math.max(...spans.map((b) => b.t1)),
         lines: run,
         annotations: [],
+        graphics: [],
+        borne: [],
         first: heads[0]?.line === 0 ? heads[0] : null,
         heads,
         movable: carried.every((c) => c.movable),
@@ -257,7 +287,7 @@ export function flowBelow(page: FlowPage, origin: FlowOrigin, pinned: ReadonlySe
       run = [];
     };
     for (const i of paragraph) {
-      if (origin.own.has(i) || ofAnnotation(page.lines[i]!)) {
+      if (origin.own.has(i) || borneBy.has(i) || ofAnnotation(page.lines[i]!)) {
         flush();
         continue;
       }
@@ -274,21 +304,60 @@ export function flowBelow(page: FlowPage, origin: FlowOrigin, pinned: ReadonlySe
     }
     flush();
   }
-  // 図形と画像：見えるものだけ。範囲は、切り抜きの中に見える部分（切り抜きのないシェーディングは、ページの全体）
-  for (const shape of page.text.shapes) {
-    if (shape.hidden || !((shape.fill !== null && shape.fill.alpha > 0) || (shape.stroke !== null && shape.stroke.alpha > 0))) continue;
-    if (shape.fromAnnotation && placed.has(keyOf(shape.annotation))) continue;
+  // 図形と画像：運び手ごと。範囲は、切り抜きの中に見える部分（線の太さを含む）と、運ぶ行。見えるものがなければ、
+  // 見えないもの（流れを決めない。動くものの範囲の中にあれば、一緒に動く）
+  const union = (a: Span | null, b: Span | null): Span | null => (!a ? b : !b ? a : { s0: Math.min(a.s0, b.s0), s1: Math.max(a.s1, b.s1), t0: Math.min(a.t0, b.t0), t1: Math.max(a.t1, b.t1) });
+  const carried = new Map<number, number[]>();
+  for (const [i, k] of borneBy) {
+    const list = carried.get(k);
+    if (list) list.push(i);
+    else carried.set(k, [i]);
+  }
+  graphics?.carriers.forEach((c, k) => {
+    const borne = carried.get(k) ?? [];
+    const shown = borne.filter((i) => page.lines[i]!.locked !== "invisible");
+    const visible = shown.reduce<Span | null>((b, i) => union(b, boxes[i]!), c.unbounded ? spanOf(page.bounds) : c.box ? spanOf(c.box) : null);
+    const all = borne.reduce<Span | null>((b, i) => union(b, boxes[i]!), union(visible, c.extent ? spanOf(c.extent) : null));
+    const span = visible ?? all;
+    if (!span) return;
+    // 窓（動かす範囲の外の切り抜き）の中で、動かせる長さ
+    const window = c.window ? spanOf(c.window) : null;
+    things.push({
+      kind: c.images.length > 0 || borne.length > 0 ? "image" : "shape",
+      ...span,
+      lines: [],
+      annotations: [],
+      graphics: [k],
+      borne,
+      first: null,
+      heads: [],
+      movable: c.movable && !tangled.has(k) && (window === null || upright),
+      pinned: pinnedGraphics.has(k) || borne.some((i) => pinned.has(i)),
+      visible: visible !== null,
+      ink: true,
+      clipDown: window ? Math.max(0, window.t1 - span.t1) : Infinity,
+      clipUp: window ? Math.max(0, span.t0 - window.t0) : Infinity,
+    });
+  });
+  // ほかの実行（段落のコンテンツの外・ページに置かれた注釈でない外観）の図形と画像：動かせない。見えるものだけ。
+  // 範囲は、切り抜きの中に見える部分（切り抜きのないシェーディングは、ページの全体）
+  const still = (box: Box): Thing => ({ kind: "shape", ...spanOf(box), lines: [], annotations: [], graphics: [], borne: [], first: null, heads: [], movable: false, pinned: false, visible: true, ink: true, clipDown: 0, clipUp: 0 });
+  page.text.shapes.forEach((shape, i) => {
+    if (graphics?.ofShape.has(i)) return;
+    if (shape.hidden || !((shape.fill !== null && shape.fill.alpha > 0) || (shape.stroke !== null && shape.stroke.alpha > 0))) return;
+    if (shape.fromAnnotation && placed.has(keyOf(shape.annotation))) return;
     const seenBox = clipped(shape.box, shape.clip);
-    if (seenBox) things.push({ kind: "shape", ...spanOf(seenBox), lines: [], annotations: [], first: null, heads: [], movable: false, pinned: false, visible: true, ink: true, clipDown: 0, clipUp: 0 });
-  }
-  for (const image of page.text.images) {
-    if (image.hidden || !(image.alpha > 0)) continue;
-    if (image.fromAnnotation && placed.has(keyOf(image.annotation))) continue;
+    if (seenBox) things.push(still(seenBox));
+  });
+  page.text.images.forEach((image, i) => {
+    if (graphics?.ofImage.has(i)) return;
+    if (image.hidden || !(image.alpha > 0)) return;
+    if (image.fromAnnotation && placed.has(keyOf(image.annotation))) return;
     const seenBox = clipped(image.box ?? page.bounds, image.clip);
-    if (seenBox) things.push({ kind: "image", ...spanOf(seenBox), lines: [], annotations: [], first: null, heads: [], movable: false, pinned: false, visible: true, ink: true, clipDown: 0, clipUp: 0 });
-  }
+    if (seenBox) things.push({ ...still(seenBox), kind: "image" });
+  });
   annotations.forEach((a, i) => {
-    things.push({ kind: "annotation", ...spanOf(a.box), lines: [], annotations: [i], first: null, heads: [], movable: a.movable, pinned: false, visible: a.visible, ink: a.drawn, clipDown: Infinity, clipUp: Infinity });
+    things.push({ kind: "annotation", ...spanOf(a.box), lines: [], annotations: [i], graphics: [], borne: [], first: null, heads: [], movable: a.movable, pinned: false, visible: a.visible, ink: a.drawn, clipDown: Infinity, clipUp: Infinity });
   });
   const seen = things.filter((x) => x.visible);
   const texts = seen.filter((x) => x.kind === "text");
@@ -446,6 +515,8 @@ export function flowBelow(page: FlowPage, origin: FlowOrigin, pinned: ReadonlySe
       floor: tier.floor,
       lines: [...tier.things, ...tier.riders].flatMap((x) => x.lines),
       annotations: [...tier.things, ...tier.riders].flatMap((x) => x.annotations),
+      graphics: [...tier.things, ...tier.riders].flatMap((x) => x.graphics),
+      borne: [...tier.things, ...tier.riders].flatMap((x) => x.borne),
       bottom: Math.max(-Infinity, ...tier.things.map((x) => x.t1)),
       cells: tier.cells,
       down: Math.min(Infinity, ...[...tier.things, ...tier.riders].map((x) => x.clipDown)),
@@ -494,6 +565,77 @@ export function pinnedLines(lines: readonly EditableLine[], others: readonly (re
       Math.abs(m.baseline - l.baseline) <= near &&
       (Math.abs(m.start - l.start) <= near || Math.abs(m.end - l.end) <= near || Math.abs((m.start + m.end) / 2 - (l.start + l.end) / 2) <= near);
     if (others.some((list) => list.some(same))) out.add(i);
+  });
+  return out;
+}
+
+/** 見える図形・画像の場所（隣のページのものと比べるために、ページごとに覚える） */
+export interface GraphicMark {
+  readonly image: boolean;
+  readonly box: Box;
+}
+
+/** ページの、隣のページと比べるもの：行と、見える図形・画像 */
+export interface PageMarks {
+  readonly lines: readonly LineMark[];
+  readonly graphics: readonly GraphicMark[];
+}
+
+const visibleShape = (s: PageText["shapes"][number]) => !s.hidden && !s.fromAnnotation && ((s.fill !== null && s.fill.alpha > 0) || (s.stroke !== null && s.stroke.alpha > 0));
+const visibleImage = (s: PageText["images"][number]) => !s.hidden && !s.fromAnnotation && s.alpha > 0 && s.box !== null;
+
+export function graphicMarks(text: PageText): GraphicMark[] {
+  const out: GraphicMark[] = [];
+  for (const s of text.shapes) {
+    const box = visibleShape(s) ? clipped(s.box, s.clip) : null;
+    if (box) out.push({ image: false, box });
+  }
+  for (const s of text.images) {
+    const box = visibleImage(s) ? clipped(s.box!, s.clip) : null;
+    if (box) out.push({ image: true, box });
+  }
+  return out;
+}
+
+/**
+ * どのページにも同じ所にある図形・画像（柱の下の罫線・ロゴ・書式の枠）を含む運び手（graphics.carriers の番号）：
+ * 隣のページ（others）の同じ場所（見える範囲の四隅が 0.1 以内）に、同じ種類のものがある
+ */
+export function pinnedGraphics(text: PageText, graphics: PageGraphics, others: readonly (readonly GraphicMark[])[]): Set<number> {
+  const out = new Set<number>();
+  if (others.every((list) => list.length === 0)) return out;
+  const near = 0.1;
+  // 左下の角を 1 刻みの升に入れて、近くの升だけを比べる
+  const cells = new Map<string, GraphicMark[]>();
+  const key = (image: boolean, x: number, y: number) => `${image ? 1 : 0} ${x} ${y}`;
+  for (const list of others) {
+    for (const m of list) {
+      const k = key(m.image, Math.round(m.box[0]), Math.round(m.box[1]));
+      const cell = cells.get(k);
+      if (cell) cell.push(m);
+      else cells.set(k, [m]);
+    }
+  }
+  const repeated = (image: boolean, box: Box): boolean => {
+    const [cx, cy] = [Math.round(box[0]), Math.round(box[1])];
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        if (cells.get(key(image, cx + dx, cy + dy))?.some((m) => m.box.every((v, i) => Math.abs(v - box[i]!) <= near))) return true;
+      }
+    }
+    return false;
+  };
+  text.shapes.forEach((s, i) => {
+    const k = graphics.ofShape.get(i);
+    if (k === undefined || out.has(k)) return;
+    const box = visibleShape(s) ? clipped(s.box, s.clip) : null;
+    if (box && repeated(false, box)) out.add(k);
+  });
+  text.images.forEach((s, i) => {
+    const k = graphics.ofImage.get(i);
+    if (k === undefined || out.has(k)) return;
+    const box = visibleImage(s) ? clipped(s.box!, s.clip) : null;
+    if (box && repeated(true, box)) out.add(k);
   });
   return out;
 }

@@ -120,6 +120,8 @@ export interface TextRun {
    * そうなら、矩形の中に置いた字は切り抜かれない。そうでなければ、矩形の中でも見えないことがある
    */
   readonly clipExact: boolean;
+  /** ソフトマスク（PageShape.mask と同じ） */
+  readonly mask: MaskSource | null;
   /** 実行の始まりと終わりのペンの座標（行の行列からの変位。横書きは x、縦書きは y に進む） */
   readonly start: readonly [number, number];
   readonly end: readonly [number, number];
@@ -174,6 +176,14 @@ export interface TextExecution {
   readonly resources: PdfDict | null;
   readonly fromAnnotation: boolean;
   /**
+   * 実行の始まりの座標系（CTM。フォームは /Matrix を重ねた後）と、切り抜き（フォームは /BBox を重ねた後。
+   * PageShape.clip・TextRun.clipExact と同じ約束）。命令の q・Q・cm と PageText.clips を辿れば、どの命令の所の
+   * 座標系・切り抜きも分かる（図形・画像を動かす書き戻しが使う）
+   */
+  readonly matrix: Matrix;
+  readonly clip: Box | null;
+  readonly clipExact: boolean;
+  /**
    * 内容を推測で読んだときの理由：データが形式に合わない（または読めずに空として扱った）、フォームが自分自身を
    * 描く（ここでは描かずに止めた）。読み方は実装ごとに違うので、この内容を書き直すと、ほかの実装での見え方が変わりうる。
    */
@@ -182,6 +192,25 @@ export interface TextExecution {
 
 /** 矩形 [x0, y0, x1, y1]（ユーザー空間。x0 ≤ x1、y0 ≤ y1） */
 export type Box = readonly [number, number, number, number];
+
+/**
+ * ソフトマスク（§11.6.5.1）を設定した命令：コンテンツの実行と、gs の番号。マスクの座標系は、設定した時点の CTM で
+ * 決まる：その後で座標系を動かしても、マスクは動かない
+ */
+export interface MaskSource {
+  readonly execution: number;
+  readonly op: number;
+}
+
+/** 切り抜きの経路（§8.5.4。W・W* の付いた経路）の1つと、それを重ねた後の切り抜き */
+export interface PageClip {
+  /** 命令のあるコンテンツの実行と、経路を終える命令（n・f・S…）の番号 */
+  readonly execution: number;
+  readonly op: number;
+  /** 重ねた後の切り抜きの範囲と、ちょうどその矩形か（PageShape.clip・TextRun.clipExact と同じ約束） */
+  readonly clip: Box | null;
+  readonly exact: boolean;
+}
 
 /**
  * 描いた図形：経路（§8.5.2）を塗る・線を引く命令（§8.5.3）の1回。座標はページのユーザー空間（字の matrix と同じ）。
@@ -222,6 +251,8 @@ export interface PageShape {
    * （字の色・模様であって、線や面としては見えない）。
    */
   readonly throughText: boolean;
+  /** ソフトマスクを通して描いているなら、それを設定した命令（マスクなしは null） */
+  readonly mask: MaskSource | null;
   /** 既定の構成で表示されない任意コンテンツの中にある */
   readonly hidden: boolean;
   /** この図形より前に描かれた字の数（PageText.chars の添字。字との前後が分かる） */
@@ -252,6 +283,8 @@ export interface PageImage {
   readonly clip: Box | null;
   /** 字の形で切り抜かれている（PageShape.throughText と同じ） */
   readonly throughText: boolean;
+  /** ソフトマスク（PageShape.mask と同じ） */
+  readonly mask: MaskSource | null;
   /** 既定の構成で表示されない任意コンテンツの中にある（XObject の /OC も） */
   readonly hidden: boolean;
   /** これより前に描かれた字の数（PageShape.before と同じ） */
@@ -264,6 +297,8 @@ export interface PageText {
   readonly shapes: PageShape[];
   /** 描いた画像（描いた順） */
   readonly images: PageImage[];
+  /** 切り抜きの経路（重ねた順） */
+  readonly clips: PageClip[];
   /** 文字を描く命令の実行（実行した順。字のないものも含む） */
   readonly runs: TextRun[];
   /** コンテンツの実行（TextRun.execution が指す） */
@@ -325,11 +360,13 @@ interface State {
   clipExact: boolean;
   /** 字の形で切り抜いている（PageShape.throughText） */
   textClip: boolean;
+  /** ソフトマスク（PageShape.mask） */
+  mask: MaskSource | null;
 }
 
 /** 初期のグラフィックス状態（§8.4.1）のうち、文字に関わるもの */
 function initialState(ctm: Matrix): State {
-  return { ctm, font: null, fontSize: 0, charSpacing: 0, wordSpacing: 0, hScale: 1, scaling: 100, fontName: null, fillLocal: true, strokeLocal: true, context: 0, leading: 0, rise: 0, renderMode: 0, fill: BLACK, stroke: BLACK, fillAlpha: 1, strokeAlpha: 1, opacity: 1, lineWidth: 1, dashed: false, clip: null, clipExact: true, textClip: false };
+  return { ctm, font: null, fontSize: 0, charSpacing: 0, wordSpacing: 0, hScale: 1, scaling: 100, fontName: null, fillLocal: true, strokeLocal: true, context: 0, leading: 0, rise: 0, renderMode: 0, fill: BLACK, stroke: BLACK, fillAlpha: 1, strokeAlpha: 1, opacity: 1, lineWidth: 1, dashed: false, clip: null, clipExact: true, textClip: false, mask: null };
 }
 
 /** 1ページで実行する命令の上限の既定値（入れ子のフォームで指数的に増える入力を止める） */
@@ -372,7 +409,7 @@ export class TextExtractor {
     const resources = asDict(this.doc.resolve(inherited(this.doc, page, "Resources")));
     run.execute(parseContent(content.data), resources, null, 0, initialState(IDENTITY), [], null, null, doubt?.error ?? doubt?.guessed ?? null);
     this.annotations(run, page);
-    return { chars: run.chars, shapes: run.shapes, images: run.images, runs: run.runs, executions: run.executions, complete: !run.stopped, problems: run.problems };
+    return { chars: run.chars, shapes: run.shapes, images: run.images, clips: run.clips, runs: run.runs, executions: run.executions, complete: !run.stopped, problems: run.problems };
   }
 
   /**
@@ -401,7 +438,7 @@ export class TextExtractor {
       const bbox = box(this.doc, resolved.dict.get("BBox"));
       if (!rect || !bbox) continue;
       const declared = this.doc.resolve(resolved.dict.get("Matrix"));
-      const m = (Array.isArray(declared) ? matrix(declared.map((x) => this.doc.resolve(x))) : null) ?? IDENTITY;
+      const m = (Array.isArray(declared) ? operandMatrix(declared.map((x) => this.doc.resolve(x))) : null) ?? IDENTITY;
       const corners = [[bbox[0], bbox[1]], [bbox[2], bbox[1]], [bbox[0], bbox[3]], [bbox[2], bbox[3]]].map(([x, y]) => [
         x! * m[0] + y! * m[2] + m[4],
         x! * m[1] + y! * m[3] + m[5],
@@ -451,6 +488,7 @@ class Run {
   readonly chars: TextChar[] = [];
   readonly shapes: PageShape[] = [];
   readonly images: PageImage[] = [];
+  readonly clips: PageClip[] = [];
   /** 取り出した図形の辺の数 */
   private edges = 0;
   readonly runs: TextRun[] = [];
@@ -510,7 +548,7 @@ class Run {
       s.strokeLocal = nameless(s.stroke);
     }
     const execution = this.executions.length;
-    this.executions.push({ caller, form, stream, resources, fromAnnotation: this.inAnnotation, guessed });
+    this.executions.push({ caller, form, stream, resources, fromAnnotation: this.inAnnotation, matrix: initial.ctm, clip: initial.clip, clipExact: initial.clipExact && !initial.textClip, guessed });
     // 行の行列（Tlm）と、そこからのペンの変位。文字の行列 Tm は、変位 × 行の行列（§9.4.2）
     let tlm: Matrix = IDENTITY;
     let px = 0;
@@ -605,6 +643,7 @@ class Run {
           stroke: stroke ? { color: s.stroke, alpha: s.opacity * s.strokeAlpha, width: s.lineWidth * Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2])), dashed: s.dashed } : null,
           clip: s.clip,
           throughText: s.textClip,
+          mask: s.mask,
           hidden,
           before: this.chars.length,
         });
@@ -613,6 +652,7 @@ class Run {
       if (path.clip && box[0] <= box[2]) s.clip = intersect(s.clip, box);
       if (path.clip && !(path.curves === 0 && rectangle(path.lines, box))) s.clipExact = false;
       if (path.clip) s.context = this.context(s.context, `${path.evenOdd ? "W*" : "W"} ${path.hash[0]} ${path.hash[1]} ${box.join(" ")}`);
+      if (path.clip) this.clips.push({ execution, op, clip: s.clip, exact: s.clipExact && !s.textClip });
       path = { lines: [], closing: [], curves: 0, box: [Infinity, Infinity, -Infinity, -Infinity], sx: 0, sy: 0, x: 0, y: 0, started: false, open: false, clip: false, evenOdd: false, hash: newHash() };
     };
 
@@ -626,7 +666,7 @@ class Run {
         if (![...xs, ...ys].every(Number.isFinite)) return;
         box = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
       }
-      this.images.push({ execution, op, kind, annotation: this.annotation, fromAnnotation: this.inAnnotation, widget: this.widget, box, alpha: s.opacity * s.fillAlpha, clip: s.clip, throughText: s.textClip, hidden: hidden || concealed, before: this.chars.length });
+      this.images.push({ execution, op, kind, annotation: this.annotation, fromAnnotation: this.inAnnotation, widget: this.widget, box, alpha: s.opacity * s.fillAlpha, clip: s.clip, throughText: s.textClip, mask: s.mask, hidden: hidden || concealed, before: this.chars.length });
     };
 
     /** 文字を描く命令の1回の実行。items は文字列（element は TJ の配列の中の番号）と、TJ の数 */
@@ -665,6 +705,7 @@ class Run {
         context: s.context,
         clip: s.clip,
         clipExact: s.clipExact && !s.textClip,
+        mask: s.mask,
         start: [px, py] as const,
         end: [px, py] as readonly [number, number],
         first,
@@ -730,7 +771,7 @@ class Run {
           s = stack.pop() ?? s;
           break;
         case "cm": {
-          const m = matrix(a);
+          const m = operandMatrix(a);
           if (m) s.ctm = multiply(m, s.ctm);
           break;
         }
@@ -857,7 +898,7 @@ class Run {
           break;
         }
         case "Tm": {
-          const m = matrix(a);
+          const m = operandMatrix(a);
           if (m) moveLine(m);
           break;
         }
@@ -908,6 +949,10 @@ class Run {
             s.lineWidth = Math.abs(number(this.doc.resolve(gs.get("LW")), s.lineWidth));
             const dash = this.doc.resolve(gs.get("D"));
             if (Array.isArray(dash)) s.dashed = dashed(this.doc, dash[0]);
+            // ソフトマスク（§11.6.5.1）：辞書なら設定、/None なら外す。ほかの値・項目なしは、今のまま
+            const soft = this.doc.resolve(gs.get("SMask"));
+            if (soft instanceof PdfDict) s.mask = { execution, op: i };
+            else if (soft instanceof PdfName && soft.name === "None") s.mask = null;
           }
           break;
         }
@@ -1038,7 +1083,7 @@ class Run {
     }
     // フォームの空間（§8.10.1）：/Matrix × CTM。資源がなければ、呼んだ側のものを使う（PDF 1.1 までの書き方）
     const declared = this.doc.resolve(stream.dict.get("Matrix"));
-    const m = (Array.isArray(declared) ? matrix(declared.map((x) => this.doc.resolve(x))) : null) ?? IDENTITY;
+    const m = (Array.isArray(declared) ? operandMatrix(declared.map((x) => this.doc.resolve(x))) : null) ?? IDENTITY;
     const own = asDict(this.doc.resolve(stream.dict.get("Resources")));
     if (key) this.active.set(key, this.executions.length);
     const inner: State = { ...state, ctm: multiply(m, state.ctm) };
@@ -1147,7 +1192,8 @@ export function inherited(doc: PdfDocument, page: PdfDict, key: string): PdfObje
   return undefined;
 }
 
-function matrix(a: readonly PdfObject[]): Matrix | null {
+/** cm・Tm の被演算子（6つの数）を行列に。数が足りない・数でないなら null（その命令は何もしない） */
+export function operandMatrix(a: readonly PdfObject[]): Matrix | null {
   if (a.length < 6) return null;
   const m = a.slice(0, 6);
   return m.every((x) => typeof x === "number" && Number.isFinite(x)) ? (m as unknown as Matrix) : null;

@@ -3,6 +3,7 @@ export * from "./patch";
 export * from "./line";
 export * from "./annotations";
 export * from "./flow";
+export * from "./graphics";
 export * from "./paragraph";
 export * from "./editor";
 export * from "./supplement";

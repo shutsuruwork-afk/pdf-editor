@@ -120,8 +120,9 @@ describe("editing a paragraph: rewrapping", () => {
   });
 
   it("adds lines below the paragraph when it grows, and tells when they run into what cannot be sent on", () => {
-    // 下に続く行を送る・送らない（test/flow.test.ts）は別に確かめる。ここでは、動かせないもの（罫線）に当たる行
-    const below = "100 654 m 244 654 l S";
+    // 下に続くものを送る・送らない（test/flow.test.ts）は別に確かめる。ここでは、動かせないもの（パターンで引いた
+    // 罫線：パターンは、線を動かしても動かない）に当たる行
+    const below = "/Pattern CS /P1 SCN 100 654 m 244 654 l S";
     for (const [rest, overlap] of [["", false], [below, true]] as const) {
       const editor = open(`${stack(100, 700, RAGGED)} ${rest}`);
       const r = insert(editor, "qqqq.", " rrrr ssss tttt uuuu", 5);
@@ -143,18 +144,20 @@ describe("editing a paragraph: rewrapping", () => {
   it("tells when an added line runs into an image, but not when the image lies under the whole line", () => {
     const IMAGE: [string, string] = ["/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8", "x"];
     const resources = "<< /Font << /F1 10 0 R /F2 11 0 R >> /XObject << /Im 20 0 R >> >>";
-    // 足す行（ベースライン 652、100〜154）に掛かる画像・行の全体の下に敷いた画像（読み取った紙）・離れた画像・
-    // インライン画像・見えない画像
+    // 足す行（ベースライン 652、100〜154）に掛かる、動かせない画像（外で設定したソフトマスクを通して描いたもの）・
+    // 行の全体の下に敷いた画像（読み取った紙）・離れた画像・動かせないインライン画像・見えない画像・
+    // 動かせる画像（後ろへ送られて、重ならない）
     const cases = [
-      ["q 40 0 0 40 120 620 cm /Im Do Q", true],
-      ["q 600 0 0 800 0 0 cm /Im Do Q", false],
-      ["q 40 0 0 40 120 560 cm /Im Do Q", false],
-      ["q 40 0 0 40 120 620 cm BI /W 1 /H 1 /BPC 8 /CS /G ID x EI Q", true],
-      ["q /G gs 40 0 0 40 120 620 cm /Im Do Q", false],
+      ["q /Soft gs q 40 0 0 40 120 620 cm /Im Do Q Q", true, 0],
+      ["q 600 0 0 800 0 0 cm /Im Do Q", false, 0],
+      ["q 40 0 0 40 120 560 cm /Im Do Q", false, 12],
+      ["q /Soft gs q 40 0 0 40 120 620 cm BI /W 1 /H 1 /BPC 8 /CS /G ID x EI Q Q", true, 0],
+      ["q /G gs 40 0 0 40 120 620 cm /Im Do Q", false, 0],
+      ["q 40 0 0 40 120 620 cm /Im Do Q", false, 12],
     ] as const;
-    for (const [image, overlap] of cases) {
-      const editor = open(`${image} ${stack(100, 700, RAGGED)}`, { 20: IMAGE }, `${resources.slice(0, -2)} /ExtGState << /G << /ca 0 >> >> >>`);
-      expect(insert(editor, "qqqq.", " rrrr ssss tttt uuuu", 5), image).toMatchObject({ changed: true, added: 1, overlap });
+    for (const [image, overlap, sent] of cases) {
+      const editor = open(`${image} ${stack(100, 700, RAGGED)}`, { 20: IMAGE }, `${resources.slice(0, -2)} /ExtGState << /G << /ca 0 >> /Soft << /SMask << /Type /Mask /S /Alpha /G 20 0 R >> >> >> >>`);
+      expect(insert(editor, "qqqq.", " rrrr ssss tttt uuuu", 5), image).toMatchObject({ changed: true, added: 1, overlap, sent });
       expect(where(editor, "tttt")).toEqual([100, 652]);
       expect(editor.page(0).text.images).toHaveLength(1);
     }

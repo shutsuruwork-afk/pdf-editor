@@ -1,7 +1,7 @@
 // 後ろに続くものを送る（src/edit/flow.ts と、段落の編集 PageEditor.edit）。等幅の Courier（10pt で1字 6pt、行送り 12）で
 // 組んだページで、段落の行が増えた・減ったときに、何が一緒に動き、何が動かず、どこで止まるかを確かめる。
 import { describe, expect, it } from "vitest";
-import { DocumentEditor, PdfDict, PdfDocument, lineText, type EditResult, type PageEditor, type PdfObject } from "../src";
+import { DocumentEditor, PdfDict, PdfDocument, PdfStream, lineText, type EditResult, type PageEditor, type PdfObject } from "../src";
 import { PdfBuilder, enc } from "./helpers/build";
 import { COURIER, HELVETICA, contentOf, open, type Objects } from "./helpers/edit";
 
@@ -279,8 +279,9 @@ describe("sending what follows a paragraph", () => {
   });
 
   it("stops at what cannot be moved, sends as many lines as fit before it, and tells what stopped it", () => {
-    // 罫線（610）の上に、1行（640）。行の下の端（638.43）から罫線まで 28.43：2行ぶんは送れる
-    const rule = "100 610 m 244 610 l S";
+    // 動かせない罫線（610。パターンで引いた線：パターンは、線を動かしても動かない）の上に、1行（640）。行の下の端
+    // （638.43）から罫線まで 28.43：2行ぶんは送れる
+    const rule = "/Pattern CS /P1 SCN 0 w 100 610 m 244 610 l S";
     const line = "BT /F2 10 Tf 100 640 Td (Caption) Tj ET";
     const editor = open(`${body} ${line} ${rule}`);
     expect(insert(editor, "qqqq.", ONE, 5)).toMatchObject({ changed: true, added: 1, overlap: false, sent: 12 });
@@ -357,36 +358,203 @@ describe("sending what follows a paragraph", () => {
       for (let p = 0; p < count; p++) {
         b.obj(20 + 2 * p, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents ${21 + 2 * p} 0 R /Resources << /Font << /F1 10 0 R /F2 11 0 R >> >> >>`);
         const text = p === 0 ? stack(100, 132, BODY) : stack(100, 700, ["Another page", "of the document."]);
-        b.stream(21 + 2 * p, "", enc(`${text} BT /F2 10 Tf 100 72 Td (Report of the year) Tj 300 0 Td (Page ${p + 1}) Tj ET`));
+        // 柱の上の罫線（80.5）も、どのページにも同じ所に
+        b.stream(21 + 2 * p, "", enc(`${text} 0 w 100 80.5 m 500 80.5 l S BT /F2 10 Tf 100 72 Td (Report of the year) Tj 300 0 Td (Page ${p + 1}) Tj ET`));
       }
       b.xrefTable(`<< /Size ${22 + 2 * count} /Root 1 0 R >>`);
       return new DocumentEditor(PdfDocument.load(b.bytes()));
     };
-    // 1ページだけの文書：下の行（72）は、後ろに続くもの
+    const rule = (editor: DocumentEditor) => editor.page(0).text.shapes.map((x) => x.box.map(round));
+    // 1ページだけの文書：下の罫線（80.5）と行（72）は、後ろに続くもの
     const single = pages(1);
     expect(insert(single, "qqqq.", ONE, 5)).toMatchObject({ changed: true, added: 1, overlap: false, sent: 12 });
     expect([where(single, "Report"), where(single, "Page 1")]).toEqual([[100, 60], [400, 60]]);
-    // 次のページにも同じ所にある：柱とページ番号。動かさない
+    expect(rule(single)).toEqual([[100, 68.5, 500, 68.5]]);
+    // 次のページにも同じ所にある：柱とページ番号と、その罫線。動かさない
     const editor = pages(2);
     expect(editor.page(0).pinned().size).toBe(2);
+    expect(editor.page(0).pinnedGraphics(0).size).toBe(1);
     expect(insert(editor, "qqqq.", ONE, 5)).toMatchObject({ changed: true, added: 1, overlap: false, sent: 0 });
     const r = insert(editor, "uuuu", " vvvv wwww xxxx yyyy zzzz", 4);
     expect(r).toMatchObject({ changed: true, added: 1, overlap: true, sent: 0, held: "pinned" });
     expect([where(editor, "Report"), where(editor, "Page 1")]).toEqual([[100, 72], [400, 72]]);
+    expect(rule(editor)).toEqual([[100, 80.5, 500, 80.5]]);
   });
 
-  it("stops at text drawn by another content stream, and carries text that is not shown along", () => {
-    const form: Objects = { 20: ["/Type /XObject /Subtype /Form /BBox [0 0 600 800] /Resources << /Font << /F2 11 0 R >> >>", "BT /F2 10 Tf 100 616 Td (Drawn by a form) Tj ET"] };
+  it("stops at text drawn by another content stream that it cannot send whole, and carries text that is not shown along", () => {
+    // フォームの描いた字（Drawn by）に、ページの内容の字（a form）が、同じ行で続く：フォームだけを動かすと、行が割れる
+    const form: Objects = { 20: ["/Type /XObject /Subtype /Form /BBox [0 0 600 800] /Resources << /Font << /F2 11 0 R >> >>", "BT /F2 10 Tf 100 616 Td (Drawn by) Tj ET"] };
     const resources = "<< /Font << /F1 10 0 R /F2 11 0 R >> /XObject << /Fm 20 0 R >> >>";
     // 見えない字（描画モード 3）の行が、送る行に重なっている（読み取りの層）
     const hidden = "BT /F2 10 Tf 3 Tr 100 640 Td (Caption) Tj 0 Tr ET";
-    const editor = open(`${body} BT /F2 10 Tf 100 640 Td (Caption) Tj ET ${hidden} /Fm Do`, form, resources);
+    const editor = open(`${body} BT /F2 10 Tf 100 640 Td (Caption) Tj ET ${hidden} /Fm Do BT /F2 10 Tf 154 616 Td (a form) Tj ET`, form, resources);
+    expect(read(editor).flat().some((l) => l.startsWith("Drawn by") && l.endsWith("a form"))).toBe(true);
     const r = insert(editor, "qqqq.", TWO, 5);
     // フォームの字（上の端 622.29）まで：行の下の端（638.43）から 16.14。1行ぶんだけ送れる
     expect(r).toMatchObject({ changed: true, added: 2, sent: 12, held: "fixed" });
     expect(where(editor, "Drawn")).toEqual([100, 616]);
     const captions = editor.page(0).text.chars.filter((c) => c.text === "C").map((c) => [round(c.matrix[4]), round(c.matrix[5])]);
     expect(captions).toEqual([[100, 628], [100, 628]]);
+  });
+
+  describe("shapes and images", () => {
+    const IMAGE: [string, string] = ["/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8", "x"];
+    const FIGURE: [string, string] = ["/Type /XObject /Subtype /Form /BBox [90 560 260 625] /Resources << /Font << /F2 11 0 R >> >>", "0.9 g 100 570 144 50 re f BT /F2 10 Tf 110 600 Td (Inside the figure) Tj ET"];
+    const resources = "<< /Font << /F1 10 0 R /F2 11 0 R >> /XObject << /Im 20 0 R /Fig 21 0 R >> /ExtGState << /Soft << /SMask << /Type /Mask /S /Alpha /G 21 0 R >> >> >> >>";
+    const caption = "BT /F2 10 Tf 100 640 Td (Caption) Tj ET";
+    const page = (rest: string) => open(`${body} ${caption} ${rest}`, { 20: IMAGE, 21: FIGURE }, resources);
+    /** 内容のうち、見出しの行より後ろ */
+    const tail = (editor: DocumentEditor) => contentOf(editor).split("ET ").pop();
+    const boxes = (editor: DocumentEditor) => [...editor.page(0).text.shapes.map((x) => x.box.map(round)), ...editor.page(0).text.images.map((x) => (x.box ?? []).map(round))];
+    /** 1行ぶん増やし、もう1行ぶん増やし、2行ぶんとも消す */
+    const grow = (editor: DocumentEditor) => insert(editor, "qqqq.", ONE, 5);
+    const more = (editor: DocumentEditor) => insert(editor, "uuuu", TWO.slice(ONE.length), 4);
+    const shrink = (editor: DocumentEditor, to = "zzzz") => remove(editor, " rrrr", to);
+
+    it("sends a rule along with the lines, wrapping the path in a translation, and unwraps it on the way back", () => {
+      const editor = page("0.5 w 100 610 m 244 610 l S");
+      const r = grow(editor);
+      expect(r).toMatchObject({ changed: true, added: 1, overlap: false, sent: 12 });
+      expect(r.held).toBeUndefined();
+      expect(where(editor, "Caption")).toEqual([100, 628]);
+      expect(boxes(editor)).toEqual([[100, 598, 244, 598]]);
+      // 経路の命令は元のバイトのまま：前で座標系を移し、後ろで戻す
+      expect(tail(editor)).toBe("0.5 w q 1 0 0 1 0 -12 cm 100 610 m 244 610 l S Q");
+      // 送ったかたまり：行と、罫線（線の太さを含む）
+      expect((r.moved ?? []).map((m) => ({ quad: m.quad.map((p) => p.map(round)), by: m.by.map(round) }))).toEqual([
+        { quad: [[100, 648], [142, 648], [142, 638], [100, 638]], by: [0, -12] },
+        { quad: [[99.75, 610.25], [244.25, 610.25], [244.25, 609.75], [99.75, 609.75]], by: [0, -12] },
+      ]);
+      // もう1行ぶん：包む命令は重ねない（移す長さを書き直す）
+      expect(more(editor)).toMatchObject({ changed: true, added: 1, sent: 12 });
+      expect(tail(editor)).toBe("0.5 w q 1 0 0 1 0 -24 cm 100 610 m 244 610 l S Q");
+      // 消せば、元のバイト列に戻る
+      expect(shrink(editor)).toMatchObject({ changed: true, sent: -24 });
+      expect(tail(editor)).toBe("0.5 w 100 610 m 244 610 l S");
+      expect(boxes(editor)).toEqual([[100, 610, 244, 610]]);
+      // 取り消しでも
+      grow(editor);
+      expect(editor.undo()).toBe(true);
+      expect(tail(editor)).toBe("0.5 w 100 610 m 244 610 l S");
+    });
+
+    it("sends an image by moving the coordinate system of its q…Q group", () => {
+      const editor = page("q 40 0 0 40 120 560 cm /Im Do Q");
+      expect(grow(editor)).toMatchObject({ changed: true, added: 1, overlap: false, sent: 12 });
+      expect(boxes(editor)).toEqual([[120, 548, 160, 588]]);
+      // 平行移動は、まとまりの外の座標系で（画像の空間の小さな数にしない）
+      expect(tail(editor)).toBe("q 1 0 0 1 0 -12 cm 40 0 0 40 120 560 cm /Im Do Q");
+      more(editor);
+      expect(tail(editor)).toBe("q 1 0 0 1 0 -24 cm 40 0 0 40 120 560 cm /Im Do Q");
+      shrink(editor);
+      expect(tail(editor)).toBe("q 40 0 0 40 120 560 cm /Im Do Q");
+    });
+
+    it("adds to a translation the group already has", () => {
+      const editor = page("q 1 0 0 1 100 610 cm 0 0 m 144 0 l S Q");
+      expect(grow(editor)).toMatchObject({ changed: true, sent: 12 });
+      expect(tail(editor)).toBe("q 1 0 0 1 100 598 cm 0 0 m 144 0 l S Q");
+      shrink(editor, "uuuu");
+      expect(tail(editor)).toBe("q 1 0 0 1 100 610 cm 0 0 m 144 0 l S Q");
+    });
+
+    it("moves in the coordinate system the shape is drawn in", () => {
+      // 2倍の座標系で引いた線：その座標系で、半分の長さだけ移す
+      const editor = page("2 0 0 2 0 0 cm 50 305 m 122 305 l S");
+      expect(grow(editor)).toMatchObject({ changed: true, sent: 12 });
+      expect(tail(editor)).toBe("2 0 0 2 0 0 cm q 1 0 0 1 0 -6 cm 50 305 m 122 305 l S Q");
+      expect(boxes(editor)).toEqual([[100, 598, 244, 598]]);
+      // 上下を返した座標系
+      const flipped = page("1 0 0 -1 0 800 cm 100 190 m 244 190 l S");
+      expect(grow(flipped)).toMatchObject({ changed: true, sent: 12 });
+      expect(tail(flipped)).toBe("1 0 0 -1 0 800 cm q 1 0 0 1 0 12 cm 100 190 m 244 190 l S Q");
+      expect(boxes(flipped)).toEqual([[100, 598, 244, 598]]);
+    });
+
+    it("sends what a clip cuts together with the clip", () => {
+      // 窓（100〜200 × 560〜620）より大きい面：窓ごと動かす
+      const editor = page("q 100 560 100 60 re W n 0.5 g 80 480 200 200 re f Q");
+      expect(grow(editor)).toMatchObject({ changed: true, added: 1, sent: 12 });
+      expect(tail(editor)).toBe("q 1 0 0 1 0 -12 cm 100 560 100 60 re W n 0.5 g 80 480 200 200 re f Q");
+      const shape = editor.page(0).text.shapes[0]!;
+      expect([shape.box.map(round), shape.clip?.map(round)]).toEqual([[80, 468, 280, 668], [100, 548, 200, 608]]);
+      shrink(editor, "uuuu");
+      expect(tail(editor)).toBe("q 100 560 100 60 re W n 0.5 g 80 480 200 200 re f Q");
+    });
+
+    it("does not send what a window outside cuts, and keeps what it sends inside the window", () => {
+      // ページに付いた窓（外で設定した切り抜き。560〜620）に切られている面は、動かせない：見出しの行（下の端
+      // 638.43）は、面の見える上の端（620）まで 18.43。1行ぶんだけ送れる
+      const cut = page("90 560 200 60 re W n 0.5 g 80 480 200 200 re f");
+      expect(insert(cut, "qqqq.", TWO, 5)).toMatchObject({ changed: true, added: 2, sent: 12, held: "fixed" });
+      expect(where(cut, "Caption")).toEqual([100, 628]);
+      expect(tail(cut)).toBe("90 560 200 60 re W n 0.5 g 80 480 200 200 re f");
+      // 窓（560〜650）の中に収まっている線（610）は、窓の中でだけ動かせる：窓の下の端まで 49.75。4行ぶんは送れ、
+      // 5行ぶんは送れない
+      const FOUR = `${THREE} FFFF GGGG HHHH IIII JJJJ`;
+      const rule = "90 560 200 90 re W n 0.5 w 100 610 m 244 610 l S";
+      const inside = page(rule);
+      const four = insert(inside, "qqqq.", FOUR, 5);
+      expect(four).toMatchObject({ changed: true, added: 4, sent: 48 });
+      expect(four.held).toBeUndefined();
+      expect(tail(inside)).toBe("90 560 200 90 re W n 0.5 w q 1 0 0 1 0 -48 cm 100 610 m 244 610 l S Q");
+      const outside = page(rule);
+      expect(insert(outside, "qqqq.", `${FOUR} KKKK LLLL MMMM NNNN OOOO`, 5)).toMatchObject({ changed: true, added: 5, sent: 48, held: "container" });
+    });
+
+    it("sends a form with everything it draws, the text inside it too", () => {
+      const editor = page("/Fig Do");
+      const r = grow(editor);
+      expect(r).toMatchObject({ changed: true, added: 1, overlap: false, sent: 12 });
+      expect(tail(editor)).toBe("q 1 0 0 1 0 -12 cm /Fig Do Q");
+      expect(where(editor, "Inside")).toEqual([110, 588]);
+      expect(boxes(editor)).toEqual([[100, 558, 244, 608]]);
+      expect(read(editor).flat()).toContain("Inside the figure");
+      shrink(editor, "uuuu");
+      expect(tail(editor)).toBe("/Fig Do");
+      expect(where(editor, "Inside")).toEqual([110, 600]);
+    });
+
+    it("sends the shapes of the form the paragraph is in, and stops at shapes of the page that draws the form", () => {
+      // ページは、フォームを描くだけ。段落・見出し・罫線は、フォームの中
+      const inner = `${body} ${caption} 0.5 w 100 610 m 244 610 l S`;
+      const form = (below: string): [DocumentEditor, () => string] => {
+        const editor = open(`/Fm Do ${below}`, { 30: ["/Type /XObject /Subtype /Form /BBox [0 0 600 800] /Resources << /Font << /F2 11 0 R >> >>", inner] }, "<< /Font << /F2 11 0 R >> /XObject << /Fm 30 0 R >> >>");
+        // 書き換えたフォームは、複製：ページの資源から辿る
+        const drawn = () => {
+          const page = editor.doc.getPages()[0]!.dict;
+          const xobjects = editor.doc.resolve((editor.doc.resolve(page.get("Resources")) as PdfDict).get("XObject")) as PdfDict;
+          const stream = editor.doc.resolve(xobjects.get("Fm")) as PdfStream;
+          return Buffer.from(editor.doc.decodeStream(stream)).toString("latin1").split("ET ").pop()!;
+        };
+        return [editor, drawn];
+      };
+      const [editor, drawn] = form("");
+      expect(grow(editor)).toMatchObject({ changed: true, added: 1, overlap: false, sent: 12 });
+      expect(drawn()).toBe("0.5 w q 1 0 0 1 0 -12 cm 100 610 m 244 610 l S Q");
+      expect(boxes(editor)).toEqual([[100, 598, 244, 598]]);
+      expect(contentOf(editor)).toBe("/Fm Do ");
+      // ページの内容の罫線（フォームの外。580）は、動かせない：フォームの中の罫線（610）は、そこまで（2行ぶん）
+      const [outer, inside] = form("100 580 m 244 580 l S");
+      expect(insert(outer, "qqqq.", THREE, 5)).toMatchObject({ changed: true, added: 3, sent: 24, held: "fixed" });
+      expect(inside()).toBe("0.5 w q 1 0 0 1 0 -24 cm 100 610 m 244 610 l S Q");
+      expect(contentOf(outer)).toBe("/Fm Do 100 580 m 244 580 l S");
+    });
+
+    it("stops at shapes whose look is fixed outside what is moved", () => {
+      // ソフトマスクを通した図形（マスクは、設定した時点の座標系に付く）・パターンで塗った図形・字と同じ q…Q の中で
+      // 切り抜かれた図形
+      for (const fixed of ["q /Soft gs q 100 600 144 10 re f Q Q", "/Pattern cs /P1 scn 100 600 144 10 re f", "q 90 590 200 30 re W n 80 600 300 10 re f BT /F2 10 Tf 300 595 Td (x) Tj ET Q"]) {
+        const editor = page(fixed);
+        // 図形の上の端（610）まで：見出しの行の下の端（638.43）から 28.43。2行ぶんまで
+        expect(insert(editor, "qqqq.", THREE, 5), fixed).toMatchObject({ changed: true, added: 3, sent: 24, held: "fixed" });
+        expect(tail(editor), fixed).toBe(fixed.split("ET ").pop());
+      }
+      // マスクを設定した命令ごと動かせるなら、動かす
+      const editor = page("q /Soft gs 100 600 144 10 re f Q");
+      expect(insert(editor, "qqqq.", THREE, 5)).toMatchObject({ changed: true, added: 3, sent: 36 });
+      expect(tail(editor)).toBe("q 1 0 0 1 0 -36 cm /Soft gs 100 600 144 10 re f Q");
+    });
   });
 
   it("keeps the lines it sends inside the window they are clipped to", () => {

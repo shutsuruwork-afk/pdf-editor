@@ -1,0 +1,479 @@
+// 図形・画像を動かす：後ろに続くものを送るとき（flow.ts）、字の行と一緒に、図形（経路の塗り・線）・画像・フォームの
+// 描いたものを、同じだけ動かす。
+//
+// 図形・画像の場所は、描いた時点の座標系（CTM。§8.3.4）で決まる。動かすには、描く命令の前で、座標系を平行に移す：
+//
+//   q 1 0 0 1 tx ty cm  …描く命令…  Q
+//
+// 元の命令は、1バイトも書き直さない（経路の数を書き直すと、丸めで形が変わる）。動かした分を戻せば、足した命令が
+// 外れて、元のバイト列に戻る。何をまとめて動かすか（運び手）は、命令の並びと切り抜きから決める：
+//
+// - 塗る単位：経路を作る命令から塗る命令まで、画像・フォームの Do、インライン画像。q…Q で包んでも、後ろの命令の
+//   状態は変わらない。フォームの Do は、フォームの描いたもの（中の字も）を、まとめて動かす。
+// - 切り抜き（§8.5.4）に切られているもの（窓より大きい画像・切り抜きで形を作った図・シェーディングの塗り）は、
+//   切り抜きと一緒でなければ動かせない：切り抜きを設定した q…Q のまとまりごと動かす（q のすぐ後ろに cm を置く。
+//   まとまりの中の切り抜きも、一緒に動く）。まとまりの中のものは、すべて同じだけ動く：1つのもの。字を描く命令を
+//   含むまとまりは、動かさない（字は、字を描く命令の場所で動かす。2つの仕組みで、二重に動かさない）。
+// - 動かす範囲の外で設定された切り抜きは、窓：動かない。窓に切られているものは動かせず、切られていないものは、
+//   窓の中でだけ動かせる。
+// - 動かす範囲の外で決まる見た目を持つものは、動かせない：パターンの塗り（パターンの空間は、ページ・フォームの
+//   空間に付く。§8.7.3.1）、ソフトマスク（設定した時点の座標系に付く。§11.6.5.1）、字の形の切り抜き（§9.4.3）。
+//
+// どの命令の所の座標系・切り抜きも、抽出（text/extract.ts）が読んだもの（実行の始まりの座標系・切り抜きの経路の
+// 記録）を、q・Q・cm でたどり直して求める（経路や切り抜きの計算を、ここに二重に持たない）。
+
+import type { ContentOp } from "../content/parse";
+import { multiply, operandMatrix, type Box, type MaskSource, type Matrix, type PageText, type TextChar } from "../text/extract";
+import { formatNumber } from "../writer";
+
+/** まとめて動かすもの（運び手）：塗る単位か、q…Q のまとまり */
+export interface GraphicCarrier {
+  /**
+   * 動かす範囲。group は、q…Q のまとまり（q の命令の番号。座標系は、q のすぐ後ろで移す）。なければ、塗る単位
+   * （first から last までの命令を、q … Q で包む）
+   */
+  readonly group: number | null;
+  readonly first: number;
+  readonly last: number;
+  /** まとまりが、q・(cm)・塗る単位1つ・Q だけか（動かした分が 0 に戻ったら、q と Q も外す） */
+  readonly sole: boolean;
+  /** 描いた図形・画像（PageText の番号）と、中で描いたフォームの実行（その字・図形・画像は、一緒に動く） */
+  readonly shapes: readonly number[];
+  readonly images: readonly number[];
+  readonly executions: readonly number[];
+  /** 見えるものを囲む矩形（切り抜きの中に見える部分。線の太さを含む。字は含まない）。見えるものがなければ null */
+  readonly box: Box | null;
+  /** 描いたものすべて（見えないものも）を囲む矩形。中のフォームの字を含む */
+  readonly extent: Box | null;
+  /** 範囲の決まらないものを含む（切り抜きのないシェーディング：ページの全体を塗る） */
+  readonly unbounded: boolean;
+  readonly movable: boolean;
+  /** 窓：動かす範囲の外で設定された切り抜き（なければ null）。見えるものは、この中でだけ動かせる */
+  readonly window: Box | null;
+  /** 動かす範囲の始まりの座標系 */
+  readonly matrix: Matrix;
+}
+
+/** コンテンツの1回の実行（execution）の、動かせるものの読み取り */
+export interface PageGraphics {
+  readonly execution: number;
+  readonly ops: readonly ContentOp[];
+  readonly carriers: readonly GraphicCarrier[];
+  /** 図形・画像（PageText の番号）・中のフォームの実行 → 運び手の番号。この実行（と、その中のフォーム）のものだけ */
+  readonly ofShape: ReadonlyMap<number, number>;
+  readonly ofImage: ReadonlyMap<number, number>;
+  readonly ofExecution: ReadonlyMap<number, number>;
+}
+
+/** 書き換え：コンテンツの範囲 [start, end) を bytes に（start = end なら、そこに足す） */
+export interface ContentEdit {
+  readonly start: number;
+  readonly end: number;
+  readonly bytes: Uint8Array;
+}
+
+const PATH = new Set(["m", "l", "c", "v", "y", "h", "re"]);
+const PAINT = new Set(["n", "S", "s", "f", "F", "f*", "B", "B*", "b", "b*"]);
+const SHOW = new Set(["Tj", "TJ", "'", '"']);
+
+interface Group {
+  readonly open: number;
+  /** 閉じる Q の番号（閉じていなければ、命令の数） */
+  close: number;
+  closed: boolean;
+  readonly parent: number;
+  /** q の所の座標系と切り抜き */
+  readonly ctm: Matrix;
+  readonly clip: Box | null;
+  readonly exact: boolean;
+  /** 字を描く命令を含む・テキストオブジェクトの中で始まる */
+  text: boolean;
+  readonly inText: boolean;
+  /** 中の単位（入れ子の中も。切り抜きだけの経路も） */
+  readonly units: number[];
+}
+
+interface Unit {
+  readonly first: number;
+  readonly last: number;
+  readonly kind: "path" | "clip" | "image" | "form";
+  /** すぐ外のまとまり（なければ -1） */
+  readonly group: number;
+  readonly ctm: Matrix;
+  readonly clip: Box | null;
+  readonly exact: boolean;
+  /** 単位だけを包めない：テキストオブジェクトの中・経路の途中に別の命令・経路が切り抜きも設定する・シェーディング */
+  readonly bound: boolean;
+  readonly shapes: number[];
+  readonly images: number[];
+  readonly executions: number[];
+  /** この実行の命令が描いたもの（塗りのあるもの）の、切り抜く前の範囲 */
+  full: Box | null;
+  /** 描いたもの（塗りのあるもの。中のフォームのものも）の、切り抜きの中の範囲 */
+  painted: Box | null;
+  /** そのうち、見えるもの（字を除く） */
+  seen: Box | null;
+  /** 描いたものすべて */
+  extent: Box | null;
+  unbounded: boolean;
+  /** 範囲の外で決まる見た目：字の形の切り抜き・この実行のパターンの塗り・推測で読んだフォーム */
+  tied: boolean;
+  readonly masks: MaskSource[];
+}
+
+/**
+ * 実行 execution（命令の列 ops）の、動かせるものを読む。text は、そのページの抽出
+ */
+export function readGraphics(text: PageText, ops: readonly ContentOp[], execution: number): PageGraphics {
+  const base = text.executions[execution];
+  const none: PageGraphics = { execution, ops, carriers: [], ofShape: new Map(), ofImage: new Map(), ofExecution: new Map() };
+  if (!base) return none;
+
+  // 命令 → 描いたもの
+  const shapeAt = new Map<number, number>();
+  text.shapes.forEach((s, i) => {
+    if (s.execution === execution) shapeAt.set(s.op, i);
+  });
+  const imageAt = new Map<number, number>();
+  text.images.forEach((s, i) => {
+    if (s.execution === execution) imageAt.set(s.op, i);
+  });
+  const clipAt = new Map<number, { clip: Box | null; exact: boolean }>();
+  for (const c of text.clips) if (c.execution === execution) clipAt.set(c.op, c);
+  // 中のフォームの実行 → それを描いた、この実行の Do（呼んだ側は、必ず前の番号）
+  const root: number[] = [];
+  const formsAt = new Map<number, number[]>();
+  text.executions.forEach((e, i) => {
+    const op = !e.caller ? -1 : e.caller.execution === execution ? e.caller.op : (root[e.caller.execution] ?? -1);
+    root.push(op);
+    if (op < 0) return;
+    const list = formsAt.get(op);
+    if (list) list.push(i);
+    else formsAt.set(op, [i]);
+  });
+
+  // 命令の並びをたどる
+  const groups: Group[] = [];
+  const units: Unit[] = [];
+  const unitAt = new Map<number, number>();
+  const open: number[] = [];
+  const stack: { ctm: Matrix; clip: Box | null; exact: boolean }[] = [];
+  let [ctm, clip, exact] = [base.matrix, base.clip, base.clipExact];
+  let inText = false;
+  /** Q が、対になる q なしに現れた：表示するソフトごとに、状態の戻し方が違う。何も動かさない */
+  let unbalanced = false;
+  let [pathStart, pathClip, pathForeign] = [-1, false, false];
+  const add = (first: number, last: number, kind: Unit["kind"], bound: boolean): Unit => {
+    const unit: Unit = { first, last, kind, group: open.length > 0 ? open[open.length - 1]! : -1, ctm, clip, exact, bound, shapes: [], images: [], executions: [], full: null, painted: null, seen: null, extent: null, unbounded: false, tied: false, masks: [] };
+    unitAt.set(last, units.length);
+    for (const g of open) groups[g]!.units.push(units.length);
+    units.push(unit);
+    return unit;
+  };
+  for (let i = 0; i < ops.length; i++) {
+    const { operator, operands } = ops[i]!;
+    if (pathStart >= 0 && !PATH.has(operator) && !PAINT.has(operator) && operator !== "W" && operator !== "W*") pathForeign = true;
+    if (PATH.has(operator)) {
+      if (pathStart < 0) pathStart = i;
+    } else if (operator === "W" || operator === "W*") {
+      if (pathStart < 0) pathStart = i;
+      pathClip = true;
+    } else if (PAINT.has(operator)) {
+      const shape = shapeAt.get(i);
+      if (shape !== undefined || pathClip) {
+        const unit = add(pathStart < 0 ? i : pathStart, i, shape !== undefined ? "path" : "clip", inText || pathForeign || pathClip);
+        if (shape !== undefined) unit.shapes.push(shape);
+      }
+      if (pathClip) {
+        // 切り抜きは、この経路の後ろから効く
+        const c = clipAt.get(i);
+        if (c) [clip, exact] = [c.clip, c.exact];
+        else exact = false;
+      }
+      [pathStart, pathClip, pathForeign] = [-1, false, false];
+    } else if (operator === "q") {
+      stack.push({ ctm, clip, exact });
+      open.push(groups.length);
+      groups.push({ open: i, close: ops.length, closed: false, parent: open.length > 1 ? open[open.length - 2]! : -1, ctm, clip, exact, text: false, inText, units: [] });
+    } else if (operator === "Q") {
+      const g = open.pop();
+      const s = stack.pop();
+      if (g === undefined || !s) unbalanced = true;
+      else {
+        groups[g]!.close = i;
+        groups[g]!.closed = true;
+        ({ ctm, clip, exact } = s);
+      }
+    } else if (operator === "cm") {
+      const m = operandMatrix(operands);
+      if (m) ctm = multiply(m, ctm);
+    } else if (operator === "BT") inText = true;
+    else if (operator === "ET") inText = false;
+    else if (SHOW.has(operator)) {
+      for (const g of open) groups[g]!.text = true;
+    } else if (operator === "Do" || operator === "BI" || operator === "sh") {
+      const image = imageAt.get(i);
+      const forms = operator === "Do" ? formsAt.get(i) : undefined;
+      if (image !== undefined) add(i, i, "image", inText || text.images[image]!.kind === "shading").images.push(image);
+      else if (forms) add(i, i, "form", inText).executions.push(...forms);
+    }
+  }
+
+  // 単位ごとの、描いたものの範囲と、範囲の外で決まる見た目
+  const union = (a: Box | null, b: Box | null): Box | null => (!a ? b : !b ? a : [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[2], b[2]), Math.max(a[3], b[3])]);
+  const cut = (box: Box, by: Box | null): Box | null => {
+    if (!by) return box;
+    const b: Box = [Math.max(box[0], by[0]), Math.max(box[1], by[1]), Math.min(box[2], by[2]), Math.min(box[3], by[3])];
+    return b[0] <= b[2] && b[1] <= b[3] ? b : null;
+  };
+  const patterned = (c: { space: string; pattern?: string }) => c.space === "Pattern" || c.pattern !== undefined;
+  const unitOf = (at: number, op: number): Unit | undefined => {
+    const k = at === execution ? unitAt.get(op) : (root[at] ?? -1) >= 0 ? unitAt.get(root[at]!) : undefined;
+    return k === undefined ? undefined : units[k];
+  };
+  const ofShape = new Map<number, Unit>();
+  const ofImage = new Map<number, Unit>();
+  text.shapes.forEach((s, i) => {
+    const unit = unitOf(s.execution, s.op);
+    if (!unit) return;
+    ofShape.set(i, unit);
+    if (s.execution !== execution) unit.shapes.push(i);
+    const fill = s.fill !== null && s.fill.alpha > 0;
+    const stroke = s.stroke !== null && s.stroke.alpha > 0;
+    // 線の太さの半分だけ、経路の外に出る（角の尖りは見ない）
+    const half = stroke ? s.stroke!.width / 2 : 0;
+    const box: Box = [s.box[0] - half, s.box[1] - half, s.box[2] + half, s.box[3] + half];
+    const inside = cut(box, s.clip);
+    unit.extent = union(unit.extent, inside);
+    if (!fill && !stroke) return;
+    if (s.execution === execution) unit.full = union(unit.full, box);
+    unit.painted = union(unit.painted, inside);
+    if (!s.hidden) unit.seen = union(unit.seen, inside);
+    if (s.throughText || (s.execution === execution && ((fill && patterned(s.fill!.color)) || (stroke && patterned(s.stroke!.color))))) unit.tied = true;
+    if (s.mask) unit.masks.push(s.mask);
+  });
+  text.images.forEach((s, i) => {
+    const unit = unitOf(s.execution, s.op);
+    if (!unit) return;
+    ofImage.set(i, unit);
+    if (s.execution !== execution) unit.images.push(i);
+    if (!s.box) {
+      unit.unbounded = true;
+      return;
+    }
+    const inside = cut(s.box, s.clip);
+    unit.extent = union(unit.extent, inside);
+    if (!(s.alpha > 0)) return;
+    if (s.execution === execution && s.kind !== "shading") unit.full = union(unit.full, s.box);
+    unit.painted = union(unit.painted, inside);
+    if (!s.hidden) unit.seen = union(unit.seen, inside);
+    if (s.throughText) unit.tied = true;
+    if (s.mask) unit.masks.push(s.mask);
+  });
+  // 中のフォームの字
+  if (formsAt.size > 0) {
+    for (const c of text.chars) {
+      const run = c.run;
+      if (run.execution === execution || (root[run.execution] ?? -1) < 0) continue;
+      const unit = units[unitAt.get(root[run.execution]!)!];
+      if (!unit) continue;
+      const inside = cut(charBox(c), run.clip);
+      unit.extent = union(unit.extent, inside);
+      const inked = run.renderMode !== 3 && (run.fillAlpha > 0 || run.strokeAlpha > 0);
+      if (inked) unit.painted = union(unit.painted, inside);
+      if (run.mask && !unit.masks.includes(run.mask)) unit.masks.push(run.mask);
+    }
+    for (const unit of units) if (unit.executions.some((e) => text.executions[e]!.guessed !== null)) unit.tied = true;
+  }
+
+  // 単位ごとの、動かす範囲：単位だけ（"unit"）か、外のまとまり（その番号）。どれでも動かせなければ null
+  const within = (b: Box, c: Box) => b[0] >= c[0] && b[1] >= c[1] && b[2] <= c[2] && b[3] <= c[3];
+  const strictly = (b: Box, c: Box) => b[0] > c[0] && b[1] > c[1] && b[2] < c[2] && b[3] < c[3];
+  /** 窓 window が、単位の描いたものを切っていないか */
+  const clear = (unit: Unit, window: Box | null, windowExact: boolean, alone: boolean): boolean => {
+    if (window === null) return true;
+    if (!windowExact) return false;
+    // 単位だけを動かすとき、この実行の命令が描いたものは、切り抜く前の範囲が分かる。まとまり・フォームでは、中の
+    // 切り抜きに切られた後の範囲しか分からない：窓の縁に触れていなければ、窓には切られていない
+    if (alone && unit.kind !== "form") return unit.full === null || within(unit.full, window);
+    return unit.painted === null || strictly(unit.painted, window);
+  };
+  const usable = (g: Group) => !g.text && !g.inText;
+  const scopeOf = (unit: Unit): "unit" | number | null => {
+    if (!unit.bound && !unit.unbounded && clear(unit, unit.clip, unit.exact, true)) return "unit";
+    for (let g = unit.group; g >= 0; g = groups[g]!.parent) {
+      const group = groups[g]!;
+      if (!usable(group)) return null;
+      if (!unit.unbounded && clear(unit, group.clip, group.exact, false)) return g;
+    }
+    return null;
+  };
+  const drawing = units.map((u) => u.kind !== "clip");
+  const scopes = units.map((u, k) => (drawing[k] ? scopeOf(u) : null));
+  const required = new Set(scopes.filter((s): s is number => typeof s === "number"));
+  /** 単位を運ぶまとまり：外のまとまりのうち、動かす範囲に選ばれた、いちばん外のもの */
+  const carrying = (unit: Unit): number => {
+    let found = -1;
+    for (let g = unit.group; g >= 0; g = groups[g]!.parent) if (required.has(g)) found = g;
+    return found;
+  };
+  /** マスクを設定した命令が、動かす範囲（この実行の命令 lo〜hi。両端を含まない）の中か */
+  const maskInside = (m: MaskSource, lo: number, hi: number): boolean => {
+    const op = m.execution === execution ? m.op : (root[m.execution] ?? -1);
+    return op > lo && op < hi;
+  };
+  const invertible = (m: Matrix) => {
+    const det = m[0] * m[3] - m[1] * m[2];
+    return Number.isFinite(det) && Math.abs(det) > 0 && m.every(Number.isFinite);
+  };
+  const sound = text.complete && !unbalanced;
+
+  const carriers: GraphicCarrier[] = [];
+  const result = { execution, ops, carriers, ofShape: new Map<number, number>(), ofImage: new Map<number, number>(), ofExecution: new Map<number, number>() };
+  const made = new Map<number, number>();
+  const assign = (unit: Unit, k: number) => {
+    for (const i of unit.shapes) result.ofShape.set(i, k);
+    for (const i of unit.images) result.ofImage.set(i, k);
+    for (const e of unit.executions) result.ofExecution.set(e, k);
+  };
+  units.forEach((unit, u) => {
+    if (!drawing[u]) return;
+    const g = carrying(unit);
+    if (g >= 0) {
+      // まとまりごと：中の単位は、すべて一緒
+      let k = made.get(g);
+      if (k === undefined) {
+        const group = groups[g]!;
+        const members = group.units.map((i) => units[i]!).filter((m) => m.kind !== "clip");
+        const movable =
+          sound && usable(group) && invertible(group.ctm) &&
+          members.every((m) => !m.tied && !m.unbounded && clear(m, group.clip, group.exact, false) && m.masks.every((x) => maskInside(x, group.open, group.close)));
+        const only = group.units.length === 1 ? units[group.units[0]!]! : null;
+        k = carriers.length;
+        made.set(g, k);
+        carriers.push({
+          group: group.open,
+          first: group.open,
+          last: group.close,
+          sole: group.closed && only !== null && only.first === group.open + 2 && only.last === group.close - 1,
+          shapes: members.flatMap((m) => m.shapes),
+          images: members.flatMap((m) => m.images),
+          executions: members.flatMap((m) => m.executions),
+          box: members.reduce<Box | null>((b, m) => union(b, m.seen), null),
+          extent: members.reduce<Box | null>((b, m) => union(b, m.extent), null),
+          unbounded: members.some((m) => m.unbounded),
+          movable,
+          window: group.clip,
+          matrix: group.ctm,
+        });
+      }
+      assign(unit, k);
+      return;
+    }
+    // 単位だけ。すぐ外のまとまりが、この単位だけを描くなら（q … cm … 単位 … Q）、そのまとまりの座標系を移す：
+    // 包む命令を重ねない（前に包んだものは、その cm を書き直す）
+    const outer = unit.group >= 0 ? groups[unit.group]! : null;
+    const lifted = outer !== null && outer.closed && usable(outer) && outer.units.length === 1;
+    const [lo, hi] = lifted ? [outer.open, outer.close] : [unit.first - 1, unit.last + 1];
+    const matrix = lifted ? outer.ctm : unit.ctm;
+    const movable = sound && scopes[u] === "unit" && !unit.tied && invertible(matrix) && unit.masks.every((x) => maskInside(x, lo, hi));
+    assign(unit, carriers.length);
+    carriers.push({
+      group: lifted ? outer.open : null,
+      first: lifted ? outer.open : unit.first,
+      last: lifted ? outer.close : unit.last,
+      sole: lifted && unit.first === outer.open + 2 && unit.last === outer.close - 1,
+      shapes: unit.shapes,
+      images: unit.images,
+      executions: unit.executions,
+      box: unit.seen,
+      extent: unit.extent,
+      unbounded: unit.unbounded,
+      movable,
+      window: unit.clip,
+      matrix,
+    });
+  });
+  return result;
+}
+
+/** 字を囲む矩形（ページのユーザー空間）：書体の上端から下端 × 送り */
+function charBox(c: TextChar): Box {
+  const m = c.matrix;
+  const xs: number[] = [];
+  const ys: number[] = [];
+  for (const [x, y] of c.font.vertical ? [[-0.5, 0], [0.5, 0]] : [[0, c.font.descent], [0, c.font.ascent]]) {
+    const px = x! * m[0] + y! * m[2] + m[4];
+    const py = x! * m[1] + y! * m[3] + m[5];
+    xs.push(px, px + c.advance[0]);
+    ys.push(py, py + c.advance[1]);
+  }
+  return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+}
+
+/**
+ * 運び手を by（ページのユーザー空間）だけ動かしたときの、その座標系での平行移動（書く値：丸めたもの）。
+ * 丸めは、ページの上で 1e-9 より細かい桁（座標系の拡大に合わせる）
+ */
+export function carrierShift(carrier: GraphicCarrier, by: readonly [number, number]): [number, number] {
+  const [a, b, c, d] = carrier.matrix;
+  const det = a * d - b * c;
+  const exact = [(by[0] * d - by[1] * c) / det, (by[1] * a - by[0] * b) / det];
+  const grid = gridOf(carrier);
+  return [Math.round(exact[0]! * grid) / grid + 0, Math.round(exact[1]! * grid) / grid + 0];
+}
+
+/** 平行移動の値を丸める細かさ（1 / 刻み） */
+function gridOf(carrier: GraphicCarrier): number {
+  const scale = Math.max(Math.abs(carrier.matrix[0]), Math.abs(carrier.matrix[1]), Math.abs(carrier.matrix[2]), Math.abs(carrier.matrix[3]));
+  const digits = Math.min(15, Math.max(0, 9 + Math.ceil(Math.log10(scale))));
+  return 10 ** digits;
+}
+
+/** 平行移動だけの cm か。そうなら、その長さ */
+function translation(op: ContentOp | undefined): [number, number] | null {
+  if (!op || op.operator !== "cm" || op.operands.length !== 6) return null;
+  const m = operandMatrix(op.operands);
+  return m && m[0] === 1 && m[1] === 0 && m[2] === 0 && m[3] === 1 ? [m[4], m[5]] : null;
+}
+
+/**
+ * 運び手（graphics.carriers の番号）を、moves の長さ（ページのユーザー空間）だけ動かす書き換え。
+ * まとまりは、q のすぐ後ろの平行移動（前に足したもの・前からあるもの）に足し、なければ置く。0 になれば外す
+ * （q・単位・Q だけになったまとまりは、q と Q も）。塗る単位は、q 1 0 0 1 tx ty cm … Q で包む
+ */
+export function moveGraphics(graphics: PageGraphics, moves: ReadonlyMap<number, readonly [number, number]>): ContentEdit[] {
+  const { ops } = graphics;
+  const bytes = (s: string) => Uint8Array.from(s, (ch) => ch.charCodeAt(0));
+  const edits: ContentEdit[] = [];
+  for (const [k, by] of [...moves].sort((a, b) => graphics.carriers[a[0]]!.first - graphics.carriers[b[0]]!.first)) {
+    const carrier = graphics.carriers[k]!;
+    const t = carrierShift(carrier, by);
+    if (carrier.group === null) {
+      if (t[0] === 0 && t[1] === 0) continue;
+      edits.push({ start: ops[carrier.first]!.start, end: ops[carrier.first]!.start, bytes: bytes(`q 1 0 0 1 ${formatNumber(t[0])} ${formatNumber(t[1])} cm `) });
+      edits.push({ start: ops[carrier.last]!.end, end: ops[carrier.last]!.end, bytes: bytes(" Q") });
+      continue;
+    }
+    const q = ops[carrier.group]!;
+    const next = ops[carrier.group + 1];
+    const own = translation(next);
+    if (!own) {
+      if (t[0] === 0 && t[1] === 0) continue;
+      edits.push({ start: q.end, end: q.end, bytes: bytes(` 1 0 0 1 ${formatNumber(t[0])} ${formatNumber(t[1])} cm`) });
+      continue;
+    }
+    const grid = gridOf(carrier);
+    const sum = [Math.round((own[0] + t[0]) * grid) / grid + 0, Math.round((own[1] + t[1]) * grid) / grid + 0];
+    if (sum[0] !== 0 || sum[1] !== 0) {
+      edits.push({ start: next!.start, end: next!.end, bytes: bytes(`1 0 0 1 ${formatNumber(sum[0]!)} ${formatNumber(sum[1]!)} cm`) });
+    } else if (carrier.sole) {
+      // q cm 単位 Q → 単位
+      edits.push({ start: q.start, end: ops[carrier.group + 2]!.start, bytes: new Uint8Array(0) });
+      edits.push({ start: ops[carrier.last - 1]!.end, end: ops[carrier.last]!.end, bytes: new Uint8Array(0) });
+    } else {
+      edits.push({ start: q.end, end: next!.end, bytes: new Uint8Array(0) });
+    }
+  }
+  return edits;
+}
