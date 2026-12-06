@@ -16,6 +16,12 @@
 - キャレット・選択・入力は、ページの上に重ねた層（`src/edit/PageOverlay.tsx`）。ページの画には手を入れない。
   座標は `PageGeometry.toView`（ユーザー空間 → ページの枠の CSS px。ページの回転を含む）で移す。
 - 入力は、キャレットの位置に置いた見えない入力欄（`.edit-input`）で受ける。IME の変換中の字は、確定まで文書に入れない。
+- 字の出し入れは、どれも `PageEditor.edit`・`erase`（段落の編集）に渡す。行をまたぐ選択・改行・段落をつなぐのも
+  同じ入口。折り返しや行の数を、画面の側で決めない：編集の後のキャレットは、結果の `position` を使う。
+  写す文字列は `PageEditor.textBetween`。
+- 文書に書けないものは、`EditSession` が次の入力まで覚える：段落の終わりの改行（空の段落。`open`）と、字を
+  すべて消した段落・行の場所（`emptied`。続けて打った字は、消した編集を取り消して、範囲を置き換えて入れる）。
+  このときのキャレットは、字のない所に描く（`Ghost`）。取り消し・やり直しの単位と一緒に戻す。
 - 編集のたびに文書の版（`revision`）が進む。`main[data-revision]` と、各ページの `data-rendered-revision`
   （その版を描き終えた）を、検査が待つのに使う。
 - 開く・保存は `src/save.ts`（File System Access API。なければ `<input type="file">` とダウンロード）。
