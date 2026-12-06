@@ -29,7 +29,7 @@ import { GlyphSources, familyOf } from "./sources";
 import { extendFont, type FontAddition } from "./supplement";
 import type { PdfFont } from "../font/font";
 import { editableLine, inferAnchor, lineText, planLineEdit, withGaps, withHeld, type Anchor, type EditableLine, type HeldGap, type LineChange } from "./line";
-import { planParagraphEdit, type ComposedLine, type Composition, type ParagraphPlan, type Position, type ReflowProblem } from "./paragraph";
+import { planParagraphEdit, textBetween, type ComposedLine, type Composition, type ParagraphPlan, type Position, type ReflowProblem } from "./paragraph";
 import { EditError, originalGlyphs, patchContent, type PlacedGlyph } from "./patch";
 
 /** オブジェクトの置き換え（取り消しの単位） */
@@ -61,8 +61,16 @@ export interface EditResult {
    * 画面は、この名前のフォントをパソコンから読んで addFontSource で渡し、編集をやり直せる
    */
   readonly wantedFonts?: readonly string[];
-  /** 編集後のキャレットの位置（edit で書き戻した後のページの、行と境目）。字のない所（空の段落）にあれば null */
+  /**
+   * 編集後のキャレットの位置（edit で書き戻した後のページの、行と境目）。字のない所にあれば null：終わりに続く空の
+   * 段落（open が 1 以上）か、編集した範囲に字が残らなかった（emptied。キャレットの点は caret）
+   */
   readonly position?: Position | null;
+  /**
+   * 編集した範囲（段落。行の中だけの編集なら、その行）に、字が残らなかった：行はもう文書にない。続けて打つ字は、
+   * 呼ぶ側が、この編集を取り消して、消した範囲を置き換えて入れる（手本になる字が、文書に残っていない）
+   */
+  readonly emptied?: boolean;
   /** 段落として組み直したとき：足した行の数（元の行の場所でない行）と、それが、ほかの字や図形に重なるか */
   readonly added?: number;
   readonly overlap?: boolean;
@@ -363,14 +371,15 @@ export class DocumentEditor {
 
   /**
    * apply した置き換えを、取り消せる編集として履歴に入れる。reading は、ページの覚えた読み方を替える
-   * （文書は変わらず、読み方だけが変わる編集もある：そのときも版を進め、ページの編集器を作り直す）
+   * （文書は変わらず、読み方だけが変わる編集もある：そのときも版を進め、ページの編集器を作り直す）。
+   * 版は、1つの編集で1つ進む（置き換えがあれば apply が進めている）
    */
   commit(changes: Change[], reading?: { readonly page: number } & Reading): void {
     const after: Reading | null = reading ? { pins: reading.pins, composed: reading.composed } : null;
     const step: Step = { changes, reading: reading && after ? [{ page: reading.page, before: this.reading(reading.page), after }] : [] };
     if (reading && after) {
       this.readings.set(reading.page, after);
-      this.revision++;
+      if (changes.length === 0) this.revision++;
       this.editors.delete(reading.page);
     }
     this.done.push(step);
@@ -664,8 +673,9 @@ export class PageEditor {
    * 1つになる。行が足りなければ、段落の下に行を足す（後ろに続くものは動かさない。重なれば overlap で知らせる）。
    * 段落として組み直せない（行ごとに切り抜いて描いた文書など）ときは、1行の中の編集なら replace と同じに直し、
    * 行をまたぐ編集・改行は、何も変えずに refused を返す。書き戻した後、この PageEditor は古い。
+   * 書体にない字の補い方（supplement・similar）は、replace と同じ。
    */
-  edit(from: Position, to: Position, text: string, options: { supplement?: boolean; erase?: -1 | 1 } = {}): EditResult {
+  edit(from: Position, to: Position, text: string, options: { supplement?: boolean; similar?: boolean; erase?: -1 | 1 } = {}): EditResult {
     const { editor } = this;
     const origin = this.lines[from.line];
     if (!origin || !this.lines[to.line]) throw new EditError("no such line");
@@ -676,14 +686,19 @@ export class PageEditor {
       let [a, b] = [Math.min(from.index, to.index), Math.max(from.index, to.index)];
       if (options.erase && from.line === to.line && a === b) [a, b] = [Math.max(0, a + Math.min(0, options.erase)), Math.min(origin.elements.length, b + Math.max(0, options.erase))];
       if (from.line === to.line && !/[\r\n]/.test(text) && (!options.erase || a < b)) {
-        const r = this.replace(from.line, { from: a, to: b, text }, options.supplement === undefined ? {} : { supplement: options.supplement });
-        return { ...r, position: { line: from.line, index: r.index } };
+        const r = this.replace(from.line, { from: a, to: b, text }, { ...(options.supplement === undefined ? {} : { supplement: options.supplement }), ...(options.similar ? { similar: true } : {}) });
+        if (!r.changed) return { ...r, position: { line: from.line, index: Math.min(r.index, origin.elements.length) } };
+        // 書き戻した後の行は、読み直したもの：キャレットの点にある行の、いちばん近い境目。行の字をすべて消したら、
+        // 行はもうない（null）
+        const page = editor.page(this.index);
+        const emptied = text === "" && a === 0 && b === origin.elements.length;
+        return { ...r, position: emptied ? null : (page.locate(r.caret, 0.05) ?? page.locate(r.caret, 0.5 * origin.line.size)), emptied };
       }
       return { changed: false, rejected: [], caret: here, index: from.index, position: from, refused: plan.problem };
     }
     // 書体にない字：字形を足して、やり直す（replace と同じ。1つの取り消しの単位に）
     if (plan.rejected.length > 0 && plan.missing.size > 0 && options.supplement !== false) {
-      const supplied = editor.supplement(plan.missing);
+      const supplied = editor.supplement(plan.missing, { similar: options.similar === true });
       if (supplied) {
         let result: EditResult;
         try {
@@ -699,6 +714,7 @@ export class PageEditor {
         editor.joinLast();
         return { ...result, supplied: supplied.supplied, ...(supplied.similar.length > 0 ? { similar: supplied.similar } : {}) };
       }
+      if (editor.wantedSimilarFonts.length > 0) return { changed: false, rejected: plan.rejected, caret: here, index: from.index, position: from, wantedSimilar: editor.wantedSimilarFonts };
     }
     if (plan.rejected.length > 0) {
       const wanted = [...plan.missing.keys()].filter((f) => f.trueType || f.cff).map((f) => familyOf(f.name));
@@ -726,7 +742,16 @@ export class PageEditor {
     editor.hold(this.index, gaps);
     const page = editor.page(this.index);
     const position = plan.open > 0 ? null : page.caretOf(plan, rows);
-    return { changed: true, rejected: [], caret: plan.caret, index: position?.index ?? 0, position, added: plan.added, overlap: plan.overlap, open: plan.open, anchor: page.locate(plan.anchor, Infinity) };
+    const emptied = plan.lines.every((l) => l.empty);
+    return { changed: true, rejected: [], caret: plan.caret, index: position?.index ?? 0, position, emptied, added: plan.added, overlap: plan.overlap, open: plan.open, anchor: emptied ? null : page.locate(plan.anchor, Infinity) };
+  }
+
+  /**
+   * 位置 from 〜 to（行をまたいでよい）の文。行の切れ目は、文の中での意味のとおり（語の間の空白の代わりなら空白1つ、
+   * 空白のすぐ後ろで折り返しただけ・和文の字の間なら何もなし）、段落の切れ目は "\n"、隙間は空白1つ
+   */
+  textBetween(from: Position, to: Position): string {
+    return textBetween(this, from, to);
   }
 
   /** 字（chars の番号）のある行（lines の番号）。どの行にもなければ -1 */
@@ -756,13 +781,15 @@ export class PageEditor {
   /**
    * 組み直した結果のキャレットの、このページ（書き戻した後に読み直したもの）での位置。rows は、組んだ行ごとの字
    * （このページの番号）。キャレットのある行の、キャレットの点に最も近い境目。同じ所に境目が重なっていれば、
-   * 組んだ行の中の番号に近いもの
+   * 組んだ行の中の番号に近いもの。キャレットが字のない行にあれば null
    */
   caretOf(plan: ParagraphPlan, rows: readonly (readonly number[])[]): Position | null {
     const row = plan.lines[plan.caretAt.line];
     // キャレットのある行：組んだ行の字のある行
     const char = rows[plan.caretAt.line]?.[0];
-    const found = row && !row.empty && char !== undefined ? this.lineOf(char) : -1;
+    // 字のない行（何も残らなかった段落）にあるキャレットは、ページのどの行にもない
+    if (!row || row.empty) return null;
+    const found = char !== undefined ? this.lineOf(char) : -1;
     const position = found >= 0 ? { line: found, index: this.nearestStop(found, plan.caret) } : this.locate(plan.caret, Infinity);
     if (!position) return null;
     const line = this.lines[position.line]!;

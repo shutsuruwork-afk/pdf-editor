@@ -140,6 +140,14 @@ body {
   stroke-width: 1;
 }
 
+/* キャレットのある段落の、ほかの行（一緒に組み直される範囲） */
+.paragraph-active {
+  fill: none;
+  stroke: rgba(26, 102, 217, 0.3);
+  stroke-width: 1;
+  stroke-dasharray: 2 3;
+}
+
 .selection {
   fill: rgba(26, 102, 217, 0.3);
 }

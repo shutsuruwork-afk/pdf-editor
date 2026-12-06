@@ -425,6 +425,25 @@ describe("editing a paragraph: breaks", () => {
     expect(read(editor)).toEqual([["aaaa bbbb cccc dddd eeee", "f"], ["gggg hhhh iiiiiii kkkk ", "llll mmmm nnnn oo pppppp ", "qqqq."]]);
   });
 
+  it("advances the revision of the document by one for each edit, undo and redo", () => {
+    const editor = open(stack(100, 700, RAGGED));
+    const steps: number[] = [];
+    const step = (run: () => unknown) => {
+      const before = editor.revision;
+      run();
+      steps.push(editor.revision - before);
+    };
+    // 組み直して書き戻す編集・読み方だけが変わる編集（行の頭での改行）・何も変わらない編集（段落の終わりでの改行）
+    step(() => insert(editor, "gggg", "XX "));
+    step(() => insert(editor, "iiiiiii", "\n"));
+    step(() => editor.page(0).edit({ line: 3, index: 20 }, { line: 3, index: 20 }, "\n"));
+    step(() => editor.undo());
+    step(() => editor.redo());
+    step(() => editor.page(0).setBreak(0, 1, true));
+    expect(read(editor)).toEqual([["aaaa bbbb cccc dddd eeee"], ["ffff XX gggg hhhh "], ["iiiiiii kkkk llll mmmm ", "nnnn oo pppppp qqqq."]]);
+    expect(steps).toEqual([1, 1, 0, 1, 1, 1]);
+  });
+
   it("remembers a break that moves no glyph", () => {
     // 行の頭で改行：字は動かないが、そこから別の段落として読む。取り消せる
     const content = stack(100, 700, RAGGED);
@@ -506,6 +525,44 @@ describe("editing a paragraph: breaks", () => {
     expect(where(editor, "Last")).toEqual([100, 628]);
   });
 
+  it("tells that the caret is on no line when nothing is left of the paragraph", () => {
+    const content = `${stack(100, 700, RAGGED)} ${stack(100, 600, ["Other text."])}`;
+    const editor = open(content);
+    const page = editor.page(0);
+    const [from, to] = [{ line: 0, index: 0 }, { line: 3, index: page.lines[3]!.elements.length }];
+    // 段落の字をすべて消す：キャレットは、段落の始まりだった所。ページのほかの行には置かない
+    const r = page.edit(from, to, "");
+    expect(r).toMatchObject({ changed: true, position: null, emptied: true, open: 0, anchor: null });
+    expect(r.caret.map(round)).toEqual([100, 700]);
+    expect(read(editor)).toEqual([["Other text."]]);
+    // 消したのを取り消して、同じ範囲を置き換えれば、消した所に打てる
+    expect(editor.undo()).toBe(true);
+    expect(editor.page(0).edit(from, to, "New")).toMatchObject({ changed: true, position: { line: 0, index: 3 }, emptied: false });
+    expect(read(editor)).toEqual([["New"], ["Other text."]]);
+    expect(where(editor, "New")).toEqual([100, 700]);
+    // 1字ずつ消して最後の字を消したときも同じ
+    const last = editor.page(0).erase({ line: 0, index: 1 }, -1);
+    expect(last.position).toEqual({ line: 0, index: 0 });
+    expect(editor.page(0).erase({ line: 0, index: 2 }, -1).position).toEqual({ line: 0, index: 1 });
+    expect(editor.page(0).erase({ line: 0, index: 1 }, -1)).toMatchObject({ changed: true, position: null, emptied: true, open: 0 });
+    expect(read(editor)).toEqual([["Other text."]]);
+  });
+
+  it("gives the text between two places as the sentence reads", () => {
+    // 2行目の終わりには空白の字がある。4行目は別の段落（字下げ）
+    const editor = open(`${stack(100, 700, ["aaaa bbbb cccc dddd eeee", "ffff gggg hhhh iiii ", "kkkk llll."])} ${stack(112, 664, ["Next one."])}`);
+    expect(read(editor)).toEqual([["aaaa bbbb cccc dddd eeee", "ffff gggg hhhh iiii ", "kkkk llll."], ["Next one."]]);
+    const page = editor.page(0);
+    // 行の切れ目は、語の間なら空白1つ。空白の字のすぐ後ろで折り返しただけなら、何も足さない。段落の切れ目は改行
+    expect(page.textBetween(find(page, "dddd"), find(page, "gggg"))).toBe("dddd eeee ffff ");
+    expect(page.textBetween(find(page, "iiii"), find(page, "llll"))).toBe("iiii kkkk ");
+    expect(page.textBetween(find(page, "one"), find(page, "llll"))).toBe("llll.\nNext ");
+    expect(page.textBetween({ line: 0, index: 0 }, { line: 3, index: 9 })).toBe("aaaa bbbb cccc dddd eeee ffff gggg hhhh iiii kkkk llll.\nNext one.");
+    // 行の終わり（切れ目の前）と、次の行の始まり（切れ目の後ろ）は、別の位置
+    expect(page.textBetween({ line: 0, index: 24 }, { line: 1, index: 0 })).toBe(" ");
+    expect(page.textBetween({ line: 1, index: 3 }, { line: 1, index: 3 })).toBe("");
+  });
+
   it("replaces a selection that spans paragraphs", () => {
     const first = ["aaaa bbbb cccc dddd eeee", "ffff gggg."];
     const second = ["hhhh iiii jjjj kkkk llll", "mmmm nnnn."];
@@ -583,6 +640,11 @@ describe("editing a paragraph: what cannot be rewrapped", () => {
     // 切り抜きの中に収まる動きは、できる
     const fits = replace(editor, "XX gggg ", "");
     expect(fits.changed).toBe(true);
+    // キャレットは、書き戻して読み直した行の上。行の字をすべて消したら、行はもうない
+    expect(fits).toMatchObject({ position: find(editor.page(0), "hhhh"), emptied: false });
+    const now = editor.page(0);
+    expect(now.edit({ line: 2, index: 0 }, { line: 2, index: now.lines[2]!.elements.length }, "")).toMatchObject({ changed: true, position: null, emptied: true });
+    expect(editor.page(0).lines.map((l) => lineText(l))).toEqual([RAGGED[0], "ffff hhhh iiiiiii", RAGGED[3]]);
   });
 
   it("edits line by line where the lines of a paragraph are not parallel", () => {

@@ -24,7 +24,7 @@ import type { FontGlyph, PdfFont } from "../font/font";
 import { glyphAdvance, type PageShape, type PageText, type TextChar, type TextRun } from "../text/extract";
 import { drawsNothing, type TextLayout, type Vector } from "../text/layout";
 import { codeBytes, type FontEncoders } from "./encode";
-import { encodeIn, inferAnchor, penScale, steadyLead, usualLead, type EditableLine, type LineCell, type LineElement } from "./line";
+import { elementText, encodeIn, inferAnchor, penScale, steadyLead, usualLead, type EditableLine, type LineCell, type LineElement } from "./line";
 import { EditError, type PlacedGlyph } from "./patch";
 
 /** 行の中の位置：行（PageEditor.lines の番号）と、その行の境目（stops の番号） */
@@ -954,6 +954,40 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     }
   }
   return { problem: null, patches, rejected, missing: new Map(), caret, caretAt: caretRowAt, lines: composed, shapes: composedShapes, open, anchor, added: rows.filter((r) => r.slot.own === null).length, overlap, trailing: last ? trailing : [], last, splits };
+}
+
+/**
+ * 位置 from 〜 to（行をまたいでよい）の文：組み直しが読むのと同じ、字・隙間・行の切れ目・段落の切れ目の列を、
+ * 文字列にしたもの。行の切れ目は、空白の代わりなら空白1つ、ほかは何もなし（改行のためだけのハイフン U+00AD は
+ * 除く）。段落の切れ目は "\n"
+ */
+export function textBetween(page: ParagraphPage, from: Position, to: Position): string {
+  if (from.line > to.line || (from.line === to.line && from.index > to.index)) [from, to] = [to, from];
+  const old = (line: number, k: number): Item | null => {
+    const e = page.lines[line]?.elements[k];
+    return e ? { kind: "old", e, line, k } : null;
+  };
+  let out = "";
+  for (let l = from.line; l <= to.line; l++) {
+    const line = page.lines[l];
+    if (!line) break;
+    const n = line.elements.length;
+    out += line.elements
+      .slice(l === from.line ? from.index : 0, l === to.line ? to.index : n)
+      .map(elementText)
+      .join("");
+    if (l === to.line) break;
+    if (!page.paragraphs.some((p) => p.includes(l) && p.includes(l + 1))) {
+      out += "\n";
+      continue;
+    }
+    // 行の切れ目の意味は、前後の字で決まる（組み直しと同じ読み方）
+    const around = [old(l, n - 2), old(l, n - 1), { kind: "soft", forced: false, join: "none", before: null, after: null } as SoftItem, old(l + 1, 0)].filter((x): x is Item => x !== null);
+    const join = joinOf(around, around.findIndex((x) => x.kind === "soft"));
+    if (join === "space") out += " ";
+    else if (join === "hyphen" && out.endsWith("\u00ad")) out = out.slice(0, -1);
+  }
+  return out;
 }
 
 /** 改行できる所で分けた、要素のまとまり（語と、その後ろの区切り） */

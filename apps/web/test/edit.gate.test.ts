@@ -1,6 +1,9 @@
 // その場での書き換えを、本番と同じビルドで、本物のブラウザの操作から確かめる。gate だけで走る。Chromium（Playwright）が必要。
 // - 行をクリックするとキャレットが字の位置に立ち、打った字が入り、画面は保存されるバイト列と同じ画になる。
 // - 選択（ダブルクリック・Shift+矢印・ドラッグ）、消す、行の全体を打ち直す、取り消す・やり直す。
+// - 段落：打つと折り返しが組み直され、キャレットは語と一緒に次の行へ移る。行をまたいで選ぶ・写す・置き換える。
+//   Enter で段落を分け、Backspace でつなぐ。段落の終わりの改行は、字を打つまで文書を変えない。
+//   足した行が下のものに重なったこと、段落として組み直せない理由を伝える。
 // - 入れられない字・編集できない行は、理由を伝えて、文書を変えない。
 // - 空白の字のない書体でも、空白を1字ずつ打てる（行の終わりの空白は、次の字が来るまで編集器が覚えている）。
 // - IME の変換は、確定したときに1つの編集として入る。
@@ -196,6 +199,51 @@ async function linesOf(data: Uint8Array): Promise<string[][]> {
   return Array.from({ length: editor.pageCount }, (_, i) => editor.page(i).lines.map(lineText));
 }
 
+/** 選択の枠のすべて（行ごとに1つ。ページの枠の左上からの CSS px の、左・上・右・下） */
+const selections = (page: Page, n: number) =>
+  page.evaluate(
+    (n) =>
+      [...document.querySelectorAll(`[data-overlay="${n}"] [data-selection]`)].map((p) => {
+        const points = p.getAttribute("points")!.split(" ").map((q) => q.split(",").map(Number));
+        const xs = points.map((q) => q[0]!);
+        const ys = points.map((q) => q[1]!);
+        return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)] as [number, number, number, number];
+      }),
+    n,
+  );
+
+/** キャレットのある段落の、ほかの行の枠の数 */
+const outlined = (page: Page, n: number) => page.locator(`[data-overlay="${n}"] [data-paragraph-line]`).count();
+
+// Courier 10pt（1字 6pt）で、幅 24 字（20〜164）に折り返した、右をそろえない段落。どの行も、次の行の最初の語は入らない
+const RAGGED = ["aaaa bbbb cccc dddd eeee", "ffff gggg hhhh iiiiiii", "kkkk llll mmmm nnnn oo", "pppppp qqqq."];
+
+/**
+ * 1ページ（300×200pt）：RAGGED の段落（20, 170 から、行送り 12）と、離れた下に Helvetica 12pt の "Other text."（20, 60）。
+ * clipped なら、段落の行を1行ずつ切り抜いて描く（字を別の行へ動かせない）
+ */
+function paragraphs(clipped = false): Buffer {
+  const lines = clipped
+    ? RAGGED.map((l, i) => `q 10 ${167 - 12 * i} 280 12 re W n BT /F2 10 Tf 20 ${170 - 12 * i} Td (${l}) Tj ET Q`).join(" ")
+    : `BT /F2 10 Tf 20 170 Td ${RAGGED.map((l, i) => `${i ? "0 -12 Td " : ""}(${l}) Tj`).join(" ")} ET`;
+  return makePdf([
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R /F2 6 0 R >> >> >>",
+    { dict: "", stream: `${lines} BT /F1 12 Tf 20 60 Td (Other text.) Tj ET` },
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>",
+  ]);
+}
+
+/** 段落の k 行目（0 から）の、i 字目の前を押す位置 */
+const inRow = (page: Page, k: number, i: number) => at(page, 1, 20 + 6 * i, 173 - 12 * k);
+/** キャレットが、段落の k 行目の、i 字目の前にあるか */
+const caretInRow = async (page: Page, k: number, i: number, what: string) => {
+  const c = await caret(page, 1);
+  expect(!!c && near(c[0], (20 + 6 * i) * PX, 0.75) && near(c[1], (200 - (170 - 12 * k) - 8) * PX), `${what}: caret ${c}, expected row ${k}, character ${i}`).toBe(true);
+};
+
 const near = (a: number, b: number, tolerance = 1) => Math.abs(a - b) <= tolerance;
 const notice = (page: Page) => page.getByRole("status");
 const mod = process.platform === "darwin" ? "Meta" : "Control";
@@ -330,8 +378,9 @@ describe("editing text in place in a real browser", () => {
     // 1字でも入れられなければ、全部を入れない
     await page.keyboard.insertText("aあb");
     await notice(page).filter({ hasText: "「あ」の字形がないため、入力できません" }).waitFor();
-    await page.keyboard.press("Enter");
-    await notice(page).filter({ hasText: "改行は、まだ入れられません" }).waitFor();
+    // 改行と一緒でも同じ
+    await page.keyboard.insertText("a\nあ");
+    await notice(page).filter({ hasText: "「あ」の字形がないため、入力できません" }).waitFor();
     expect(await caret(page, 1)).not.toBeNull();
     // 見えない字の行
     await page.mouse.click(...(await at(page, 1, 30, 94)));
@@ -581,8 +630,8 @@ describe("editing text in place in a real browser", () => {
     await page.mouse.dblclick(...(await at(page, 1, 30, 154)));
     await press(page, 1, `${mod}+x`);
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("Hello");
-    // 改行を含む文字列は、空白にして1行に入れる
-    await page.evaluate(() => navigator.clipboard.writeText("o\nH"));
+    // タブは空白にして入れる（改行は段落の切れ目：下の段落の検査）
+    await page.evaluate(() => navigator.clipboard.writeText("o\tH"));
     await press(page, 1, `${mod}+v`);
     expect((await linesOf((await download(page)).data))[0]).toEqual(["o H World", "Second lineWorld", "ghost"]);
     expect(s.problems).toEqual([]);
@@ -625,6 +674,196 @@ describe("editing text in place in a real browser", () => {
     expect(await leaving()).toBe(false);
     expect(s.problems).toEqual([]);
     await s.context.close();
+  }, 90_000);
+
+  it("rewraps a paragraph as text is typed, and moves the caret with the words", async () => {
+    const s = await openEditor({ init: NO_PICKER }, paragraphs(), 1);
+    const { page } = s;
+    const original = await picture(page, 1);
+    await page.mouse.click(...(await inRow(page, 1, 5)));
+    await caretInRow(page, 1, 5, "clicked before gggg");
+    // 段落のほかの行（打つと一緒に組み直される範囲）に、枠が付く
+    expect(await outlined(page, 1)).toBe(3);
+    // 入らなくなった語は、次の行の頭へ送られる。キャレットは、入れた字の後ろ
+    await type(page, 1, "XX ");
+    await caretInRow(page, 1, 8, "after typing");
+    expect((await linesOf((await download(page)).data))[0]).toEqual(["aaaa bbbb cccc dddd eeee", "ffff XX gggg hhhh ", "iiiiiii kkkk llll mmmm ", "nnnn oo pppppp qqqq.", "Other text."]);
+    // 打っている語が行に入らなくなると、語ごと次の行へ移り、キャレットもついていく（13 字目で 25 字になる）
+    await type(page, 1, "WWWWWWWWWWWW");
+    await caretInRow(page, 1, 20, "the word still fits");
+    await type(page, 1, "W");
+    await caretInRow(page, 2, 13, "the word went to the next line");
+    // 行が1つ増えた（下には何もないので、重ならない）。画面は、保存されるバイト列と同じ画
+    const saved = (await download(page)).data;
+    expect((await linesOf(saved))[0]).toEqual(["aaaa bbbb cccc dddd eeee", "ffff XX ", "WWWWWWWWWWWWWgggg hhhh ", "iiiiiii kkkk llll mmmm ", "nnnn oo pppppp qqqq.", "Other text."]);
+    expect(await notice(page).filter({ hasText: "重なりました" }).count()).toBe(0);
+    const edited = await picture(page, 1);
+    const again = await openEditor({}, saved, 1);
+    expect(await picture(again.page, 1)).toBe(edited);
+    await again.context.close();
+    // 取り消し：語ごと。2回で、元の画に戻る
+    await press(page, 1, `${mod}+z`);
+    await caretInRow(page, 1, 8, "after undoing the word");
+    await press(page, 1, `${mod}+z`);
+    expect(await picture(page, 1)).toBe(original);
+    await caretInRow(page, 1, 5, "after undoing everything");
+    expect(s.problems).toEqual([]);
+    await s.context.close();
+  }, 90_000);
+
+  it("selects across lines, copies the sentence as it reads, and replaces it", async () => {
+    const s = await openEditor({ init: NO_PICKER, permissions: ["clipboard-read", "clipboard-write"] }, paragraphs(), 1);
+    const { page } = s;
+    // 1行目の dddd の前から、2行目の gggg の前まで、押したまま動かす
+    const [x0, y0] = await inRow(page, 0, 15);
+    const [x1, y1] = await inRow(page, 1, 5);
+    await page.mouse.move(x0, y0);
+    await page.mouse.down();
+    await page.mouse.move((x0 + x1) / 2, (y0 + y1) / 2, { steps: 3 });
+    await page.mouse.move(x1, y1, { steps: 3 });
+    await page.mouse.up();
+    // 選択は行ごとの枠：1行目は行の終わりの少し先まで（行の切れ目も選んでいる）、2行目は行の始まりから
+    let sel = await selections(page, 1);
+    expect(sel.length).toBe(2);
+    expect(near(sel[0]![0], 110 * PX) && sel[0]![2] > 164 * PX && sel[0]![2] < 170 * PX && near(sel[0]![1], (200 - 170 - 8) * PX), `first row: ${sel[0]}`).toBe(true);
+    expect(near(sel[1]![0], 20 * PX) && near(sel[1]![2], 50 * PX) && near(sel[1]![1], (200 - 158 - 8) * PX), `second row: ${sel[1]}`).toBe(true);
+    expect(await caret(page, 1)).toBeNull();
+    // 写した文字列では、行の切れ目は語の間の空白
+    await page.keyboard.press(`${mod}+c`);
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("dddd eeee ffff ");
+    // 置き換えると、段落の全体が組み直される
+    await type(page, 1, "Z");
+    await caretInRow(page, 0, 16, "after replacing");
+    expect((await linesOf((await download(page)).data))[0]).toEqual(["aaaa bbbb cccc Zgggg ", "hhhh iiiiiii kkkk llll ", "mmmm nnnn oo pppppp ", "qqqq.", "Other text."]);
+    // 行の終わりから → で次の行の始まりへ、← で戻る（行の切れ目も、境目の1つ）
+    await page.keyboard.press("End");
+    await caretInRow(page, 0, 21, "end of the row");
+    await page.keyboard.press("ArrowRight");
+    await caretInRow(page, 1, 0, "start of the next row");
+    await page.keyboard.press("ArrowLeft");
+    await caretInRow(page, 0, 21, "back at the end of the row");
+    // Shift+↓：下の行の、同じ横の位置まで選ぶ。行の始まりからなら、上の行の全体と、行の切れ目
+    await page.keyboard.press("Home");
+    await page.keyboard.press("Shift+ArrowDown");
+    sel = await selections(page, 1);
+    expect(sel.length).toBe(1);
+    expect(near(sel[0]![0], 20 * PX) && sel[0]![2] > 146 * PX && near(sel[0]![1], (200 - 170 - 8) * PX), `row: ${sel[0]}`).toBe(true);
+    await page.keyboard.press(`${mod}+c`);
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("aaaa bbbb cccc Zgggg ");
+    // さらに Shift+→ で、次の行の中へ
+    for (let i = 0; i < 4; i++) await page.keyboard.press("Shift+ArrowRight");
+    sel = await selections(page, 1);
+    expect(sel.length).toBe(2);
+    expect(near(sel[1]![0], 20 * PX) && near(sel[1]![2], 44 * PX) && near(sel[1]![1], (200 - 158 - 8) * PX), `second row: ${sel[1]}`).toBe(true);
+    await page.keyboard.press(`${mod}+c`);
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("aaaa bbbb cccc Zgggg hhhh");
+    // 3回押すと段落の全体。切り取ると段落はなくなり、貼ると戻る（改行は、段落の切れ目として入る）
+    await page.mouse.click(...(await inRow(page, 2, 3)), { clickCount: 3 });
+    expect((await selections(page, 1)).length).toBe(4);
+    await press(page, 1, `${mod}+x`);
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("aaaa bbbb cccc Zgggg hhhh iiiiiii kkkk llll mmmm nnnn oo pppppp qqqq.");
+    expect((await linesOf((await download(page)).data))[0]).toEqual(["Other text."]);
+    await page.evaluate(() => navigator.clipboard.writeText("One two.\nThree."));
+    // 字のなくなった段落に入れる：消したのを取り消して、段落の全体を置き換える（版が2つ進む）
+    const emptied = await revision(page);
+    await page.keyboard.press(`${mod}+v`);
+    await settled(page, 1, emptied + 2);
+    expect((await linesOf((await download(page)).data))[0]).toEqual(["One two.", "Three.", "Other text."]);
+    await caretInRow(page, 1, 6, "after pasting two paragraphs");
+    expect(s.problems).toEqual([]);
+    await s.context.close();
+  }, 90_000);
+
+  it("breaks a paragraph at Enter, joins it with Backspace, and holds a new paragraph until text is typed", async () => {
+    const s = await openEditor({ init: NO_PICKER }, paragraphs(), 1);
+    const { page } = s;
+    const original = await picture(page, 1);
+    // 2行目の hhhh の前で改行：そこから後ろが、次の行から始まる新しい段落になる
+    await page.mouse.click(...(await inRow(page, 1, 10)));
+    await press(page, 1, "Enter");
+    await caretInRow(page, 2, 0, "after Enter");
+    expect(await outlined(page, 1)).toBe(2);
+    expect((await linesOf((await download(page)).data))[0]).toEqual(["aaaa bbbb cccc dddd eeee", "ffff gggg ", "hhhh iiiiiii kkkk llll ", "mmmm nnnn oo pppppp ", "qqqq.", "Other text."]);
+    // 段落の頭で Backspace：前の段落とつながり、元の組みに戻る（行の中に来たときに空白の字になった行の切れ目は、
+    // 行の終わりに空白の字として残る。見た目は元と同じ）
+    await press(page, 1, "Backspace");
+    await caretInRow(page, 1, 10, "after joining");
+    expect(await outlined(page, 1)).toBe(3);
+    const JOINED = [RAGGED[0], `${RAGGED[1]} `, `${RAGGED[2]} `, RAGGED[3]];
+    expect((await linesOf((await download(page)).data))[0]).toEqual([...JOINED, "Other text."]);
+    expect(await picture(page, 1)).toBe(original);
+    // 段落の終わりで改行：字のない行は文書に書けないので、文書は変わらない。キャレットは次の行の始まりに立つ
+    await page.mouse.click(...(await inRow(page, 3, 3)));
+    await page.keyboard.press("End");
+    await caretInRow(page, 3, 12, "end of the paragraph");
+    const before = await revision(page);
+    await page.keyboard.press("Enter");
+    await page.waitForFunction((y) => Math.abs(Number(document.querySelector('[data-overlay="1"] [data-caret]')?.getAttribute("y1")) - y) < 1, (200 - 122 - 8) * PX);
+    await caretInRow(page, 4, 0, "on the empty paragraph");
+    // もう一度で、空の行をはさむ。Backspace で1つ戻る
+    await page.keyboard.press("Enter");
+    await page.waitForFunction((y) => Math.abs(Number(document.querySelector('[data-overlay="1"] [data-caret]')?.getAttribute("y1")) - y) < 1, (200 - 110 - 8) * PX);
+    await page.keyboard.press("Backspace");
+    await page.waitForFunction((y) => Math.abs(Number(document.querySelector('[data-overlay="1"] [data-caret]')?.getAttribute("y1")) - y) < 1, (200 - 122 - 8) * PX);
+    expect(await revision(page)).toBe(before);
+    expect(await picture(page, 1)).toBe(original);
+    // 打った字は、新しい段落として、その行に入る
+    await type(page, 1, "New");
+    await caretInRow(page, 4, 3, "after typing into the new paragraph");
+    expect((await linesOf((await download(page)).data))[0]).toEqual([...JOINED, "New", "Other text."]);
+    // 取り消すと、キャレットは段落の終わりに戻る
+    await press(page, 1, `${mod}+z`);
+    expect(await picture(page, 1)).toBe(original);
+    await caretInRow(page, 3, 12, "after undoing the new paragraph");
+    // 空の段落から Backspace で、段落の終わりへ戻る（文書は変わらない）
+    await page.keyboard.press("Enter");
+    await page.waitForFunction((y) => Math.abs(Number(document.querySelector('[data-overlay="1"] [data-caret]')?.getAttribute("y1")) - y) < 1, (200 - 122 - 8) * PX);
+    await page.keyboard.press("Backspace");
+    await page.waitForFunction((y) => Math.abs(Number(document.querySelector('[data-overlay="1"] [data-caret]')?.getAttribute("y1")) - y) < 1, (200 - 134 - 8) * PX);
+    await caretInRow(page, 3, 12, "back at the end of the paragraph");
+    expect(s.problems).toEqual([]);
+    await s.context.close();
+  }, 90_000);
+
+  it("tells when added lines run into what follows, and why a paragraph cannot be rewrapped", async () => {
+    // 行のすぐ下に、別の行がある：改行で足した行は、下の行に重なる（後ろに続くものは、まだ送らない）
+    const s = await openEditor({ init: NO_PICKER });
+    await s.page.mouse.click(...(await at(s.page, 1, 60, 154)));
+    await press(s.page, 1, "Enter");
+    await notice(s.page).filter({ hasText: "行が増えて、下にある文字や図に重なりました" }).waitFor();
+    expect(s.problems).toEqual([]);
+    await s.context.close();
+
+    // 行ごとに切り抜いて描いた段落：字を別の行へ動かせない。改行・行をまたぐ編集は、理由を伝えて、何も変えない
+    const c = await openEditor({ init: NO_PICKER }, paragraphs(true), 1);
+    const { page } = c;
+    const original = await picture(page, 1);
+    await page.mouse.click(...(await inRow(page, 1, 5)));
+    await page.keyboard.press("Enter");
+    await notice(page).filter({ hasText: "行ごとに切り抜いて描かれているため、改行や行をまたぐ編集はできません" }).waitFor();
+    await page.keyboard.press("Shift+ArrowUp");
+    expect((await selections(page, 1)).length).toBe(2);
+    await page.keyboard.press("Delete");
+    await notice(page).filter({ hasText: "行ごとに切り抜いて描かれているため、改行や行をまたぐ編集はできません" }).waitFor();
+    expect(await revision(page)).toBe(0);
+    expect(await picture(page, 1)).toBe(original);
+    // 行の中の文字は書き換えられる：その行が伸びるだけ（折り返さない）。→ で、選択の終わり（gggg の前）へ
+    await page.keyboard.press("ArrowRight");
+    await caretInRow(page, 1, 5, "at the end of the selection");
+    await type(page, 1, "XX ");
+    await caretInRow(page, 1, 8, "after typing into the clipped line");
+    expect((await linesOf((await download(page)).data))[0]).toEqual([RAGGED[0], "ffff XX gggg hhhh iiiiiii", RAGGED[2], RAGGED[3], "Other text."]);
+    // 行の字をすべて消しても、その場所に打ち直せる
+    await page.keyboard.press("Home");
+    await page.keyboard.press("Shift+End");
+    await press(page, 1, "Delete");
+    await caretInRow(page, 1, 0, "on the emptied line");
+    const emptied = await revision(page);
+    await page.keyboard.type("Yes");
+    await settled(page, 1, emptied + 4);
+    expect((await linesOf((await download(page)).data))[0]).toEqual([RAGGED[0], "Yes", RAGGED[2], RAGGED[3], "Other text."]);
+    expect(c.problems).toEqual([]);
+    await c.context.close();
   }, 90_000);
 
   it("overwrites the file it opened, and saves under another name on request", async () => {

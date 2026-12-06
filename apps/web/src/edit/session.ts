@@ -1,17 +1,20 @@
 // 編集の状態：どの行のどこにキャレット（選択）があるか、取り消しの履歴、利用者への知らせ。
-// 文字の書き換えそのもの（どの命令をどう書き直すか）は core の DocumentEditor が行う。ここは操作を編集に結ぶだけ。
-import { DocumentEditor, EditError, PageEditor, PdfError, elementText, type EditableLine, type LineLock, type PdfDocument, type Vector } from "@pdf-editor/core";
+// 文字の書き換えそのもの（どの命令をどう書き直すか・段落をどう組み直すか）は core の DocumentEditor が行う。
+// ここは操作を編集に結ぶだけ。
+import { DocumentEditor, EditError, PageEditor, PdfError, type EditResult, type EditableLine, type LineLock, type PdfDocument, type Position, type ReflowProblem, type Vector } from "@pdf-editor/core";
 import similarFonts from "./similar-fonts.json";
 
-/** 行の中の選択。anchor・focus は要素の境目の番号（同じならキャレット） */
+/**
+ * 選択。anchor（動かない側）・focus（キャレットのある側）は、行と、その行の要素の境目の番号（同じならキャレット）。
+ * 行をまたいでよい（同じページの中）。行の終わり（行の切れ目の前）と次の行の始まり（切れ目の後ろ）は、別の位置
+ */
 export interface Selection {
   readonly page: number;
-  readonly line: number;
-  readonly anchor: number;
-  readonly focus: number;
+  readonly anchor: Position;
+  readonly focus: Position;
 }
 
-/** 字をすべて消した行のキャレット（行はもう文書にないので、消す前の位置に描く） */
+/** 字のない所のキャレット（字のない行は文書に書けないので、行のモデルにはない。点で描く） */
 export interface Ghost {
   readonly page: number;
   /** キャレットの上端と下端（ユーザー空間） */
@@ -39,10 +42,18 @@ export interface Snapshot {
   readonly dirty: boolean;
 }
 
+/** 字のない所のキャレットで、次に打つ字をどこへ入れるか */
+type Pending =
+  /** 段落の終わりに続く空の段落（改行で作った）：anchor（最後の字の終わり）に、その数の改行を付けて入れる */
+  | { readonly kind: "open"; readonly page: number; readonly anchor: Position; readonly open: number }
+  /** 字をすべて消した段落：消したことを取り消して、消した範囲（from 〜 to）を置き換える */
+  | { readonly kind: "emptied"; readonly page: number; readonly from: Position; readonly to: Position };
+
 interface Step {
   readonly before: Selection | null;
   readonly after: Selection | null;
   readonly ghost: Ghost | null;
+  readonly pending: Pending | null;
 }
 
 const LOCKED: Record<LineLock, string> = {
@@ -58,10 +69,28 @@ const LOCKED: Record<LineLock, string> = {
   license: "この文書には、ライセンスで文書の編集を禁じたフォントが含まれているため、編集できません。",
 };
 
+/** 段落として組み直せない理由（行の中の文字は、行を伸び縮みさせて書き換えられる） */
+const REFUSED: Record<ReflowProblem, string> = {
+  locked: "この段落には編集できない行があるため",
+  container: "この段落は文書の中の複数の部品にまたがっているため",
+  direction: "この段落は行の向きがそろっていないため",
+  clip: "この段落は行ごとに切り抜いて描かれているため",
+};
+const refused = (problem: ReflowProblem) => `${REFUSED[problem]}、改行や行をまたぐ編集はできません（行の中の文字は書き換えられます）。`;
+
+const CANNOT = "この箇所は、ほかを変えずに書き換えることができないため、編集しませんでした。";
+const OVERLAP = "行が増えて、下にある文字や図に重なりました（後ろに続くものを送ることは、まだできません）。";
+
 const isSpace = (line: EditableLine, i: number) => {
   const e = line.elements[i];
   return !e || e.kind === "gap" || /^\s+$/u.test(e.text);
 };
+
+const same = (a: Position, b: Position) => a.line === b.line && a.index === b.index;
+const precedes = (a: Position, b: Position) => a.line < b.line || (a.line === b.line && a.index < b.index);
+/** 選択の、読む順で前の端と後ろの端 */
+export const ordered = (sel: Selection): [Position, Position] => (precedes(sel.focus, sel.anchor) ? [sel.focus, sel.anchor] : [sel.anchor, sel.focus]);
+const caretAt = (page: number, at: Position): Selection => ({ page, anchor: at, focus: at });
 
 export class EditSession {
   readonly editor: DocumentEditor;
@@ -84,6 +113,8 @@ export class EditSession {
    * 取り消しの同じ単位にまとめる。語の区切り（空白のあとの字）で改める。
    */
   private run: { kind: "type" | "erase"; at: Selection; space: boolean } | null = null;
+  /** 字のない所にキャレットがある（snapshot.ghost に描いている）とき、次に打つ字の入れ方 */
+  private pending: Pending | null = null;
 
   constructor(readonly doc: PdfDocument) {
     this.editor = new DocumentEditor(doc);
@@ -110,8 +141,60 @@ export class EditSession {
     for (const l of this.listeners) l();
   }
 
+  /** キャレット・選択を置く（字のない所のキャレットは、やめる） */
+  private show(selection: Selection | null, notice: Notice | null = null): void {
+    this.pending = null;
+    this.set({ selection, ghost: null, notice });
+  }
+
   private say(text: string, tone?: "info"): Notice {
     return { text, id: ++this.notices, ...(tone ? { tone } : {}) };
+  }
+
+  /** 編集の後の知らせ：足した行の重なりと、似た書体で補った字（小さく） */
+  private told(result: EditResult): Notice | null {
+    const used = result.similar ?? [];
+    if (result.overlap) return this.say(used.length > 0 ? `${OVERLAP}${similarNotice(used)}` : OVERLAP);
+    return used.length > 0 ? this.say(similarNotice(used), "info") : null;
+  }
+
+  /**
+   * 書体にない字で断られた編集を、字形を取り寄せてやり直す：まず、パソコンに入っている同じ書体を探す。なければ、
+   * 同梱の似た書体から補う（similar は、今の編集が、似た書体を許して行ったものか）。here は、やり直してよいか
+   * （キャレットが、断られたときのまま）。retry は、もう一度行う（似た書体を許すか）。できなければ知らせる
+   */
+  private supply(result: EditResult, similar: boolean, here: () => boolean, retry: (similar: boolean) => void): void {
+    const revision = this.editor.revision;
+    const again = (allowSimilar: boolean) => {
+      if (this.editor.revision === revision && here()) retry(allowSimilar);
+    };
+    const give = () => {
+      if (here()) this.set({ notice: this.say(missing(result.rejected, this.similar)) });
+    };
+    if (!similar) {
+      const names = (result.wantedFonts ?? []).filter((n) => !this.asked.has(n));
+      if (names.length > 0 && hasLocalFonts()) {
+        for (const n of names) this.asked.add(n);
+        void this.addLocalFonts(names).then(
+          (added) => (added > 0 ? again(false) : this.similar ? again(true) : give()),
+          () => (this.similar ? again(true) : give()),
+        );
+        return;
+      }
+      // なければ、似た書体から
+      if (this.similar && result.wantedFonts) return retry(true);
+      return give();
+    }
+    // 似た書体：候補の書体をまだ読んでいなければ、読んでからもう一度
+    const ids = (result.wantedSimilar ?? []).filter((id) => !this.loaded.has(id));
+    if (ids.length > 0) {
+      void this.loadSimilar(ids).then(
+        (ok) => (ok ? again(true) : give()),
+        () => give(),
+      );
+      return;
+    }
+    give();
   }
 
   /** ページの字と行。読めないページは null */
@@ -124,10 +207,6 @@ export class EditSession {
     }
   }
 
-  private line(sel: Selection): EditableLine | null {
-    return this.page(sel.page)?.lines[sel.line] ?? null;
-  }
-
   /** 点（ユーザー空間）にある行。reach は行の枠からの許す距離 */
   hit(page: number, point: Vector, reach: number): { line: number; index: number; locked: LineLock | null } | null {
     const p = this.page(page);
@@ -136,16 +215,18 @@ export class EditSession {
     return { ...at, locked: p.lines[at.line]!.locked };
   }
 
-  /** 押した：キャレットを置く（extend は選択を伸ばす、word は語、line は行を選ぶ） */
-  press(page: number, point: Vector, reach: number, mode: "caret" | "extend" | "word" | "line"): void {
+  /** 押した：キャレットを置く（extend は選択を伸ばす、word は語、paragraph は段落を選ぶ） */
+  press(page: number, point: Vector, reach: number, mode: "caret" | "extend" | "word" | "paragraph"): void {
     const at = this.hit(page, point, reach);
-    if (!at) return this.set({ selection: null, ghost: null, notice: null });
-    if (at.locked) return this.set({ selection: null, ghost: null, notice: this.say(LOCKED[at.locked]) });
-    const line = this.page(page)!.lines[at.line]!;
+    if (!at) return this.show(null);
+    if (at.locked) return this.show(null, this.say(LOCKED[at.locked]));
+    const p = this.page(page)!;
+    const line = p.lines[at.line]!;
+    const here: Position = { line: at.line, index: at.index };
     const current = this.snapshot.selection;
-    let selection: Selection = { page, line: at.line, anchor: at.index, focus: at.index };
-    if (mode === "extend" && current && current.page === page && current.line === at.line) selection = { ...current, focus: at.index };
-    else if (mode === "line") selection = { page, line: at.line, anchor: 0, focus: line.elements.length };
+    let selection = caretAt(page, here);
+    if (mode === "extend" && current && current.page === page) selection = { ...current, focus: here };
+    else if (mode === "paragraph") selection = paragraphOf(p, page, at.line);
     else if (mode === "word") {
       // 押した位置の語（空白でない字の続き）。空白の上なら、その空白の続き
       const n = line.elements.length;
@@ -155,39 +236,46 @@ export class EditSession {
       let to = i + 1;
       while (from > 0 && isSpace(line, from - 1) === space) from--;
       while (to < n && isSpace(line, to) === space) to++;
-      selection = { page, line: at.line, anchor: from, focus: to };
+      selection = { page, anchor: { line: at.line, index: from }, focus: { line: at.line, index: to } };
     }
-    this.set({ selection, ghost: null, notice: null });
+    this.show(selection);
   }
 
-  /** 押したまま動かした：選択を伸ばす */
+  /** 押したまま動かした：選択を、ポインターにいちばん近い行の、いちばん近い境目まで伸ばす */
   drag(page: number, point: Vector): void {
     const current = this.snapshot.selection;
     const p = current && current.page === page ? this.page(page) : null;
-    if (!current || !p || !p.lines[current.line]) return;
-    const focus = p.nearestStop(current.line, point);
-    if (focus !== current.focus) this.set({ selection: { ...current, focus } });
+    if (!current || !p) return;
+    const focus = p.locate(point, Infinity);
+    if (!focus || p.lines[focus.line]!.locked || same(focus, current.focus)) return;
+    this.set({ selection: { ...current, focus } });
   }
 
   clear(): void {
-    if (this.snapshot.selection || this.snapshot.ghost || this.snapshot.notice) this.set({ selection: null, ghost: null, notice: null });
+    if (this.snapshot.selection || this.snapshot.ghost || this.snapshot.notice) this.show(null);
   }
 
   notify(text: string): void {
     this.set({ notice: this.say(text) });
   }
 
-  /** キャレットを、行の中で1つ（unit が word なら語の境目まで）動かす */
+  /**
+   * キャレットを、文の中で1つ（unit が word なら語の境目まで）動かす。行の端からは、読む順で隣の行の端へ
+   * （行の切れ目も、境目の1つ）
+   */
   move(step: 1 | -1, extend: boolean, unit: "element" | "word" = "element"): void {
     const sel = this.snapshot.selection;
-    const line = sel && this.line(sel);
-    if (!sel || !line) return;
+    const page = sel && this.page(sel.page);
+    const line = page?.lines[sel!.focus.line];
+    if (!sel || !page || !line) return;
     const n = line.elements.length;
     let focus = sel.focus;
-    if (!extend && sel.anchor !== sel.focus) focus = step < 0 ? Math.min(sel.anchor, sel.focus) : Math.max(sel.anchor, sel.focus);
-    else if (unit === "word") focus = this.wordEdge(line, sel.focus, step);
-    else focus = Math.min(n, Math.max(0, sel.focus + step));
-    this.set({ selection: { ...sel, focus, anchor: extend ? sel.anchor : focus }, notice: null });
+    if (!extend && !same(sel.anchor, sel.focus)) focus = ordered(sel)[step < 0 ? 0 : 1];
+    else if (step < 0 ? focus.index <= 0 : focus.index >= n) {
+      const next = page.lines[focus.line + step];
+      if (next && !next.locked) focus = { line: focus.line + step, index: step < 0 ? next.elements.length : 0 };
+    } else focus = { line: focus.line, index: unit === "word" ? this.wordEdge(line, focus.index, step) : focus.index + step };
+    this.show({ page: sel.page, focus, anchor: extend ? sel.anchor : focus });
   }
 
   private wordEdge(line: EditableLine, from: number, step: 1 | -1): number {
@@ -206,171 +294,180 @@ export class EditSession {
   /** キャレットを、行の始まり・終わりへ */
   moveToEdge(edge: "start" | "end", extend: boolean): void {
     const sel = this.snapshot.selection;
-    const line = sel && this.line(sel);
+    const line = sel && this.page(sel.page)?.lines[sel.focus.line];
     if (!sel || !line) return;
-    const focus = edge === "start" ? 0 : line.elements.length;
-    this.set({ selection: { ...sel, focus, anchor: extend ? sel.anchor : focus }, notice: null });
+    const focus = { line: sel.focus.line, index: edge === "start" ? 0 : line.elements.length };
+    this.show({ page: sel.page, focus, anchor: extend ? sel.anchor : focus });
   }
 
-  /** キャレットを、隣の行（step が 1 なら次、-1 なら前）へ */
-  moveLine(step: 1 | -1): void {
+  /** キャレットを、隣の行（step が 1 なら次、-1 なら前）へ。選択を伸ばしていて隣の行がなければ、行の端へ */
+  moveLine(step: 1 | -1, extend = false): void {
     const sel = this.snapshot.selection;
     const page = sel && this.page(sel.page);
-    const line = page?.lines[sel!.line];
+    const line = page?.lines[sel!.focus.line];
     if (!sel || !page || !line) return;
-    const to = page.neighbour(sel.line, step, line.stops[sel.focus]!);
-    if (!to || page.lines[to.line]!.locked) return;
-    this.set({ selection: { page: sel.page, line: to.line, anchor: to.index, focus: to.index }, notice: null });
+    const to = page.neighbour(sel.focus.line, step, line.stops[sel.focus.index]!);
+    if (!to || page.lines[to.line]!.locked) {
+      if (extend) this.moveToEdge(step < 0 ? "start" : "end", true);
+      return;
+    }
+    this.show({ page: sel.page, focus: to, anchor: extend ? sel.anchor : to });
   }
 
-  selectLine(): void {
+  /** キャレットのある段落の全体を選ぶ */
+  selectParagraph(): void {
     const sel = this.snapshot.selection;
-    const line = sel && this.line(sel);
-    if (sel && line) this.set({ selection: { ...sel, anchor: 0, focus: line.elements.length }, notice: null });
+    const page = sel && this.page(sel.page);
+    if (sel && page?.lines[sel.focus.line]) this.show(paragraphOf(page, sel.page, sel.focus.line));
   }
 
-  /** 選んでいる文字列 */
+  /** 選んでいる文字列（行の切れ目は文のとおりに、段落の切れ目は改行で） */
   selectedText(): string {
     const sel = this.snapshot.selection;
-    const line = sel && this.line(sel);
-    if (!sel || !line) return "";
-    return line.elements.slice(Math.min(sel.anchor, sel.focus), Math.max(sel.anchor, sel.focus)).map(elementText).join("");
+    const page = sel && this.valid(sel) ? this.page(sel.page) : null;
+    return sel && page ? page.textBetween(...ordered(sel)) : "";
   }
 
-  /** 文字列を入れる（選択があれば置き換える）。改行は入れられないので、空白にする */
+  /** 文字列を入れる（選択があれば置き換える）。改行は、段落の切れ目 */
   insert(text: string): void {
-    const clean = text.replace(/\r\n?|[\n\t\v\f]/g, " ");
+    const clean = text.replace(/\r\n?|[\u2028\u2029]/g, "\n").replace(/[\t\v\f]/g, " ");
     if (clean === "") return;
-    if (this.snapshot.ghost) return this.refill(clean);
+    const pending = this.pending;
+    if (pending?.kind === "emptied") return this.refill(pending, clean);
+    const single = [...clean].length === 1 && clean !== "\n";
+    // 空の段落に打つ：その数の改行と一緒に、最後の字の終わりへ
+    if (pending) return this.apply(pending.page, { from: pending.anchor, to: pending.anchor, text: "\n".repeat(pending.open) + clean }, single ? "type" : null);
     const sel = this.snapshot.selection;
-    if (sel) this.replace(sel, Math.min(sel.anchor, sel.focus), Math.max(sel.anchor, sel.focus), clean, sel.anchor === sel.focus && [...clean].length === 1 ? "type" : null);
-  }
-
-  /** 選択を消す。選択がなければ、キャレットの前（step が -1）・後ろ（1）の字（unit が word なら語）を消す */
-  remove(step: 1 | -1, unit: "element" | "word" = "element"): void {
-    const sel = this.snapshot.selection;
-    const line = sel && this.line(sel);
-    if (!sel || !line) return;
-    let from = Math.min(sel.anchor, sel.focus);
-    let to = Math.max(sel.anchor, sel.focus);
-    const caret = from === to;
-    if (caret) {
-      const edge = unit === "word" ? this.wordEdge(line, from, step) : Math.min(line.elements.length, Math.max(0, from + step));
-      [from, to] = [Math.min(from, edge), Math.max(to, edge)];
-    }
-    if (from !== to) this.replace(sel, from, to, "", caret && unit === "element" ? "erase" : null);
+    if (!sel) return;
+    const [from, to] = ordered(sel);
+    this.apply(sel.page, { from, to, text: clean }, single && same(from, to) ? "type" : null);
   }
 
   /**
-   * kind：1字ずつ打った（type）・1字ずつ消した（erase）なら、続きを取り消しの1つの単位にまとめる。
-   * similar：書体にない字を、似た書体から補ってよいか（同じ書体を探したあとに、もう一度呼ぶ）
+   * 選択を消す。選択がなければ、キャレットの前（step が -1）・後ろ（1）の字（unit が word なら語）を消す。行の端では
+   * 行の切れ目を、段落の端では段落の切れ目を消す（隣の段落とつながる）
    */
-  private replace(sel: Selection, from: number, to: number, text: string, kind: "type" | "erase" | null, similar = false): void {
-    const page = this.page(sel.page);
-    const line = page?.lines[sel.line];
-    if (!page || !line) return;
-    let result;
-    try {
-      result = page.replace(sel.line, { from, to, text }, similar ? { similar: true } : {});
-    } catch (e) {
-      if (!(e instanceof EditError)) throw e;
-      return this.set({ notice: this.say(line.locked ? LOCKED[line.locked] : "この箇所は、ほかを変えずに書き換えることができないため、編集しませんでした。") });
+  remove(step: 1 | -1, unit: "element" | "word" = "element"): void {
+    const pending = this.pending;
+    if (pending) {
+      // 空の段落で後退：空の段落を1つ減らす。なくなれば、キャレットは最後の字の終わりへ戻る
+      if (pending.kind !== "open" || step > 0) return;
+      if (pending.open <= 1) return this.show(caretAt(pending.page, pending.anchor));
+      return this.apply(pending.page, { from: pending.anchor, to: pending.anchor, text: "\n".repeat(pending.open - 1) }, null);
     }
-    if (result.rejected.length > 0) {
-      const revision = this.editor.revision;
-      const again = (allowSimilar: boolean) => {
-        if (this.editor.revision === revision && this.snapshot.selection === sel) this.replace(sel, from, to, text, kind, allowSimilar);
-      };
-      const give = () => {
-        if (this.snapshot.selection === sel) this.set({ notice: this.say(missing(result.rejected, this.similar)) });
-      };
-      if (!similar) {
-        // 書体に字形を足せる書体なら、まずパソコンに入っている同じ書体を探し、見つかればもう一度
-        const names = (result.wantedFonts ?? []).filter((n) => !this.asked.has(n));
-        if (names.length > 0 && hasLocalFonts()) {
-          for (const n of names) this.asked.add(n);
-          void this.addLocalFonts(names).then(
-            (added) => (added > 0 ? again(false) : this.similar ? again(true) : give()),
-            () => (this.similar ? again(true) : give()),
-          );
-          return;
-        }
-        // なければ、似た書体から
-        if (this.similar && result.wantedFonts) return this.replace(sel, from, to, text, kind, true);
-        return give();
-      }
-      // 似た書体：候補の書体をまだ読んでいなければ、読んでからもう一度
-      const ids = (result.wantedSimilar ?? []).filter((id) => !this.loaded.has(id));
-      if (ids.length > 0) {
-        void this.loadSimilar(ids).then(
-          (ok) => (ok ? again(true) : give()),
-          () => give(),
-        );
-        return;
-      }
-      return give();
+    const sel = this.snapshot.selection;
+    const line = sel && this.page(sel.page)?.lines[sel.focus.line];
+    if (!sel || !line) return;
+    const [from, to] = ordered(sel);
+    if (!same(from, to)) return this.apply(sel.page, { from, to, text: "" }, null);
+    if (unit === "word") {
+      const edge = this.wordEdge(line, from.index, step);
+      // 行の端からの語は、まず行の切れ目（下の、1つ分を消す）
+      if (edge !== from.index) return this.apply(sel.page, step < 0 ? { from: { line: from.line, index: edge }, to: from, text: "" } : { from, to: { line: from.line, index: edge }, text: "" }, null);
     }
-    if (!result.changed) {
-      // 文書は変わらない：同じ字への置き換えか、行の終わりの（あとに字がなく、文書に書けない）空白。
-      // キャレットは、編集器の決めた境目へ（行の終わりの空白は、編集器が行の要素として覚えている）
-      const n = this.page(sel.page)?.lines[sel.line]?.elements.length ?? 0;
-      const index = Math.min(result.index, n);
-      return this.set({ selection: { ...sel, anchor: index, focus: index }, notice: null });
-    }
-    const after = this.page(sel.page);
-    const at = after?.locate(result.caret, 0.05) ?? after?.locate(result.caret, 0.5 * line.line.size) ?? null;
-    const selection = at && !after!.lines[at.line]!.locked ? { page: sel.page, line: at.line, anchor: at.index, focus: at.index } : null;
-    let ghost: Ghost | null = null;
-    if (!selection && text === "" && to - from === line.elements.length) {
-      // 行の字をすべて消した：行の始まりにキャレットを残し、続けて打てるようにする
-      const s = result.caret[0] * line.direction[0] + result.caret[1] * line.direction[1];
-      ghost = { page: sel.page, top: PageEditor.point(line, s, line.baseline - line.ascent), bottom: PageEditor.point(line, s, line.baseline + line.descent) };
-    }
-    const space = /^\s+$/u.test(text);
-    const run = this.run;
-    const joins = kind !== null && run !== null && run.kind === kind && run.at === sel && !(kind === "type" && run.space && !space) && this.editor.joinLast();
-    const previous = joins ? this.done.pop() : undefined;
-    this.done.push({ before: previous ? previous.before : sel, after: selection, ghost });
-    this.undone.length = 0;
-    this.run = kind !== null && selection ? { kind, at: selection, space } : null;
-    // 似た書体で補った字は、小さく知らせる
-    const used = result.similar ?? [];
-    const notice = used.length > 0 ? this.say(similarNotice(used), "info") : null;
-    this.set({ selection, ghost, notice, dirty: true });
+    this.apply(sel.page, { at: from, erase: step }, unit === "element" ? "erase" : null);
   }
 
-  /** 字をすべて消した行に、打ち直す：消したことを取り消して、行の全体を置き換える */
-  private refill(text: string): void {
+  /**
+   * 編集を1つ行い、結果のとおりにキャレットを置く。kind：1字ずつ打った（type）・1字ずつ消した（erase）なら、
+   * 続きを取り消しの1つの単位にまとめる。similar：書体にない字を、似た書体から補ってよいか（同じ書体を探した
+   * あとに、もう一度呼ぶ）
+   */
+  private apply(pageIndex: number, change: { from: Position; to: Position; text: string } | { at: Position; erase: 1 | -1 }, kind: "type" | "erase" | null, similar = false): void {
+    const page = this.page(pageIndex);
+    const [from, to] = "at" in change ? [change.at, change.at] : [change.from, change.to];
+    const origin = page?.lines[from.line];
+    if (!page || !origin || !page.lines[to.line]) return;
+    const sel = this.snapshot.selection;
+    const pending = this.pending;
+    // 字がすべてなくなったときに、打ち直す範囲：選んで消したならその範囲、1つずつ消したなら最後の字のあった行の全体
+    const whole = from.line === to.line ? { from: { line: from.line, index: 0 }, to: { line: from.line, index: origin.elements.length } } : { from, to };
+    let result: EditResult;
+    try {
+      result = "at" in change ? page.erase(change.at, change.erase) : page.edit(from, to, change.text, similar ? { similar: true } : {});
+    } catch (e) {
+      if (!(e instanceof EditError)) throw e;
+      const locked = origin.locked ?? page.lines[to.line]!.locked;
+      return this.set({ notice: this.say(locked ? LOCKED[locked] : CANNOT) });
+    }
+    if (result.refused) return this.set({ notice: this.say(refused(result.refused)) });
+    if (result.rejected.length > 0) {
+      return this.supply(result, similar, () => this.snapshot.selection === sel && this.pending === pending, (allow) => this.apply(pageIndex, change, kind, allow));
+    }
+    // キャレット：編集器の決めた行と境目。字のない所なら、点に描く
+    const after = this.page(pageIndex);
+    const at = result.position && after?.lines[result.position.line] && !after.lines[result.position.line]!.locked ? result.position : null;
+    let selection: Selection | null = at ? caretAt(pageIndex, at) : null;
+    let ghost: Ghost | null = null;
+    let next: Pending | null = null;
+    const emptied = result.changed && result.emptied === true;
+    if (result.open && result.anchor) {
+      // 終わりに続く空の段落：文書には書けない。次に打つ字と一緒に入れる
+      selection = null;
+      next = { kind: "open", page: pageIndex, anchor: result.anchor, open: result.open };
+      ghost = ghostAt(pageIndex, after?.lines[result.anchor.line] ?? origin, result.caret);
+    } else if (emptied) {
+      // 段落の字をすべて消した：段落の始まりにキャレットを残し、続けて打てるようにする
+      next = { kind: "emptied", page: pageIndex, ...whole };
+      ghost = ghostAt(pageIndex, origin, result.caret);
+    }
+    if (!result.changed) {
+      // 文書は変わらない：同じ字への置き換え、行の終わりの（あとに字がなく、文書に書けない）空白、空の段落
+      if (!selection && !next) return this.set({ notice: null });
+      this.pending = next;
+      return this.set({ selection, ghost, notice: null });
+    }
+    const space = "text" in change && /^\s+$/u.test(change.text);
+    const run = this.run;
+    // 字をすべて消した編集は、まとめない（打ち直すときに、この編集だけを取り消す）
+    const joins = kind !== null && !emptied && run !== null && run.kind === kind && run.at === sel && !(kind === "type" && run.space && !space) && this.editor.joinLast();
+    const previous = joins ? this.done.pop() : undefined;
+    // 取り消したときのキャレット：編集の前の選択。空の段落に打ったのなら、その手前の字の終わり
+    const before = previous ? previous.before : (sel ?? (pending?.kind === "open" ? caretAt(pending.page, pending.anchor) : null));
+    this.done.push({ before, after: selection, ghost, pending: next });
+    this.undone.length = 0;
+    this.run = kind !== null && selection ? { kind, at: selection, space } : null;
+    this.pending = next;
+    this.set({ selection, ghost, notice: this.told(result), dirty: true });
+  }
+
+  /** 字をすべて消した段落に、打ち直す：消したことを取り消して、消した範囲を置き換える */
+  private refill(pending: Pending & { kind: "emptied" }, text: string, similar = false): void {
     this.run = null;
     const step = this.done[this.done.length - 1];
-    if (!step?.before || !this.editor.undo()) return this.set({ ghost: null });
-    const sel = step.before;
-    const page = this.page(sel.page);
-    const line = page?.lines[sel.line];
-    let result = null;
+    if (!step || !this.editor.undo()) return this.show(null);
+    const page = this.page(pending.page);
+    let result: EditResult | null = null;
     try {
-      result = page && line ? page.replace(sel.line, { from: 0, to: line.elements.length, text }) : null;
+      result = page ? page.edit(pending.from, pending.to, text, similar ? { similar: true } : {}) : null;
     } catch (e) {
       if (!(e instanceof EditError)) throw e;
     }
-    if (!result || result.rejected.length > 0) {
-      // 入れられなかった：消したままに戻す
+    if (!result || result.refused || result.rejected.length > 0) {
+      // 入れられなかった：消したままに戻す。書体にない字なら、字形を取り寄せて、もう一度
       this.editor.redo();
-      return this.set({ notice: this.say(result ? missing(result.rejected, this.similar) : "この箇所は、ほかを変えずに書き換えることができないため、編集しませんでした。") });
+      if (result && !result.refused) return this.supply(result, similar, () => this.pending === pending, (allow) => this.refill(pending, text, allow));
+      return this.set({ notice: this.say(!result ? CANNOT : refused(result.refused!)) });
     }
     this.done.pop();
-    const end = line!.elements.length;
+    const after = this.page(pending.page);
+    const at = result.position && after?.lines[result.position.line] && !after.lines[result.position.line]!.locked ? result.position : null;
+    const selection = at ? caretAt(pending.page, at) : null;
     if (!result.changed) {
       // 消す前と同じ文字列：消したことを取り消しただけ
       this.undone.push(step);
-      return this.set({ selection: { ...sel, anchor: end, focus: end }, ghost: null, notice: null });
+      return this.show(selection);
     }
-    const after = this.page(sel.page);
-    const at = after?.locate(result.caret, 0.05) ?? after?.locate(result.caret, 0.5 * line!.line.size) ?? null;
-    const selection = at ? { page: sel.page, line: at.line, anchor: at.index, focus: at.index } : null;
-    this.done.push({ before: sel, after: selection, ghost: null });
+    let ghost: Ghost | null = null;
+    let next: Pending | null = null;
+    if (result.open && result.anchor && after) {
+      next = { kind: "open", page: pending.page, anchor: result.anchor, open: result.open };
+      ghost = ghostAt(pending.page, after.lines[result.anchor.line]!, result.caret);
+    }
+    this.done.push({ before: step.before, after: next ? null : selection, ghost, pending: next });
     this.undone.length = 0;
-    this.set({ selection, ghost: null, notice: null, dirty: true });
+    this.pending = next;
+    this.set({ selection: next ? null : selection, ghost, notice: this.told(result), dirty: true });
   }
 
   undo(): void {
@@ -378,6 +475,7 @@ export class EditSession {
     if (!this.editor.undo()) return;
     const step = this.done.pop();
     if (step) this.undone.push(step);
+    this.pending = null;
     this.set({ selection: this.valid(step?.before ?? null), ghost: null, notice: null, dirty: true });
   }
 
@@ -386,6 +484,7 @@ export class EditSession {
     if (!this.editor.redo()) return;
     const step = this.undone.pop();
     if (step) this.done.push(step);
+    this.pending = step?.pending ?? null;
     this.set({ selection: this.valid(step?.after ?? null), ghost: step?.ghost ?? null, notice: null, dirty: true });
   }
 
@@ -432,12 +531,30 @@ export class EditSession {
     return ok;
   }
 
+  /** 選択が、今のページの行に当たるか（当たらなければ null） */
   private valid(sel: Selection | null): Selection | null {
-    const line = sel && this.line(sel);
-    if (!sel || !line || line.locked) return null;
-    const n = line.elements.length;
-    return sel.anchor <= n && sel.focus <= n ? sel : null;
+    const page = sel && this.page(sel.page);
+    if (!sel || !page) return null;
+    for (const at of [sel.anchor, sel.focus]) {
+      const line = page.lines[at.line];
+      if (!line || line.locked || at.index > line.elements.length) return null;
+    }
+    return sel;
   }
+}
+
+/** 行 line のある段落の全体の選択 */
+function paragraphOf(page: PageEditor, index: number, line: number): Selection {
+  const lines = page.paragraphs[page.paragraphOf(line)] ?? [line];
+  const last = lines[lines.length - 1]!;
+  return { page: index, anchor: { line: lines[0]!, index: 0 }, focus: { line: last, index: page.lines[last]!.elements.length } };
+}
+
+/** 点 at（ベースラインの上）に立つキャレット。高さと向きは、行 line のもの */
+function ghostAt(page: number, line: EditableLine, at: Vector): Ghost {
+  const s = at[0] * line.direction[0] + at[1] * line.direction[1];
+  const t = at[0] * line.normal[0] + at[1] * line.normal[1];
+  return { page, top: PageEditor.point(line, s, t - line.ascent), bottom: PageEditor.point(line, s, t + line.descent) };
 }
 
 /** Local Font Access のフォント（使う分だけ） */

@@ -1,10 +1,10 @@
-// ページの上に重ねる編集の層：行の上でのポインターの操作、キャレットと選択の表示、キーボードと IME の入力。
+// ページの上に重ねる編集の層：行の上でのポインターの操作、キャレットと選択（行をまたぐ）の表示、キーボードと IME の入力。
 // 文字はページの画（pdf.js が描いたもの）そのもので、ここには置かない。入力は、キャレットの位置に置いた見えない
 // textarea で受ける（IME の候補の窓がキャレットのそばに出る。変換中の文字列は、その textarea を見せて表示する）。
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { PageEditor, type EditableLine, type Vector } from "@pdf-editor/core";
 import type { PageGeometry } from "../view/PdfView";
-import type { EditSession } from "./session";
+import { ordered, type EditSession } from "./session";
 
 /** 行の枠から、これだけ離れたところまでを行の上とみなす（CSS px） */
 const REACH = 5;
@@ -44,13 +44,32 @@ export function PageOverlay({ session, page, geometry }: Props) {
   const selection = snap.selection?.page === page ? snap.selection : null;
   const ghost = snap.ghost?.page === page ? snap.ghost : null;
   const editor = selection || hover ? session.page(page) : null;
-  const line = selection ? (editor?.lines[selection.line] ?? null) : null;
+  /** キャレットのある行 */
+  const line = selection ? (editor?.lines[selection.focus.line] ?? null) : null;
   const active = !!(selection && line) || !!ghost;
+  const collapsed = !selection || (selection.anchor.line === selection.focus.line && selection.anchor.index === selection.focus.index);
+  /** キャレットのある段落の、ほかの行（打つと一緒に組み直される範囲） */
+  const siblings = selection && line && editor ? (editor.paragraphs[editor.paragraphOf(selection.focus.line)] ?? []).filter((i) => i !== selection.focus.line) : [];
+  /**
+   * 選択の、行ごとの範囲（行の向きの座標）。行の後ろの切れ目まで選んでいる行は、行の終わりの少し先まで塗る
+   * （切れ目だけを選んでいても、見える）
+   */
+  const selected: { line: EditableLine; from: number; to: number; key: number }[] = [];
+  if (selection && editor && !collapsed) {
+    const [from, to] = ordered(selection);
+    for (let i = from.line; i <= to.line; i++) {
+      const l = editor.lines[i];
+      if (!l) continue;
+      const a = l.stops[i === from.line ? from.index : 0]!;
+      const b = l.stops[i === to.line ? to.index : l.elements.length]! + (i < to.line ? 0.25 * l.line.size : 0);
+      if (a < b) selected.push({ line: l, from: a, to: b, key: i });
+    }
+  }
 
   // キャレット（上端・下端。表示の座標）
   let caret: { top: Vector; bottom: Vector } | null = null;
   if (selection && line) {
-    const s = line.stops[selection.focus] ?? line.stops[line.stops.length - 1]!;
+    const s = line.stops[selection.focus.index] ?? line.stops[line.stops.length - 1]!;
     caret = { top: toView(PageEditor.point(line, s, line.baseline - line.ascent)), bottom: toView(PageEditor.point(line, s, line.baseline + line.descent)) };
   } else if (ghost) caret = { top: toView(ghost.top), bottom: toView(ghost.bottom) };
 
@@ -89,7 +108,7 @@ export function PageOverlay({ session, page, geometry }: Props) {
     const again = now - k.time < MULTI_CLICK_MS && Math.hypot(ev.clientX - k.x, ev.clientY - k.y) < MULTI_CLICK_DISTANCE;
     clicks.current = { time: now, x: ev.clientX, y: ev.clientY, count: again ? k.count + 1 : 1 };
     const count = clicks.current.count;
-    session.press(page, pointOf(ev), REACH / unit, ev.shiftKey ? "extend" : count === 2 ? "word" : count >= 3 ? "line" : "caret");
+    session.press(page, pointOf(ev), REACH / unit, ev.shiftKey ? "extend" : count === 2 ? "word" : count >= 3 ? "paragraph" : "caret");
     if (session.getSnapshot().selection?.page === page) {
       dragging.current = count === 1;
       root.current!.setPointerCapture(ev.pointerId);
@@ -134,9 +153,12 @@ export function PageOverlay({ session, page, geometry }: Props) {
     const word = isMac ? ev.altKey : ev.ctrlKey;
     const handled = () => ev.preventDefault();
     if (ghost && !selection) {
-      // 字をすべて消した行：打てば入る。ほかのキーは、キャレットを片づけるだけ
+      // 字のない所のキャレット（字をすべて消した段落・改行で作った空の段落）：打てば入る。改行は空の段落を足し、
+      // 後退は減らす（どちらも、できる所でだけ）。ほかのキーでは動かない
       if (ev.key === "Escape") handled(), session.clear();
-      else if (ev.key === "Backspace" || ev.key === "Delete" || ev.key === "Enter" || ev.key.startsWith("Arrow")) handled();
+      else if (ev.key === "Enter") handled(), session.insert("\n");
+      else if (ev.key === "Backspace") handled(), session.remove(-1);
+      else if (ev.key === "Delete" || ev.key.startsWith("Arrow") || ev.key === "Home" || ev.key === "End") handled();
       return;
     }
     switch (ev.key) {
@@ -150,8 +172,7 @@ export function PageOverlay({ session, page, geometry }: Props) {
         if ("along" in to) {
           if (isMac && ev.metaKey) session.moveToEdge(to.along > 0 ? "end" : "start", ev.shiftKey);
           else session.move(to.along, ev.shiftKey, word ? "word" : "element");
-        } else if (ev.shiftKey) session.moveToEdge(to.across > 0 ? "end" : "start", true);
-        else session.moveLine(to.across);
+        } else session.moveLine(to.across, ev.shiftKey);
         return;
       }
       case "Home":
@@ -163,14 +184,15 @@ export function PageOverlay({ session, page, geometry }: Props) {
         handled();
         return session.remove(ev.key === "Backspace" ? -1 : 1, word ? "word" : "element");
       case "Enter":
+        // 改行は、段落の切れ目（キャレットから後ろが、次の行から新しい段落になる）
         handled();
-        return session.notify("改行は、まだ入れられません（いまは、行の中の文字を書き換えられます）。");
+        return session.insert("\n");
       case "Escape":
         handled();
         return session.clear();
       case "a":
       case "A":
-        if (mod) handled(), session.selectLine();
+        if (mod) handled(), session.selectParagraph();
         return;
     }
   }
@@ -200,14 +222,18 @@ export function PageOverlay({ session, page, geometry }: Props) {
       style={{ position: "absolute", inset: 0, overflow: "hidden", cursor: hover ? (hover.locked ? "not-allowed" : "text") : "default", userSelect: "none", WebkitUserSelect: "none" }}
     >
       <svg width="100%" height="100%" style={{ position: "absolute", inset: 0, pointerEvents: "none" }} aria-hidden="true">
-        {hovered && (!selection || hover!.line !== selection.line) && (
+        {hovered && (!selection || hover!.line !== selection.focus.line) && (
           <polygon className={hover!.locked ? "line-hover locked" : "line-hover"} points={box(hovered, hovered.stops[0]!, hovered.stops[hovered.stops.length - 1]!)} />
         )}
+        {siblings.map((i) => {
+          const l = editor!.lines[i]!;
+          return <polygon key={i} className="paragraph-active" data-paragraph-line="" points={box(l, l.stops[0]!, l.stops[l.stops.length - 1]!)} />;
+        })}
         {selection && line && <polygon className="line-active" points={box(line, line.stops[0]!, line.stops[line.stops.length - 1]!)} />}
-        {selection && line && selection.anchor !== selection.focus && (
-          <polygon className="selection" data-selection="" points={box(line, line.stops[Math.min(selection.anchor, selection.focus)]!, line.stops[Math.max(selection.anchor, selection.focus)]!)} />
-        )}
-        {caret && (!selection || selection.anchor === selection.focus) && !composing && (
+        {selected.map((s) => (
+          <polygon key={s.key} className="selection" data-selection="" points={box(s.line, s.from, s.to)} />
+        ))}
+        {caret && collapsed && !composing && (
           <line
             // 動かすたびに点滅をやり直す（動かした直後は必ず見える）
             key={`${caretKey}:${snap.revision}`}
@@ -224,7 +250,7 @@ export function PageOverlay({ session, page, geometry }: Props) {
         <textarea
           ref={input}
           className={composing ? "edit-input composing" : "edit-input"}
-          aria-label="選んだ行の文字を編集"
+          aria-label="選んだ段落の文字を編集"
           autoCapitalize="off"
           autoCorrect="off"
           autoComplete="off"
