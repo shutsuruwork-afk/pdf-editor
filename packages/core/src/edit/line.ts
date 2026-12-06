@@ -113,7 +113,7 @@ function penAxis(run: TextRun): Vector {
 }
 
 /** ペンの座標 1 が、行の向きにどれだけ進むか */
-function penScale(run: TextRun, direction: Vector): number {
+export function penScale(run: TextRun, direction: Vector): number {
   return dot(penAxis(run), direction);
 }
 
@@ -270,7 +270,7 @@ type Planned = LineElement | NewCell;
 const isLetter = (e: Planned | null | undefined): boolean => !!e && e.kind !== "gap" && !/^\s+$/u.test(e.text);
 
 /** 行の字と字の間の、ふつうの間隔（字詰めの中央値）。字間を TJ の数で空けた行では、その字間 */
-function usualLead(elements: readonly LineElement[]): number {
+export function usualLead(elements: readonly LineElement[]): number {
   const leads: number[] = [];
   elements.forEach((e, i) => {
     if (e.kind === "cell" && isLetter(e) && isLetter(elements[i - 1])) leads.push(e.lead);

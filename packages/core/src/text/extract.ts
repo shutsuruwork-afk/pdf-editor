@@ -113,6 +113,13 @@ export interface TextRun {
    * 字間・語間・横の倍率・立ち上がり・描画モード・色・行の行列）は入らない。
    */
   readonly context: number;
+  /** 切り抜きの範囲（PageShape.clip と同じ：囲む矩形の重なり。切り抜いていなければ null） */
+  readonly clip: Box | null;
+  /**
+   * 切り抜きが、ちょうど clip の矩形か（切り抜きの経路がどれも軸に平行な矩形1つ・字の形での切り抜きなし）。
+   * そうなら、矩形の中に置いた字は切り抜かれない。そうでなければ、矩形の中でも見えないことがある
+   */
+  readonly clipExact: boolean;
   /** 実行の始まりと終わりのペンの座標（行の行列からの変位。横書きは x、縦書きは y に進む） */
   readonly start: readonly [number, number];
   readonly end: readonly [number, number];
@@ -282,13 +289,15 @@ interface State {
   dashed: boolean;
   /** 切り抜きの範囲（PageShape.clip） */
   clip: Box | null;
+  /** 切り抜きが、ちょうど clip の矩形か（TextRun.clipExact） */
+  clipExact: boolean;
   /** 字の形で切り抜いている（PageShape.throughText） */
   textClip: boolean;
 }
 
 /** 初期のグラフィックス状態（§8.4.1）のうち、文字に関わるもの */
 function initialState(ctm: Matrix): State {
-  return { ctm, font: null, fontSize: 0, charSpacing: 0, wordSpacing: 0, hScale: 1, scaling: 100, fontName: null, fillLocal: true, strokeLocal: true, context: 0, leading: 0, rise: 0, renderMode: 0, fill: BLACK, stroke: BLACK, fillAlpha: 1, strokeAlpha: 1, opacity: 1, lineWidth: 1, dashed: false, clip: null, textClip: false };
+  return { ctm, font: null, fontSize: 0, charSpacing: 0, wordSpacing: 0, hScale: 1, scaling: 100, fontName: null, fillLocal: true, strokeLocal: true, context: 0, leading: 0, rise: 0, renderMode: 0, fill: BLACK, stroke: BLACK, fillAlpha: 1, strokeAlpha: 1, opacity: 1, lineWidth: 1, dashed: false, clip: null, clipExact: true, textClip: false };
 }
 
 /** 1ページで実行する命令の上限の既定値（入れ子のフォームで指数的に増える入力を止める） */
@@ -569,6 +578,7 @@ class Run {
       }
       // W・W*（§8.5.4）：切り抜きは、この経路を描いた後から効く
       if (path.clip && box[0] <= box[2]) s.clip = intersect(s.clip, box);
+      if (path.clip && !(path.curves === 0 && rectangle(path.lines, box))) s.clipExact = false;
       if (path.clip) s.context = this.context(s.context, `${path.evenOdd ? "W*" : "W"} ${path.hash[0]} ${path.hash[1]} ${box.join(" ")}`);
       path = { lines: [], closing: [], curves: 0, box: [Infinity, Infinity, -Infinity, -Infinity], sx: 0, sy: 0, x: 0, y: 0, started: false, open: false, clip: false, evenOdd: false, hash: newHash() };
     };
@@ -607,6 +617,8 @@ class Run {
         fillLocal: s.fillLocal,
         strokeLocal: s.strokeLocal,
         context: s.context,
+        clip: s.clip,
+        clipExact: s.clipExact && !s.textClip,
         start: [px, py] as const,
         end: [px, py] as readonly [number, number],
         first,
@@ -977,6 +989,8 @@ class Run {
       const xs = [bbox[0], bbox[2]].flatMap((x) => [bbox[1], bbox[3]].map((y) => x * c[0] + y * c[2] + c[4]));
       const ys = [bbox[0], bbox[2]].flatMap((x) => [bbox[1], bbox[3]].map((y) => x * c[1] + y * c[3] + c[5]));
       if ([...xs, ...ys].every(Number.isFinite)) inner.clip = intersect(state.clip, [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]);
+      // 回した・傾けたフォームの枠は、軸に平行な矩形ではない
+      if (!((c[1] === 0 && c[2] === 0) || (c[0] === 0 && c[3] === 0))) inner.clipExact = false;
     }
     // 透明グループ（§11.6.6）：中は不透明度 1 から始まり、描いた全体に、呼んだ時点の（塗りの）不透明度が掛かる
     const group = asDict(this.doc.resolve(stream.dict.get("Group")));
@@ -1033,6 +1047,22 @@ function box(doc: PdfDocument, o: PdfObject | undefined): [number, number, numbe
 }
 
 /** 2つの切り抜きの範囲の重なり（null は切り抜きなし） */
+/** 辺（x0 y0 x1 y1 の並び）が、ちょうど box の4辺（軸に平行な矩形1つ）か */
+function rectangle(lines: readonly number[], box: Box): boolean {
+  if (lines.length !== 16) return false;
+  const sides = [0, 0, 0, 0];
+  for (let i = 0; i < 16; i += 4) {
+    const [x0, y0, x1, y1] = [lines[i]!, lines[i + 1]!, lines[i + 2]!, lines[i + 3]!];
+    const across = Math.min(x0, x1) === box[0] && Math.max(x0, x1) === box[2];
+    const up = Math.min(y0, y1) === box[1] && Math.max(y0, y1) === box[3];
+    if (y0 === y1 && across && (y0 === box[1] || y0 === box[3])) sides[y0 === box[1] ? 0 : 1]!++;
+    else if (x0 === x1 && up && (x0 === box[0] || x0 === box[2])) sides[x0 === box[0] ? 2 : 3]!++;
+    else return false;
+  }
+  // 幅か高さが 0 の矩形（何も見えない切り抜き）は、同じ側に辺が重なる
+  return sides.every((n) => n >= 1) || box[0] === box[2] || box[1] === box[3];
+}
+
 function intersect(a: Box | null, b: Box): Box {
   return a ? [Math.max(a[0], b[0]), Math.max(a[1], b[1]), Math.min(a[2], b[2]), Math.min(a[3], b[3])] : b;
 }

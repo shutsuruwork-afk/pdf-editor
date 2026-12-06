@@ -239,6 +239,27 @@ describe("text extraction", () => {
     expect(t.runs[2]!.context).not.toBe(t.runs[0]!.context);
   });
 
+  it("tells whether the clip is exactly its box", () => {
+    const t = pageText(
+      "BT /F1 10 Tf (a) Tj ET q 10 20 300 40 re W n BT (b) Tj ET 50 0 100 100 re W* n BT (c) Tj ET Q " +
+        "q 0 0 m 100 0 l 50 80 l h W n BT (d) Tj ET Q q 0 0 m 100 0 l 100 50 l 0 50 l h W n BT (e) Tj ET Q " +
+        "q 0.8 0.6 -0.6 0.8 0 0 cm 0 0 100 50 re W n BT (f) Tj ET Q q 0 0 100 50 re 200 0 100 50 re W n BT (g) Tj ET Q " +
+        "BT 7 Tr (h) Tj 0 Tr ET BT (i) Tj ET",
+    );
+    const run = (text: string) => t.chars.find((c) => c.text === text)!.run;
+    expect([run("a").clip, run("a").clipExact]).toEqual([null, true]);
+    // 矩形の重なりは、矩形
+    expect([run("b").clip, run("b").clipExact]).toEqual([[10, 20, 310, 60], true]);
+    expect([run("c").clip, run("c").clipExact]).toEqual([[50, 20, 150, 60], true]);
+    // 三角形・回した矩形・2つの矩形は、囲む矩形より狭い。線で描いた矩形は、矩形
+    expect([run("d").clip, run("d").clipExact]).toEqual([[0, 0, 100, 80], false]);
+    expect([run("e").clip, run("e").clipExact]).toEqual([[0, 0, 100, 50], true]);
+    expect(run("f").clipExact).toBe(false);
+    expect([run("g").clip, run("g").clipExact]).toEqual([[0, 0, 300, 50], false]);
+    // 字の形で切り抜いた後は、どこに置いても見えるとは限らない
+    expect([run("h").clipExact, run("i").clipExact]).toEqual([true, false]);
+  });
+
   it("reads on when a font is missing, and says so", () => {
     const t = pageText("BT (x) Tj /F9 10 Tf (y) Tj ET");
     expect(text(t)).toBe("");

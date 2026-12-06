@@ -1,0 +1,1043 @@
+// 段落の編集と組み直し（Phase 4。設計は docs/plan.md の「決定の記録」2026-12-06）。
+//
+// 段落（推定した段落）を、読む順の要素の列として見る：行の要素（セル・隙間。line.ts）を行の順につなぎ、行の間には
+// 「行の切れ目」、段落の間には「段落の切れ目」を置く。編集は、この列の範囲を文字列で置き換えること（"\n" は段落の
+// 切れ目）。置き換えた列を、段落の組みの形（行の幅の限り・そろえ方・字下げ・行送り）で行に組み直し、動いた字の
+// 新しい位置を、書き戻し（patch.ts）に渡す。
+//
+// - 字は、元の命令に残したまま動かす。行の切れ目がどこに移っても、字の読む順は変わらないので、描く順（＝読む順）も
+//   印つきコンテンツも元のまま。別の行へ動いた字は、書き戻しが行の行列を置いて描き、戻す。
+// - 変えなくてよい行は変えない。元の行の切れ目は、次の語が入らなかった（幅の限りで決まった）切れ目か、入るのに
+//   折った（作者が選んだ）切れ目。前者は、詰め直せば同じ所で切れる。後者は、消すまで保つ。だから、編集していない
+//   行は組み直しても元と同じ行になり、同じ場所の同じ行は1字も書き換えない。
+// - 幅は、元の字の幅と間隔（字詰め）で測る。両端ぞろえの段落だけ、語の間を元の広げ方に戻して測り、組んだ行の
+//   語の間を広げ直す。
+// - 改行するのは、語の区切り（空白・隙間・行の切れ目）と、和文の字の間（禁則つき）と、ハイフンの後ろ。新しく
+//   ハイフンで分けることはしない。
+
+import type { FontGlyph, PdfFont } from "../font/font";
+import { glyphAdvance, type PageShape, type PageText, type TextChar, type TextRun } from "../text/extract";
+import type { TextLayout, Vector } from "../text/layout";
+import { codeBytes, type FontEncoders } from "./encode";
+import { inferAnchor, penScale, usualLead, type EditableLine, type LineCell, type LineElement } from "./line";
+import { EditError, type PlacedGlyph } from "./patch";
+
+/** 行の中の位置：行（PageEditor.lines の番号）と、その行の境目（stops の番号） */
+export interface Position {
+  readonly line: number;
+  readonly index: number;
+}
+
+/** 段落として組み直せない理由 */
+export type ReflowProblem =
+  | "locked" // 段落に、編集できない行がある
+  | "container" // 段落の字が、複数のコンテンツ（ページとフォームなど）にまたがる
+  | "direction" // 段落の行の向きがそろっていない
+  | "clip"; // 動かした先で、字が切り抜かれる（行ごとに切り抜いて描いた文書など）
+
+/** 組み直した後の行 */
+export interface ComposedLine {
+  readonly direction: Vector;
+  /** ベースライン（行送りの向きの座標）と、字の範囲（行の向きの座標） */
+  readonly baseline: number;
+  readonly start: number;
+  readonly end: number;
+  /** 組み直した後の段落の番号（編集した範囲の中で、0 から） */
+  readonly paragraph: number;
+  /** 元の行の場所でない（足した行） */
+  readonly added: boolean;
+  /** 字がない（空の段落） */
+  readonly empty: boolean;
+}
+
+/** 組み直しに使う、ページの読み取り（PageEditor が持つもの） */
+export interface ParagraphPage {
+  readonly text: PageText;
+  readonly layout: TextLayout;
+  readonly lines: readonly EditableLine[];
+  /** 段落ごとの行（lines の番号。読む順で、続き番号） */
+  readonly paragraphs: readonly (readonly number[])[];
+  readonly bounds: readonly [number, number, number, number];
+  /** ページにある語（小文字）。行の終わりのハイフンを、つないだときに消してよいかを決める */
+  vocabulary(): ReadonlySet<string>;
+}
+
+export interface ParagraphPlan {
+  /** 組み直せない理由。あれば、ほかの項目は空（呼ぶ側は、行の中の編集に切り替えるか、断る） */
+  readonly problem: ReflowProblem | null;
+  /** 書き換える命令の実行と、新しい字の並び（空なら、文書に書くことはない） */
+  readonly patches: Map<TextRun, PlacedGlyph[]>;
+  /** 入れられなかった字と、それを持たない書体（planLineEdit と同じ） */
+  readonly rejected: string[];
+  readonly missing: ReadonlyMap<PdfFont, readonly string[]>;
+  /** 編集後のキャレット（ユーザー空間の点。ベースラインの上） */
+  readonly caret: Vector;
+  /** 編集した範囲の段落の、組み直した後の行（読む順） */
+  readonly lines: readonly ComposedLine[];
+  /**
+   * 終わりに続く、空の段落の数：文書には書けない（字のない行は描けない）。呼ぶ側が覚えておき、続けて入れる文字列の
+   * 前に、その数の "\n" を付けて、anchor の位置に入れる
+   */
+  readonly open: number;
+  /** 空の段落の手前の、最後の字の終わり（ユーザー空間の点） */
+  readonly anchor: Vector;
+  /** 足した行の数（元の行の場所でない行）と、それが、ほかの字や図形に重なるか */
+  readonly added: number;
+  readonly overlap: boolean;
+  /** キャレットのある行の終わりに残る、文書に書けない隙間の幅と、その行の最後の字（PlannedEdit と同じ意味） */
+  readonly trailing: readonly number[];
+  /** 最後の字：書き戻す字（placed）と、元の字ならその番号（char） */
+  readonly last: { readonly placed?: PlacedGlyph; readonly char?: number } | null;
+}
+
+interface OldItem {
+  readonly kind: "old";
+  readonly e: LineElement;
+  /** 編集した範囲の行の番号（group の添字）と、行の中の要素の番号 */
+  readonly line: number;
+  readonly k: number;
+}
+type OldCell = OldItem & { readonly e: LineCell };
+interface NewItem {
+  readonly kind: "new";
+  readonly text: string;
+  readonly advance: number;
+  /** 手本のセルの字（主と重ね書き）ごとの、書くコード */
+  readonly glyphs: readonly { readonly bytes: Uint8Array; readonly glyph: FontGlyph }[];
+  /** 手本のセル：同じ命令の、その字の前（before）か後ろ（after）に、同じ状態で描く */
+  readonly model: OldCell;
+  readonly side: "before" | "after";
+}
+/** 新しい隙間（空白の字のない書体の空白） */
+interface GapItem {
+  readonly kind: "gap";
+  readonly width: number;
+}
+/** 行の切れ目。forced は、次の語が入るのに折った切れ目（消すまで保つ） */
+interface SoftItem {
+  readonly kind: "soft";
+  forced: boolean;
+}
+interface ParaItem {
+  readonly kind: "para";
+}
+type Item = OldItem | NewItem | GapItem | SoftItem | ParaItem;
+type Cell = OldCell | NewItem;
+
+const SPACE = /^\s+$/u;
+const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\u3000-\u303f\uff00-\uffef]/u;
+/** 行の始まりに置かない字（閉じる括弧・句読点・小書きの仮名など）と、行の終わりに置かない字（開く括弧） */
+const NO_START = /^[、。，．・：；？！゛゜ヽヾゝゞ々ー）〕］｝〉》」』】’”ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ,.:;?!)\]}%‰°′″]/u;
+const NO_END = /[（〔［｛〈《「『【‘“([{]$/u;
+const HYPHEN = /^[-\u2010\u00ad]$/u;
+const LETTERS = /^[\p{L}\p{M}]+$/u;
+/** 箇条の印・番号で始まる行（1行だけの段落のぶら下げを読む） */
+const MARKER = /^(?:[•◦▪■□●○◆◇▶►‣⁃∙·*–—-]|\(?[0-9]{1,3}[.)]|\(?[A-Za-z][.)]|\(?[ivxIVX]{1,4}[.)])$/u;
+
+const textOf = (i: Item): string => (i.kind === "old" ? (i.e.kind === "cell" ? i.e.text : " ") : i.kind === "new" ? i.text : i.kind === "gap" ? " " : "");
+const isCell = (i: Item | null | undefined): i is Cell => !!i && (i.kind === "new" || (i.kind === "old" && i.e.kind === "cell"));
+/** 語の区切り：空白の字・隙間・行の切れ目 */
+const isSep = (i: Item): boolean => i.kind === "gap" || i.kind === "soft" || (i.kind === "old" && i.e.kind === "gap") || (isCell(i) && SPACE.test(textOf(i)));
+const isInk = (i: Item | null | undefined): i is Cell => isCell(i) && !SPACE.test(textOf(i));
+const advanceOf = (i: Item): number => (i.kind === "old" ? (i.e.kind === "cell" ? i.e.advance : i.e.width) : i.kind === "new" ? i.advance : i.kind === "gap" ? i.width : 0);
+const lineOf = (i: OldItem | NewItem): number => (i.kind === "old" ? i.line : i.model.line);
+const median = (values: number[]): number | null => {
+  if (values.length === 0) return null;
+  values.sort((a, b) => a - b);
+  return values[values.length >> 1]!;
+};
+
+/** 段落の組みの形 */
+interface Shape {
+  /** そろえ方：始まり・終わり・中央・両端 */
+  readonly align: "start" | "end" | "center" | "justify";
+  /** 最初の行の始まり − 2行目からの始まり（字下げは正、ぶら下げは負） */
+  readonly indent: number;
+  /** 行送り（ベースラインの間隔） */
+  readonly pitch: number;
+  /**
+   * 行の幅の限り。始まりぞろえ・両端ぞろえでは、2行目からの始まりから行の終わりまで。終わりぞろえ・中央ぞろえでは
+   * 行の幅。分からなければ null（折り返さない）
+   */
+  measure: number | null;
+  /** 語の間の、ふつうの幅（両端ぞろえでは、広げる前の幅） */
+  readonly space: number;
+  /** 段落が、語の間に空白の字を描いているか（描いていなければ、隙間で空ける） */
+  readonly spaceGlyph: boolean;
+  /** 両端ぞろえ：語の間を、ふつうの幅の何倍まで詰めてよいか（元の行でいちばん詰めた行の倍率。1 以下） */
+  readonly shrink: number;
+}
+
+/** 行を置く場所 */
+interface Slot {
+  readonly baseline: number;
+  /** 元の行（group の添字）。足した場所は null */
+  readonly own: number | null;
+  /** 元の行の、字の始まりと終わり（足した場所は、上の行から受け継ぐ） */
+  readonly start: number;
+  readonly end: number;
+  /** 元の行が段落の最初の行だったかと、その段落の字下げ */
+  readonly wasFirst: boolean;
+  readonly indent: number;
+  readonly pitch: number;
+  readonly ascent: number;
+  readonly descent: number;
+}
+
+interface Unit {
+  readonly items: readonly Item[];
+  /** この後ろで、必ず改行する */
+  readonly forced: boolean;
+}
+
+interface Row {
+  readonly slot: Slot;
+  readonly paragraph: number;
+  readonly first: boolean;
+  /** 行の要素（行の切れ目は、空白の字・隙間に直したか、除いたもの。終わりの区切りも含む） */
+  readonly items: readonly Item[];
+  /** 要素ごとの、行の向きの位置（字の原点。隙間は始まり） */
+  readonly at: ReadonlyMap<Item, number>;
+  readonly start: number;
+  readonly end: number;
+  /** 元の行のまま（1字も動かさない） */
+  readonly kept: boolean;
+}
+
+/** 行の、字（空白でない）の終わり */
+function inkEnd(line: EditableLine): number {
+  for (let i = line.elements.length - 1; i >= 0; i--) {
+    const e = line.elements[i]!;
+    if (e.kind === "cell" && !SPACE.test(e.text)) return e.start + e.advance;
+  }
+  return line.stops[0] ?? 0;
+}
+
+/** 行の、語の間の幅（前の語の終わりから、次の語の始まりまで） */
+function wordSpaces(line: EditableLine): number[] {
+  const out: number[] = [];
+  let end: number | null = null;
+  let separated = false;
+  for (const e of line.elements) {
+    if (e.kind === "gap" || SPACE.test(e.text)) separated = true;
+    else {
+      if (end !== null && separated) out.push(e.start - end);
+      end = e.start + e.advance;
+      separated = false;
+    }
+  }
+  return out;
+}
+
+/**
+ * 段落の要素の列の範囲 [from, to) を text で置き換え、組み直す。from・to は、同じ段落でなくてもよい（間の段落も、
+ * 1つの列として扱う）。段落の切れ目だけを消したとき（段落の最初の行の頭での後退・最後の行の終わりでの削除）は、
+ * 切れ目を行の切れ目に替える（2つの段落が、1つの段落として流れる）。
+ */
+export function planParagraphEdit(page: ParagraphPage, from: Position, to: Position, text: string, encoders: FontEncoders): ParagraphPlan {
+  const { chars } = page.text;
+  if (from.line > to.line || (from.line === to.line && from.index > to.index)) [from, to] = [to, from];
+  const paragraphOf = (line: number) => page.paragraphs.findIndex((p) => p.includes(line));
+  const pa = paragraphOf(from.line);
+  const pb = paragraphOf(to.line);
+  if (pa < 0 || pb < 0) throw new EditError("no such line");
+  /** 編集する範囲の行 */
+  const group: { readonly line: EditableLine; readonly index: number; readonly para: number; readonly first: boolean; readonly last: boolean }[] = [];
+  for (let p = pa; p <= pb; p++) {
+    const lines = page.paragraphs[p]!;
+    lines.forEach((index, k) => group.push({ line: page.lines[index]!, index, para: p - pa, first: k === 0, last: k === lines.length - 1 }));
+  }
+  const failed = (problem: ReflowProblem): ParagraphPlan => ({ problem, patches: new Map(), rejected: [], missing: new Map(), caret: [0, 0], lines: [], open: 0, anchor: [0, 0], added: 0, overlap: false, trailing: [], last: null });
+  if (group.some((g) => g.line.locked)) return failed("locked");
+  const d = group[0]!.line.direction;
+  const n = group[0]!.line.normal;
+  if (group.some((g) => g.line.direction[0] * d[0] + g.line.direction[1] * d[1] < 0.9999)) return failed("direction");
+  const executions = new Set<number>();
+  for (const g of group) for (const e of g.line.elements) if (e.kind === "cell") for (const i of e.chars) executions.add(chars[i]!.run.execution);
+  if (executions.size > 1) return failed("container");
+  const point = (s: number, t: number): Vector => [s * d[0] + t * n[0], s * d[1] + t * n[1]];
+
+  // 要素の列
+  const stream: Item[] = [];
+  const base: number[] = [];
+  /** 元の行の後ろの、行の切れ目 */
+  const softAfter: (SoftItem | null)[] = [];
+  group.forEach((g, gi) => {
+    if (gi > 0) {
+      const soft: SoftItem | null = group[gi - 1]!.para === g.para ? { kind: "soft", forced: false } : null;
+      softAfter[gi - 1] = soft;
+      stream.push(soft ?? { kind: "para" });
+    }
+    base[gi] = stream.length;
+    g.line.elements.forEach((e, k) => stream.push({ kind: "old", e, line: gi, k }));
+  });
+  softAfter[group.length - 1] = null;
+  const offsetOf = (p: Position): number => {
+    const gi = group.findIndex((g) => g.index === p.line);
+    if (gi < 0 || !Number.isInteger(p.index) || p.index < 0 || p.index > group[gi]!.line.elements.length) throw new EditError("the range to replace is outside the paragraph");
+    return base[gi]! + p.index;
+  };
+  let lo = offsetOf(from);
+  let hi = offsetOf(to);
+
+  // 行ごとの、字と字の間のふつうの間隔
+  const usual = group.map((g) => usualLead(g.line.elements));
+  // 段落（元の）ごとの組みの形と、行を置く場所
+  const count = pb - pa + 1;
+  const linesOf = (p: number) => group.filter((g) => g.para === p);
+  const shapes: Shape[] = [];
+  /** 両端ぞろえの行の、語の間の広げ方（ふつうの幅の何倍か） */
+  const stretch: number[] = group.map(() => 1);
+  for (let p = 0; p < count; p++) shapes.push(shapeOf(page, linesOf(p).map((g) => g.line), stretch, group.findIndex((g) => g.para === p)));
+  const bodyStart = (slot: Slot) => slot.start - (slot.wasFirst ? slot.indent : 0);
+  const ownSlot = (gi: number): Slot => {
+    const g = group[gi]!;
+    const shape = shapes[g.para]!;
+    return { baseline: g.line.baseline, own: gi, start: g.line.stops[0] ?? 0, end: inkEnd(g.line), wasFirst: g.first, indent: shape.indent, pitch: shape.pitch, ascent: g.line.ascent, descent: g.line.descent };
+  };
+  /** 行の始まり（始まりぞろえ・両端ぞろえ）。元の行と同じ役（最初の行か）なら、元の行の始まりそのもの */
+  const startOf = (slot: Slot, first: boolean, shape: Shape) => (slot.wasFirst === first && slot.indent === shape.indent ? slot.start : bodyStart(slot) + (first ? shape.indent : 0));
+  /** 行に使える幅。限りが分からなければ null */
+  const available = (slot: Slot, first: boolean, shape: Shape): number | null => {
+    if (shape.measure === null) return null;
+    return shape.align === "end" || shape.align === "center" ? shape.measure : bodyStart(slot) + shape.measure - startOf(slot, first, shape);
+  };
+
+  const context = (shape: Shape): Arrange => ({ justify: shape.align === "justify", space: shape.space, stretch, usual });
+  /** 行の切れ目を、行の中に来たときの形にする：語の間なら空白1つ、和文の間・ハイフンの後ろなら何も置かない */
+  const resolve = (items: readonly Item[]): Map<SoftItem, { put: Item[]; drop: Item | null }> => {
+    const out = new Map<SoftItem, { put: Item[]; drop: Item | null }>();
+    items.forEach((item, i) => {
+      if (item.kind !== "soft") return;
+      const prev = items[i - 1];
+      const next = items[i + 1];
+      if (!prev || !next || isSep(prev) || isSep(next) || !isCell(prev)) return void out.set(item, { put: [], drop: null });
+      const [s, t] = [textOf(prev), textOf(next)];
+      // 行の終わりのハイフン（語の途中で分けた印）：つないでも空白は入らない。ハイフンは、消してよいと分かる
+      // とき（改行のためだけのハイフン U+00AD か、つないだ語がページのほかの所にある）だけ消す
+      const before = items[i - 2];
+      if (HYPHEN.test(s) && before && isInk(before) && LETTERS.test(textOf(before)) && LETTERS.test(t)) {
+        let word = "";
+        for (let k = i - 2; k >= 0 && isInk(items[k]) && LETTERS.test(textOf(items[k]!)); k--) word = textOf(items[k]!) + word;
+        for (let k = i + 1; k < items.length && isInk(items[k]) && LETTERS.test(textOf(items[k]!)); k++) word += textOf(items[k]!);
+        const removable = prev.kind === "old" && (s === "\u00ad" || page.vocabulary().has(word.toLowerCase()));
+        return void out.set(item, { put: [], drop: removable ? prev : null });
+      }
+      if (s !== "" && t !== "" && (CJK.test(s) || CJK.test(t))) return void out.set(item, { put: [], drop: null });
+      // 空白：前の字と同じ命令に、同じ状態で。段落が空白の字を描いていないか、書けなければ、隙間
+      const model = prev.kind === "old" ? prev : prev.model;
+      const shape = shapes[group[model.line]!.para]!;
+      const fresh = shape.spaceGlyph ? encode(" ", model, prev.kind === "old" ? "after" : prev.side) : null;
+      out.set(item, { put: [fresh ?? { kind: "gap", width: shape.space }], drop: null });
+    });
+    return out;
+  };
+  /** 字を、手本のセルの書体で書く。手本の字（主・重ね書き）のどれかで書けなければ null */
+  const encode = (ch: string, model: OldCell, side: "before" | "after"): NewItem | null => {
+    const models = model.e.chars.map((i) => chars[i]!);
+    const glyphs = models.map((c) => encoders.of(c.font).encode(ch));
+    if (!glyphs.every((g) => g !== null)) return null;
+    const c = models[0]!;
+    const [tx, ty] = glyphAdvance(glyphs[0]!.glyph, c.font, c.run.fontSize, c.run.charSpacing, c.run.wordSpacing, c.run.hScale);
+    return { kind: "new", text: ch, advance: (c.font.vertical ? ty : tx) * penScale(c.run, d), glyphs: glyphs as NewItem["glyphs"], model, side };
+  };
+
+  // 元の行の切れ目のうち、次の語が入るのに折ったもの（forced）と、行の幅の限りを決める。
+  // 行 i に、次の行の最初の語まで入れたときの幅（reach）が、限りを超えていれば、幅で決まった切れ目
+  const slots: Slot[] = [];
+  const reach: (number | null)[] = group.map(() => null);
+  for (let p = 0; p < count; p++) {
+    const shape = shapes[p]!;
+    const lines = linesOf(p);
+    const gi0 = group.indexOf(lines[0]!);
+    const items = stream.slice(base[gi0]!, base[gi0 + lines.length - 1]! + lines[lines.length - 1]!.line.elements.length);
+    const resolved = resolve(items);
+    const units = unitsOf(items);
+    // 行ごとの、最初の単位の番号
+    const firstUnit: number[] = [];
+    let line = -1;
+    units.forEach((u, k) => {
+      const head = u.items.find((x): x is OldItem => x.kind === "old");
+      if (head && head.line !== line && head.k === 0) firstUnit[(line = head.line)] = k;
+    });
+    lines.forEach((g, k) => {
+      const gi = gi0 + k;
+      const [a, b] = [firstUnit[gi], firstUnit[gi + 1]];
+      if (k === lines.length - 1 || a === undefined || b === undefined) return;
+      const slot = ownSlot(gi);
+      const lead = shape.align === "end" || shape.align === "center" ? 0 : startOf(slot, g.first, shape) - bodyStart(slot);
+      reach[gi] = lead + fitWidth(rowItems(units, a, b + 1, resolved).items, context(shape), shape.shrink);
+    });
+    // 行の幅の限り：推定の手がかり（measure の候補）まで広げても、どの切れ目も「入らなかった」ままなら、そこまで
+    const size = lines[0]!.line.line.size;
+    const eps = 1e-6 * size;
+    const candidate = roomOf(page, lines.map((g) => g.line), shape, lines.map((_, k) => bodyStart(ownSlot(gi0 + k))));
+    const reaches = lines.map((_, k) => reach[gi0 + k]).filter((v): v is number => v !== null && v !== undefined);
+    if (shape.measure === null) {
+      // 1行だけの段落：手がかりの限りが、今の行より手前なら、手がかりが当てにならない（折り返さない）
+      const g = lines[0]!;
+      const slot = ownSlot(gi0);
+      const extent = shape.align === "end" || shape.align === "center" ? inkEnd(g.line) - (g.line.stops[0] ?? 0) : inkEnd(g.line) - bodyStart(slot);
+      shape.measure = lines.length === 1 && candidate !== null && candidate >= extent - eps ? candidate : null;
+    } else if (candidate !== null && candidate > shape.measure && reaches.every((v) => v > candidate + eps)) shape.measure = candidate;
+    lines.forEach((_, k) => {
+      const r = reach[gi0 + k];
+      const soft = softAfter[gi0 + k];
+      if (soft && r !== null && r !== undefined && shape.measure !== null && r <= shape.measure + eps) soft.forced = true;
+    });
+  }
+
+  // 編集：同じ字は残す（範囲の頭と尻で、要素の文字列が入れる文字列と一致するところ）
+  let insert = text.normalize("NFC").replace(/\r\n?/g, "\n");
+  const known = (i: Item): string | null => (i.kind === "old" ? (i.e.kind === "gap" ? " " : i.e.text === "" ? null : i.e.text) : null);
+  while (lo < hi) {
+    const t = known(stream[lo]!);
+    if (t === null || !insert.startsWith(t)) break;
+    insert = insert.slice(t.length);
+    lo++;
+  }
+  let suffix = 0;
+  while (lo < hi) {
+    const t = known(stream[hi - 1]!);
+    if (t === null || !insert.endsWith(t)) break;
+    insert = insert.slice(0, insert.length - t.length);
+    hi--;
+    suffix++;
+  }
+  const removed = stream.slice(lo, hi);
+  let fresh: Item[] = [];
+  const rejected: string[] = [];
+  const missing = new Map<PdfFont, string[]>();
+  if (insert === "" && removed.length === 1 && removed[0]!.kind === "para") {
+    // 段落の切れ目だけを消した：行の切れ目に替える（2つの段落が1つになり、語の間には空白が入る）
+    fresh = [{ kind: "soft", forced: false }];
+  } else if (insert !== "") {
+    // 手本のセル：消す最初の字。なければ、入れる位置の前の字（同じ段落の）、それもなければ後ろの字
+    const cell = (i: Item | undefined): i is OldCell => !!i && i.kind === "old" && i.e.kind === "cell";
+    let model: OldCell | null = null;
+    let side: "before" | "after" = "after";
+    for (let i = lo; i < hi && !model; i++) if (cell(stream[i])) model = stream[i] as OldCell;
+    for (let i = lo - 1; i >= 0 && !model && stream[i]!.kind !== "para"; i--) if (cell(stream[i])) model = stream[i] as OldCell;
+    for (let i = hi; i < stream.length && !model && stream[i]!.kind !== "para"; i++) {
+      if (cell(stream[i])) [model, side] = [stream[i] as OldCell, "before"];
+    }
+    for (let i = lo - 1; i >= 0 && !model; i--) if (cell(stream[i])) model = stream[i] as OldCell;
+    for (let i = hi; i < stream.length && !model; i++) if (cell(stream[i])) [model, side] = [stream[i] as OldCell, "before"];
+    if (!model) throw new EditError("the paragraph has no glyph to take the font from");
+    const g = group[model.line]!;
+    const widths = g.line.elements.filter((e) => e.kind === "gap").map((e) => (e as { width: number }).width);
+    for (const ch of insert) {
+      if (ch === "\n") {
+        fresh.push({ kind: "para" });
+        continue;
+      }
+      const item = encode(ch, model, side);
+      if (item) fresh.push(item);
+      else if (ch === " " || ch === "\u00a0" || ch === "\u3000") {
+        // 空白の字のない書体：字を置かずに、隙間を空ける（行にある語の間隔の中央値。なければ字の大きさから）
+        fresh.push({ kind: "gap", width: ch === "\u3000" ? g.line.line.size : (median(widths) ?? 0.28 * g.line.line.size) });
+      } else if (!rejected.includes(ch)) {
+        rejected.push(ch);
+        model.e.chars.forEach((i) => {
+          const font = chars[i]!.font;
+          if (encoders.of(font).encode(ch) !== null) return;
+          const list = missing.get(font) ?? missing.set(font, []).get(font)!;
+          if (!list.includes(ch)) list.push(ch);
+        });
+      }
+    }
+  }
+  // 書けない字があれば、何も変えない
+  if (rejected.length > 0) {
+    const at = group.find((g) => g.index === from.line)!.line;
+    return { ...failed("locked"), problem: null, rejected, missing, caret: point(at.stops[Math.min(from.index, at.stops.length - 1)] ?? 0, at.baseline) };
+  }
+  const next: Item[] = [...stream.slice(0, lo), ...fresh, ...stream.slice(hi)];
+  /** キャレット：入れた文字列の終わり（列の中の位置） */
+  const caretAt = lo + fresh.length + suffix;
+
+  // 段落に分ける。段落の頭と尻の行の切れ目は除く（段落の切れ目と重なった）
+  const paragraphs: Item[][] = [[]];
+  for (const item of next) {
+    if (item.kind === "para") paragraphs.push([]);
+    else paragraphs[paragraphs.length - 1]!.push(item);
+  }
+  for (const items of paragraphs) {
+    while (items[0]?.kind === "soft") items.shift();
+    while (items[items.length - 1]?.kind === "soft") items.pop();
+  }
+
+  // 行を置く場所：最初の段落の行の場所。足りなければ、範囲の後ろの段落の行の場所（すぐ下に同じ行送りで続くか、
+  // 別の所（次の段）にあるとき）か、最後の場所の下に同じ行送りで足す
+  for (let gi = 0; gi < group.length && group[gi]!.para === 0; gi++) slots.push(ownSlot(gi));
+  let pending = group.map((_, gi) => gi).filter((gi) => group[gi]!.para > 0);
+  const slotAt = (k: number): Slot => {
+    while (slots.length <= k) {
+      const last = slots[slots.length - 1]!;
+      const gi = pending[0];
+      if (gi !== undefined) {
+        const g = group[gi]!;
+        const down = g.line.baseline - last.baseline;
+        const apart = (g.line.stops[0] ?? 0) > last.end + last.pitch || inkEnd(g.line) < last.start - last.pitch;
+        if (down <= 0 || down > 3 * last.pitch || apart || Math.abs(down - last.pitch) <= 0.1 * last.pitch) {
+          pending = pending.slice(1);
+          slots.push(ownSlot(gi));
+          continue;
+        }
+        // すぐ下に、違う間隔で続く段落：同じ行送りに組み直す（その段落の行の場所は使わない）
+        pending = pending.filter((x) => group[x]!.para !== g.para);
+      }
+      slots.push({ ...last, baseline: last.baseline + last.pitch, own: null, start: bodyStart(last), wasFirst: false });
+    }
+    return slots[k]!;
+  };
+
+  // 組む
+  const rows: Row[] = [];
+  /** 要素 → 置いた行 */
+  const rowOf = new Map<Item, Row>();
+  let previous = shapes[0]!;
+  let used = 0;
+  paragraphs.forEach((items, q) => {
+    const head = items.find((x): x is OldItem | NewItem => x.kind === "old" || x.kind === "new");
+    const shape = head ? shapes[group[lineOf(head)]!.para]! : previous;
+    previous = shape;
+    const ctx = context(shape);
+    const resolved = resolve(items);
+    const units = unitsOf(items);
+    const eps = 1e-6 * group[0]!.line.line.size;
+    const emit = (a: number, b: number, final: boolean) => {
+      const slot = slotAt(used++);
+      const first = a === 0;
+      const { items: placed } = rowItems(units, a, b, resolved);
+      const room = available(slot, first, shape);
+      const row = compose(placed, slot, first, final, room, shape, ctx, q);
+      rows.push(row);
+      for (const item of placed) rowOf.set(item, row);
+    };
+    if (units.length === 0) return emit(0, 0, true);
+    for (let u = 0; u < units.length; ) {
+      const slot = slotAt(used);
+      const room = available(slot, u === 0, shape);
+      // 入るだけ入れる（少なくとも1つ。1語が限りより長ければ、はみ出す）。作者が折った切れ目では、必ず改行する
+      let m = 1;
+      while (!units[u + m - 1]!.forced && u + m < units.length) {
+        if (room !== null && fitWidth(rowItems(units, u, u + m + 1, resolved).items, ctx, shape.shrink) > room + eps) break;
+        m++;
+      }
+      emit(u, u + m, u + m === units.length);
+      u += m;
+    }
+  });
+
+  /** 行を組む：そろえ方に合わせて置き、両端ぞろえなら語の間を広げる。元の行と同じなら、元のまま */
+  function compose(items: readonly Item[], slot: Slot, first: boolean, final: boolean, room: number | null, shape: Shape, ctx: Arrange, paragraph: number): Row {
+    const own = slot.own === null ? null : group[slot.own]!;
+    const whole = (gi: number) => items.length === group[gi]!.line.elements.length && items.every((x, k) => x.kind === "old" && x.line === gi && x.k === k);
+    // 元の行のまま：同じ場所に、同じ要素が、同じ役（最初の行か・最後の行か）で並ぶ
+    if (own && slot.own !== null && whole(slot.own) && own.first === first && (shape.align !== "justify" || own.last === final) && shapes[own.para] === shape) {
+      const at = new Map<Item, number>();
+      for (const x of items) at.set(x, (x as OldItem).e.start);
+      return { slot, paragraph, first, items, at, start: slot.start, end: slot.end, kept: true };
+    }
+    let relative: Map<Item, number>;
+    let width: number;
+    const source = items[0]?.kind === "old" && whole(items[0].line) ? group[items[0].line]! : null;
+    if (source && (shape.align !== "justify" || source.last === final) && shapes[source.para] === shape && (room === null || inkEnd(source.line) - (source.line.stops[0] ?? 0) <= room + 1e-6 * source.line.line.size)) {
+      // 同じ要素の行を、別の場所へ：字の間隔は元のまま
+      const origin = source.line.stops[0] ?? 0;
+      relative = new Map(items.map((x) => [x, (x as OldItem).e.start - origin]));
+      width = inkEnd(source.line) - origin;
+    } else {
+      const natural = arrange(items, ctx, 1);
+      let scale = 1;
+      if (ctx.justify && room !== null && natural.seps > 0) {
+        const fill = (room - (natural.width - natural.seps)) / natural.seps;
+        scale = final ? Math.min(1, fill) : fill;
+      }
+      const set = scale === 1 ? natural : arrange(items, ctx, scale);
+      relative = set.at;
+      width = set.width;
+    }
+    const start = shape.align === "end" ? slot.end - width : shape.align === "center" ? (slot.start + slot.end) / 2 - width / 2 : startOf(slot, first, shape);
+    const at = new Map<Item, number>();
+    for (const [x, v] of relative) at.set(x, start + v);
+    return { slot, paragraph, first, items, at, start, end: start + width, kept: false };
+  }
+
+  const caretOf = (): Vector => {
+    // 入れた文字列の終わり：前の要素の終わり。前が段落・行の切れ目なら、後ろの要素の行の始まり
+    const before = next[caretAt - 1];
+    const after = next[caretAt];
+    const endOf = (item: Item): Vector | null => {
+      const row = rowOf.get(item);
+      const s = row?.at.get(item);
+      return row && s !== undefined ? point(s + advanceOf(item), row.slot.baseline) : null;
+    };
+    const startOfItem = (item: Item): Vector | null => {
+      const row = rowOf.get(item);
+      const s = row?.at.get(item);
+      return row && s !== undefined ? point(s, row.slot.baseline) : null;
+    };
+    if (before && before.kind !== "para" && before.kind !== "soft") {
+      const p = endOf(before);
+      if (p) return p;
+    }
+    if (after && after.kind !== "para" && after.kind !== "soft") {
+      const p = startOfItem(after);
+      if (p) return p;
+    }
+    // 空の段落・行の切れ目の後ろ：その段落の行の始まり
+    let q = 0;
+    for (let i = 0; i < caretAt; i++) if (next[i]!.kind === "para") q++;
+    const row = (before?.kind === "soft" ? rows.find((r) => r.paragraph === q && after && r.items.includes(after)) : null) ?? rows.find((r) => r.paragraph === q) ?? rows[rows.length - 1]!;
+    return point(row.start, row.slot.baseline);
+  };
+  // 字の動き → 命令ごとの字の並び
+  const moves = new Map<number, { along: number; across: number }>();
+  const gone = new Set<number>();
+  for (const item of stream) {
+    if (item.kind !== "old" || item.e.kind !== "cell") continue;
+    const row = rowOf.get(item);
+    if (!row) {
+      for (const i of item.e.chars) gone.add(i);
+      continue;
+    }
+    if (row.kept) continue;
+    const along = row.at.get(item)! - item.e.start;
+    const across = row.slot.baseline - group[item.line]!.line.baseline;
+    const still = across === 0 && Math.abs(along) <= 1e-9 * Math.max(1, Math.abs(item.e.start));
+    if (!still) for (const i of item.e.chars) moves.set(i, { along, across });
+  }
+  const shift = (c: TextChar, along: number, across: number): [number, number] => {
+    const k = penScale(c.run, d);
+    let pen: [number, number] = c.font.vertical ? [c.pen[0], c.pen[1] + along / k] : [c.pen[0] + along / k, c.pen[1]];
+    if (across !== 0) {
+      // 行送りの向きの動きを、命令のペンの空間へ
+      const m = c.run.matrix;
+      const det = m[0] * m[3] - m[1] * m[2];
+      if (!(Math.abs(det) > 0) || !Number.isFinite(det)) throw new EditError("the coordinate system of the text cannot be inverted");
+      const [vx, vy] = [across * n[0], across * n[1]];
+      pen = [pen[0] + (vx * m[3] - vy * m[2]) / det, pen[1] + (vy * m[0] - vx * m[1]) / det];
+    }
+    return pen;
+  };
+  // 動かした先で切り抜かれないこと：字の枠の、切り抜きからのはみ出しが、元より増えない
+  let clipped = false;
+  const visible = (c: TextChar, along: number, across: number) => {
+    const clip = c.run.clip;
+    if (!clip || (along === 0 && across === 0)) return;
+    if (!c.run.clipExact) return void (clipped = true);
+    const m = c.matrix;
+    const [dx, dy] = [along * d[0] + across * n[0], along * d[1] + across * n[1]];
+    const corners = (c.font.vertical ? [[-0.5, 0], [0.5, 0]] : [[0, c.font.descent], [0, c.font.ascent]]).flatMap(([x, y]) => {
+      const px = x! * m[0] + y! * m[2] + m[4];
+      const py = x! * m[1] + y! * m[3] + m[5];
+      return [[px, py], [px + c.advance[0], py + c.advance[1]]];
+    });
+    const out = (px: number, py: number) => Math.max(0, clip[0] - px, px - clip[2], clip[1] - py, py - clip[3]);
+    const tolerance = 1e-6 * Math.max(1, Math.abs(clip[2] - clip[0]), Math.abs(clip[3] - clip[1]));
+    for (const [px, py] of corners) if (out(px! + dx, py! + dy) > out(px!, py!) + tolerance) clipped = true;
+  };
+  const inserts = new Map<number, { before: PlacedGlyph[]; after: PlacedGlyph[] }>();
+  const placedNew = new Map<NewItem, PlacedGlyph>();
+  for (const row of rows) {
+    for (const item of row.items) {
+      if (item.kind !== "new") continue;
+      const model = item.model;
+      const along = row.at.get(item)! - model.e.start;
+      const across = row.slot.baseline - group[model.line]!.line.baseline;
+      model.e.chars.forEach((i, k) => {
+        const c = chars[i]!;
+        visible(c, along, across);
+        const placed: PlacedGlyph = { ...item.glyphs[k]!, pen: shift(c, along, across), edited: true };
+        if (k === 0) placedNew.set(item, placed);
+        const list = inserts.get(i) ?? inserts.set(i, { before: [], after: [] }).get(i)!;
+        list[item.side].push(placed);
+      });
+    }
+  }
+  const runs = new Set<TextRun>();
+  for (const item of stream) if (item.kind === "old" && item.e.kind === "cell") for (const i of item.e.chars) runs.add(chars[i]!.run);
+  const patches = new Map<TextRun, PlacedGlyph[]>();
+  const placedOld = new Map<number, PlacedGlyph>();
+  for (const run of runs) {
+    const glyphs: PlacedGlyph[] = [];
+    const own = new Map<number, PlacedGlyph>();
+    let touched = false;
+    for (let i = run.first; i < run.first + run.count; i++) {
+      const c = chars[i]!;
+      const added = inserts.get(i);
+      if (added && added.before.length + added.after.length > 0) touched = true;
+      if (added) glyphs.push(...added.before);
+      if (gone.has(i)) touched = true;
+      else {
+        const move = moves.get(i);
+        const bytes = codeBytes(c.glyph.code, c.glyph.length);
+        if (move) {
+          touched = true;
+          visible(c, move.along, move.across);
+          const placed: PlacedGlyph = { bytes, glyph: c.glyph, pen: shift(c, move.along, move.across), edited: true };
+          own.set(i, placed);
+          glyphs.push(placed);
+        } else {
+          const placed: PlacedGlyph = { bytes, glyph: c.glyph, pen: c.pen, edited: false };
+          own.set(i, placed);
+          glyphs.push(placed);
+        }
+      }
+      if (added) glyphs.push(...added.after);
+    }
+    if (!touched) continue;
+    patches.set(run, glyphs);
+    for (const [i, placed] of own) placedOld.set(i, placed);
+  }
+  if (clipped) return failed("clip");
+
+  // 組んだ行（字のある行と、空の段落の行）
+  const composed: ComposedLine[] = rows.map((r) => ({ direction: d, baseline: r.slot.baseline, start: r.start, end: r.end, paragraph: r.paragraph, added: r.slot.own === null, empty: !r.items.some(isInk) }));
+  // 終わりに続く空の段落
+  let open = 0;
+  while (open < rows.length && rows[rows.length - 1 - open]!.items.length === 0) open++;
+  // （何も残らないときは、続きを入れる手本の字もない）
+  if (open === rows.length) open = 0;
+  const lastInk = rows[rows.length - 1 - open]!;
+  const anchor = point(Math.max(lastInk.end, lastInk.start), lastInk.slot.baseline);
+
+  // 足した行が、ほかの字・図形に重なるか
+  const addedRows = rows.filter((r) => r.slot.own === null && r.items.some(isInk));
+  const overlap = addedRows.some((r) => overlaps(page, r, d, n, new Set(group.map((g) => g.index))));
+
+  // キャレットのある行の終わりの、文書に書けない隙間
+  const caret = caretOf();
+  const before = next[caretAt - 1];
+  const caretRow = (before && rowOf.get(before)) ?? null;
+  const trailing: number[] = [];
+  let last: ParagraphPlan["last"] = null;
+  if (caretRow) {
+    let k = caretRow.items.length;
+    while (k > 0 && (caretRow.items[k - 1]!.kind === "gap" || (caretRow.items[k - 1]!.kind === "old" && (caretRow.items[k - 1] as OldItem).e.kind === "gap"))) k--;
+    for (const x of caretRow.items.slice(k)) trailing.push(advanceOf(x));
+    const cell = caretRow.items[k - 1];
+    if (trailing.length > 0 && cell && isCell(cell)) {
+      if (cell.kind === "new") last = { placed: placedNew.get(cell)! };
+      else {
+        const i = cell.e.chars[0]!;
+        const placed = placedOld.get(i);
+        last = placed ? { placed, char: i } : { char: i };
+      }
+    }
+  }
+  return { problem: null, patches, rejected, missing: new Map(), caret, lines: composed, open, anchor, added: rows.filter((r) => r.slot.own === null).length, overlap, trailing: last ? trailing : [], last };
+}
+
+/** 改行できる所で分けた、要素のまとまり（語と、その後ろの区切り） */
+function unitsOf(items: readonly Item[]): Unit[] {
+  const units: Unit[] = [];
+  let current: Item[] = [];
+  items.forEach((item, i) => {
+    current.push(item);
+    const next = items[i + 1];
+    if (!next || !breakable(item, next)) return;
+    units.push({ items: current, forced: item.kind === "soft" && item.forced });
+    current = [];
+  });
+  if (current.length > 0) units.push({ items: current, forced: false });
+  return units;
+}
+
+/** a と b の間で改行できるか */
+function breakable(a: Item, b: Item): boolean {
+  if (a.kind === "soft") return true;
+  // 区切りは、前の語の後ろに付く。区切りの後ろでは改行できる
+  if (isSep(b)) return false;
+  if (isSep(a)) return true;
+  const [s, t] = [textOf(a), textOf(b)];
+  if (s === "" || t === "") return false;
+  // 和文の字の間（行の頭に置かない字の前・行の終わりに置かない字の後ろを除く）
+  if ((CJK.test(s) || CJK.test(t)) && !NO_START.test(t) && !NO_END.test(s)) return true;
+  // 語の中のハイフンの後ろ
+  return (s === "-" || s === "\u2010") && LETTERS.test(t);
+}
+
+/**
+ * 単位 a 〜 b（b は含まない）を1行に並べたときの要素：行の中に来た行の切れ目は、空白の字・隙間に直す（か、除く）。
+ * 行の終わりの行の切れ目は除く。終わりの空白の字・隙間は残す（空白の字は、上の行の終わりに描いたまま）
+ */
+function rowItems(units: readonly Unit[], a: number, b: number, resolved: ReadonlyMap<SoftItem, { put: Item[]; drop: Item | null }>): { items: Item[] } {
+  const flat: Item[] = [];
+  for (let u = a; u < b && u < units.length; u++) flat.push(...units[u]!.items);
+  let end = flat.length;
+  while (end > 0 && isSep(flat[end - 1]!)) end--;
+  const out: Item[] = [];
+  for (let i = 0; i < flat.length; i++) {
+    const item = flat[i]!;
+    if (item.kind !== "soft") out.push(item);
+    else if (i < end) {
+      const r = resolved.get(item);
+      if (r?.drop && out[out.length - 1] === r.drop) out.pop();
+      if (r) out.push(...r.put);
+    }
+  }
+  return { items: out };
+}
+
+interface Arrange {
+  readonly justify: boolean;
+  readonly space: number;
+  /** 元の行ごとの、語の間の広げ方 */
+  readonly stretch: readonly number[];
+  /** 元の行ごとの、字と字の間のふつうの間隔 */
+  readonly usual: readonly number[];
+}
+
+const isLetter = (i: Item | null): boolean => !!i && isInk(i);
+
+/**
+ * 行の要素を、行の始まり（0）から並べる。変えなかった隣どうしの間隔（字詰め）は保つ。語の間は、ふつうの幅 × scale。
+ * 返すのは、要素ごとの位置と、字の終わりまでの幅と、そのうち語の間の（ふつうの）幅の合計。
+ */
+function arrange(items: readonly Item[], ctx: Arrange, scale: number): { at: Map<Item, number>; width: number; seps: number } {
+  const at = new Map<Item, number>();
+  /** 前の要素（区切りも含む）と、前の語の最後の字 */
+  let prev: Item | null = null;
+  let word: Cell | null = null;
+  let wordEnd = 0;
+  let group: Item[] = [];
+  let seps = 0;
+  const lead = (item: Item, before: Item | null): number => {
+    if (item.kind === "old" && item.e.kind === "cell" && before?.kind === "old" && before.line === item.line && before.k === item.k - 1) return item.e.lead;
+    if (isLetter(item) && isLetter(before)) return ctx.usual[lineOf(item as Cell)] ?? 0;
+    return 0;
+  };
+  /** 区切りを、from から順に置く */
+  const settle = (from: number): number => {
+    let cursor = from;
+    let before: Item | null = word;
+    for (const s of group) {
+      const l = lead(s, before);
+      at.set(s, cursor + l);
+      cursor += l + advanceOf(s);
+      before = s;
+    }
+    return cursor;
+  };
+  for (const item of items) {
+    if (isSep(item)) {
+      group.push(item);
+      continue;
+    }
+    let position: number;
+    if (word === null) {
+      // 行の頭の区切り（空白での字下げなど）は、元の幅のまま
+      position = settle(0) + lead(item, prev);
+    } else if (group.length === 0) position = wordEnd + lead(item, prev);
+    else {
+      const natural = between(group, word, item as Cell, ctx);
+      settle(wordEnd);
+      position = wordEnd + natural * scale;
+      seps += natural;
+    }
+    at.set(item, position);
+    wordEnd = position + advanceOf(item);
+    word = item as Cell;
+    prev = item;
+    group = [];
+    continue;
+  }
+  const width = word === null ? 0 : wordEnd;
+  if (group.length > 0) settle(wordEnd);
+  return { at, width, seps };
+}
+
+/** 語 a と語 b の間の区切り（group）の、ふつうの幅 */
+function between(group: readonly Item[], a: Cell, b: Cell, ctx: Arrange): number {
+  // 元の行で隣り合っていた語：描かれていた間隔（両端ぞろえなら、その行の広げ方で割る）
+  if (a.kind === "old" && b.kind === "old" && a.line === b.line && b.k - a.k - 1 === group.length && group.every((s, i) => s.kind === "old" && s.line === a.line && s.k === a.k + 1 + i)) {
+    return (b.e.start - (a.e.start + a.e.advance)) / (ctx.stretch[a.line] ?? 1);
+  }
+  let sum = 0;
+  for (const s of group) sum += ctx.justify ? ctx.space : advanceOf(s);
+  return sum;
+}
+
+/** 行に入るかを比べる幅：字の終わりまで。両端ぞろえでは、語の間を、詰めてよいところまで詰めた幅 */
+function fitWidth(items: readonly Item[], ctx: Arrange, shrink: number): number {
+  const { width, seps } = arrange(items, ctx, 1);
+  return width - seps * (1 - shrink);
+}
+
+/** 段落の組みの形を、行から読む。stretch には、行（group の first からの添字）ごとの、語の間の広げ方を入れる */
+function shapeOf(page: ParagraphPage, lines: readonly EditableLine[], stretch: number[], first: number): Shape {
+  const size = lines[0]!.line.size;
+  const tolerance = 0.25 * size;
+  const near = (a: number, b: number) => Math.abs(a - b) <= tolerance;
+  const start = (l: EditableLine) => l.stops[0] ?? 0;
+  const middle = (l: EditableLine) => (start(l) + inkEnd(l)) / 2;
+  const spaces = lines.map(wordSpaces);
+  const all = spaces.flat();
+  const spaceGlyph = lines.some((l) => l.elements.some((e) => e.kind === "cell" && SPACE.test(e.text)));
+  // 行送り：続く行のベースラインの間隔の中央値。1行だけなら、ページの同じ大きさの段落から
+  const steps: number[] = [];
+  for (let i = 1; i < lines.length; i++) {
+    const step = lines[i]!.baseline - lines[i - 1]!.baseline;
+    if (step > 0 && step < 3 * size) steps.push(step);
+  }
+  const pitch = median(steps) ?? pagePitch(page, size);
+
+  let align: Shape["align"];
+  let indent = 0;
+  if (lines.length === 1) {
+    align = inferAnchor(page.layout, lines[0]!.line, page.bounds);
+    // 箇条の印・番号で始まる1行：折り返した行は、印の後ろの文の始まりにそろえる（ぶら下げ）
+    if (align === "start") {
+      const es = lines[0]!.elements;
+      let k = 0;
+      let marker = "";
+      while (k < es.length && es[k]!.kind === "cell" && !SPACE.test((es[k] as LineCell).text)) marker += (es[k++] as LineCell).text;
+      const sep = k;
+      while (k < es.length && (es[k]!.kind === "gap" || SPACE.test((es[k] as LineCell).text))) k++;
+      if (sep > 0 && k > sep && k < es.length && MARKER.test(marker)) indent = start(lines[0]!) - es[k]!.start;
+    }
+  } else {
+    const body = lines.slice(1);
+    const aligned = lines.length >= 3 ? body.every((l) => near(start(l), start(body[0]!))) : near(start(lines[0]!), start(lines[1]!));
+    const block = lines.some((l) => page.layout.rooms.get(l.line)?.block != null);
+    if (aligned || (lines.length === 2 && block)) align = "start";
+    else if (lines.every((l) => near(inkEnd(l), inkEnd(lines[0]!)))) align = "end";
+    else if (lines.every((l) => near(middle(l), middle(lines[0]!)))) align = "center";
+    else align = "start";
+    if (align === "start" && Math.abs(start(lines[0]!) - start(lines[1]!)) <= 6 * size) indent = start(lines[0]!) - start(lines[1]!);
+  }
+
+  // 両端ぞろえ：最後の行のほかは、どの行も同じ終わりまで届いている。最後の行のほかが1行だけなら、その行の語の間が
+  // そろって広がっている（最後の行の語の間と違う）とき
+  const bodyOf = (l: EditableLine, k: number) => start(l) - (k === 0 ? indent : 0);
+  const extent = lines.map((l, k) => inkEnd(l) - bodyOf(l, k));
+  let space = median([...all]) ?? 0.28 * size;
+  let shrink = 1;
+  if (align === "start" && lines.length >= 2) {
+    const inner = extent.slice(0, -1);
+    const full = Math.max(...inner);
+    const even = inner.every((v) => full - v <= 0.1 * size);
+    const lastSpaces = spaces[spaces.length - 1]!;
+    const natural = median([...lastSpaces]);
+    let justified = even && inner.length >= 2;
+    if (even && inner.length === 1 && natural !== null) {
+      const s = spaces[0]!;
+      const mean = s.reduce((a, b) => a + b, 0) / Math.max(1, s.length);
+      justified = s.length >= 2 && Math.max(...s) - Math.min(...s) <= 0.02 * mean && Math.abs(mean - natural) > 0.03 * natural;
+    }
+    if (justified) {
+      align = "justify";
+      // 広げる前の語の間：最後の行（広げていない）の語の間。最後の行も端まで届いているか、語の間がなければ、
+      // いちばん詰まった行の語の間
+      const medians = spaces.map((s) => median([...s])).filter((v): v is number => v !== null && v > 0);
+      const lastFull = full - extent[extent.length - 1]! <= 0.5 * size;
+      space = natural !== null && natural > 0 && !lastFull ? natural : medians.length > 0 ? Math.min(...medians) : space;
+      spaces.forEach((s, k) => {
+        const m = median([...s]);
+        const f = m !== null && m > 0 && space > 0 ? m / space : 1;
+        stretch[first + k] = f;
+        if (f < shrink) shrink = f;
+      });
+    }
+  }
+  const measure = lines.length >= 2 ? (align === "end" || align === "center" ? Math.max(...lines.map((l) => inkEnd(l) - start(l))) : Math.max(...extent)) : null;
+  return { align, indent, pitch, measure, space, spaceGlyph, shrink };
+}
+
+/** ページの、同じ大きさ（5% 以内）の字の段落の行送り。なければ、字の大きさの 1.2 倍 */
+function pagePitch(page: ParagraphPage, size: number): number {
+  const steps: number[] = [];
+  for (const p of page.paragraphs) {
+    for (let i = 1; i < p.length; i++) {
+      const [a, b] = [page.lines[p[i - 1]!]!, page.lines[p[i]!]!];
+      if (Math.abs(a.line.size - size) > 0.05 * size || Math.abs(b.line.size - size) > 0.05 * size) continue;
+      if (a.direction[0] * b.direction[0] + a.direction[1] * b.direction[1] < 0.9999) continue;
+      const step = b.baseline - a.baseline;
+      if (step > 0 && step < 3 * size) steps.push(step);
+    }
+  }
+  return median(steps) ?? 1.2 * size;
+}
+
+/**
+ * 推定の手がかりから読む、行の幅の限り（Shape.measure と同じ測り方）。分からなければ null。
+ * 始まりぞろえ・両端ぞろえ：同じ組みの行の届く端か、見立ての端（隣の段の手前・罫線の手前・ページの反対側の余白）。
+ * 終わりぞろえ・中央ぞろえ：罫線のマスか、ページの余白（ページでいちばん端に寄った行の余白）の内側。
+ */
+function roomOf(page: ParagraphPage, lines: readonly EditableLine[], shape: Shape, bodies: readonly number[]): number | null {
+  const size = lines[0]!.line.size;
+  const rooms = lines.map((l) => page.layout.rooms.get(l.line));
+  if (shape.align === "start" || shape.align === "justify") {
+    const limits = rooms.map((r) => (r ? (r.block ?? r.frame) : null)).map((v, k) => (v === null ? null : v - bodies[k]!));
+    const known = limits.filter((v): v is number => v !== null);
+    return known.length > 0 ? Math.min(...known) : null;
+  }
+  // ページの余白：同じ向きの行の、ページの端からの最も小さい距離
+  const d = lines[0]!.direction;
+  const [x0, y0, x1, y1] = page.bounds;
+  const along = [x0 * d[0] + y0 * d[1], x1 * d[0] + y0 * d[1], x0 * d[0] + y1 * d[1], x1 * d[0] + y1 * d[1]];
+  const [lo, hi] = [Math.min(...along), Math.max(...along)];
+  let margin = Infinity;
+  for (const l of page.lines) {
+    if (l.direction[0] * d[0] + l.direction[1] * d[1] < 0.9999) continue;
+    margin = Math.min(margin, (l.stops[0] ?? 0) - lo, hi - inkEnd(l));
+  }
+  if (!(margin >= 0) || !Number.isFinite(margin)) margin = 0;
+  let width = Infinity;
+  lines.forEach((l, k) => {
+    const r = rooms[k];
+    const left = r?.before != null ? r.before + 0.25 * size : lo + margin;
+    const right = r?.after != null ? r.after - 0.25 * size : hi - margin;
+    const [start, end] = [l.stops[0] ?? 0, inkEnd(l)];
+    width = Math.min(width, shape.align === "end" ? end - left : 2 * Math.min((start + end) / 2 - left, right - (start + end) / 2));
+  });
+  return Number.isFinite(width) && width > 0 ? width : null;
+}
+
+/** 足した行（row）の帯が、ほかの行の字か、図形に重なるか */
+function overlaps(page: ParagraphPage, row: Row, d: Vector, n: Vector, own: ReadonlySet<number>): boolean {
+  const [s0, s1] = [row.start, row.end];
+  const [t0, t1] = [row.slot.baseline - row.slot.ascent, row.slot.baseline + row.slot.descent];
+  const inside = (x: number, y: number) => {
+    const s = x * d[0] + y * d[1];
+    const t = x * n[0] + y * n[1];
+    return s > s0 && s < s1 && t > t0 && t < t1;
+  };
+  // ほかの行の字：字の枠（行の向きの範囲 × 行の上端から下端）が、帯に重なる
+  for (let i = 0; i < page.lines.length; i++) {
+    if (own.has(i)) continue;
+    const l = page.lines[i]!;
+    if (l.locked === "invisible") continue;
+    const cos = l.direction[0] * d[0] + l.direction[1] * d[1];
+    if (Math.abs(cos) > 0.9999) {
+      const [a, b] = [l.stops[0] ?? 0, inkEnd(l)].map((v) => v * cos).sort((x, y) => x - y) as [number, number];
+      const base = l.baseline * cos;
+      const [u0, u1] = [base - l.ascent, base + l.descent];
+      if (a < s1 && b > s0 && u0 < t1 && u1 > t0) return true;
+    } else if (l.line.chars.some((c) => inside(page.text.chars[c]!.matrix[4], page.text.chars[c]!.matrix[5]))) return true;
+  }
+  // 図形：帯にかかり、帯の全体を覆ってはいないもの（帯の全体を覆う面は、下地）
+  const corners = [point2(d, n, s0, t0), point2(d, n, s1, t0), point2(d, n, s0, t1), point2(d, n, s1, t1)];
+  const box: readonly [number, number, number, number] = [Math.min(...corners.map((c) => c[0])), Math.min(...corners.map((c) => c[1])), Math.max(...corners.map((c) => c[0])), Math.max(...corners.map((c) => c[1]))];
+  for (const shape of page.text.shapes) {
+    if (!painted(shape)) continue;
+    const b = shape.box;
+    if (!(b[0] < box[2] && b[2] > box[0] && b[1] < box[3] && b[3] > box[1])) continue;
+    const covers = b[0] <= box[0] && b[1] <= box[1] && b[2] >= box[2] && b[3] >= box[3];
+    // 面で塗った図形が帯を覆うなら下地。線だけの枠は、帯が枠の中に収まっていれば重ならない
+    if (covers) continue;
+    return true;
+  }
+  return false;
+}
+
+const point2 = (d: Vector, n: Vector, s: number, t: number): [number, number] => [s * d[0] + t * n[0], s * d[1] + t * n[1]];
+
+/** 見える図形か（表示されない・不透明度 0 のものを除く） */
+function painted(shape: PageShape): boolean {
+  if (shape.hidden || shape.fromAnnotation) return false;
+  return (shape.fill !== null && shape.fill.alpha > 0) || (shape.stroke !== null && shape.stroke.alpha > 0);
+}
