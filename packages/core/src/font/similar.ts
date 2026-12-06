@@ -8,7 +8,7 @@
 //    最も小さい k）。
 // 3. 形の違い（outlineDifference：違う画素の面積 / 輪郭の長さ。em あたりの平均のずれ）の平均が最も小さい候補を選ぶ。
 // 選んだ書体と合わせ方で、ない字を作る（similarGlyph）。形の違いは、知らせ方を決めるのに使う。
-// コーパスで、ある字を隠して作ると（1つ抜き）、本物との違いは中央値 7/1000 em（docs/plan.md）。
+// コーパスで、ある字を隠して作ると（1つ抜き）、本物との違いは中央値 7/1000 em（docs/fonts.md・docs/decisions.md）。
 
 import { FontFormatError } from "./binary";
 import { trueTypeGlyphOutline, type GlyphOutline } from "./outline";

@@ -1,4 +1,4 @@
-// 描画は当面 pdf.js に任せる（自前の描画は Phase 1 以降。docs/plan.md の決定の記録を参照）。
+// 描画は当面 pdf.js に任せる（自前の描画は Phase 1 以降。docs/decisions.md を参照）。
 // このモジュールは最初の描画のときに読み込む（pdf.js は大きいので、起動を重くしない）。
 import { GlobalWorkerOptions, RenderingCancelledException, getDocument, type PDFDocumentProxy } from "pdfjs-dist";
 import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";

@@ -1,0 +1,122 @@
+# Phase 3 書体：元の書体にない字を補う
+
+`docs/plan.md` のロードマップの Phase 3 の各項目の、作り方・検証・数字の記録。plan.md には1行の要約を置き、ここに詳しく書く。
+
+- [x] フォントのライセンスの印（fsType）を守る：「表示・印刷のみ」「埋め込み禁止」のフォントがある文書は読むだけにする
+      印は OpenType の OS/2 の fsType と、それを写した CFF（Top DICT の PostScript）・Type 1（FontInfo）の /FSType から読む
+      （`src/font/license.ts`。gate でコーパスの全プログラムの印を fontTools と比べる）。文書から辿れるフォント記述子を
+      すべて見て、該当すれば全行をロックし（"license"）、開いたときにフォントの名前を知らせる。コーパスでは 23 ファイルが
+      該当し、編集の検査の基準からその分の編集が抜けた。
+- [x] 元のフォントにない字形の補完（TrueType）：元のフォントのプログラムに字を書き足す
+      `src/font/truetype-write.ts`：glyf・loca・hmtx・hhea・maxp・post・cmap・head を書き直し、前からの字形のバイト列・
+      位置・送り幅は変えない（足した字形は末尾。字形を整える命令は除く。hdmx・LTSH・DSIG は除く）。
+      `src/edit/supplement.ts`：単純フォント（名前で引くもの・記号のフォント）と CIDFontType2（Identity-H・V、
+      CIDToGIDMap・CIDSet）。使うコードは文書のどこでも描かれていないもの（32 は使わない）。書いたら読み直し、
+      描かれているコードの意味（字・字幅・字形・幅が書いてあるか）がすべて同じで、描かれていないコードが違う幅で
+      書けるようにならないことを確かめる。プログラム・記述子は新しいオブジェクトにする（共有されていてもよいように）。
+      編集では、書体にない字があれば足してから書き換え、足すことと書き換えを1つの取り消しの単位にする。
+- [x] 同：CFF（FontFile3 の Type1C を使う単純フォント・CIDFontType0C を使う CIDFontType0、Identity）
+      `src/font/type2.ts`：Type 2 の charstring を実行し、輪郭・送り幅と、サブルーチンを展開した charstring（ヒントは残す）を
+      作る。gate（`cff-outlines.external.gate.test.ts`）で、コーパスのすべての CFF のすべてのグリフの輪郭と送り幅が fontTools
+      と同じ。展開した charstring を実行し直しても同じ。
+      `src/font/cff-write.ts`：CFF に字形を書き足す。前からのグリフ・サブルーチン・DICT の項目はバイト列のまま写し、位置を
+      指す数と、文字集合・FDSelect だけを書き直す。gate で、コーパスのすべての CFF に写しを1つ書き足し、前からのグリフが
+      1つも変わらず、足したグリフが写したグリフと同じで、fontTools もそう読むことを確かめる（足せないのは、グリフの数が
+      上限 65535 のフォントだけ）。
+      書体のプログラムに字形がすでにあり、辞書が字幅・コードを持たないだけのとき（ほかのフォントの辞書とプログラムを
+      共有するなど）は、字形を書き足さずに、その字形に着くコードと字幅・Unicode を足す。
+      CFF の兄弟の版：FontMatrix と version が同じで、共通の字の輪郭と送り幅が同じもの。共通の字がなければ、版の手がかり
+      （Top DICT の数・Private DICT のヒントの値）が同じもの。
+      コーパスの検証（`supplement-corpus`）：77 回のうち 63 回足せた（MinionPro・LatinModernMath・STIX・タイ語・SimSun・
+      MingLiU など。どれも poppler の描画が兄弟の字と1画素も同じ、ほかは変わらない、fontTools と合う、取り消すと元の
+      バイト列）。断った 14 回は、同じ名前の別の版・太さの書体。
+- [x] 同：Type 1（FontFile。TeX の論文に多い）
+      `src/font/type1-charstring.ts`：Type 1 の charstring を実行する（サブルーチン、OtherSubrs の flex、ヒントの差し替えは
+      飛ばす、seac で2字を重ねる（アクセントのずれは adx + sbx − asb）、知らない命令は飛ばす）。gate
+      （`type1-outlines.external.gate.test.ts`）で、fontTools が読めるコーパスのすべての Type 1 のすべてのグリフの輪郭と
+      送り幅が fontTools と同じ。CharStrings の空の名前（"/"）も読む。
+      `src/font/type1-write.ts`：暗号（eexec）を解いた中身の CharStrings の終わりに足し、元の書き方（RD・ND の言葉、lenIV）
+      で暗号化し直す。平文の部分・終わりの部分・前からの charstring とサブルーチンはバイト列のまま。/Length1・2・3 を
+      書き直す。輪郭は3次・整数の座標・外側を反時計回りで、ヒントなし。
+      単位：FontMatrix の縦の倍率で em を決め（`designEm`）、傾き・横の倍率は書体の行列がほかの字と同じに新しい字にも
+      かける（斜体を傾けて作った書体・横に縮めた書体。コーパスの 97 の Type 1 のうち 4。CFF も同じにした）。字を回す・
+      裏返す行列は断る（コーパスに 1）。新しい字の幅（/Widths）は行列の横の倍率から。
+      gate（`cross-format`）：コーパスの Type 1 に TrueType の字形を書き足して、前からのグリフは変わらず、形は丸めの内、
+      poppler が描く字のインクは、輪郭に同じ行列をかけて塗ったものと上下左右の端が1画素以内。fontTools が足した
+      プログラムを読めてこちらと合う（元のプログラムを fontTools が読めない 9 を除く。どれも poppler の描画は合う）。
+      同じ書体の判定：Type 1 どうしは共通の字の輪郭が同じもの。形式をまたぐときは、ほかと同じ（名前と形）。
+      実在の PDF での検証（`supplement-corpus` の似た書体の検査、基準 `test/corpus/supplement-similar.tsv`）：ファイルごとに
+      行の書体を1つ選び、その書体にない英字・数字を似た書体から足す。Type 1 は試した 30 回すべて足せた（TrueType 106、
+      CFF 51）。どれも行の外の描画が変わらない・qpdf の判定が悪くならない・fontTools が読めてこちらと合う（Type 1 は
+      全グリフの輪郭も。元のプログラムを fontTools が読めない 3 を除く）・取り消すと元のバイト列。コーパスには同じ書体の
+      Type 1 を2つ埋め込んだ文書がないので、兄弟からの写しは単体テストで確かめる。
+      fontTools との突き合わせの道具は、/Type を書いていないフォント記述子（古い pdfTeX の出力）も見るようにした（前は
+      見落とし、その Type 1 は突き合わせから漏れていた）。
+- [ ] 同：Type 3・OpenType（FontFile3 の OpenType）・Identity でない CMap の合成フォント
+- [x] 字の取り寄せ先：同じ文書の同じ書体の別の埋め込み（`src/edit/sources.ts`）
+      同じ書体とみなすのは、名前・unitsPerEm・head の版と日時が同じで、どちらにもある字の輪郭と送り幅がすべて同じもの
+      （コーパスには、同じ名前で太さ・傾きの違うもの、版の違うものがある）。字形は、表示するソフトがそのコードで描く
+      グリフから取る（PdfFont.trueType）。
+      検証（gate、`supplement-corpus.external.gate.test.ts`、基準 `test/corpus/supplement.tsv`）：同じ書体を TrueType で
+      2つ以上埋め込んだ文書で、兄弟にあって行の書体にない字を入れる。52 回のうち 40 回足せて、どれも：足した字形だけを
+      描くと兄弟の字と poppler の描画が1画素も違わない・行の帯の外の描画が変わらない・qpdf の判定が悪くならない・
+      fontTools が足したプログラムを読めてこちらの読み取りと合う・取り消すと元のバイト列。足せなかった 12 回は、同じ
+      名前の書体が別の版か別の太さ・傾き。
+- [x] 字の取り寄せ先：パソコンのフォント（Local Font Access。Chromium 系のブラウザ）
+      画面は、断られた字の書体の名前で `queryLocalFonts` を引き（PostScript の名前、なければ英数字だけの名前で比べる）、
+      見つかったフォントのファイルを core に渡してやり直す。core は名前を信じず、版の印（head の版・日時と
+      unitsPerEm）が同じで、共通の字の輪郭と送り幅が同じものだけを使う（PDF の書体の名前は Shift_JIS のバイト列の
+      こともある）。TrueType Collection の中のフォントも。ライセンスの印が埋め込みと編集を許さないもの
+      （表示・印刷のみ・埋め込み禁止・部分の埋め込み禁止・画像のみ）は使わない。字形を足すことと書き換えは、取り消しの
+      1つの単位（文書の版は2つ進む）。
+      CFF の輪郭のフォント（OpenType の .otf）も使う（下の、形式をまたいだ写し）。
+- [x] 形式をまたいだ字形の写し：TrueType の2次曲線 ⇄ CFF の3次曲線（`src/font/outline.ts`）
+      2次 → 3次は同じ曲線を3次で（制御点は 2/3 の位置。Type 2 の charstring には座標を整数に丸めて書く）。3次 → 2次は近似：
+      3次を等分し、それぞれを2次1本（制御点 (3(b+c)−(a+d))/4）で。そのときの差はちょうど D·t(t−½)(t−1)（D は3次の
+      3階差分）なので、差の最大 |D|·√3/36 が許容（1/2000 em。12pt を 400% で見て 0.03 画素）以下になる最少の等分に
+      する（標本で測ると、許容を 1% 越えるところを見落とした）。コーパスの CFF の 160 万本の3次は、平均 1.86 本の2次に
+      なった。TrueType の座標の丸め（0.5 単位まで）が加わる。輪郭の向きは、形式の決まりに合わせて逆にする（TrueType は
+      外側が時計回り、CFF は反時計回り）。TrueType の字形は描かれる位置（左の余白に左端を合わせたもの。FreeType・Acrobat
+      と同じ。gate で poppler の描画と比べて、38 のプログラム（合成グリフ 14）で合う）から写し、足した TrueType の字形は
+      左の余白 = 左端にする。ヒント・字形を整える命令は写さない。CID-keyed の CFF の単位は Font DICT の FontMatrix
+      （あれば Top DICT のものを続けたもの）。
+      同じ書体の判定（形式が違うとき。`src/edit/sources.ts`）：名前が同じで、共通の字のすべてで形の違い（向き・始まりの
+      点・曲線の次数によらない輪郭どうしの距離）が 8/1000 em 以内、送り幅の違いが 0.6/1000 em 以内。コーパスで同じ名前の
+      TrueType と CFF の組（292。27 の書体：Arial・Calibri・Times New Roman など。別のソフトが CFF に写したもの）を
+      比べた：写すときの丸めで 1/0.5、曲線を近づけて写すソフトで 5.3 まで違い、同じ名前の別の作り（Times-Roman・Arial を
+      名乗るもの）は 13 以上違う。5/1000 em は 12pt の字で 0.06 画素。
+      gate（`cross-format.external.gate.test.ts`、基準 `test/corpus/cross-format.tsv`）：コーパスの TrueType 484・CFF 284 の
+      プログラムに、別の形式の字形を1つずつ書き足す（674 回。足せないのは、表の壊れた・まとめた（Collection）TrueType の
+      18 と、グリフの数が上限・DICT の壊れた CFF の 4）。どれも、前からの
+      グリフは変わらず、fontTools が読めてこちらの読み取りと合い（元から fontTools と合わない 3 を除く）、形は許容の内、
+      poppler が描く字のインクは輪郭を塗ったものと上下左右の端が1画素以内。この gate で見つけたこと：
+      CFF に小数の座標（16.16）を書くと、FreeType（poppler）は描くうちに輪郭がずれていく（1/1000 em ほど。コーパスの
+      小数の座標の CFF も同じ）ので、整数に丸めて書く。縦書きの寸法（vhea・vmtx）を持つ TrueType には、足した字形の分も
+      書く（前は書かず、fontTools が読めなくなった）。
+      名前を求めるのは、形の近い別の書体（Arial と Helvetica の H など）を、共通の字が少ないときに取り違えないため。
+      パソコンのフォントの名前は、PostScript・ファミリー・書体の名前を英数字だけの小文字で比べる。
+- [x] 可変フォントの読み取り（`src/font/variation.ts`：fvar・avar・gvar・HVAR）
+      軸の位置での字形と送り幅（gvar の組ごとの重み、ずれを持たない点の補い（IUP）、位相点、HVAR の送り幅）。字形ごとの
+      組は一度だけ読んで覚える（似た書体の太さ・幅を合わせるため、位置を変えて何度も引く）。gate
+      （`variation.external.gate.test.ts`）で、同梱の可変フォントのすべてを、軸の端と途中の3つの位置で、はじめの 600 字形の
+      輪郭と送り幅が fontTools と同じことを確かめる（違ってよいのは、2次曲線の間の中点の丸め 1/1000 単位だけ）。
+- [x] 字の取り寄せ先：似た書体（`src/font/similar.ts`、同梱の書体は `scripts/fonts.mts`）
+      同じ書体がどこにもないとき、同梱の自由な書体（OFL）から、元の書体の英字・数字を手本に形を合わせて作る：
+      候補を目録（字ごとの送り幅・高さ。書体のファイルを読まずに絞る）で4つに絞り、それぞれ、可変フォントは幅の軸を
+      送り幅の比が 1 に・太さの軸をインクの面積が同じになる位置にし、縦横の倍率と傾きを合わせ、手本との形の違い
+      （違う画素の面積 / 輪郭の長さ：em あたりの輪郭の平均のずれ）の最も小さいものを選ぶ。
+      同梱：字幅が同じ書体（Arimo＝Arial・Helvetica、Tinos＝Times、Cousine＝Courier New、Carlito＝Calibri、
+      Caladea＝Cambria、Gelasio＝Georgia）、形の近い書体（Courier Prime、Crimson Pro、Source Sans 3・Serif 4、EB Garamond、
+      Didact Gothic、Jost、Barlow）、太さ・幅の軸で広く似せる書体（Noto Sans・Serif・Sans Mono、Roboto、Open Sans）。
+      どれも OFL 1.1。リポジトリには入れず、固定した版とハッシュで取る。
+      順は、同じ書体（自分のプログラム・文書の中・パソコン）が先で、似た書体はそのあと（パソコンのフォントは許可が要り、
+      非同期に読むので、core は頼まれたときだけ似た書体を使う：`replace(..., { similar: true })`）。
+      画面は、似た書体で補ったら小さく知らせ、道具の行の切り替えで使わないこともできる（既定は使う。ユーザーの判断）。
+      要る書体（目録で絞った4つまで）だけを配信元から読む。
+      検証：corpus（`similar-corpus.external.gate.test.ts`、基準 `test/corpus/similar.tsv`）で、埋め込みフォントの字を
+      1つずつ隠して作り、本物と比べる（結果は `docs/decisions.md` の 2026-12-06）。可変フォントの読み取りがあるので、太字も同じ書体から。
+      編集の端から端まで（`supplement-corpus` の2つ目の検査、基準 `test/corpus/supplement-similar.tsv`）：TrueType・CFF・
+      Type 1 の書体に似た書体から字を足し、兄弟からの写しと同じ検査（行の外の描画・qpdf・fontTools・取り消し）を通す。
+- [ ] 字の取り寄せ先：部品からの組み立て（é = e + ´）
+- [ ] 新しく打った字の字詰め（カーニング）と合字を、元の組みに合わせる
+- [ ] 日本語（縦書き含む）

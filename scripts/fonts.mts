@@ -2,7 +2,7 @@
 //   node scripts/fonts.mts fetch   … ${PDF_CORPUS_DIR:-.corpus}/fonts/<書体>/ に取る（ハッシュを確かめる。あれば取らない）
 // 書体は、埋め込みと改変を許す自由なライセンス（SIL Open Font License 1.1）のものだけ。ライセンスの文も一緒に置き、
 // Web アプリは書体と一緒に配る（apps/web/vite.config.ts）。このリポジトリには書体のファイルを入れない。
-// 選んだ理由と、コーパスでの確かめは docs/plan.md（Phase 3：似た書体）。
+// 選んだ理由と、コーパスでの確かめは docs/fonts.md（字の取り寄せ先：似た書体）。
 
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";

@@ -1,7 +1,7 @@
 # 行・段落の推定：経緯と研究の課題
 
 `packages/core/src/text/layout.ts`（`layoutText`）の、設計の経緯と、これから押し広げるところ。
-受け持つ人は、まずこれと `docs/plan.md` の「決定の記録」（2026-12-05 の段落の推定の方針）を読む。
+受け持つ人は、まずこれと `docs/decisions.md`（2026-12-05 の段落の推定の方針）を読む。
 
 ## 目的と正解
 - 推定の正解は「作者の意図」ではなく「見ている人がどう読み取るか」（ユーザーの判断）。ユーザーは見えているものを
@@ -505,4 +505,4 @@ gate は、コーパスのすべてのページで、切れ目の判断が段落
   `test/helpers/reading.ts`・`test/corpus/reading/`・`test/corpus/layout-reading.tsv`）、新しく作る図形の解析。
 - Phase 3（元のフォントにない字形の補完）：フォントの切り出しと埋め込み（`src/font/`・`src/edit/encode.ts` まわり）。
 - どちらも main には同じ gate と監査テストを通して入れる。入れる前に最新の main に合わせる。
-  相手の受け持ちのファイルを変えるときは、変える理由を `docs/plan.md` に残す。
+  相手の受け持ちのファイルを変えるときは、変える理由を `docs/decisions.md` に残す。

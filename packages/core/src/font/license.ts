@@ -1,7 +1,7 @@
 // フォントのライセンスの印：文書に埋め込んでよいか、埋め込んだ文書を編集してよいか（OpenType の OS/2 表の fsType）。
 // CFF（Top DICT の PostScript）と Type 1（FontInfo）には、Adobe の約束で同じ値を /FSType として書く。
 // 印があれば、そのとおりにする。印がなければ null：権利者が何も表明していないので、守るべき制限もない
-// （docs/plan.md の 2026-12-05 の決定。埋め込まれたフォントの多くに印がない）。
+// （docs/decisions.md の 2026-12-05 の決定。埋め込まれたフォントの多くに印がない）。
 
 import type { PdfDocument } from "../document";
 import { PdfDict, PdfName, PdfStream, type PdfObject } from "../objects";

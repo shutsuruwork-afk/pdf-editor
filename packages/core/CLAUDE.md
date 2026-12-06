@@ -27,7 +27,7 @@
   （版とハッシュ）から作る。手で直さない。規則（`src/text/bidi.ts`、UAX #9）は、gate が Unicode の適合テストの全件で
   確かめる（`bidi.gate.test.ts`。元データと適合テストは `scripts/corpus.sh` が取る）。
 - フォントのライセンスの印（`src/font/license.ts`）は守る。印がなければ制限なし。「表示・印刷のみ」「埋め込み禁止」の
-  フォントを含む文書は編集させない。字の取り寄せ先には「制限なし」「編集可」のものだけを使う（docs/plan.md）。
+  フォントを含む文書は編集させない。字の取り寄せ先には「制限なし」「編集可」のものだけを使う（docs/decisions.md）。
 - CFF の字形は `src/font/type2.ts` で実行する（輪郭・送り幅・サブルーチンの展開）。gate がコーパスの全グリフを
   fontTools と比べる。CFF への書き足しは `src/font/cff-write.ts`（前からのものはバイト列のまま、位置の数だけ書き直す）。
   Type 1 は `src/font/type1-charstring.ts` で実行し（gate が fontTools と比べる）、`src/font/type1-write.ts` で書き足す
