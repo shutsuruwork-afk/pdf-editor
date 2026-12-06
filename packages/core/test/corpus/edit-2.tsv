@@ -231,7 +231,7 @@ issue2840.pdf	1	1/1	5/5	0	same	external	external
 issue2948.pdf	1	12/12	11/11	0	same	drawn	drawn
 issue3061.pdf	1	1/1	4/5	0	same	drawn	drawn
 issue3207r.pdf	1	1/1	5/5	0	same	drawn	drawn
-issue3323.pdf	1	1/1	5/5	0	same	drawn	drawn
+issue3323.pdf	1	0/1	0/0	0	-	-	-
 issue3438.pdf	1	1/1	5/5	0	same	drawn	drawn
 issue3566.pdf	1	1/1	5/5	0	same	drawn	drawn
 issue3879r.pdf	1	1/1	5/5	0	same	external	external
@@ -333,7 +333,7 @@ perf_structure_colorspace_images.pdf	1	0/0	0/0	0	-	-	-
 perf_structure_graphics_states.pdf	1	0/0	0/0	0	-	-	-
 perf_structure_transfer_functions.pdf	1	0/0	0/0	0	-	-	-
 perf_text_cid_truetype.pdf	1	224/224	11/11	0	same	drawn	drawn
-perf_text_labels.pdf	1	2115/2115	11/11	0	same	external	external
+perf_text_labels.pdf	1	2006/2115	11/11	0	same	drawn	drawn
 perf_text_standard14.pdf	1	225/225	11/11	0	same	external	external
 perf_text_type1.pdf	1	223/223	11/11	0	same	drawn	drawn
 perf_transparency_alpha.pdf	1	0/0	0/0	0	-	-	-
