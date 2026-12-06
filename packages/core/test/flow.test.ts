@@ -381,6 +381,143 @@ describe("sending what follows a paragraph", () => {
     expect(rule(editor)).toEqual([[100, 80.5, 500, 80.5]]);
   });
 
+  it("reads what follows where it was before it was sent, whatever it comes to stand beside", () => {
+    // 下の行（640）は、送った先（628）で、隣の段の行（628）と同じ高さに並ぶ：送った後の配置から読み直すと、2つは
+    // 横に並ぶ項目に見える。流れは、送る前の配置で読んだまま覚える：消せば、送ったものだけが、元の位置に戻る
+    for (const x of [262, 300]) {
+      const editor = open(`${body} BT /F2 10 Tf 100 640 Td (Left note is quite long) Tj ET BT /F2 10 Tf ${x} 628 Td (Right) Tj 0 -12 Td (column) Tj ET`);
+      const before = ink(editor);
+      expect(insert(editor, "qqqq.", ONE, 5)).toMatchObject({ changed: true, added: 1, overlap: false, sent: 12 });
+      expect([where(editor, "Left"), where(editor, "Right"), where(editor, "column")]).toEqual([[100, 628], [x, 628], [x, 616]]);
+      // もう1行ぶん：同じものを、同じだけ
+      expect(insert(editor, "uuuu", TWO.slice(ONE.length), 4)).toMatchObject({ changed: true, added: 1, sent: 12 });
+      expect([where(editor, "Left"), where(editor, "Right"), where(editor, "column")]).toEqual([[100, 616], [x, 628], [x, 616]]);
+      // 1行ぶん消し、残りも消す
+      expect(remove(editor, " vvvv", "zzzz")).toMatchObject({ changed: true, sent: -12 });
+      expect([where(editor, "Left"), where(editor, "Right")]).toEqual([[100, 628], [x, 628]]);
+      expect(remove(editor, " rrrr", "uuuu")).toMatchObject({ changed: true, sent: -12 });
+      expect(ink(editor)).toEqual(before);
+      // 取り消しても、覚えは一緒に戻る：やり直して消しても、元の位置
+      expect(editor.undo() && editor.undo()).toBe(true);
+      expect(where(editor, "Left")).toEqual([100, 616]);
+      expect(remove(editor, " rrrr", "zzzz")).toMatchObject({ changed: true, sent: -24 });
+      expect(ink(editor)).toEqual(before);
+    }
+  });
+
+  it("sends what follows when the paragraph is broken in two, and takes it back when the parts are joined again", () => {
+    const editor = open(`${body} ${next}`);
+    const before = ink(editor);
+    const places = () => [where(editor, "Second"), where(editor, "Heading")];
+    // 行の途中で改行：行が1つ増え、後ろが1行ぶん下がる。すぐにつなげば、元の位置
+    expect(insert(editor, "hhhh", "\n")).toMatchObject({ changed: true, added: 1, overlap: false, sent: 12 });
+    expect(read(editor).slice(0, 2).map((p) => p.length)).toEqual([2, 3]);
+    expect(places()).toEqual([[100, 628], [100, 588]]);
+    expect(editor.page(0).erase(find(editor.page(0), "hhhh"), -1)).toMatchObject({ changed: true, sent: -12 });
+    expect(ink(editor)).toEqual(before);
+    // 分けた前の段落に打って行を増やす（後ろの段落ごと、もう1行ぶん下がる）。つなぐと、1行ぶんが残り、消せば元の位置
+    insert(editor, "hhhh", "\n");
+    expect(insert(editor, "gggg", ONE, 4)).toMatchObject({ changed: true, added: 1, overlap: false, sent: 12 });
+    expect([where(editor, "hhhh"), ...places()]).toEqual([[100, 664], [100, 616], [100, 576]]);
+    expect(editor.page(0).erase(find(editor.page(0), "hhhh"), -1)).toMatchObject({ changed: true, sent: -12 });
+    expect(places()).toEqual([[100, 628], [100, 588]]);
+    expect(remove(editor, " rrrr", "uuuu")).toMatchObject({ changed: true, sent: -12 });
+    expect(ink(editor)).toEqual(before);
+  });
+
+  it("reads from where things are now once another paragraph has been edited among what it sent", () => {
+    // 左の段（段落と、その下の段落）と、右の段（下の端 614.43：左の段より1行ぶん低い）。その下に、両方にまたがる見出し
+    const right = stack(300, 700, ["Right column, first line", "second line of it, and", "the third line, and so", "on to the fourth, and", "the fifth line, and", "the sixth line, and", "the seventh, and then", "the eighth line of it."]);
+    const page = `${body} ${stack(100, 640, NEXT)} ${right} BT /F2 10 Tf 100 580 Td (A heading across both of the columns above it) Tj ET`;
+    const places = (editor: DocumentEditor) => [where(editor, "Second")[1], where(editor, "A heading")[1]];
+    {
+      // 段落を1行ぶん伸ばす（下の段落が下がり、右の段の下の端に並ぶ：見出しは動かない）。下の段落に行を足す（見出しが
+      // 1行ぶん下がる）。段落を、もう1行ぶん伸ばす：見出しは、下の段落に支えられている。1行ぶんだけ下がる
+      const editor = open(page);
+      const before = ink(editor);
+      expect(insert(editor, "qqqq.", ONE, 5)).toMatchObject({ changed: true, added: 1, overlap: false, sent: 12 });
+      expect(places(editor)).toEqual([628, 580]);
+      expect(insert(editor, "here.", " More words that wrap", 5)).toMatchObject({ changed: true, added: 1, overlap: false, sent: 12 });
+      expect(places(editor)).toEqual([628, 568]);
+      expect(insert(editor, "uuuu", TWO.slice(ONE.length), 4)).toMatchObject({ changed: true, added: 1, overlap: false, sent: 12 });
+      expect([...places(editor), where(editor, "wrap")[1]]).toEqual([616, 556, 592]);
+      // 段落を元に戻す：下の段落は、足した行ごと戻り、右の段の下の端に並ぶ（見出しは、元の位置）。足した行を消せば、すべて元
+      expect(remove(editor, " rrrr", "zzzz")).toMatchObject({ changed: true, sent: -24 });
+      expect([...places(editor), where(editor, "wrap")[1]]).toEqual([640, 580, 616]);
+      expect(remove(editor, " More", "wrap")).toMatchObject({ changed: true });
+      expect(ink(editor)).toEqual(before);
+    }
+    {
+      // 段落を3行ぶん伸ばす（見出しは、右の段の下の端を越えた2行ぶん下がる）。右の段に行を足す（左の段のほうが低い：
+      // 見出しは動かない）。段落を元に戻す：見出しは、伸びた右の段に支えられる（元の位置より、1行ぶん下）
+      const editor = open(page);
+      const before = ink(editor);
+      expect(insert(editor, "qqqq.", THREE, 5)).toMatchObject({ changed: true, added: 3, overlap: false, sent: 36 });
+      expect(places(editor)).toEqual([604, 556]);
+      expect(insert(editor, "of it.", " Final added bit", 6)).toMatchObject({ changed: true, added: 1, overlap: false, sent: 0 });
+      expect(places(editor)).toEqual([604, 556]);
+      expect(remove(editor, " rrrr", "EEEE")).toMatchObject({ changed: true, sent: -36 });
+      expect(places(editor)).toEqual([640, 568]);
+      expect(remove(editor, "Final", "bit")).toMatchObject({ changed: true, sent: -12 });
+      expect(ink(editor)).toEqual(before);
+    }
+  });
+
+  it("does not send a line to where it would be read as one line with what stays, and sends the rows before it, pasted or typed", () => {
+    // 段落の下の行（640。列の幅いっぱい）と、列のすぐ右の、ずっと下の語（580）。5行ぶん送ると、行は語のすぐ左に
+    // 並び、1つの行に読まれる（次の編集で、送った行だけを戻せない）：その手前の4行ぶんまでを送る
+    const ROW = " vvvv wwww xxxx yyyy zzzz";
+    const page = `${body} BT /F2 10 Tf 100 640 Td (Left note is quite long.) Tj ET BT /F2 10 Tf 250 580 Td (Right) Tj ET`;
+    const pasted = open(page);
+    const before = ink(pasted);
+    expect(insert(pasted, "qqqq.", ONE + ROW.repeat(4), 5)).toMatchObject({ changed: true, added: 5, sent: 48, held: "held", overlap: false });
+    expect([where(pasted, "Left"), where(pasted, "Right")]).toEqual([[100, 592], [250, 580]]);
+    // 1行ずつ足しても、同じ所で止まる
+    const typed = open(page);
+    const results = [insert(typed, "qqqq.", ONE, 5)];
+    for (let k = 0; k < 4; k++) {
+      const last = typed.page(0).paragraphs[0]!.at(-1)!;
+      const end = { line: last, index: typed.page(0).lines[last]!.elements.length };
+      results.push(typed.page(0).edit(end, end, ROW));
+    }
+    expect(results.map((r) => [r.sent, r.held ?? null])).toEqual([[12, null], [12, null], [12, null], [12, null], [0, "held"]]);
+    expect(ink(typed)).toEqual(ink(pasted));
+    // もう1行ぶん足すと、語の下へ抜ける（並ばない）。消せば、元の位置
+    const last = pasted.page(0).paragraphs[0]!.at(-1)!;
+    const end = { line: last, index: pasted.page(0).lines[last]!.elements.length };
+    expect(pasted.page(0).edit(end, end, ROW)).toMatchObject({ changed: true, added: 1, sent: 24, overlap: false });
+    expect([where(pasted, "Left"), where(pasted, "Right")]).toEqual([[100, 568], [250, 580]]);
+    const tail = pasted.page(0).paragraphs[0]!.at(-1)!;
+    expect(pasted.page(0).edit(find(pasted.page(0), " rrrr"), { line: tail, index: pasted.page(0).lines[tail]!.elements.length }, "")).toMatchObject({ changed: true, sent: -72 });
+    expect(ink(pasted)).toEqual(before);
+  });
+
+  it("reads the lines it has sent as what follows, even where the next page has the same line", () => {
+    // 段落の下の注記（72）と、その上の罫線（80.5）。次のページには、同じ注記と罫線が、1行ぶん下（60・68.5）にある：
+    // 1行ぶん送ると、次のページと同じ所に来る。送ったものは、元の位置で比べる：柱とは読まない
+    const b = new PdfBuilder();
+    b.obj(1, "<< /Type /Catalog /Pages 2 0 R >>");
+    b.obj(2, "<< /Type /Pages /Kids [20 0 R 22 0 R] /Count 2 >>");
+    b.obj(10, HELVETICA);
+    b.obj(11, COURIER);
+    for (let p = 0; p < 2; p++) {
+      b.obj(20 + 2 * p, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents ${21 + 2 * p} 0 R /Resources << /Font << /F1 10 0 R /F2 11 0 R >> >> >>`);
+      const text = p === 0 ? stack(100, 132, BODY) : stack(100, 700, ["Another page", "of the document."]);
+      b.stream(21 + 2 * p, "", enc(`${text} 0 w 100 ${80.5 - 12 * p} m 500 ${80.5 - 12 * p} l S BT /F2 10 Tf 100 ${72 - 12 * p} Td (A note under the text) Tj ET`));
+    }
+    b.xrefTable("<< /Size 24 /Root 1 0 R >>");
+    const editor = new DocumentEditor(PdfDocument.load(b.bytes()));
+    const rule = () => editor.page(0).text.shapes.map((x) => x.box.map(round));
+    expect(editor.page(0).pinned().size + editor.page(0).pinnedGraphics(0).size).toBe(0);
+    expect(insert(editor, "qqqq.", ONE, 5)).toMatchObject({ changed: true, added: 1, overlap: false, sent: 12 });
+    expect([where(editor, "A note"), rule()]).toEqual([[100, 60], [[100, 68.5, 500, 68.5]]]);
+    expect(editor.page(0).pinned().size + editor.page(0).pinnedGraphics(0).size).toBe(0);
+    // もう1行ぶん送れて、消せば、元の位置に戻る
+    expect(insert(editor, "uuuu", TWO.slice(ONE.length), 4)).toMatchObject({ changed: true, added: 1, sent: 12 });
+    expect(remove(editor, " rrrr", "zzzz")).toMatchObject({ changed: true, sent: -24 });
+    expect([where(editor, "A note"), rule()]).toEqual([[100, 72], [[100, 80.5, 500, 80.5]]]);
+  });
+
   it("stops at text drawn by another content stream that it cannot send whole, and carries text that is not shown along", () => {
     // フォームの描いた字（Drawn by）に、ページの内容の字（a form）が、同じ行で続く：フォームだけを動かすと、行が割れる
     const form: Objects = { 20: ["/Type /XObject /Subtype /Form /BBox [0 0 600 800] /Resources << /Font << /F2 11 0 R >> >>", "BT /F2 10 Tf 100 616 Td (Drawn by) Tj ET"] };
@@ -554,6 +691,51 @@ describe("sending what follows a paragraph", () => {
       const editor = page("q /Soft gs 100 600 144 10 re f Q");
       expect(insert(editor, "qqqq.", THREE, 5)).toMatchObject({ changed: true, added: 3, sent: 36 });
       expect(tail(editor)).toBe("q 1 0 0 1 0 -36 cm /Soft gs 100 600 144 10 re f Q");
+    });
+
+    it("sends a table drawn with thin rectangles whole: the borders outside the column and the text in its cells", () => {
+      // 表（90〜260 × 600〜640）：罫線は、太さ 0.5 の塗った矩形。左右の縁は、段落の列（100〜244）の外にある
+      const table = "90 639.5 170 0.5 re f 90 620 170 0.5 re f 90 600 170 0.5 re f 90 600 0.5 40 re f 175 600 0.5 40 re f 259.5 600 0.5 40 re f";
+      const cells = "BT /F2 10 Tf 96 626 Td (A1) Tj 85 0 Td (B1) Tj -85 -20 Td (A2) Tj 85 0 Td (B2) Tj ET";
+      const editor = open(`${body} ${table} ${cells}`);
+      const [before, inked] = [boxes(editor), ink(editor)];
+      const r = grow(editor);
+      expect(r).toMatchObject({ changed: true, added: 1, overlap: false, sent: 12 });
+      expect(r.held).toBeUndefined();
+      expect(boxes(editor)).toEqual(before.map(([x0, y0, x1, y1]) => [x0, round(y0! - 12), x1, round(y1! - 12)]));
+      expect([where(editor, "A1"), where(editor, "B1"), where(editor, "A2"), where(editor, "B2")]).toEqual([[96, 614], [181, 614], [96, 594], [181, 594]]);
+      expect(shrink(editor, "uuuu")).toMatchObject({ changed: true, sent: -12 });
+      expect(boxes(editor)).toEqual(before);
+      expect(ink(editor)).toEqual(inked);
+    });
+
+    it("does not tear a table: stops at borders that run from beside the paragraph to below it", () => {
+      // 段落を囲む欄（646〜712）と、その下の欄（590〜646）。左右の縁（590〜712.5）は、段落の脇から下へ続く。
+      // 罫線を塗った矩形で引いた表と、1つの経路で引いた表（枠と、中の罫線）
+      for (const table of ["90 712 170 0.5 re f 90 646 170 0.5 re f 90 590 170 0.5 re f 90 590 0.5 122.5 re f 259.5 590 0.5 122.5 re f", "0.5 w 90 590 170 122 re 90 646 m 260 646 l S"]) {
+        const editor = open(`${body} ${table} BT /F2 10 Tf 100 630 Td (Next cell) Tj ET`);
+        const before = boxes(editor);
+        // 1行ぶん（652）は、欄の中に収まる。送らない
+        expect(grow(editor), table).toMatchObject({ changed: true, added: 1, overlap: false, sent: 0 });
+        // 次の行（640。上の端 646.29）は、下の罫線（646）に重なる：罫線の一部だけを送ると、表がちぎれる。何も送らない
+        const r = more(editor);
+        expect(r, table).toMatchObject({ changed: true, added: 1, overlap: true, sent: 0, held: "fixed" });
+        expect(r.moved).toBeUndefined();
+        expect(boxes(editor)).toEqual(before);
+        expect(where(editor, "Next")).toEqual([100, 630]);
+      }
+    });
+
+    it("leaves the underline of the last line with the line, and sends a rule that is wider than the line", () => {
+      // 最後の行（664）の語 "qqqq."（142〜172）の下線（662.5）：行のもの。下のものとして送ると、字から離れる
+      const underlined = page("0.5 w 142 662.5 m 172 662.5 l S");
+      expect(grow(underlined)).toMatchObject({ changed: true, added: 1, overlap: false, sent: 12 });
+      expect(where(underlined, "Caption")).toEqual([100, 628]);
+      expect(boxes(underlined)).toEqual([[142, 662.5, 172, 662.5]]);
+      // 行より広い罫線（100〜244。段落の下の線）は、下のもの
+      const ruled = page("0.5 w 100 660 m 244 660 l S");
+      expect(grow(ruled)).toMatchObject({ changed: true, added: 1, overlap: false, sent: 12 });
+      expect(boxes(ruled)).toEqual([[100, 648, 244, 648]]);
     });
   });
 

@@ -850,11 +850,56 @@ describe("editing text in place in a real browser", () => {
     expect(s.problems).toEqual([]);
     await s.context.close();
 
-    // 段落のすぐ下に罫線：図・罫線は、まだ送れない。足した行は罫線に重なり、送れない理由と一緒に知らせる
-    const r = await openEditor({ init: NO_PICKER }, paragraphs(false, "20 126 m 164 126 l S"), 1);
-    await r.page.mouse.click(...(await inRow(r.page, 3, 5)));
+    // 段落のすぐ下に罫線：罫線も、下の行と一緒に送る（足した行は重ならない。知らせない）。描き直しが届く前の映しも、
+    // 罫線の所は描き直しと同じ画（罫線の画素を取りこぼさずに移す。太さのない線も）。つなぎ直すと、元の画に戻る。
+    // 映しは、字形の分かる書体で出る：埋め込んだ書体（A・B と空白）の段落（170・158・146）、罫線（140）、下の行（110）
+    const A = simple([square(10, 0, 600, 700)]);
+    const B = simple([square(20, 0, 560, 700)]);
+    const squares = trueTypeFont({ revision: 0x00050000, glyphs: [empty, empty, A, B], advances: [500, 300, 667, 667], cmap: [[3, 1, { 32: 1, 65: 2, 66: 3 }]], post: [".notdef", "space", "A", "B"] });
+    const ruled = (rule: string) =>
+      makePdf([
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+        { dict: "", stream: `BT /F1 10 Tf 20 170 Td (AB BA AB BA AB BA) Tj 0 -12 Td (BA AB BA AB BA) Tj 0 -12 Td (AB BA AB) Tj ET BT /F1 10 Tf 20 110 Td (BA AB) Tj ET ${rule}` },
+        `<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+Squares /FirstChar 32 /LastChar 66 /Widths [300 ${"0 ".repeat(32)}667 667] /Encoding /WinAnsiEncoding /FontDescriptor 6 0 R >>`,
+        "<< /Type /FontDescriptor /FontName /ABCDEF+Squares /Flags 32 /FontBBox [0 -200 700 900] /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 /FontFile2 7 0 R >>",
+        { dict: "", stream: String.fromCharCode(...squares) },
+      ]);
+    for (const rule of ["20 140 m 164 140 l S", "0 w 20 140 m 164 140 l S"]) {
+      const r = await openEditor({ init: NO_PICKER }, ruled(rule), 1);
+      const original = await picture(r.page, 1);
+      // 最後の行の "AB BA" の後ろ
+      await r.page.mouse.click(...(await at(r.page, 1, 49, 149)));
+      // 罫線の右の部分（足した行の字の右）：元の高さ（140）と、送った先（128）を含む。下の行（上の端 118）は含まない
+      const box = (await slot(r.page, 1).boundingBox())!;
+      const clip = { x: box.x + 100 * PX, y: box.y + (200 - 144) * PX, width: 70 * PX, height: 24 * PX };
+      const from = await revision(r.page);
+      await r.page.keyboard.press("Enter");
+      await r.page.waitForSelector(`[data-overlay="1"] [data-echo="${from + 1}"], [data-page="1"][data-rendered-revision="${from + 1}"]`, { state: "attached", timeout: 20_000 });
+      const echo = await r.page.screenshot({ clip });
+      const echoed = (await r.page.locator(`[data-overlay="1"] [data-echo="${from + 1}"]`).count()) > 0;
+      await settled(r.page, 1, from + 1);
+      await r.page.waitForSelector(`[data-overlay="1"] [data-echo]`, { state: "detached", timeout: 10_000 });
+      expect(echoed, `the rule ${rule}: the line break is shown before the page is drawn again`).toBe(true);
+      expect(echo.equals(await r.page.screenshot({ clip })), `the rule ${rule}: the echo shows the rule where the page drawn again has it`).toBe(true);
+      expect(await notice(r.page).filter({ hasText: "行が増えて" }).count()).toBe(0);
+      const saved = (await download(r.page)).data;
+      expect(new DocumentEditor(PdfDocument.load(new Uint8Array(saved))).page(0).text.shapes.map((x) => x.box.map((v) => Math.round(v * 10) / 10))).toEqual([[20, 128, 164, 128]]);
+      expect((await rowsOf(saved)).slice(-2)).toEqual([[" AB", 134], ["BA AB", 98]]);
+      await press(r.page, 1, "Backspace");
+      expect(await picture(r.page, 1)).toBe(original);
+      expect(r.problems).toEqual([]);
+      await r.context.close();
+    }
+
+    // 段落を囲む表の罫線（脇の縦の線が、段落から下へ続く）：罫線の一部だけを送ると、表がちぎれる。送らない。
+    // 足した行は下の罫線に重なり、送れない理由と一緒に知らせる
+    const cell = "16 176 152 0.5 re f 16 126 152 0.5 re f 16 100 152 0.5 re f 16 100 0.5 76.5 re f 167.5 100 0.5 76.5 re f";
+    const r = await openEditor({ init: NO_PICKER }, paragraphs(false, cell), 1);
+    await r.page.mouse.click(...(await inRow(r.page, 3, 6)));
     await press(r.page, 1, "Enter");
-    const overlapping = notice(r.page).filter({ hasText: "行が増えて、下にある文字や図に重なりました（図・罫線・画像を送ることは、まだできません）" });
+    const overlapping = notice(r.page).filter({ hasText: "行が増えて、下にある文字や図に重なりました（段落の脇から下へ続く罫線・枠や、位置を変えられない図があるため、送れません）" });
     await overlapping.waitFor();
     // 足した行に打ち続けても、重なっている間は知らせる。段落をつなぎ直して、足した行がなくなれば、知らせない
     await type(r.page, 1, "x");

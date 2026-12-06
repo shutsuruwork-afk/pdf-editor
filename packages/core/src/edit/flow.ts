@@ -22,11 +22,15 @@
 //     ほうが低ければ、段落がそこまで伸びる間は動かない。縮むときも同じ式：床より上へは上がらない。床に支えられて
 //     いないものは、下に空きがあっても、段落が伸びた分だけ動く（間隔を詰めて吸収しない）。
 //     送る量は、元の配置と、段落の下の端の位置だけで決まる（1字ずつ打っても、まとめて入れても、同じ。打って
-//     消せば、元に戻る）。送った後の配置から決め直すと答えが変わる規則は、置かない。
+//     消せば、元に戻る）。送った後の配置から決め直すと答えが変わる規則は、置かない。送った後の編集では、
+//     送ってあるものを元の位置に戻した配置で読む（FlowHome。覚えるのは paragraph.ts の FlowMemory）。
 //   - 段落を囲む図形・画像は、段落を入れている枠・面：動かず、その下の端より先へは送らない。
 //   - どのページにも同じ所にあるもの（柱・ページ番号・その罫線や印。呼ぶ側が渡す）は、動かない。
 //   - 図形・画像（下線・罫線・図）も、流れのもの：字と同じだけ動く。切り抜きの窓・パターン・マスクに縛られて
-//     動かせないものは、流れを止める。
+//     動かせないものは、流れを止める。触れ合う図形・画像（表の罫線・枠の辺）は1つのもの：列の外にあっても、
+//     片方だけを動かさない。段落の最後の行の飾り（その行の字の範囲に収まる下線）は、行のもの：送らない。段落を
+//     囲む入れ物の中の辺（1つの経路で描いた表の罫線）が、段落の脇から切れ目の下へ続いていれば、その先へは
+//     送らない。
 //   - 注釈（リンクの範囲・記入欄・書き込み）も、流れのもの。場所を表す項目をずらせる注釈は、字と一緒に動く
 //     （外観は /Rect に合わせて描かれるので、外観ごと動く）。
 //   - 見えないもの（描かない字・画面に出ない注釈）は、流れを決めない：動くものの範囲の中にあれば、一緒に動く。
@@ -88,6 +92,22 @@ export interface FlowOrigin {
   readonly bottom: number;
   /** 段落の最初の行：ベースラインと、行の向きの範囲（横に並ぶ項目を探す）。その段落が切れ目の上に続いていなければ null */
   readonly first: { readonly baseline: number; readonly start: number; readonly end: number } | null;
+  /** 切れ目のすぐ上の行（段落の最後の行）：ベースラインと、字のある範囲（その行の下線を見分ける）。なければ null */
+  readonly last?: { readonly baseline: number; readonly start: number; readonly end: number } | null;
+}
+
+/**
+ * 前の編集までに送ってあるものの、元の位置から今の位置までの動き（行送りの向き。下へが正）。流れは、これを引いた
+ * 元の位置の配置で読む：送った後の配置から読み直すと、別の読み方になる（送った行が、隣の段の行と同じ高さに並ぶ。
+ * 下にあった字が送られて、段落が横の欄と1つの行に見える…）。行は lines の番号、図形・画像は PageText の番号、
+ * 注釈は FlowPage.annotations の番号。送ってある長さの違う行は、別の字のまとまり（送った行が、動かない行のすぐ
+ * 上に来ても、1つにしない）
+ */
+export interface FlowHome {
+  readonly lines: ReadonlyMap<number, number>;
+  readonly shapes: ReadonlyMap<number, number>;
+  readonly images: ReadonlyMap<number, number>;
+  readonly annotations: ReadonlyMap<number, number>;
 }
 
 /** 流れの層：同じだけ動くもののまとまり */
@@ -104,7 +124,7 @@ export interface FlowTier {
   /** この層のもののいちばん下（元の位置。ものがなければ -Infinity） */
   readonly bottom: number;
   /**
-   * この層の、まとまって動くかたまり（房）ごとの、見えるものを囲む矩形（元の位置。行の向き s・行送りの向き t）。
+   * この層の、まとまって動くかたまり（房）ごとの、見えるものを囲む矩形（今の位置。行の向き s・行送りの向き t）。
    * 矩形の中に見えるものは、すべてこの層と一緒に動く（ページの画の、その矩形を移せば、送った後の画になる）
    */
   readonly cells: readonly FlowCell[];
@@ -165,6 +185,8 @@ export function flowExceeds(flow: Flow, bottom: number, shifts: readonly number[
 
 interface Thing {
   readonly kind: "text" | "shape" | "image" | "annotation";
+  /** 図形（page.text.shapes の番号）。入れ物の中の辺を見るのに使う */
+  readonly shapes?: readonly number[];
   readonly s0: number;
   readonly s1: number;
   readonly t0: number;
@@ -188,13 +210,16 @@ interface Thing {
   /** 切り抜きの中で、下へ・上へ動かせる長さ */
   readonly clipDown: number;
   readonly clipUp: number;
+  /** 元の位置から今の位置までの動き（FlowHome。範囲・ベースライン・動かせる長さは、元の位置のもの） */
+  readonly at?: number;
 }
 
 /**
  * 段落の後ろに続くもの。pinned は、動かさない行（lines の番号：どのページにも同じ所にあるもの）、pinnedGraphics は、
- * 動かさない図形・画像（運び手の番号）
+ * 動かさない図形・画像（運び手の番号）。home があれば、送ってあるものを元の位置に戻した配置で読む（origin も、
+ * そのときのもの）：層の床・下の端・限りは元の位置、送る長さ（flowShifts）は元の位置からの長さになる
  */
-export function flowBelow(page: FlowPage, origin: FlowOrigin, pinned: ReadonlySet<number> = new Set(), pinnedGraphics: ReadonlySet<number> = new Set()): Flow {
+export function flowBelow(page: FlowPage, origin: FlowOrigin, pinned: ReadonlySet<number> = new Set(), pinnedGraphics: ReadonlySet<number> = new Set(), home?: FlowHome): Flow {
   const d = origin.direction;
   const n = origin.normal;
   const size = origin.size;
@@ -253,7 +278,10 @@ export function flowBelow(page: FlowPage, origin: FlowOrigin, pinned: ReadonlySe
     });
   }
 
-  // 字のまとまり：段落の、同じ列に続く行
+  // 字のまとまり：段落の、同じ列に続く行。送ってある長さの違う行は、別のまとまり（元の位置では、別々に読んだ
+  // もの。送った先で、動かない行のすぐ上に来ても、1つにしない：同じ長さだけ送ってある行どうしの間は、元の
+  // 位置でも今の位置でも同じ）
+  const sentBy = (i: number) => home?.lines.get(i) ?? 0;
   const things: Thing[] = [];
   for (const paragraph of page.paragraphs) {
     let run: number[] = [];
@@ -298,7 +326,7 @@ export function flowBelow(page: FlowPage, origin: FlowOrigin, pinned: ReadonlySe
         const pitch = 1.2 * Math.max(a.line.size, b.line.size);
         const parallel = a.direction[0] * b.direction[0] + a.direction[1] * b.direction[1] > 0.9999;
         const down = q.t0 - p.t0;
-        if (!parallel || down <= 0 || down > 3 * pitch || q.s0 > p.s1 + pitch || q.s1 < p.s0 - pitch) flush();
+        if (!parallel || down <= 0 || down > 3 * pitch || q.s0 > p.s1 + pitch || q.s1 < p.s0 - pitch || sentBy(prev) !== sentBy(i)) flush();
       }
       run.push(i);
     }
@@ -325,6 +353,7 @@ export function flowBelow(page: FlowPage, origin: FlowOrigin, pinned: ReadonlySe
     things.push({
       kind: c.images.length > 0 || borne.length > 0 ? "image" : "shape",
       ...span,
+      shapes: c.shapes,
       lines: [],
       annotations: [],
       graphics: [k],
@@ -347,7 +376,7 @@ export function flowBelow(page: FlowPage, origin: FlowOrigin, pinned: ReadonlySe
     if (shape.hidden || !((shape.fill !== null && shape.fill.alpha > 0) || (shape.stroke !== null && shape.stroke.alpha > 0))) return;
     if (shape.fromAnnotation && placed.has(keyOf(shape.annotation))) return;
     const seenBox = clipped(shape.box, shape.clip);
-    if (seenBox) things.push(still(seenBox));
+    if (seenBox) things.push({ ...still(seenBox), shapes: [i] });
   });
   page.text.images.forEach((image, i) => {
     if (graphics?.ofImage.has(i)) return;
@@ -359,6 +388,37 @@ export function flowBelow(page: FlowPage, origin: FlowOrigin, pinned: ReadonlySe
   annotations.forEach((a, i) => {
     things.push({ kind: "annotation", ...spanOf(a.box), lines: [], annotations: [i], graphics: [], borne: [], first: null, heads: [], movable: a.movable, pinned: false, visible: a.visible, ink: a.drawn, clipDown: Infinity, clipUp: Infinity });
   });
+  // 送ってあるものを、元の位置に戻す
+  if (home) {
+    const most = (values: readonly (number | undefined)[]): number => {
+      const counts = new Map<number, number>();
+      for (const v of values) if (v !== undefined) counts.set(v, (counts.get(v) ?? 0) + 1);
+      let [best, n] = [0, 0];
+      for (const [v, c] of counts) if (c > n) [best, n] = [v, c];
+      return best;
+    };
+    things.forEach((x, k) => {
+      const by =
+        x.kind === "text"
+          ? most(x.lines.map((i) => home.lines.get(i)))
+          : x.kind === "annotation"
+            ? (home.annotations.get(x.annotations[0]!) ?? 0)
+            : x.graphics.length > 0
+              ? most([...graphics!.carriers[x.graphics[0]!]!.shapes.map((i) => home.shapes.get(i)), ...graphics!.carriers[x.graphics[0]!]!.images.map((i) => home.images.get(i)), ...x.borne.map((i) => home.lines.get(i))])
+              : 0;
+      if (by === 0) return;
+      things[k] = {
+        ...x,
+        t0: x.t0 - by,
+        t1: x.t1 - by,
+        first: x.first ? { ...x.first, baseline: x.first.baseline - by } : null,
+        heads: x.heads.map((h) => ({ ...h, baseline: h.baseline - by })),
+        clipDown: x.clipDown + by,
+        clipUp: Math.max(0, x.clipUp - by),
+        at: by,
+      };
+    });
+  }
   const seen = things.filter((x) => x.visible);
   const texts = seen.filter((x) => x.kind === "text");
 
@@ -375,6 +435,25 @@ export function flowBelow(page: FlowPage, origin: FlowOrigin, pinned: ReadonlySe
     return !texts.some((x) => x !== b && !except.has(x) && x.t1 > t0 + tol && x.t0 < t1 - tol && ((x.s1 > a.s0 + tol && x.s0 < a.s1 - tol) || (x.s1 > b.s0 + tol && x.s0 < b.s1 - tol)));
   };
 
+  /**
+   * 図形 x の、縁でない辺（行の向き・行送りの向きの [s0, t0, s1, t1]。s0 ≤ s1、t0 ≤ t1）：x の範囲の四辺のどれにも
+   * 沿っていない線分。縁からの隔たりは、線の太さまで。曲線は見ない（角の丸い枠）
+   */
+  const innerEdges = (x: Thing): [number, number, number, number][] => {
+    const out: [number, number, number, number][] = [];
+    for (const i of x.shapes ?? []) {
+      const shape = page.text.shapes[i]!;
+      const edge = (shape.stroke?.width ?? 0) + near;
+      for (let k = 0; k + 3 < shape.lines.length; k += 4) {
+        const [p, q] = [proj(shape.lines[k]!, shape.lines[k + 1]!), proj(shape.lines[k + 2]!, shape.lines[k + 3]!)];
+        const [sa, sb, ta, tb] = [Math.min(p[0], q[0]), Math.max(p[0], q[0]), Math.min(p[1], q[1]) - (x.at ?? 0), Math.max(p[1], q[1]) - (x.at ?? 0)];
+        if (sb <= x.s0 + edge || sa >= x.s1 - edge || tb <= x.t0 + edge || ta >= x.t1 - edge) continue;
+        out.push([sa, ta, sb, tb]);
+      }
+    }
+    return out;
+  };
+
   // 段落の行：段落と、その横に並ぶ項目
   const self: Span = { s0: origin.start, s1: origin.end, t0: origin.top, t1: origin.bottom };
   const mates = new Set<Thing>();
@@ -386,7 +465,25 @@ export function flowBelow(page: FlowPage, origin: FlowOrigin, pinned: ReadonlySe
   // 切れ目：段落の行（段落と、横に並ぶ項目）のいちばん下
   const cut = Math.max(origin.bottom, floor);
   let hull: [number, number] = [Math.min(origin.start, ...[...mates].map((x) => x.s0)), Math.max(origin.end, ...[...mates].map((x) => x.s1))];
-  const overlapsRange = (x: Span, a: number, b: number) => x.s0 < b - tol && x.s1 > a + tol;
+  /**
+   * 範囲 [a0, a1] と [b0, b1] が重なるか。字の枠は、上下・左右に余白を持つ：tol までの重なりは、重なりと見ない。
+   * 細いもの（罫線・枠の辺。太さが tol の2倍まで）は、余白を持たない：半分より多く入っていれば、重なる（太さの
+   * ない線は、範囲の中か、その端にあれば）。tol で測ると、細いものは何とも重ならず、表の縁だけが残される
+   */
+  const meets = (a0: number, a1: number, b0: number, b1: number): boolean => {
+    const over = Math.min(a1, b1) - Math.max(a0, b0);
+    const least = Math.min(a1 - a0, b1 - b0);
+    return least > 2 * tol ? over > tol : over >= 0 && over >= 0.5 * least;
+  };
+  const overlapsRange = (x: Span, a: number, b: number) => meets(x.s0, x.s1, a, b);
+  /** 図形・画像か */
+  const drawn = (x: Thing) => x.kind === "shape" || x.kind === "image";
+  /**
+   * 2つの図形・画像が触れ合っているか（範囲が重なるか、隙間が字の大きさの 0.05 倍まで）：表の罫線・枠の辺・図の
+   * 部品。触れ合うものは1つのもの：片方だけを動かすと、ちぎれる
+   */
+  const near = 0.05 * size;
+  const touches = (a: Span, b: Span) => a.s0 <= b.s1 + near && a.s1 >= b.s0 - near && a.t0 <= b.t1 + near && a.t1 >= b.t0 - near;
 
   // 限り：ページの下の端と、段落を入れている枠・面の下の端
   let limit = spanOf(page.bounds).t1;
@@ -399,7 +496,15 @@ export function flowBelow(page: FlowPage, origin: FlowOrigin, pinned: ReadonlySe
    * など）は、切れ目をまたぐ：下のものとして送ると、段落の行から外れる
    */
   const margin = (x: Thing) => (x.kind === "annotation" ? 0.5 * size : tol);
-  const low = (x: Thing) => x.t0 >= cut - margin(x);
+  /**
+   * 段落の最後の行の飾り（下線・取り消し線）：細い図形で、その行の字のある範囲に収まり、行の下の端（ベースラインから
+   * 字の大きさの 0.25 倍まで）より上から始まる。行のもの：下のものとして送ると、字から離れる（行より広い罫線
+   * ＝見出しの下の線・表の罫線は、下のもの）
+   */
+  const last = origin.last ?? null;
+  const decorates = (x: Thing): boolean =>
+    last !== null && x.kind === "shape" && x.t1 - x.t0 <= 0.2 * size && x.t0 < last.baseline + Math.max(origin.bottom - last.baseline, 0.25 * size) && x.s0 >= last.start - tol && x.s1 <= last.end + tol;
+  const low = (x: Thing) => !decorates(x) && x.t0 >= cut - margin(x);
   const beside = others.filter((x) => !low(x) && x.t1 > origin.top + tol);
   const sideways = new Set(beside);
   const below = others.filter(low).sort((a, b) => a.t0 - b.t0 || a.s0 - b.s0);
@@ -415,12 +520,23 @@ export function flowBelow(page: FlowPage, origin: FlowOrigin, pinned: ReadonlySe
   /** 最初の層の床：段落の横に並ぶ項目と、段落の行の横にある字の、いちばん下 */
   let rest = floor;
   for (const x of beside) {
+    if (decorates(x)) {
+      apart.add(x);
+      continue;
+    }
     const inColumn = overlapsRange(x, hull[0], hull[1]);
     // 入れ物：段落（切れ目のすぐ上に続く行）を囲む図形・画像。その下の端まで（下の端が切れ目より上でも）
     const encloses = inColumn && (x.kind === "shape" || x.kind === "image") && x.s0 <= origin.start + tol && x.s1 >= origin.end - tol && x.t0 <= origin.top + tol && x.t1 >= origin.bottom - tol;
     if (encloses) {
       apart.add(x);
       if (x.t1 < limit) [limit, stop] = [x.t1, "container"];
+      // 入れ物の中の辺（1つの経路で描いた表の罫線・二重の枠の内側）：切れ目より下へ届き、列に掛かる辺の先へは
+      // 送らない（切れ目をまたぐ辺なら、何も送らない）。入れ物の縁（外側の辺）は、下の端が限り
+      for (const [sa, ta, sb, tb] of innerEdges(x)) {
+        if (tb <= cut + tol || !meets(sa, sb, hull[0], hull[1])) continue;
+        const at = Math.max(cut, ta);
+        if (at < limit) [limit, stop] = [at, "fixed"];
+      }
     } else if (x.t1 <= cut + margin(x)) {
       // 切れ目までで終わる（注釈の範囲は、字の周りの余白の分だけ、切れ目より下へ出る）：段落の行のもの。
       // 同じ行の別の欄の字は、行が減っても、その下の端より上へは上げない
@@ -456,13 +572,15 @@ export function flowBelow(page: FlowPage, origin: FlowOrigin, pinned: ReadonlySe
       more = false;
       for (const x of around) {
         if (unit.has(x) || moved.has(x)) continue;
-        const within = overlapsRange(x, grown[0], grown[1]) && x.t1 > u0 + tol && x.t0 < u1 - tol;
+        const within = overlapsRange(x, grown[0], grown[1]) && meets(x.t0, x.t1, u0, u1);
         // 横に並ぶ項目：どちらかの最初の行が、相手のどれかの行と同じ高さ（表の行の見出しが、上の段落の最後の行と
         // 読まれた欄の横にある、など）
         const mate =
           !within && x.kind === "text" && x.t0 >= cut - tol &&
           [...unit].some((u) => ((x.first !== null && u.heads.some((h) => level(h, x.first!))) || (u.first !== null && x.heads.some((h) => level(u.first!, h)))) && row(u, x, unit));
-        if (!within && !mate) continue;
+        // つながった図形：まとまりの図形・画像に触れている図形・画像。列の外にあっても、切れ目の上から続いていても
+        const joined = !within && !mate && drawn(x) && [...unit].some((u) => drawn(u) && touches(u, x));
+        if (!within && !mate && !joined) continue;
         unit.add(x);
         [grown[0], grown[1]] = [Math.min(grown[0], x.s0), Math.max(grown[1], x.s1)];
         [u0, u1] = [Math.min(u0, x.t0), Math.max(u1, x.t1)];
@@ -481,8 +599,10 @@ export function flowBelow(page: FlowPage, origin: FlowOrigin, pinned: ReadonlySe
     let reason: FlowStop | null = null;
     if (members.some((u) => u.pinned)) reason = "pinned";
     else if (members.some((u) => !u.movable)) reason = members.every((u) => u.movable || u.kind === "annotation") ? "annotation" : "fixed";
-    // 切れ目より下にないもの（段落の横から続く段）と一緒のまとまり・別の段の続きとも読めるもの
-    else if (members.some((u) => sideways.has(u)) || members.some(stacked)) reason = "held";
+    // 切れ目より下にないもの（段落の横から続く段・切れ目をまたぐ罫線や枠）と一緒のまとまり・別の段の続きとも
+    // 読めるもの
+    else if (members.some((u) => sideways.has(u))) reason = members.some((u) => sideways.has(u) && u.kind === "text") ? "held" : members.some((u) => sideways.has(u) && drawn(u)) ? "fixed" : "annotation";
+    else if (members.some(stacked)) reason = "held";
     if (reason) {
       // 流れのものは、列に掛かる o の上の端より先へ行けない
       [limit, stop] = [o.t0, reason];
@@ -495,7 +615,7 @@ export function flowBelow(page: FlowPage, origin: FlowOrigin, pinned: ReadonlySe
       skipped.delete(u);
       tiers[tiers.length - 1]!.things.push(u);
     }
-    tiers[tiers.length - 1]!.cells.push({ s0: Math.min(...members.map((u) => u.s0)), s1: Math.max(...members.map((u) => u.s1)), t0: u0, t1: u1 });
+    tiers[tiers.length - 1]!.cells.push({ s0: Math.min(...members.map((u) => u.s0)), s1: Math.max(...members.map((u) => u.s1)), t0: Math.min(...members.map((u) => u.t0 + (u.at ?? 0))), t1: Math.max(...members.map((u) => u.t1 + (u.at ?? 0))) });
     hull = grown;
   }
   // 層の中の、見えないもの（読み取りの層・隠した字だけの行、画面に出ない注釈）は、一緒に送る。動かせなければ、
@@ -553,9 +673,11 @@ export function lineMarks(lines: readonly EditableLine[]): LineMark[] {
  * 行の始まり・中央・終わりのどれかがそろう）に、数のほかは同じ文の行がある。ページの全体が隣と同じ文書（同じ書式の
  * 繰り返し）では、すべての行がそうなる：どれも動かさない
  */
-export function pinnedLines(lines: readonly EditableLine[], others: readonly (readonly LineMark[])[]): Set<number> {
+export function pinnedLines(lines: readonly EditableLine[], others: readonly (readonly LineMark[])[], sent: (line: number) => number = () => 0): Set<number> {
   const out = new Set<number>();
-  lineMarks(lines).forEach((l, i) => {
+  lineMarks(lines).forEach((mark, i) => {
+    // 送ってある行は、元の位置で比べる（送った先が、隣のページの同じ文の行の所に当たることがある）
+    const l = sent(i) !== 0 ? { ...mark, baseline: mark.baseline - sent(i) } : mark;
     if (l.text === "") return;
     const near = 0.05 * l.size;
     const same = (m: LineMark) =>
@@ -601,8 +723,16 @@ export function graphicMarks(text: PageText): GraphicMark[] {
  * どのページにも同じ所にある図形・画像（柱の下の罫線・ロゴ・書式の枠）を含む運び手（graphics.carriers の番号）：
  * 隣のページ（others）の同じ場所（見える範囲の四隅が 0.1 以内）に、同じ種類のものがある
  */
-export function pinnedGraphics(text: PageText, graphics: PageGraphics, others: readonly (readonly GraphicMark[])[]): Set<number> {
+export function pinnedGraphics(
+  text: PageText,
+  graphics: PageGraphics,
+  others: readonly (readonly GraphicMark[])[],
+  sentShape: (shape: number) => readonly [number, number] | undefined = () => undefined,
+  sentImage: (image: number) => readonly [number, number] | undefined = () => undefined,
+): Set<number> {
   const out = new Set<number>();
+  /** 送ってあるものは、元の位置で比べる */
+  const back = (box: Box | null, by: readonly [number, number] | undefined): Box | null => (box && by ? [box[0] - by[0], box[1] - by[1], box[2] - by[0], box[3] - by[1]] : box);
   if (others.every((list) => list.length === 0)) return out;
   const near = 0.1;
   // 左下の角を 1 刻みの升に入れて、近くの升だけを比べる
@@ -628,13 +758,13 @@ export function pinnedGraphics(text: PageText, graphics: PageGraphics, others: r
   text.shapes.forEach((s, i) => {
     const k = graphics.ofShape.get(i);
     if (k === undefined || out.has(k)) return;
-    const box = visibleShape(s) ? clipped(s.box, s.clip) : null;
+    const box = back(visibleShape(s) ? clipped(s.box, s.clip) : null, sentShape(i));
     if (box && repeated(false, box)) out.add(k);
   });
   text.images.forEach((s, i) => {
     const k = graphics.ofImage.get(i);
     if (k === undefined || out.has(k)) return;
-    const box = visibleImage(s) ? clipped(s.box!, s.clip) : null;
+    const box = back(visibleImage(s) ? clipped(s.box!, s.clip) : null, sentImage(i));
     if (box && repeated(true, box)) out.add(k);
   });
   return out;

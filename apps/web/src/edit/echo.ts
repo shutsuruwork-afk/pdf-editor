@@ -99,12 +99,18 @@ export function drawEcho(editor: PageEditor, echo: Echo, geometry: PageGeometry)
     }
     step.erase.set(fill, (step.erase.get(fill) ?? "") + made.d);
   });
-  // 後ろへ送ったかたまり：表示の座標で、辺が縦横に沿った矩形を、縦か横にだけ移すもの（傾いた行の段落は、描き直しを待つ）
+  // 後ろへ送ったかたまり：表示の座標で、辺が縦横に沿った矩形を、縦か横にだけ移すもの（傾いた行の段落は、描き直しを待つ）。
+  // かたまりの矩形は、見えるものを囲む（線は、太さの半分まで）。ページの画では、細い線は画素1つの幅で描かれ
+  // （太さのない罫線は、矩形に高さがない）、縁はぼかしで画素の境目まで広がる：画素の半分だけ広げて、外側の画素の
+  // 境目にそろえる（そろえないと、罫線が元の所に残る・縁の薄い画素が取り残される）
+  const pixel = canvas && canvas.width > 0 && canvas.clientWidth > 0 ? canvas.clientWidth / canvas.width : 1;
+  const outward = (v: number, side: -1 | 1) => (side < 0 ? Math.floor(v / pixel - 0.5) : Math.ceil(v / pixel + 0.5)) * pixel;
   for (const m of moving) {
     const quad = m.quad.map(toView);
-    const [x0, y0] = [Math.min(...quad.map((p) => p[0])), Math.min(...quad.map((p) => p[1]))];
-    const [x1, y1] = [Math.max(...quad.map((p) => p[0])), Math.max(...quad.map((p) => p[1]))];
+    let [x0, y0] = [Math.min(...quad.map((p) => p[0])), Math.min(...quad.map((p) => p[1]))];
+    let [x1, y1] = [Math.max(...quad.map((p) => p[0])), Math.max(...quad.map((p) => p[1]))];
     if (!quad.every((p) => Math.min(Math.abs(p[0] - x0), Math.abs(p[0] - x1)) < 0.05 && Math.min(Math.abs(p[1] - y0), Math.abs(p[1] - y1)) < 0.05)) return null;
+    [x0, y0, x1, y1] = [outward(x0, -1), outward(y0, -1), outward(x1, 1), outward(y1, 1)];
     const [dx, dy] = [a * m.by[0] + c * m.by[1], b * m.by[0] + d * m.by[1]];
     if (Math.abs(dx) > 0.01 && Math.abs(dy) > 0.01) return null;
     grow(Math.min(x0, x0 + dx), Math.min(y0, y0 + dy), Math.max(x1, x1 + dx), Math.max(y1, y1 + dy));

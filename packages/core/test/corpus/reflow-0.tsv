@@ -8,7 +8,7 @@ ShowText-ShadingPattern.pdf	1	1/3	4/4/5	font:1	same	back	same	sent:4	-
 Test-plusminus.pdf	1	0/32	7/7/8	unchanged:1	same	back	same	fixed:2	-
 Type3WordSpacing.pdf	1	1/6	0/0/0	-	-	-	-	-	-
 acroform_calculation_order.pdf	1	0/1	3/3/3	-	same	back	same	-	-
-annotation-button-widget.pdf	1	0/9	8/8/8	-	same	back	same	sent:1	-
+annotation-button-widget.pdf	1	0/9	8/8/8	-	same	back	same	sent:7	same
 annotation-fileattachment.pdf	1	0/1	3/3/3	-	same	back	same	sent:1	-
 annotation-highlight.pdf	1	0/2	7/7/7	-	same	differs	same	sent:1	-
 annotation-line-without-appearance.pdf	1	0/1	3/3/3	-	same	differs	same	sent:1	-
@@ -22,7 +22,7 @@ annotation_unbalanced_restore.pdf	1	0/0	0/0/0	-	-	-	-	-	-
 asciihexdecode.pdf	1	0/1	2/2/3	unchanged:1	same	back	same	-	-
 autoprint.pdf	1	0/0	0/0/0	-	-	-	-	-	-
 axial_shading_pattern_matrix.pdf	1	0/0	0/0/0	-	-	-	-	-	-
-bigboundingbox.pdf	1	2/49	11/11/12	font:1	same	back	same	sent:3,fixed:1,held:1	-
+bigboundingbox.pdf	1	2/49	11/11/12	font:1	same	back	same	sent:7,held:1	-
 bitmap-composite-and-xnor-text.pdf	1	0/0	0/0/0	-	-	-	-	-	-
 bitmap-composite-or-xor-replace-refine.pdf	1	0/0	0/0/0	-	-	-	-	-	-
 bitmap-customat-tpgdon.pdf	1	0/0	0/0/0	-	-	-	-	-	-
@@ -70,7 +70,7 @@ bug1539074.1.pdf	1	0/2	7/7/7	-	same	back	same	sent:1	-
 bug1606566.pdf	1	0/1	3/3/3	-	same	back	same	page:3	-
 bug1669097.pdf	1	0/0	0/0/0	-	-	-	-	-	-
 bug1671312_reduced.pdf	1	0/1	3/3/3	-	same	back	same	-	-
-bug1708040.pdf	1	0/1	3/3/3	-	same	differs	same	fixed:1	-
+bug1708040.pdf	1	0/1	3/3/3	-	same	differs	same	sent:1	-
 bug1724918.pdf	1	0/2	0/0/0	-	-	-	-	-	-
 bug1755507.pdf	1	0/3	3/5/7	clip:1,unchanged:1	same	back	skip:box	container:2	-
 bug1782186.pdf	1	0/0	0/0/0	-	-	-	-	-	-
@@ -87,8 +87,8 @@ bug1919513.pdf	1	0/1	3/3/3	-	same	back	same	-	-
 bug1937438_af_from_latex.pdf	1	0/8	4/4/8	font:3,unchanged:1	same	back	same	sent:3	-
 bug1942064.pdf	1	0/0	0/0/0	-	-	-	-	-	-
 bug1953099.pdf	1	0/1	3/3/3	-	same	differs	same	-	-
-bug1978317.pdf	1	1/5	5/5/5	-	same	back	skip:box	fixed:1	-
-bug1992868.pdf	2	38/75	24/24/24	-	same	back	same	sent:8	same
+bug1978317.pdf	1	1/5	5/5/5	-	same	back	skip:box	sent:2,page:1	-
+bug1992868.pdf	2	38/75	24/24/24	-	same	back	same	sent:11	same
 bug2009627.pdf	1	0/16	6/6/8	unchanged:2	same	back	same	-	-
 bug2021583.pdf	1	0/1	3/3/3	-	same	back	same	-	-
 bug2035197_1.pdf	1	0/0	0/0/0	-	-	-	-	-	-
@@ -116,7 +116,7 @@ doc_actions.pdf	2	0/0	0/0/0	-	-	-	-	-	-
 empty_protected.pdf	1	0/0	0/0/0	-	-	-	-	-	-
 evaljs.pdf	2	0/3	0/0/0	-	-	-	-	-	-
 extract_link.pdf	2	0/2	6/6/6	-	same	back	same	annotation:1	-
-file_pdfjs_test.pdf	2	12/30	24/24/24	-	same	differs	same	sent:11,fixed:4	-
+file_pdfjs_test.pdf	2	12/30	24/24/24	-	same	differs	same	sent:15	same
 find_all.pdf	1	0/1	2/2/3	unchanged:1	same	back	same	-	-
 font_ascent_descent.pdf	1	0/2	0/0/0	-	-	-	-	-	-
 fraction-highlight.pdf	1	0/5	7/7/7	-	same	back	same	sent:2	-
@@ -145,7 +145,7 @@ issue11913.pdf	1	10/38	7/10/12	clip:2	same	differs	same	sent:4	-
 issue11931.pdf	1	0/0	0/0/0	-	-	-	-	-	-
 issue12120_reduced.pdf	1	0/1	3/3/3	-	same	back	same	-	-
 issue12337.pdf	2	38/74	22/22/24	font:2	same	back	same	sent:17	same
-issue1249.pdf	1	0/2	4/5/7	clip:1,unchanged:1	same	back	same	fixed:1	-
+issue1249.pdf	1	0/2	4/5/7	clip:1,unchanged:1	same	back	same	container:1	-
 issue12706.pdf	1	3/12	12/12/12	-	same	back	same	sent:5	same
 issue12810.pdf	1	0/1	0/2/3	unchanged:1	-	-	-	-	-
 issue1293r.pdf	1	0/1	2/2/3	unchanged:1	same	back	same	-	-
@@ -178,7 +178,7 @@ issue15910.pdf	1	1/4	6/6/6	-	same	back	same	sent:2	-
 issue16038.pdf	1	0/0	0/0/0	-	-	-	-	-	-
 issue16091.pdf	1	0/1	3/3/3	-	same	back	same	-	-
 issue16224.pdf	1	0/1	3/3/3	-	same	differs	same	page:1	-
-issue16287.pdf	1	2/2	11/11/11	-	same	back	same	container:1,fixed:2	-
+issue16287.pdf	1	2/2	11/11/11	-	same	back	same	sent:2,container:3	-
 issue16500.pdf	1	0/26	8/8/8	-	same	differs	same	sent:2	-
 issue1655r.pdf	1	0/1	3/3/3	-	same	back	same	page:1	-
 issue16752_reduced.pdf	1	0/1	2/2/3	unchanged:1	same	back	same	-	-
@@ -198,11 +198,11 @@ issue18561.pdf	1	0/2	0/0/0	-	-	-	-	-	-
 issue18694.pdf	1	0/0	0/0/0	-	-	-	-	-	-
 issue18768_stateful_spacing.pdf	1	0/2	7/7/7	-	same	back	same	sent:1	-
 issue18768_type3_wide_glyph.pdf	1	0/1	3/3/3	-	same	back	same	-	-
-issue18823.pdf	1	1/9	5/5/5	-	same	back	same	fixed:2	-
+issue18823.pdf	1	1/9	5/5/5	-	same	back	same	sent:1,page:2	-
 issue18956.pdf	1	0/0	0/0/0	-	-	-	-	-	-
 issue19083.pdf	1	0/1	0/0/0	-	-	-	-	-	-
-issue19182.pdf	1	0/5	6/6/7	unchanged:1	same	differs	same	fixed:1	-
-issue19326.pdf	1	0/1	3/3/3	-	same	back	same	fixed:2	-
+issue19182.pdf	1	0/5	6/6/7	unchanged:1	same	differs	same	sent:1,container:2	-
+issue19326.pdf	1	0/1	3/3/3	-	same	back	same	page:2	-
 issue19389.pdf	1	0/4	7/7/7	-	same	back	same	-	-
 issue19484_1.pdf	0	0/0	0/0/0	-	-	-	-	-	-
 issue19517.pdf	1	0/0	0/0/0	-	-	-	-	-	-
@@ -237,7 +237,7 @@ issue3584.pdf	1	0/1	0/0/0	-	-	-	-	-	-
 issue3885.pdf	1	0/0	0/0/0	-	-	-	-	-	-
 issue4246.pdf	1	0/0	0/0/0	-	-	-	-	-	-
 issue4379.pdf	1	0/0	0/0/0	-	-	-	-	-	-
-issue4436r.pdf	1	0/2	7/7/7	-	same	back	same	fixed:1,page:3	-
+issue4436r.pdf	1	0/2	7/7/7	-	same	back	same	page:4	-
 issue4573.pdf	1	0/1	2/2/3	unchanged:1	same	back	same	-	-
 issue4650.pdf	1	0/1	0/0/0	-	-	-	-	-	-
 issue4684.pdf	1	1/1	0/0/0	-	-	-	-	-	-
@@ -261,7 +261,7 @@ issue6010_2.pdf	1	0/1	3/3/3	-	same	back	same	page:1	-
 issue6069.pdf	1	0/1	3/3/3	-	same	back	same	-	-
 issue6106.pdf	1	0/1	3/3/3	-	same	back	same	-	-
 issue6127.pdf	2	20/107	23/23/24	font:1	same	back	same	sent:5,page:1	same
-issue6179_reduced.pdf	1	0/1	3/3/3	-	same	differs	same	fixed:3	-
+issue6179_reduced.pdf	1	0/1	3/3/3	-	same	differs	same	-	-
 issue6286.pdf	1	0/2	6/6/7	unchanged:1	same	back	same	sent:2	same
 issue6336.pdf	1	0/1	2/2/3	unchanged:1	same	back	same	page:2	-
 issue6410.pdf	1	2/22	0/0/0	-	-	-	-	-	-
@@ -284,7 +284,7 @@ issue7901.pdf	1	1/1	0/0/0	-	-	-	-	-	-
 issue8092.pdf	1	1/1	5/5/5	-	same	back	same	-	-
 issue8125.pdf	1	0/1	3/3/3	-	same	back	same	-	-
 issue8234.pdf	1	0/1	0/0/3	font:2,unchanged:1	-	-	-	-	-
-issue840.pdf	2	54/542	17/17/17	-	same	back	same	sent:2,fixed:5	-
+issue840.pdf	2	54/542	17/17/17	-	same	back	same	sent:3,held:4	same
 issue8480.pdf	1	0/2	6/6/7	unchanged:1	same	back	same	page:3	-
 issue8586.pdf	1	0/1	2/2/3	unchanged:1	same	back	same	-	-
 issue8707.pdf	1	0/1	3/3/3	-	same	back	same	-	-
@@ -294,7 +294,7 @@ issue9105_reduced.pdf	1	0/1	2/2/3	unchanged:1	same	back	same	-	-
 issue925.pdf	1	0/1	3/3/3	-	same	differs	same	-	-
 issue9278.pdf	1	0/2	6/6/7	unchanged:1	same	back	same	-	-
 issue9458.pdf	1	0/1	3/3/3	-	same	back	same	page:1	-
-issue9713.pdf	1	0/3	7/7/7	-	same	back	skip:box	sent:2	skip:box
+issue9713.pdf	1	0/3	7/7/7	-	same	back	skip:box	sent:3	skip:box
 issue9949.pdf	1	1/3	6/6/6	-	same	back	same	sent:2,page:2	-
 issue9972-3.pdf	1	4/41	12/12/12	-	same	back	same	sent:3	-
 javauninstall-7r.pdf	1	1/10	6/6/6	-	same	differs	same	-	-
@@ -305,7 +305,7 @@ knockout_inner_backdrop.pdf	1	0/0	0/0/0	-	-	-	-	-	-
 knockout_nested_group_alpha.pdf	1	0/0	0/0/0	-	-	-	-	-	-
 labelled_pages.pdf	2	0/0	0/0/0	-	-	-	-	-	-
 many_inferred_links.pdf	1	1/1	5/5/5	-	same	back	same	-	-
-mixedfonts.pdf	1	3/7	12/12/12	-	same	back	same	container:6	-
+mixedfonts.pdf	1	3/7	12/12/12	-	same	back	same	sent:1,container:6	-
 multiline_inferred_links.pdf	1	1/1	5/5/5	-	same	back	same	-	-
 named_dest_collision_for_editor.pdf	1	0/0	0/0/0	-	-	-	-	-	-
 noembed-identity-2.pdf	1	0/1	3/3/3	-	same	back	same	-	-
@@ -341,7 +341,7 @@ perf_transparency_soft_masks.pdf	1	0/0	0/0/0	-	-	-	-	-	-
 poppler-67295-0.pdf	1	0/1	3/3/3	-	same	back	skip:render	-	-
 poppler-90-0-fuzzed.pdf	2	1/7	3/3/3	-	same	back	same	page:1	-
 poppler-937-0-fuzzed.pdf	1	0/0	0/0/0	-	-	-	-	-	-
-pr12564.pdf	1	14/34	10/10/12	font:2	same	differs	same	sent:5,fixed:2	-
+pr12564.pdf	1	14/34	10/10/12	font:2	same	differs	same	sent:5,container:1,fixed:1	-
 pr20043.pdf	1	0/1	3/3/3	-	same	differs	skip:rotated	sent:1	-
 pr6531_2.pdf	1	0/1	0/0/0	-	-	-	-	-	-
 rc_annotation.pdf	2	0/0	0/0/0	-	-	-	-	-	-
@@ -349,7 +349,7 @@ resetform.pdf	1	0/4	0/0/0	-	-	-	-	-	-
 rotated_freetexts.pdf	1	0/4	0/0/0	-	-	-	-	-	-
 saslprep-r6.pdf	1	0/1	3/3/3	-	same	back	skip:render	-	-
 scorecard_reduced.pdf	1	0/0	0/0/0	-	-	-	-	-	-
-shading_extend.pdf	1	0/7	7/7/8	locked:1	same	back	same	-	-
+shading_extend.pdf	1	0/7	7/7/8	locked:1	same	back	same	sent:3	same
 sizes.pdf	2	0/2	6/6/6	-	same	back	same	-	-
 smask_alpha_oob_transfer.pdf	1	0/0	0/0/0	-	-	-	-	-	-
 stamps.pdf	1	0/0	0/0/0	-	-	-	-	-	-
@@ -363,7 +363,7 @@ tracemonkey.pdf	2	38/74	23/23/23	-	same	back	same	sent:11,container:3	same
 tracemonkey_freetext.pdf	2	38/75	22/22/24	font:2	same	differs	same	sent:11,fixed:2	same
 transfer_maps.pdf	1	0/0	0/0/0	-	-	-	-	-	-
 two_pages.pdf	2	0/0	0/0/0	-	-	-	-	-	-
-type3_d0_alpha.pdf	1	0/1	2/2/3	unchanged:1	same	back	same	-	-
+type3_d0_alpha.pdf	1	0/1	2/2/3	unchanged:1	same	back	same	page:1	-
 type4psfunc.pdf	1	0/0	0/0/0	-	-	-	-	-	-
 vertical_rotated_fallback_glyphs.pdf	1	0/18	7/7/8	locked:1	same	back	same	-	-
 xfa_filled_imm1344e.pdf	1	3/5	12/12/12	-	same	back	same	sent:4	-

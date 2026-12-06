@@ -30,9 +30,9 @@ import { GlyphSources, familyOf } from "./sources";
 import { extendFont, type FontAddition } from "./supplement";
 import type { PdfFont } from "../font/font";
 import { editableLine, inferAnchor, lineText, planLineEdit, withGaps, withHeld, type Anchor, type EditableLine, type HeldGap, type LineChange } from "./line";
-import { clipped, graphicMarks, lineMarks, pinnedGraphics, pinnedLines, type FlowStop, type PageMarks } from "./flow";
+import { clipped, flowBelow, flowShifts, graphicMarks, lineMarks, pinnedGraphics, pinnedLines, type FlowOrigin, type FlowStop, type PageMarks } from "./flow";
 import { carrierShift, moveGraphics, readGraphics, type PageGraphics } from "./graphics";
-import { planParagraphEdit, textBetween, type ComposedLine, type Composition, type MovedBlock, type ParagraphPlan, type Position, type ReflowProblem } from "./paragraph";
+import { flowHomeOf, flowMatches, planParagraphEdit, steadied, textBetween, type ComposedLine, type Composition, type FlowMemory, type MovedBlock, type ParagraphPlan, type Position, type ReflowProblem } from "./paragraph";
 import { EditError, originalGlyphs, patchContent, type PlacedGlyph } from "./patch";
 
 /** オブジェクトの置き換え（取り消しの単位） */
@@ -144,6 +144,22 @@ export interface Composed extends Composition {
    * 読む順は、覚えた並びのとおり（推定の読む順は内容の順にもよるので、分けた段落の順が入れ替わることがある）
    */
   readonly follows: boolean;
+  /**
+   * 覚えた流れ（paragraph.ts の FlowMemory）：この段落の後ろに続くものを、送ってあるとき。送った行は、その字
+   * （ページの chars の番号）で覚える。流れは、送ってあるものを元の位置に戻した配置で読む（送った後の配置から
+   * 読み直さない）
+   */
+  readonly flow?: StoredFlow;
+}
+
+/** 覚えた流れ：行を、字（ページの chars の番号）で持つ */
+export interface StoredFlow {
+  /** 流れの始まり（own は空。段落の行は、字で own に持つ） */
+  readonly origin: FlowOrigin;
+  readonly own: readonly number[];
+  readonly rest: number;
+  readonly descent: number;
+  readonly tiers: readonly { readonly by: number; readonly floor: number; readonly bottom: number; readonly up: number; readonly chars: readonly number[]; readonly shapes: readonly number[]; readonly images: readonly number[]; readonly annotations: readonly number[] }[];
 }
 
 /** ページの、覚えた読み方：行の続き・切れ目と、組み直した段落の形 */
@@ -153,6 +169,8 @@ export interface Reading {
 }
 
 const UNREAD: Reading = { pins: [], composed: [] };
+/** 送ると読み方が変わると分かって、落ち着かせる行を減らしてやり直す回数の限り（1回ごとに、書き戻して読み直す） */
+const RESEND = 4;
 
 /** 取り消しの単位：オブジェクトの置き換えと、覚えた読み方の変化 */
 interface Step {
@@ -304,6 +322,16 @@ export class DocumentEditor {
     if (!step) return;
     for (let i = step.reading.length - 1; i >= 0; i--) this.readings.set(step.reading[i]!.page, step.reading[i]!.before);
     this.revert(step.changes);
+  }
+
+  /**
+   * 直前の編集を、なかったことにする：やり直しに残さずに戻し、版も編集の前（revision）に戻す。1つの編集の中で、
+   * 書いて読み直してから、書き方を変えてやり直すときに使う（途中の版は、外から見えていない）
+   */
+  retract(revision: number): void {
+    this.discardLast();
+    this.revision = revision;
+    this.used = null;
   }
 
   /**
@@ -516,6 +544,7 @@ export class PageEditor {
   private words: Set<string> | null = null;
   private charLine: Map<number, number> | null = null;
   private fixed: Set<number> | null = null;
+  private displaced: { lines: Map<number, number>; shapes: Map<number, [number, number]>; images: Map<number, [number, number]> } | null = null;
   /** 実行ごとの、動かせる図形・画像（読めなければ null）と、そのうち、どのページにも同じ所にあるもの */
   private readonly drawn = new Map<number, PageGraphics | null>();
   private readonly fixedGraphics = new Map<number, ReadonlySet<number>>();
@@ -599,9 +628,49 @@ export class PageEditor {
   pinned(): ReadonlySet<number> {
     if (!this.fixed) {
       const others = [-2, -1, 1, 2].map((k) => this.editor.marksOf(this.index + k)).filter((m): m is PageMarks => m !== null);
-      this.fixed = pinnedLines(this.lines, others.map((m) => m.lines));
+      const sent = this.sent().lines;
+      this.fixed = pinnedLines(this.lines, others.map((m) => m.lines), (i) => sent.get(i) ?? 0);
     }
     return this.fixed;
+  }
+
+  /**
+   * 送ってある行（lines の番号 → その行の行送りの向きの長さ）・図形・画像（PageText の番号 → ユーザー空間の向きと
+   * 長さ）の、元の位置からの動き：このページの、覚えた流れのすべてを足したもの
+   */
+  private sent(): NonNullable<PageEditor["displaced"]> {
+    if (!this.displaced) {
+      const out: NonNullable<PageEditor["displaced"]> = { lines: new Map(), shapes: new Map(), images: new Map() };
+      for (const c of this.editor.reading(this.index).composed) {
+        if (!c.flow) continue;
+        const n = c.flow.origin.normal;
+        for (const tier of c.flow.tiers) {
+          if (tier.by === 0) continue;
+          for (const i of new Set(tier.chars.map((ch) => this.lineOf(ch)))) {
+            const l = this.lines[i];
+            if (l) out.lines.set(i, (out.lines.get(i) ?? 0) + tier.by * (l.normal[0] * n[0] + l.normal[1] * n[1]));
+          }
+          for (const [list, to] of [[tier.shapes, out.shapes], [tier.images, out.images]] as const) {
+            for (const i of list) {
+              const v = to.get(i) ?? [0, 0];
+              to.set(i, [v[0] + tier.by * n[0], v[1] + tier.by * n[1]]);
+            }
+          }
+        }
+      }
+      this.displaced = out;
+    }
+    return this.displaced;
+  }
+
+  /** 段落（paragraphs の番号）の、覚えた流れ。送った行は、今の lines の番号で */
+  flowMemory(paragraph: number): FlowMemory | null {
+    const g = this.entries.get(paragraph);
+    const stored = g === undefined ? undefined : this.editor.reading(this.index).composed[g]?.flow;
+    if (!stored) return null;
+    const linesOf = (chars: readonly number[]) => [...new Set(chars.map((c) => this.lineOf(c)))].filter((i) => i >= 0);
+    const tiers = stored.tiers.map((t) => ({ by: t.by, floor: t.floor, bottom: t.bottom, up: t.up, lines: linesOf(t.chars), shapes: t.shapes, images: t.images, annotations: t.annotations }));
+    return { origin: { ...stored.origin, own: new Set(linesOf(stored.own)) }, rest: stored.rest, descent: stored.descent, tiers };
   }
 
   /**
@@ -630,7 +699,8 @@ export class PageEditor {
     if (!found) {
       const graphics = this.graphics(execution);
       const others = [-2, -1, 1, 2].map((k) => this.editor.marksOf(this.index + k)).filter((m): m is PageMarks => m !== null);
-      found = graphics ? pinnedGraphics(this.text, graphics, others.map((m) => m.graphics)) : new Set<number>();
+      const sent = this.sent();
+      found = graphics ? pinnedGraphics(this.text, graphics, others.map((m) => m.graphics), (i) => sent.shapes.get(i), (i) => sent.images.get(i)) : new Set<number>();
       this.fixedGraphics.set(execution, found);
     }
     return found;
@@ -777,7 +847,7 @@ export class PageEditor {
     if (current.composed.length > 0) {
       const to = charsAfter(this.text, plan.patches, written.placedAt);
       const edited = new Set(line.elements.flatMap((e) => (e.kind === "cell" ? e.chars : [])));
-      editor.commit(written.changes, { page: this.index, pins: current.pins, composed: carried(current.composed, edited, to) });
+      editor.commit(written.changes, { page: this.index, pins: current.pins, composed: carried(current.composed, edited, to, false, false) });
     } else editor.commit(written.changes);
     // 文書に書けない隙間：行の終わりに残った隙間は、書き戻した行の最後の字につけて、並んだ隙間は、後ろの字につけて覚える
     const gaps: HeldGap[] = [];
@@ -796,11 +866,14 @@ export class PageEditor {
    * 行をまたぐ編集・改行は、何も変えずに refused を返す。書き戻した後、この PageEditor は古い。
    * 書体にない字の補い方（supplement・similar）は、replace と同じ。
    */
-  edit(from: Position, to: Position, text: string, options: { supplement?: boolean; similar?: boolean; erase?: -1 | 1 } = {}): EditResult {
+  edit(from: Position, to: Position, text: string, options: { supplement?: boolean; similar?: boolean; erase?: -1 | 1; unsent?: FlowStop; rows?: number; again?: number } = {}): EditResult {
     const { editor } = this;
     const origin = this.lines[from.line];
     if (!origin || !this.lines[to.line]) throw new EditError("no such line");
-    let plan = planParagraphEdit(this, from, to, text, editor.encoders, options.erase ?? 0);
+    const revision = editor.revision;
+    // 送ると読み方が変わると分かって、やり直すとき：rows は、落ち着かせてよい行の数（again は、やり直した回数）。
+    // unsent は、後ろを送らずに組み直す（送れなかった理由として返す）
+    let plan = planParagraphEdit(this, from, to, text, editor.encoders, options.erase ?? 0, options.unsent ? { flow: false } : options.rows !== undefined ? { rows: options.rows } : {});
     const here = PageEditor.point(origin, origin.stops[Math.min(from.index, origin.stops.length - 1)] ?? 0, origin.baseline);
     if (plan.problem) {
       // 段落として組み直せない：1行の中の編集なら、行を伸び縮みさせて直す
@@ -823,7 +896,7 @@ export class PageEditor {
       if (supplied) {
         let result: EditResult;
         try {
-          result = editor.page(this.index).edit(from, to, text, { supplement: false });
+          result = editor.page(this.index).edit(from, to, text, { supplement: false, ...(options.unsent ? { unsent: options.unsent } : {}), ...(options.rows !== undefined ? { rows: options.rows, again: options.again ?? 0 } : {}) });
         } catch (e) {
           editor.discardLast();
           throw e;
@@ -874,10 +947,61 @@ export class PageEditor {
     editor.commit(written?.changes ?? [], { page: this.index, ...this.readingFor(plan, rows, prefer, moved, from.line, to.line, gaps) });
     editor.hold(this.index, gaps);
     const page = editor.page(this.index);
+    // 送ったものは、次の編集でも、同じ流れとして読めること（打って消すと、元の位置に戻る）。流れは、送ってある
+    // ものを元の位置に戻した配置で読む（覚えた流れ）が、行の推定は、送った先の字から読み直す：送った行が、隣の段の
+    // 行と同じ高さに並んで1つの行に読まれると、戻した配置も変わる。書き戻した後のページで、送った行が同じ字の行と
+    // して読まれ、覚えた流れを読み直すと、同じ層に同じものが入り、同じ長さだけ送ってあることを確かめる。そう
+    // 読めない送りは、しない：落ち着かせる行を1つずつ減らして、やり直す（1行ずつ打ったときと同じ所で止まる：
+    // 打つたびに、その行までを送れるか確かめているのと同じ）。やり直しは RESEND 回まで。それでも読めなければ、
+    // 縮んで後ろを上げるときも、送らずに組み直す。段落の分かれ方は見ない（上の段落との間隔で、推定が変わりうる。
+    // 流れは、行のまとまりで決まる）
+    if (moved && plan.flow && (plan.carried.size > 0 || plan.borne.size > 0 || plan.annotations.size > 0 || plan.graphics.size > 0)) {
+      if (!this.readAlike(page, [...plan.carried.keys(), ...plan.borne.keys()], moved) || !this.flowsBack(page, plan, rows)) {
+        editor.retract(revision);
+        const again = options.again ?? 0;
+        const fewer = plan.flow.rows > 0 && again < RESEND ? { rows: plan.flow.rows - 1, again: again + 1 } : { unsent: "held" as const };
+        return editor.page(this.index).edit(from, to, text, { ...options, ...fewer });
+      }
+    }
     const position = plan.open > 0 ? null : page.caretOf(plan, rows);
     const emptied = plan.lines.every((l) => l.empty);
-    const held = unsent ? "unwritable" : plan.stop;
+    const held = options.unsent ?? (unsent ? "unwritable" : plan.stop);
     return { changed: true, rejected: [], caret: plan.caret, index: position?.index ?? 0, position, emptied, added: plan.added, overlap: plan.overlap, ...(plan.outside ? { outside: true } : {}), sent: plan.sent, ...(held ? { held } : {}), ...(plan.moved.length > 0 ? { moved: plan.moved } : {}), open: plan.open, anchor: emptied ? null : page.locate(plan.anchor, Infinity) };
+  }
+
+  /**
+   * 行 sent（この版の lines の番号）が、書き戻した後のページ after でも、同じ字の行として読まれているか。moved は、
+   * この版の字の、書き戻した後の番号
+   */
+  private readAlike(after: PageEditor, sent: readonly number[], moved: Int32Array): boolean {
+    for (const i of sent) {
+      const chars = this.lines[i]!.elements.flatMap((e) => (e.kind === "cell" ? e.chars : []));
+      if (chars.length === 0) continue;
+      const j = after.lineOf(moved[chars[0]!] ?? -1);
+      if (j < 0) return false;
+      const count = after.lines[j]!.elements.reduce((n, e) => n + (e.kind === "cell" ? e.chars.length : 0), 0);
+      if (count !== chars.length || chars.some((c) => after.lineOf(moved[c] ?? -1) !== j)) return false;
+    }
+    return true;
+  }
+
+  /**
+   * 書き戻した後のページ after で、覚えた流れを読み直すと、この編集で読んだとおり（同じ層に、同じ行・図形・画像・
+   * 注釈。同じ長さだけ送ってある）になるか。rows は、組んだ行ごとの字（書き戻した後の番号）
+   */
+  private flowsBack(after: PageEditor, plan: ParagraphPlan, rows: readonly (readonly number[])[]): boolean {
+    // すべて元の位置に戻った：覚えるものはない（次は、今の配置から読む）
+    if (!plan.flow?.memory) return true;
+    // 覚えは、組んだ最後の段落にある
+    const lastRow = [...rows].reverse().find((row) => row.length > 0);
+    const paragraph = lastRow ? after.paragraphOf(after.lineOf(lastRow[0]!)) : -1;
+    const memory = paragraph >= 0 ? after.flowMemory(paragraph) : null;
+    if (!memory) return false;
+    const size = memory.origin.size;
+    const flow = flowBelow(after, { ...memory.origin, own: new Set([...after.paragraphs[paragraph]!, ...memory.origin.own]) }, after.pinned(), after.pinnedGraphics(memory.origin.execution), flowHomeOf(memory));
+    if (!flowMatches(after, flow, memory)) return false;
+    const shifts = flowShifts(steadied(flow, memory), plan.flow.settled + memory.descent);
+    return memory.tiers.every((m, k) => Math.abs(shifts[k]! - m.by) <= 1e-4 * size);
   }
 
   /**
@@ -965,7 +1089,7 @@ export class PageEditor {
     if (next.layout === this.layout) return false;
     // 読み替えた2行の段落の形は、行の組が変わるので、忘れる（次の編集で、行から読む）
     const chars = new Set([a, b].flatMap((l) => l.elements.flatMap((e) => (e.kind === "cell" ? e.chars : []))));
-    this.editor.commit([], { page: this.index, pins, composed: carried(current.composed, chars, null) });
+    this.editor.commit([], { page: this.index, pins, composed: carried(current.composed, chars, null, false, false) });
     return true;
   }
 
@@ -991,13 +1115,26 @@ export class PageEditor {
       const l = this.lines[i]!;
       return (plan.carried.get(i) ?? plan.borne.get(i) ?? 0) * (l.normal[0] * normal[0] + l.normal[1] * normal[1]);
     };
+    // ほかの段落が覚えた流れ：この編集が、その段落・覚えた層のものを動かしたか、覚えた段落の外を直したら、捨てる
+    // （その段落の「元の位置」の配置が、もう成り立たない：直した段落は、覚えた層のもの・床・横に並ぶものかも
+    // しれない。次は、今の配置から読む）。覚えた段落の中（改行で分けた、前の部分）を直しただけなら、残す
+    const sentLines = new Set(sent);
+    const drawn = plan.graphics.size > 0 ? this.graphics(this.text.chars[edited.values().next().value ?? -1]?.run.execution ?? 0) : null;
+    const sentShapes = new Set([...plan.graphics.keys()].flatMap((k) => drawn?.carriers[k]?.shapes ?? []));
+    const sentImages = new Set([...plan.graphics.keys()].flatMap((k) => drawn?.carriers[k]?.images ?? []));
+    const disturbed = (flow: StoredFlow) =>
+      !flow.own.some((i) => edited.has(i)) ||
+      flow.tiers.some((t) => t.chars.some((i) => sentLines.has(this.lineOf(i))) || t.shapes.some((i) => sentShapes.has(i)) || t.images.some((i) => sentImages.has(i)) || t.annotations.some((i) => plan.annotations.has(i)));
     const remembered = current.composed.map((c): Composed => {
-      if (sent.length === 0) return c;
       const offs = c.rows.map((row) => {
         const l = row.length > 0 ? this.lineOf(row[0]!) : -1;
-        return plan.carried.has(l) || plan.borne.has(l) ? shiftOf(l) : 0;
+        return sentLines.has(l) ? shiftOf(l) : 0;
       });
-      return offs.some((v) => v !== 0) ? { ...c, baselines: c.baselines.map((b, k) => b + (offs[k] ?? 0)) } : c;
+      const shifted = offs.some((v) => v !== 0);
+      const { flow, ...kept } = c;
+      const keep = flow && !shifted && !disturbed(flow);
+      if (!shifted && (keep || !flow)) return c;
+      return { ...kept, baselines: shifted ? c.baselines.map((b, k) => b + (offs[k] ?? 0)) : c.baselines, ...(keep ? { flow } : {}) };
     });
     const rekey = (k: LineKey): LineKey => {
       const i = sent.find((x) => matches(this.lines[x]!, k));
@@ -1011,6 +1148,10 @@ export class PageEditor {
       const gaps = held.filter((g) => g.side === "before" && chars.has(g.char)).map((g) => ({ char: g.char, widths: g.widths }));
       fresh.push({ rows: own.map((x) => x.chars), shape, chosen: own.map((x) => x.l.chosen), stretch: own.map((x) => x.l.stretch), added: own.map((x) => x.l.added), prefer: prefer[q] ?? [], baselines: own.map((x) => x.l.baseline), gaps, follows: fresh.length > 0 });
     });
+    // 覚えた流れ：この編集で読んだもの。読まなかった編集では、編集した範囲の最後の段落の、前の覚えを持ち越す。
+    // 組んだ最後の段落に付ける
+    const flow = this.flowAfter(plan, rows, moved, Math.max(pa, pb));
+    if (flow && fresh.length > 0) fresh[fresh.length - 1] = { ...fresh[fresh.length - 1]!, flow };
     // 編集した範囲の最初の段落の前・最後の段落の後ろに続いていた、覚えた段落（編集していないもの）
     const gone = (c: Composed) => c.rows.some((row) => row.some((i) => edited.has(i)));
     const taken = new Set<number>();
@@ -1027,6 +1168,22 @@ export class PageEditor {
       pins: current.pins.filter((p) => !(stale(p.a) && stale(p.b))).map((p) => (sent.length > 0 ? { ...p, a: rekey(p.a), b: rekey(p.b) } : p)),
       composed: [...rest, ...joined.map((c, i) => (i === 0 ? { ...c, follows: false } : { ...c, follows: true }))],
     };
+  }
+
+  /** 編集の後へ覚える流れ（行は、書き戻した後の字の番号で）。paragraph は、編集した範囲の最後の段落 */
+  private flowAfter(plan: ParagraphPlan, rows: readonly (readonly number[])[], moved: Int32Array | null, paragraph: number): StoredFlow | undefined {
+    const renumber = (chars: readonly number[]) => (moved ? chars.map((c) => moved[c] ?? -1).filter((c) => c >= 0) : [...chars]);
+    if (!plan.flow) {
+      const g = this.entries.get(paragraph);
+      const stored = g === undefined ? undefined : this.editor.reading(this.index).composed[g]?.flow;
+      return stored ? { ...stored, own: [...new Set([...renumber(stored.own), ...rows.flat()])], tiers: stored.tiers.map((t) => ({ ...t, chars: renumber(t.chars) })) } : undefined;
+    }
+    const m = plan.flow.memory;
+    if (!m) return undefined;
+    const cells = (i: number) => this.lines[i]!.elements.flatMap((e) => (e.kind === "cell" ? e.chars : []));
+    // 段落の行：流れを読んだときの行（残った字）と、組んだ行
+    const own = [...new Set([...renumber([...m.origin.own].flatMap(cells)), ...rows.flat()])];
+    return { origin: { ...m.origin, own: new Set() }, own, rest: m.rest, descent: m.descent, tiers: m.tiers.map((t) => ({ by: t.by, floor: t.floor, bottom: t.bottom, up: t.up, chars: renumber(t.lines.flatMap(cells)), shapes: t.shapes, images: t.images, annotations: t.annotations })) };
   }
 
   /**
@@ -1238,9 +1395,10 @@ function charsAfter(before: PageText, patches: ReadonlyMap<TextRun, readonly Pla
 /**
  * 覚えた組みのうち、edited の字を含まないものを、書き戻した後の字の番号（moved。文書を変えないなら null）に
  * 付け直して返す。字が消えていれば、その組みは忘れる。忘れた・抜いた（null）項目の次の項目は、もう前に続かない
- * （chained なら、渡した並びは続く段落だけ：続きはそのまま）
+ * （chained なら、渡した並びは続く段落だけ：続きはそのまま）。flows が false なら、覚えた流れは捨てる（段落として
+ * 組み直さない編集・読み替え：ページの配置や読み方が、流れを読まずに変わった）
  */
-function carried(composed: readonly (Composed | null)[], edited: ReadonlySet<number>, moved: Int32Array | null, chained = false): Composed[] {
+function carried(composed: readonly (Composed | null)[], edited: ReadonlySet<number>, moved: Int32Array | null, chained = false, flows = true): Composed[] {
   const out: Composed[] = [];
   let cut = false;
   for (const c of composed) {
@@ -1251,7 +1409,10 @@ function carried(composed: readonly (Composed | null)[], edited: ReadonlySet<num
     if (rows.some((row) => row.some((i) => i < 0))) continue;
     const gaps = moved ? c.gaps.map((g) => ({ ...g, char: moved[g.char] ?? -1 })).filter((g) => g.char >= 0) : c.gaps;
     const prefer = moved ? c.prefer.map((i) => moved[i] ?? -1).filter((i) => i >= 0) : c.prefer;
-    out.push({ ...c, rows, gaps, prefer, follows });
+    const renumber = (list: readonly number[]) => list.map((i) => moved![i] ?? -1).filter((i) => i >= 0);
+    const { flow: stored, ...kept } = c;
+    const flow = !flows ? undefined : stored && moved ? { ...stored, own: renumber(stored.own), tiers: stored.tiers.map((t) => ({ ...t, chars: renumber(t.chars) })) } : stored;
+    out.push({ ...kept, rows, gaps, prefer, follows, ...(flow ? { flow } : {}) });
     cut = false;
   }
   return out;
