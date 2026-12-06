@@ -439,7 +439,7 @@ describe("breaks that could be read either way", () => {
     const line = (text: string, chars: number[]): TextLine => ({ chars, text, rtl: false, direction: [1, 0], size: 10, start: 0, end: 10, position: 0, gaps: [] });
     const lines = [line("a", [0]), line("b", [1]), line("c", [2]), line("d", [3])];
     const between = (after: number, before: number): TextBreak => ({ after, before, split: true, reason: "room", width: "frame", slack: 1, open: true });
-    const layout: TextLayout = { lines, paragraphs: lines.map((l) => ({ lines: [l] })), breaks: [between(0, 2), between(1, 2), between(2, 3), between(3, 0)], duplicates: new Map() };
+    const layout: TextLayout = { lines, paragraphs: lines.map((l) => ({ lines: [l] })), breaks: [between(0, 2), between(1, 2), between(2, 3), between(3, 0)], duplicates: new Map(), rooms: new Map() };
     const texts = (l: TextLayout) => l.paragraphs.map((p) => p.lines.map((x) => x.text));
     expect(texts(rebreakText(layout, new Map()))).toEqual([["a"], ["b"], ["c"], ["d"]]);
     // 両方からつなぐ：3行で1つの段落（つないだ切れ目の両側は、必ず同じ段落）
@@ -467,6 +467,29 @@ describe("breaks that could be read either way", () => {
     expect(other.lines.map((l) => l.text)).toEqual([...right, "Footer", ...left]);
     expect(other.breaks[k]).toMatchObject({ split: true, after: 6, before: 3 });
     expect(other.duplicates).toBe(layout.duplicates);
+    expect(other.rooms).toBe(layout.rooms);
+  });
+
+  it("tells how far each line could reach: the guessed frame, the lines of its block, the rules of its cell", () => {
+    const rooms = (l: TextLayout) => l.lines.map((x) => l.rooms.get(x)!);
+    const round = (v: number | null) => (v === null ? null : Math.round(v * 10) / 10);
+    // 左の余白 100、ページの幅 600：見立ての端は、左の余白と同じだけ右の端から離れた 500
+    const two = ["Lorem ipsum dolor sit amet, consectetur", "adipiscing elit."];
+    expect(rooms(page(stack(100, 700, two)).layout)).toEqual([
+      { before: null, after: null, block: null, frame: 500 },
+      { before: null, after: null, block: null, frame: 500 },
+    ]);
+    // 同じ組みの長い行が3行以上そろって届いている端
+    const body = ["Lorem ipsum dolor sit amet, consectetur", "adipiscing elit, sed do eiusmod tempor in", "cididunt ut labore et dolore magna aliqua", "ut enim."];
+    const block = page(stack(100, 700, body)).layout;
+    const reach = Math.max(...block.lines.map((l) => l.end));
+    expect(rooms(block).map((r) => r.block)).toEqual([reach, reach, reach, reach]);
+    // 右に並ぶ行（隣の段）があれば、見立ての端はその手前（段の間は 2em）
+    const beside = page(`${stack(100, 700, two)} ${stack(320, 700, two)}`).layout;
+    expect(rooms(beside).map((r) => r.frame)).toEqual([300, 300, 500, 500]);
+    // 罫線のマス：両脇の線。見立ての端は、線の手前
+    const cell = rooms(page(`90 670 250 50 re S ${stack(100, 700, two)}`).layout);
+    expect(cell.map((r) => [round(r.before), round(r.after), round(r.frame)])).toEqual([[90, 340, 337.5], [90, 340, 337.5]]);
   });
 });
 
@@ -635,6 +658,8 @@ describe("right-to-left lines", () => {
     expect(layout.lines[0]!.direction).toEqual([1, 0]);
     // 3行目の後ろ（左）には、次の行の最初の語の入る場所がある：意図した改行
     expect(layout.breaks.map((x) => [x.split, x.reason])).toEqual([[false, "full"], [false, "full"], [true, "room"], [false, "full"]]);
+    // 行の幅の手がかりも、見えている向きの座標：読み終わりの側（左）の見立ての端は、右の余白と同じだけ左の端から離れた位置
+    expect(layout.lines.map((l) => layout.rooms.get(l)!.frame)).toEqual([100, 100, 100, 100, 100]);
   });
 
   it("starts a paragraph where the first line is indented from the right", () => {

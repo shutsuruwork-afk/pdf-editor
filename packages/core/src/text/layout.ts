@@ -92,6 +92,23 @@ export interface TextBreak {
   readonly open: boolean;
 }
 
+/**
+ * 行の幅の限りの手がかり（行の向きの座標）。段落を組み直すとき、行をどこまで伸ばせるかを決めるのに使う。
+ * 右から左に読む行では、読み終わりの側は座標の小さい側。
+ */
+export interface LineRoom {
+  /** 行の読み始めの側・読み終わりの側の罫線（マスの端。行との間にほかの字がある線は入らない）。なければ null */
+  readonly before: number | null;
+  readonly after: number | null;
+  /** 同じ組み（始まりのそろう行）の長い行が届いている、読み終わりの側の端。分からなければ null */
+  readonly block: number | null;
+  /**
+   * 見立ての端：同じ高さの先に並ぶ行・罫線の手前か、読み始めの側の余白と同じだけページの端から離れた位置
+   * （ページの範囲が分かるとき）。分からなければ null
+   */
+  readonly frame: number | null;
+}
+
 export interface TextLayout {
   /** 読む順（段落の順、段落の中は行の順） */
   readonly lines: readonly TextLine[];
@@ -104,6 +121,8 @@ export interface TextLayout {
   readonly breaks: readonly TextBreak[];
   /** 重ね書き（太字に見せるなど、同じ字を同じ場所にもう一度描いたもの）：重ねた字の添字 → 先に描いた字の添字 */
   readonly duplicates: ReadonlyMap<number, number>;
+  /** 行ごとの、幅の限りの手がかり */
+  readonly rooms: ReadonlyMap<TextLine, LineRoom>;
 }
 
 /** 字の形。em は字の大きさ（ユーザー空間） */
@@ -1287,7 +1306,7 @@ function paragraphsOf(
   within: ReadonlySet<Line>,
   neighbours: ReadonlyMap<Line, { before: number | null; after: number | null }>,
   ruled: Ruled | null,
-): { paragraphs: Line[][]; end: number | null; decisions: Decision[] } {
+): { paragraphs: Line[][]; end: number | null; decisions: Decision[]; rooms: Map<Line, LineRoom> } {
   const out: Line[][] = [];
   const decisions: Decision[] = [];
   /** 行のマス（両脇の罫線。行との間にほかの字がある線は、その行のマスの端ではない） */
@@ -1439,7 +1458,17 @@ function paragraphsOf(
   out.push(para);
   const last = chain[chain.length - 1]!;
   const end = blockRight(last) ?? (para.length >= 2 ? maxOf(para, (l) => l.end) : null);
-  return { paragraphs: out, end, decisions };
+  // 行ごとの、幅の限りの手がかり（上の「行の幅の限り」と同じ材料：マスの線・同じ組みの行の終わり・見立て）
+  const rooms = new Map<Line, LineRoom>();
+  for (const l of chain) {
+    const c = cellOf(l);
+    let limit = frame(l.start, l.end);
+    if (c.right !== null && (limit === null || limit > c.right - 0.25 * l.size)) limit = c.right - 0.25 * l.size;
+    const beyond = neighbours.get(l)?.after ?? null;
+    if (beyond !== null && (limit === null || limit > beyond - l.size)) limit = beyond - l.size;
+    rooms.set(l, { before: c.left, after: c.right, block: blockRight(l), frame: limit });
+  }
+  return { paragraphs: out, end, decisions, rooms };
 }
 
 /** 同じ高さ（0.3em 以内）に、重ならずに短い（10em 未満の）行が並ぶ行（表の欄・書式の項目）と、そのうち同じマスの中に並ぶもの */
@@ -1657,6 +1686,7 @@ export function layoutText(chars: readonly TextChar[], options: LayoutOptions = 
   }
   const paragraphs: { lines: Line[]; first: number }[] = [];
   const decisions: Decision[] = [];
+  const roomOf = new Map<Line, LineRoom>();
   for (const [name, layer] of layers) {
     // 行の向き（1° ごと）ごとの罫線。その向きを最初に使うときに求める。向きの数には上限を置く（字ごとに向きの違う
     // ページで、図形を向きの数だけ読み直さない）：超えた向きの行は、罫線なしで推定する
@@ -1712,8 +1742,9 @@ export function layoutText(chars: readonly TextChar[], options: LayoutOptions = 
       const chain = [l];
       for (let n = next[i]; n; n = next[index.get(n)!]) chain.push(n);
       for (const c of chain) chainOf.set(c, i);
-      const { paragraphs: parts, end, decisions: made } = paragraphsOf(chain, frameOf(chain, lines, options.bounds, margins, mirror), beside, within, neighbours, ruled(l.direction));
+      const { paragraphs: parts, end, decisions: made, rooms } = paragraphsOf(chain, frameOf(chain, lines, options.bounds, margins, mirror), beside, within, neighbours, ruled(l.direction));
       decisions.push(...made);
+      for (const [line, room] of rooms) roomOf.set(line, room);
       parts.forEach((p, k) =>
         found.push({ lines: p, head: k === 0, end: k === parts.length - 1 ? end : undefined, first: minOf(p, (l) => l.first), last: maxOf(p, (l) => l.last) }),
       );
@@ -1777,14 +1808,24 @@ export function layoutText(chars: readonly TextChar[], options: LayoutOptions = 
     l.rtl
       ? { chars: [...l.chars].reverse(), text: l.text, rtl: true, direction: l.direction, size: l.size, start: -l.end, end: -l.start, position: l.position, gaps: l.gaps }
       : { chars: l.chars, text: l.text, rtl: false, direction: l.direction, size: l.size, start: l.start, end: l.end, position: l.position, gaps: l.gaps };
-  const result = paragraphs.map((p) => ({ lines: p.lines.map(strip) }));
+  // 幅の限りの手がかりも、鏡に映した行では元の向きに戻す
+  const back = (v: number | null) => (v === null ? null : -v);
+  const rooms = new Map<TextLine, LineRoom>();
+  const result = paragraphs.map((p) => ({
+    lines: p.lines.map((l) => {
+      const line = strip(l);
+      const room = roomOf.get(l);
+      if (room) rooms.set(line, l.rtl ? { before: back(room.before), after: back(room.after), block: back(room.block), frame: back(room.frame) } : room);
+      return line;
+    }),
+  }));
   const order = new Map(paragraphs.flatMap((p) => p.lines).map((l, i) => [l, i]));
   const breaks = decisions
     .map((d): TextBreak => ({ after: order.get(d.a)!, before: order.get(d.b)!, split: d.split, reason: d.reason, width: d.width, slack: d.slack, open: d.open }))
     .sort((x, y) => x.before - y.before || x.after - y.after);
   const duplicates = new Map<number, number>();
   for (const g of glyphs) if (g.duplicateOf !== null) duplicates.set(g.index, g.duplicateOf);
-  return { lines: result.flatMap((p) => p.lines), paragraphs: result, breaks, duplicates };
+  return { lines: result.flatMap((p) => p.lines), paragraphs: result, breaks, duplicates, rooms };
 }
 
 /**
@@ -1880,5 +1921,5 @@ export function rebreakText(layout: TextLayout, changes: ReadonlyMap<number, boo
   for (const g of keyed) for (const i of g.lines) place.set(i, place.size);
   const paragraphs = keyed.map((g) => ({ lines: g.lines.map((i) => lines[i]!) }));
   const breaks = layout.breaks.map((b, k): TextBreak => ({ ...b, after: place.get(b.after) ?? b.after, before: place.get(b.before) ?? b.before, split: split[k]! }));
-  return { lines: paragraphs.flatMap((p) => p.lines), paragraphs, breaks, duplicates: layout.duplicates };
+  return { lines: paragraphs.flatMap((p) => p.lines), paragraphs, breaks, duplicates: layout.duplicates, rooms: layout.rooms };
 }
