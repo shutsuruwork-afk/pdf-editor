@@ -7,7 +7,7 @@
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { PdfDocument, TextExtractor, bidiClass, bidiLevels, bidiMirror, joinLines, layoutText, rebreakText, splitLines, visualOrder, type PageText, type TextBreak, type TextLayout, type TextLine } from "../src";
+import { PdfDocument, TextExtractor, bidiClass, bidiLevels, bidiMirror, layoutText, rebreakText, relineText, visualOrder, type PageText, type TextBreak, type TextLayout, type TextLine } from "../src";
 import { PdfBuilder, enc } from "./helpers/build";
 import { align, breakScore, combine, labelsOf, score, type Reading } from "./helpers/reading";
 import { pageBounds } from "./helpers/structure";
@@ -494,60 +494,82 @@ describe("breaks that could be read either way", () => {
 });
 
 // 罫線・枠（描いた図形から。src/text/rules.ts）：表のマス・記入欄・チェックの枠・行の間の線
-describe("another reading of the lines on one row", () => {
-  // 同じ高さに、広く空けた3つの語（別々の欄に読まれる）と、その下の2行
-  const content = `${at(100, 700, "Alpha")} ${at(200, 700, "beta")} ${at(300, 700, "gamma")} ${at(100, 660, "Below the row there is")} ${at(100, 648, "a paragraph of two lines.")}`;
-  const index = (l: TextLayout, text: string) => l.lines.findIndex((x) => x.text === text);
-  const charAt = (text: PageText, l: TextLine, n: number) => l.chars.filter((c) => text.chars[c]!.text.trim() !== "")[n]!;
+describe("the lines and paragraphs that the caller knows", () => {
+  // 同じ高さに、広く空けた3つの語（別々の欄に読まれる）と、その下の2行の段落、離れた1行
+  const content = `${at(100, 700, "Alpha")} ${at(200, 700, "beta")} ${at(300, 700, "gamma")} ${at(100, 660, "Below the row there is")} ${at(100, 648, "a paragraph of two lines.")} ${at(100, 600, "Last")}`;
+  const line = (l: TextLayout, text: string) => l.lines.find((x) => x.text === text)!;
+  /** 行の字のうち、文字列 s の所 */
+  const charsOf = (text: PageText, l: TextLine, s: string) => {
+    const all = l.chars.map((c) => text.chars[c]!.text).join("");
+    const from = all.indexOf(s);
+    return l.chars.slice(from, from + s.length);
+  };
 
-  it("joins the lines on one row into one line", () => {
+  it("reads the characters of a known line as one line", () => {
     const { text, layout } = page(content);
-    expect(paragraphs(layout)).toEqual([["Alpha"], ["beta"], ["gamma"], ["Below the row there is", "a paragraph of two lines."]]);
-    const [a, b, c] = [index(layout, "Alpha"), index(layout, "beta"), index(layout, "gamma")];
-    const joined = joinLines(layout, text.chars, [[b, a]]);
-    expect(paragraphs(joined)).toEqual([["Alpha beta"], ["gamma"], ["Below the row there is", "a paragraph of two lines."]]);
-    const line = joined.lines[index(joined, "Alpha beta")]!;
-    // 字は見える並びの順。間は「空白の字のない隙間」。範囲は両端まで
-    expect(line.chars).toEqual([...layout.lines[a]!.chars, ...layout.lines[b]!.chars]);
-    expect(line.gaps).toEqual([layout.lines[b]!.chars[0]]);
-    expect([line.start, line.end]).toEqual([layout.lines[a]!.start, layout.lines[b]!.end]);
+    expect(paragraphs(layout)).toEqual([["Alpha"], ["beta"], ["gamma"], ["Below the row there is", "a paragraph of two lines."], ["Last"]]);
+    const [a, b, c] = [line(layout, "Alpha"), line(layout, "beta"), line(layout, "gamma")];
+    // 2つの行の字を、1つの行に：字は見える並びの順。間は「空白の字のない隙間」。範囲は両端まで
+    const joined = relineText(layout, text.chars, [[[...b.chars, ...a.chars]]]);
+    expect(paragraphs(joined.layout)).toEqual([["Alpha beta"], ["gamma"], ["Below the row there is", "a paragraph of two lines."], ["Last"]]);
+    const row = joined.rows[0]![0]!;
+    expect(row).toBe(line(joined.layout, "Alpha beta"));
+    expect(row.chars).toEqual([...a.chars, ...b.chars]);
+    expect(row.gaps).toEqual([b.chars[0]]);
+    expect(row.start).toBeCloseTo(a.start, 6);
+    expect(row.end).toBeCloseTo(b.end, 6);
     // ほかの行は同じもの。行の間の判断は、今の行を指す
-    expect(joined.lines.filter((l) => l !== line).every((l) => layout.lines.includes(l))).toBe(true);
-    for (const k of joined.breaks) expect(k.after < joined.lines.length && k.before < joined.lines.length && k.after !== k.before).toBe(true);
-    // 3つとも：1行
-    expect(paragraphs(joinLines(layout, text.chars, [[a, b, c]]))[0]).toEqual(["Alpha beta gamma"]);
-    // つなぐ組がなければ、同じもの
-    expect(joinLines(layout, text.chars, [])).toBe(layout);
-    expect(joinLines(layout, text.chars, [[a], [99, -1]])).toBe(layout);
+    expect(joined.layout.lines.filter((l) => l !== row).every((l) => layout.lines.includes(l))).toBe(true);
+    for (const k of joined.layout.breaks) expect(k.after < joined.layout.lines.length && k.before < joined.layout.lines.length && k.after !== k.before).toBe(true);
+    // 3つとも：1行。幅の限りは、最後の片のもの
+    const all = relineText(layout, text.chars, [[[...a.chars, ...b.chars, ...c.chars]]]);
+    expect(paragraphs(all.layout)[0]).toEqual(["Alpha beta gamma"]);
+    expect(all.layout.rooms.get(all.rows[0]![0]!)!.frame).toBe(layout.rooms.get(c)!.frame);
+    // 推定の行と同じ字の行は、その行のまま。当てる組がなければ、同じ読み方
+    const same = relineText(layout, text.chars, [[[...a.chars]]]);
+    expect(same.rows[0]![0]).toBe(a);
+    expect(paragraphs(same.layout)).toEqual(paragraphs(layout));
+    expect(relineText(layout, text.chars, []).layout).toBe(layout);
+    expect(relineText(layout, text.chars, [[[9999, -1]]])).toEqual({ layout, rows: [[null]] });
   });
 
-  it("splits a line before a character", () => {
+  it("leaves the other characters of an inferred line as lines of their own", () => {
     const { text, layout } = page(content);
-    const joined = joinLines(layout, text.chars, [[index(layout, "Alpha"), index(layout, "beta"), index(layout, "gamma")]]);
-    const row = joined.lines[index(joined, "Alpha beta gamma")]!;
-    // つないだ行を、元の2つめの語の前で分ける：後ろの片は、すぐ後ろの、1行だけの段落
-    const apart = splitLines(joined, text.chars, new Map([[index(joined, "Alpha beta gamma"), [charAt(text, row, 5)]]]));
-    expect(paragraphs(apart)).toEqual([["Alpha"], ["beta gamma"], ["Below the row there is", "a paragraph of two lines."]]);
-    const [first, rest] = [apart.lines[index(apart, "Alpha")]!, apart.lines[index(apart, "beta gamma")]!];
-    expect([...first.chars, ...rest.chars]).toEqual(row.chars);
-    expect([first.start, rest.end]).toEqual([row.start, row.end]);
-    expect(first.end).toBeCloseTo(layout.lines[index(layout, "Alpha")]!.end, 6);
-    expect(rest.start).toBeCloseTo(layout.lines[index(layout, "beta")]!.start, 6);
-    // 分けた所の隙間は、もう行の中にない。残りの隙間はそのまま
-    expect(first.gaps).toEqual([]);
-    expect(rest.gaps).toEqual([layout.lines[index(layout, "gamma")]!.chars[0]]);
-    // 前の片の幅の限りは、後ろの片の 2em 手前
-    expect(apart.rooms.get(first)!.frame).toBeCloseTo(rest.start - 20, 6);
-    expect(apart.rooms.has(row)).toBe(false);
+    const body = line(layout, "Below the row there is");
+    // 行の中ほどの字だけが、知っている行：手前と先に残った字は、別々の行（1行だけの段落）。段落は、その前後で分かれる
+    const middle = relineText(layout, text.chars, [[charsOf(text, body, "the row ")]]);
+    expect(paragraphs(middle.layout)).toEqual([["Alpha"], ["beta"], ["gamma"], ["the row"], ["Below"], ["there is"], ["a paragraph of two lines."], ["Last"]]);
+    const [row, before, after] = [middle.rows[0]![0]!, line(middle.layout, "Below"), line(middle.layout, "there is")];
+    expect(row.text).toBe("the row");
+    expect([...before.chars, ...row.chars, ...after.chars]).toEqual(body.chars);
+    // 手前の片の幅の限りは、知っている行の 2em 手前。知っている行の幅の限りは、先の片の 2em 手前
+    expect(middle.layout.rooms.get(before)!.frame).toBeCloseTo(row.start - 20, 6);
+    expect(middle.layout.rooms.get(row)!.frame).toBeCloseTo(after.start - 20, 6);
+    expect(middle.layout.rooms.has(body)).toBe(false);
+    // 行の間の判断は、分かれた行を指し、段落のとおり
+    for (const k of middle.layout.breaks) {
+      const [x, y] = [middle.layout.lines[k.after]!, middle.layout.lines[k.before]!];
+      if (x === row || y === row) expect(k.split).toBe(true);
+    }
 
-    // 段落の中の行を2か所で分ける：最初の片が元の場所に残り、次の行はその続きのまま
-    const body = layout.lines[index(layout, "Below the row there is")]!;
-    const cut = splitLines(layout, text.chars, new Map([[index(layout, "Below the row there is"), [charAt(text, body, 5), charAt(text, body, 11)]]]));
-    expect(paragraphs(cut)).toEqual([["Alpha"], ["beta"], ["gamma"], ["Below", "a paragraph of two lines."], ["the row"], ["there is"]]);
-    expect(cut.breaks.map((k) => [cut.lines[k.after]!.text, cut.lines[k.before]!.text])).toEqual(layout.breaks.map((k) => [layout.lines[k.after]!.text.split(" ")[0] === "Below" ? "Below" : layout.lines[k.after]!.text, layout.lines[k.before]!.text.split(" ")[0] === "Below" ? "Below" : layout.lines[k.before]!.text]));
-    // 行の最初の字の前・行にない字では、分けない：同じもの
-    expect(splitLines(layout, text.chars, new Map([[index(layout, "Alpha"), [layout.lines[index(layout, "Alpha")]!.chars[0]!, 9999]]]))).toBe(layout);
-    expect(splitLines(layout, text.chars, new Map())).toBe(layout);
+    // 1字おきの字が、知っている行（重ねて描かれた行のように、範囲が重なる）：残りの字は、1つの行のまま
+    const odd = body.chars.filter((c, i) => i % 2 === 0 && text.chars[c]!.text.trim() !== "");
+    const woven = relineText(layout, text.chars, [[odd]]);
+    expect(woven.rows[0]![0]!.chars).toEqual(odd);
+    const others = woven.layout.lines.filter((l) => l.chars.some((c) => body.chars.includes(c)) && l !== woven.rows[0]![0]);
+    expect(others.length).toBe(1);
+    expect([...others[0]!.chars, ...odd].sort((x, y) => x - y)).toEqual([...body.chars].sort((x, y) => x - y));
+  });
+
+  it("makes a paragraph of the known lines, in their order", () => {
+    const { text, layout } = page(content);
+    const [a, b, last] = [line(layout, "Alpha"), line(layout, "beta"), line(layout, "Last")];
+    const body = [line(layout, "Below the row there is"), line(layout, "a paragraph of two lines.")];
+    // 2つめの行と、離れた行で、1つの段落：元の段落は、その前で終わる
+    const moved = relineText(layout, text.chars, [[[...body[1]!.chars], [...last.chars]], [[...b.chars], [...a.chars]]]);
+    expect(paragraphs(moved.layout)).toEqual([["beta", "Alpha"], ["gamma"], ["Below the row there is"], ["a paragraph of two lines.", "Last"]]);
+    expect(moved.rows).toEqual([[body[1], last], [b, a]]);
+    expect(new Set(moved.layout.lines).size).toBe(layout.lines.length);
   });
 });
 

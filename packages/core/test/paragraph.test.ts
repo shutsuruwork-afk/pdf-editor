@@ -62,10 +62,11 @@ describe("editing a paragraph: rewrapping", () => {
     // キャレットは、入れた字の後ろ
     expect(r.caret.map(round)).toEqual([148, 688]);
     expect(r.position).toEqual({ line: 1, index: 8 });
-    // 1行目の命令は、元のバイトのまま。動いた字は、元の命令の場所で、行の行列を置いて描く
+    // 1行目の命令は、元のバイトのまま。動いた字は、元の命令の場所で、立ち上がり（Ts）とペンの送りで次の行に描く
+    // （行の位置を Td で積み重ねた文書：行の行列には触らない）
     expect(contentOf(editor)).toBe(
-      "BT /F2 10 Tf 100 700 Td (aaaa bbbb cccc dddd eeee) Tj 0 -12 Td (ffff XX gggg hhhh ) Tj 1 0 0 1 100 676 Tm (iiiiiii ) Tj 1 0 0 1 100 688 Tm " +
-        "0 -12 Td [-4800(kkkk llll mmmm )] TJ 1 0 0 1 100 664 Tm (nnnn oo ) Tj 1 0 0 1 100 676 Tm 0 -12 Td [-4800(pppppp qqqq.)] TJ ET",
+      "BT /F2 10 Tf 100 700 Td (aaaa bbbb cccc dddd eeee) Tj 0 -12 Td (ffff XX gggg hhhh ) Tj -12 Ts [10800(iiiiiii )] TJ 0 Ts " +
+        "0 -12 Td [-4800(kkkk llll mmmm )] TJ -12 Ts [13800(nnnn oo )] TJ 0 Ts 0 -12 Td [-4800(pppppp qqqq.)] TJ ET",
     );
   });
 
@@ -500,8 +501,8 @@ describe("editing a paragraph: what cannot be rewrapped", () => {
     expect(read(editor)).toEqual([["aaaa bbbb cccc dddd eeee", "ffff XX gggg hhhh ", "iiiiiii kkkk llll mmmm ", "nnnn oo pppppp qqqq."]]);
     expect(["gggg", "iiiiiii", "kkkk", "nnnn", "pppppp"].map((w) => where(editor, w))).toEqual([[324, 296], [348, 200], [348, 296], [372, 200], [372, 296]]);
     expect(r.caret.map(round)).toEqual([324, 296]);
-    // 行の行列は、字の空間（cm の内側）の値
-    expect(contentOf(editor)).toContain("(ffff XX gggg hhhh ) Tj 1 0 0 1 100 676 Tm (iiiiiii ) Tj 1 0 0 1 100 688 Tm 0 -12 Td [-4800(kkkk llll mmmm )] TJ");
+    // 立ち上がりは、字の空間（cm の内側）の値
+    expect(contentOf(editor)).toContain("(ffff XX gggg hhhh ) Tj -12 Ts [10800(iiiiiii )] TJ 0 Ts 0 -12 Td [-4800(kkkk llll mmmm )] TJ");
     expect(editor.undo()).toBe(true);
     expect(contentOf(editor)).toBe(content);
   });

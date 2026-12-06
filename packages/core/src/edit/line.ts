@@ -7,8 +7,8 @@
 
 import { isFallbackFont, type FontGlyph, type PdfFont } from "../font/font";
 import { glyphAdvance, type PageText, type TextChar, type TextRun } from "../text/extract";
-import type { TextLayout, TextLine, Vector } from "../text/layout";
-import { codeBytes, type FontEncoders } from "./encode";
+import { drawsNothing, type TextLayout, type TextLine, type Vector } from "../text/layout";
+import { codeBytes, type EncodedGlyph, type FontEncoders } from "./encode";
 import { EditError, type PlacedGlyph } from "./patch";
 
 export interface LineCell {
@@ -21,6 +21,11 @@ export interface LineCell {
   readonly advance: number;
   /** 前の要素の終わりから、この字の原点までの間隔（字詰め）。前の要素が変われば 0 に戻る */
   readonly lead: number;
+  /**
+   * 字形が何も描かない（Unicode が何であっても、見ている人には空白。行の推定も、字として数えない）。語の区切りに
+   * なり、これだけの行は作らない
+   */
+  readonly blank: boolean;
 }
 
 export interface LineGap {
@@ -91,9 +96,56 @@ export interface PlannedEdit {
   readonly trailing: readonly number[];
   /** 終わりの隙間を除いた、編集後の行の最後の字：その命令と、命令の中での順番。字が残らなければ null */
   readonly last: { readonly run: TextRun; readonly index: number } | null;
+  /**
+   * 編集後の行の、字の前に並ぶ隙間（幅）と、そのすぐ後ろの字（patches の中の字）。文書から読み直すと、行の要素が
+   * 違って読めることがある：隙間が2つ以上並べば1つの広い隙間に、行の頭の隙間は行の外に、狭い隙間は字の間隔に
+   * （推定が、語の間と読むとは限らない）。編集器が、行の終わりの隙間と同じに覚える
+   */
+  readonly splits: readonly { readonly glyph: PlacedGlyph; readonly widths: readonly number[] }[];
+}
+
+/**
+ * 文書に、行の要素のとおりには書けない隙間（空白の字のない書体の空白）。隙間は「次の字をどれだけ離すか」なので、
+ * 文書に残るのは字の位置だけ：行の終わりの隙間は残らず、並んだ隙間は1つの広い隙間になる。打った空白の1つずつに
+ * キャレットを立てられるように、編集器が次の編集まで覚えて、行の要素として見せる（DocumentEditor.hold）
+ */
+export interface HeldGap {
+  /** 隙間の隣の字（ページの chars の番号） */
+  readonly char: number;
+  /** after：その字は行の最後の字で、隙間は行の終わりに続く。before：隙間は、その字のすぐ前に並ぶ */
+  readonly side: "after" | "before";
+  readonly widths: readonly number[];
 }
 
 const dot = (a: Vector, b: Vector) => a[0] * b[0] + a[1] * b[1];
+
+/** 書体ごとの、コード（バイト列）が、ほかのコードの間に置いても同じに読めるか */
+const delimited = new WeakMap<PdfFont, Map<string, boolean>>();
+
+/**
+ * 字を、書体 font で書くコード。書けなければ null。文字列の終わりでだけ1つの字に読めるコード（2バイトで符号化する
+ * 書体の、1バイトだけの、途中で切れたコード：§9.7.6.3 の「合わないコード」）は、後ろにコードが続くと別の字に
+ * 読まれるので、書けないものとする（同じコードを2つ続けて、2つとも同じに読めることを確かめる）
+ */
+export function encodeIn(encoders: FontEncoders, font: PdfFont, ch: string): EncodedGlyph | null {
+  const g = encoders.of(font).encode(ch);
+  if (!g) return null;
+  let known = delimited.get(font);
+  if (!known) delimited.set(font, (known = new Map()));
+  const key = g.bytes.join(" ");
+  let ok = known.get(key);
+  if (ok === undefined) {
+    const n = g.bytes.length;
+    const twice = new Uint8Array(2 * n);
+    twice.set(g.bytes);
+    twice.set(g.bytes, n);
+    const read = font.decode(twice);
+    ok = read.length === 2 && read.every((r) => r.length === n && r.code === g.glyph.code);
+    known.set(key, ok);
+  }
+  return ok ? g : null;
+}
+
 const RTL = /[\p{Script=Hebrew}\p{Script=Arabic}\p{Script=Syriac}\p{Script=Thaana}\p{Script=Nko}]/u;
 
 /**
@@ -161,7 +213,7 @@ export function editableLine(text: Pick<PageText, "chars" | "executions" | "comp
       elements.push({ kind: "gap", start: end, width: lead });
       lead = 0;
     }
-    elements.push({ kind: "cell", chars: [i, ...(copies.get(i) ?? [])], text: c.text, start, advance, lead });
+    elements.push({ kind: "cell", chars: [i, ...(copies.get(i) ?? [])], text: c.text, start, advance, lead, blank: drawsNothing(c) });
     end = start + advance;
   }
 
@@ -226,17 +278,52 @@ function realLength(elements: readonly { readonly kind: string }[]): number {
 }
 
 /**
- * 行の終わりに、まだ文書に書けていない隙間（PlannedEdit.trailing）を足した行。キャレットはその先に立てられ、
- * 隙間は選べて、消せる。続けて字を入れると、その字の前の隙間として文書に書かれる。
+ * 覚えた隙間（HeldGap）を、行の要素に当てた行。
+ * - after：行の終わりに、まだ文書に書けていない隙間を足す。キャレットはその先に立てられ、隙間は選べて、消せる。
+ *   続けて字を入れると、その字の前の隙間として文書に書かれる。
+ * - before：字の前に空いている幅（読んだ隙間。隙間と読めていなければ、字の前の間隔。行の頭なら、覚えた幅）を、
+ *   覚えた数の隙間に分ける（幅の比は、覚えた幅のとおり）。
+ * 当たらないもの（その字が行にない・行の最後の字でない・字の前が空いていない）は、何もしない。
  */
-export function withTrailing(line: EditableLine, widths: readonly number[]): EditableLine {
-  const elements: LineElement[] = [...line.elements];
-  let end = line.stops[line.stops.length - 1] ?? 0;
-  for (const width of widths) {
-    elements.push({ kind: "gap", start: end, width });
-    end += width;
+export function withHeld(line: EditableLine, held: readonly HeldGap[]): EditableLine {
+  let elements: LineElement[] | null = null;
+  for (const h of held) {
+    const list: readonly LineElement[] = elements ?? line.elements;
+    const k = list.findIndex((e) => e.kind === "cell" && e.chars.includes(h.char));
+    const total = h.widths.reduce((a, b) => a + b, 0);
+    if (k < 0 || h.widths.length === 0 || !(total > 0)) continue;
+    const cell = list[k] as LineCell;
+    if (h.side === "after") {
+      if (k !== list.length - 1) continue;
+      elements = [...list];
+      let end = cell.start + cell.advance;
+      for (const width of h.widths) {
+        elements.push({ kind: "gap", start: end, width });
+        end += width;
+      }
+      continue;
+    }
+    const prev = list[k - 1];
+    /** 分ける幅と、置き換える要素の範囲 [from, k) */
+    let room: number;
+    let from = k;
+    if (!prev) room = total;
+    else if (prev.kind === "gap") {
+      if (h.widths.length < 2 || list[k - 2]?.kind === "gap") continue;
+      room = prev.width;
+      from = k - 1;
+    } else room = cell.lead;
+    if (!(room > 0)) continue;
+    const gaps: LineGap[] = [];
+    let at = cell.start - room;
+    for (const width of h.widths) {
+      const w = (room * width) / total;
+      gaps.push({ kind: "gap", start: at, width: w });
+      at += w;
+    }
+    elements = [...list.slice(0, from), ...gaps, { ...cell, lead: 0 }, ...list.slice(k + 1)];
   }
-  return { ...line, elements, stops: stopsOf(elements) };
+  return elements ? { ...line, elements, stops: stopsOf(elements) } : line;
 }
 
 function stopsOf(elements: readonly LineElement[]): number[] {
@@ -262,21 +349,55 @@ interface NewCell {
   readonly advance: number;
   /** 手本のセルの字（主と重ね書き）ごとの、書くコード */
   readonly glyphs: readonly { readonly bytes: Uint8Array; readonly glyph: FontGlyph }[];
+  readonly blank: boolean;
 }
 
 type Planned = LineElement | NewCell;
 
-/** 字間を空けて並ぶ「字」か（空白の字・隙間ではない） */
-const isLetter = (e: Planned | null | undefined): boolean => !!e && e.kind !== "gap" && !/^\s+$/u.test(e.text);
+/** 字間を空けて並ぶ「字」か（空白の字・何も描かない字・隙間ではない） */
+const isLetter = (e: Planned | null | undefined): boolean => !!e && e.kind !== "gap" && !e.blank && !/^\s+$/u.test(e.text);
 
-/** 行の字と字の間の、ふつうの間隔（字詰めの中央値）。字間を TJ の数で空けた行では、その字間 */
-export function usualLead(elements: readonly LineElement[]): number {
-  const leads: number[] = [];
-  elements.forEach((e, i) => {
-    if (e.kind === "cell" && isLetter(e) && isLetter(elements[i - 1])) leads.push(e.lead);
-  });
-  leads.sort((a, b) => a - b);
+/** 語の字（文字・数字）。点線（目次の、見出しとページ番号の間に並べた点）などの記号は、語の字ではない */
+const WORD = /[\p{L}\p{N}\p{M}]/u;
+
+/** 行（複数なら、その全部）の、隣り合う字と字の間隔を小さい順に。語の字どうしの間があればそれだけ、なければすべての字の間 */
+function letterLeads(lines: readonly (readonly LineElement[])[]): number[] {
+  const words: number[] = [];
+  const all: number[] = [];
+  for (const elements of lines) {
+    elements.forEach((e, i) => {
+      const before = elements[i - 1];
+      if (e.kind !== "cell" || !isLetter(e) || !before || before.kind !== "cell" || !isLetter(before)) return;
+      all.push(e.lead);
+      if (WORD.test(e.text) && WORD.test(before.text)) words.push(e.lead);
+    });
+  }
+  const leads = words.length > 0 ? words : all;
+  return leads.sort((a, b) => a - b);
+}
+
+/**
+ * 行の字と字の間の、ふつうの間隔（字詰めの中央値）。字間を TJ の数で空けた行では、その字間。語の字（文字・数字）
+ * どうしの間で測る：間を空けて並べた点線が行の大半を占めていても、その間隔を、語の字間と取り違えない。
+ * 語の字が隣り合う所がなければ、すべての字の間で測る。行をいくつか渡せば、その全部で測る（段落のふつうの間隔）
+ */
+export function usualLead(...lines: readonly (readonly LineElement[])[]): number {
+  const leads = letterLeads(lines);
   return leads[leads.length >> 1] ?? 0;
+}
+
+/**
+ * 行が、決まった字間で組んであれば（字と字の間の半分より多くが同じ間隔）、その字間。そうでなければ null。
+ * 字間で行の幅をそろえた行（行ごとに字間が違う）では、その行の字間が要る。字の位置を装置の画素に丸めた文書では、
+ * 間隔が字ごとに細かくばらつく：そういう行の中央値は、行にどの語があるかで変わる（語が次の行へ送られると変わる）
+ * ので、行の値としては使わない（段落の全体で測る）
+ */
+export function steadyLead(elements: readonly LineElement[]): number | null {
+  const leads = letterLeads([elements]);
+  const middle = leads[leads.length >> 1];
+  if (middle === undefined) return null;
+  const near = leads.filter((v) => Math.abs(v - middle) <= 5e-4).length;
+  return near * 2 > leads.length ? middle : null;
 }
 
 /**
@@ -301,6 +422,7 @@ export function planLineEdit(chars: readonly TextChar[], line: EditableLine, cha
     caret: { index, position: stopAt(index) },
     trailing: [],
     last: null,
+    splits: [],
   });
 
   // 同じ字は残す
@@ -343,12 +465,12 @@ export function planLineEdit(chars: readonly TextChar[], line: EditableLine, cha
   for (const ch of text) {
     if (!model) throw new EditError("the line has no glyph to take the font from");
     const modelChars = model.chars.map((i) => chars[i]!);
-    const glyphs = modelChars.map((c) => encoders.of(c.font).encode(ch));
+    const glyphs = modelChars.map((c) => encodeIn(encoders, c.font, ch));
     if (glyphs.every((g) => g !== null)) {
       const c = modelChars[0]!;
       const g = glyphs[0]!.glyph;
       const [tx, ty] = glyphAdvance(g, c.font, c.run.fontSize, c.run.charSpacing, c.run.wordSpacing, c.run.hScale);
-      fresh.push({ kind: "new", text: ch, advance: (c.font.vertical ? ty : tx) * penScale(c.run, d), glyphs: glyphs as NewCell["glyphs"] });
+      fresh.push({ kind: "new", text: ch, advance: (c.font.vertical ? ty : tx) * penScale(c.run, d), glyphs: glyphs as NewCell["glyphs"], blank: drawsNothing({ font: c.font, glyph: g }) });
     } else if (ch === " " || ch === "\u00a0" || ch === "\u3000") {
       // 空白の字のない書体：字を置かずに、隙間を空ける（行にある語の間隔の中央値。なければ字の大きさから）
       const width = ch === "\u3000" ? line.line.size : (widths[widths.length >> 1] ?? 0.28 * line.line.size);
@@ -407,6 +529,10 @@ export function planLineEdit(chars: readonly TextChar[], line: EditableLine, cha
   };
   // 新しい字：手本の字（主・重ね書きそれぞれ）の命令の、その字の前か後ろに入れる
   const inserts = new Map<number, PlacedGlyph[]>();
+  /** 編集後の行のセル（主の字）→ 書き戻す字 */
+  const primary = new Map<Planned, PlacedGlyph>();
+  const cellOf = new Map<number, LineCell>();
+  for (const e of next) if (e.kind === "cell") cellOf.set(e.chars[0]!, e);
   if (model) {
     for (const e of fresh) {
       if (e.kind !== "new") continue;
@@ -414,6 +540,7 @@ export function planLineEdit(chars: readonly TextChar[], line: EditableLine, cha
         const c = chars[i]!;
         // 手本のセルの始まりから新しいセルの始まりまでと同じだけ、手本の字（重ね書きはそれぞれ）から送る
         const placed: PlacedGlyph = { ...e.glyphs[k]!, pen: moved(c, position.get(e)! + shift - model.start), edited: true };
+        if (k === 0) primary.set(e, placed);
         const list = inserts.get(i);
         if (list) list.push(placed);
         else inserts.set(i, [placed]);
@@ -440,7 +567,10 @@ export function planLineEdit(chars: readonly TextChar[], line: EditableLine, cha
         const along = kept.get(i);
         const bytes = codeBytes(c.glyph.code, c.glyph.length);
         if (i === lastKept) final = { run, index: glyphs.length };
-        glyphs.push(along === undefined ? { bytes, glyph: c.glyph, pen: c.pen, edited: false } : { bytes, glyph: c.glyph, pen: along === 0 ? c.pen : moved(c, along), edited: true });
+        const placed: PlacedGlyph = along === undefined ? { bytes, glyph: c.glyph, pen: c.pen, edited: false, source: i } : { bytes, glyph: c.glyph, pen: along === 0 ? c.pen : moved(c, along), edited: true, source: i };
+        glyphs.push(placed);
+        const cell = cellOf.get(i);
+        if (cell) primary.set(cell, placed);
       }
       if (side === "after") add();
     }
@@ -451,7 +581,16 @@ export function planLineEdit(chars: readonly TextChar[], line: EditableLine, cha
   const at = next[index];
   const last = next[index - 1];
   const caret = last ? position.get(last)! + shift + (last.kind === "gap" ? last.width : last.advance) : at ? position.get(at)! + shift : origin + shift;
-  return { changed: true, patches, rejected, missing: new Map(), caret: { index, position: caret }, trailing, last: final };
+  // 字の前に並ぶ隙間
+  const splits: { glyph: PlacedGlyph; widths: number[] }[] = [];
+  let run: LineGap[] = [];
+  next.forEach((e) => {
+    if (e.kind === "gap") return void run.push(e);
+    const glyph = primary.get(e);
+    if (glyph && run.length > 0) splits.push({ glyph, widths: run.map((g) => g.width) });
+    run = [];
+  });
+  return { changed: true, patches, rejected, missing: new Map(), caret: { index, position: caret }, trailing, last: final, splits };
 }
 
 /**

@@ -195,7 +195,7 @@ const unit = (x: number, y: number): Vector => {
 const blanks = new WeakMap<PdfFont, Map<number, boolean>>();
 
 /** 字形が何も描かない字（Unicode が何であっても、見ている人には空白）。空白の字でないのに字形が空のものは、記号の書体の空白など */
-function drawsNothing(c: TextChar): boolean {
+export function drawsNothing(c: Pick<TextChar, "font" | "glyph">): boolean {
   let known = blanks.get(c.font);
   if (!known) blanks.set(c.font, (known = new Map()));
   const key = c.glyph.cid ?? c.glyph.code;
@@ -435,12 +435,17 @@ interface Fragment {
   last: Glyph;
 }
 
-/** 太字に見せるための重ね書き（同じ字を、ほぼ同じ場所に、同じ大きさで）を見つける */
+/**
+ * 太字に見せるための重ね書き（同じ字を、ほぼ同じ場所に、同じ大きさで）を見つける。何も描かない字（文字列ごと
+ * 重ねて描けば、空白も重なる）は、重ねた先（duplicateOf）だけを残す：行の推定では、もともと字として数えない。
+ * 何も描かない字は、送りの半分より近いものだけ（続けて並べた狭い空白・幅のない字を、重ね書きと取り違えない）
+ */
 function markDuplicates(chars: readonly TextChar[], glyphs: readonly Glyph[]): void {
   const cells = new Map<string, Glyph[]>();
   for (const g of glyphs) {
-    if (!g.ink) continue;
     const text = chars[g.index]!.text;
+    const advance = chars[g.index]!.advance;
+    const near = g.ink ? 0.15 * g.size : Math.min(0.15 * g.size, 0.5 * Math.hypot(advance[0], advance[1]));
     if (text === "") continue;
     const cell = g.size * 0.5;
     const kx = Math.floor(g.center[0] / cell);
@@ -451,8 +456,9 @@ function markDuplicates(chars: readonly TextChar[], glyphs: readonly Glyph[]): v
         for (const o of cells.get(`${kx + dx},${ky + dy}`) ?? [])
           if (
             chars[o.index]!.text === text &&
+            o.ink === g.ink &&
             Math.abs(o.size / g.size - 1) < 0.05 &&
-            Math.hypot(o.center[0] - g.center[0], o.center[1] - g.center[1]) < 0.15 * g.size &&
+            Math.hypot(o.center[0] - g.center[0], o.center[1] - g.center[1]) < near &&
             same(o.x, g.x) &&
             same(o.y, g.y)
           ) {
@@ -460,7 +466,7 @@ function markDuplicates(chars: readonly TextChar[], glyphs: readonly Glyph[]): v
             break;
           }
     if (dup) {
-      g.duplicate = true;
+      g.duplicate = g.ink;
       g.duplicateOf = dup.index;
     } else {
       const key = `${kx},${ky}`;
@@ -1925,181 +1931,241 @@ export function rebreakText(layout: TextLayout, changes: ReadonlyMap<number, boo
 }
 
 /**
- * 行をつなぐ：groups の各組（TextLayout.lines の添字。同じ高さに並ぶ、左から右に読む行）を、1つの行にする。推定が
- * 欄の境目と読んだ広い隙間を、使う側が語の間と知っているときに使う（語の間を広げて組み直した行。src/edit/）。
- * つないだ行は、組の中で読む順の最初の行のあった段落に入り、組のほかの行は除く。行の間の判断（breaks）は、
- * 組の中どうしのものを除き、残りは行の添字を付け直す。つなぐ組がなければ、渡した layout をそのまま返す。
+ * 使う側の知っている行と段落を、推定した読み方に当てる。groups の各組は1つの段落で、その行（字の添字の集まり。
+ * 左から右に読む行）の並び。使う側が自分で組んだ行（src/edit/ の段落の組み直し）は、どの字がどの行かを知っている：
+ * 推定は、語の間を広げた行を欄の並びと読んだり、行の終わりの空白の先の隣の字・重ねて描かれた別の行の字と
+ * 1行に読んだりする。
+ * - 組の行は、その字だけの1行になる（推定の行が同じ字だけなら、その行のまま）。組は、その行だけの段落で、
+ *   場所は、組の字のある最初の行のあった所。推定がどの行にも入れなかった字（前の行に戻って描いた空白など）も、
+ *   組の行の字。
+ * - 組の字を除いて残った字は、別の行（1行だけの段落）：組の字の手前と先に分かれて残れば、別々の行。
+ * - 組の字のあった段落は、その前後で分かれる。
+ * - follows[g] が true の組は、前の組（groups[g - 1]）のすぐ後ろに続く段落（1つの段落を分けてできた段落の並び）。
+ *   続く組は、ひとまとまりで、そのどれかの字のある最初の行のあった所に、渡した順で並ぶ（推定の読む順は、
+ *   内容の順にもよる：行を下から描いた文書では、分けた後ろの段落が、前の段落より先に読まれてしまう）。
+ * 返すのは、新しい読み方と、組の行ごとの行（字が1つも行になければ null）。当てる組がなければ、渡した layout のまま。
  */
-export function joinLines(layout: TextLayout, chars: readonly TextChar[], groups: readonly (readonly number[])[]): TextLayout {
-  const lines = layout.lines;
-  /** 行の添字 → 組の番号 */
-  const groupOf = new Map<number, number>();
-  const merged: (TextLine | null)[] = [];
-  groups.forEach((group, k) => {
-    const members = [...new Set(group)].filter((i) => i >= 0 && i < lines.length && !groupOf.has(i));
-    if (members.length < 2 || members.some((i) => lines[i]!.rtl)) return void merged.push(null);
-    for (const i of members) groupOf.set(i, k);
-    // 見える並び（行の向きの座標）の順
-    const parts = members.map((i) => lines[i]!).sort((a, b) => a.start - b.start);
-    const gaps: number[] = [];
-    parts.forEach((p, n) => {
-      gaps.push(...p.gaps);
-      // 前の行が空白の字で終わっていなければ、間は「空白の字のない隙間」
-      const last = n > 0 ? parts[n - 1]!.chars[parts[n - 1]!.chars.length - 1] : undefined;
-      const head = p.chars[0];
-      if (last !== undefined && head !== undefined && chars[last]?.text.trim() !== "") gaps.push(head);
-    });
-    const main = parts.reduce((a, b) => (b.chars.length > a.chars.length ? b : a));
-    merged.push({
-      chars: parts.flatMap((p) => p.chars),
-      text: parts.map((p) => p.text).filter((t) => t !== "").join(" "),
-      rtl: false,
-      direction: main.direction,
-      size: main.size,
-      start: Math.min(...parts.map((p) => p.start)),
-      end: Math.max(...parts.map((p) => p.end)),
-      position: main.position,
-      gaps,
-    });
+export function relineText(
+  layout: TextLayout,
+  chars: readonly TextChar[],
+  groups: readonly (readonly (readonly number[])[])[],
+  follows: readonly boolean[] = [],
+): { layout: TextLayout; rows: (TextLine | null)[][] } {
+  /** 字 → 行（rows の通し番号） */
+  const owner = new Map<number, number>();
+  const rows: { group: number; chars: number[]; line: TextLine | null }[] = [];
+  groups.forEach((group, g) => {
+    for (const row of group) {
+      const id = rows.length;
+      const own: number[] = [];
+      for (const c of row) {
+        if (c < 0 || c >= chars.length || owner.has(c)) continue;
+        owner.set(c, id);
+        own.push(c);
+      }
+      rows.push({ group: g, chars: own, line: null });
+    }
   });
-  if (groupOf.size === 0) return layout;
-  // つないだ行は、組の中で読む順の最初の行の場所に
-  const placed = new Set<number>();
-  const place = new Map<number, number>();
-  const out: TextLine[] = [];
-  const paragraphs: TextParagraph[] = [];
+  const result = () => {
+    const out: (TextLine | null)[][] = groups.map(() => []);
+    for (const r of rows) out[r.group]!.push(r.line);
+    return out;
+  };
+  if (owner.size === 0) return { layout, rows: result() };
+
+  const along = (c: number, d: Vector) => chars[c]!.matrix[4] * d[0] + chars[c]!.matrix[5] * d[1];
+  const blank = (c: number) => chars[c]!.text !== "" && chars[c]!.text.trim() === "";
+  /** 字の並び（見える順）から、行を作る。gaps は、元の行の「語の区切り」のうち、前の字も同じ行に残ったもの */
+  const make = (list: readonly number[], gaps: readonly number[], like: TextLine): TextLine => {
+    const d = like.direction;
+    const gap = new Set(gaps);
+    let start = Infinity;
+    let end = -Infinity;
+    let text = "";
+    for (const c of list) {
+      if (!layout.duplicates.has(c)) text += (gap.has(c) ? " " : "") + chars[c]!.text;
+      if (blank(c)) continue;
+      const a = along(c, d);
+      const b = a + chars[c]!.advance[0] * d[0] + chars[c]!.advance[1] * d[1];
+      start = Math.min(start, a, b);
+      end = Math.max(end, a, b);
+    }
+    if (!(start <= end)) [start, end] = [like.start, like.end];
+    return { chars: [...list], text: text.replace(/\s+/gu, " ").trim(), rtl: false, direction: d, size: like.size, start, end, position: like.position, gaps: [...gaps] };
+  };
+
+  /** 推定が、どれかの行に入れた字 */
+  const lined = new Set<number>();
+  for (const line of layout.lines) for (const c of line.chars) lined.add(c);
+  // 推定の行ごとに、字を、組の行のものと、残りに分ける
+  const parts = rows.map(() => [] as { line: TextLine; chars: number[]; gaps: number[] }[]);
+  const rest = new Map<TextLine, { chars: number[]; gaps: number[] }>();
+  /** 推定の行 → その字のある組の行（字の出てくる順） */
+  const touched = new Map<TextLine, number[]>();
+  for (const line of layout.lines) {
+    if (line.rtl || !line.chars.some((c) => owner.has(c))) continue;
+    const gap = new Set(line.gaps);
+    const ids: number[] = [];
+    const free = { chars: [] as number[], gaps: [] as number[] };
+    let before: number | undefined;
+    for (const c of line.chars) {
+      const id = owner.get(c);
+      // 語の区切りは、前の字が同じ側に残ったときだけ
+      const kept = gap.has(c) && before !== undefined && owner.get(before) === id;
+      if (id === undefined) {
+        free.chars.push(c);
+        if (kept) free.gaps.push(c);
+      } else {
+        let part = parts[id]!.find((x) => x.line === line);
+        if (!part) {
+          parts[id]!.push((part = { line, chars: [], gaps: [] }));
+          ids.push(id);
+        }
+        part.chars.push(c);
+        if (kept) part.gaps.push(c);
+      }
+      before = c;
+    }
+    touched.set(line, ids);
+    if (free.chars.length > 0) rest.set(line, free);
+  }
+  if (touched.size === 0) return { layout, rows: result() };
+
   const rooms = new Map<TextLine, LineRoom>();
-  let at = 0;
-  for (const p of layout.paragraphs) {
-    const kept: TextLine[] = [];
-    for (const line of p.lines) {
-      const i = at++;
-      const k = groupOf.get(i);
-      if (k === undefined) {
-        place.set(i, out.length);
-        out.push(line);
-        kept.push(line);
-        const room = layout.rooms.get(line);
-        if (room) rooms.set(line, room);
-      } else if (!placed.has(k)) {
-        placed.add(k);
-        const joined = merged[k]!;
-        place.set(i, out.length);
-        out.push(joined);
-        kept.push(joined);
+  /** 組の行を除いて残った字の行（推定の行ごと） */
+  const pieces = new Map<TextLine, TextLine[]>();
+  for (const [line, ids] of touched) {
+    const free = rest.get(line);
+    const room = layout.rooms.get(line);
+    if (!free) continue;
+    // 組の字の範囲（この行の中）。残りの字が、その手前と先にだけあれば、別々の行
+    const d = line.direction;
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (const id of ids) {
+      for (const c of parts[id]!.find((x) => x.line === line)!.chars) {
+        if (blank(c)) continue;
+        lo = Math.min(lo, along(c, d));
+        hi = Math.max(hi, along(c, d));
       }
     }
-    if (kept.length > 0) paragraphs.push({ lines: kept });
+    const ink = free.chars.filter((c) => !blank(c));
+    const inside = ink.some((c) => along(c, d) > lo && along(c, d) < hi);
+    const sides = inside || !(lo <= hi) ? [free.chars] : [free.chars.filter((c) => along(c, d) <= lo), free.chars.filter((c) => along(c, d) > lo)];
+    const made: TextLine[] = [];
+    sides.forEach((list, n) => {
+      if (!list.some((c) => !blank(c))) return;
+      const member = new Set(list);
+      const piece = make(list, free.gaps.filter((c) => member.has(c) && c !== list[0]), line);
+      made.push(piece);
+      const first = sides.length === 2 && n === 0;
+      rooms.set(piece, {
+        before: sides.length === 1 || first ? (room?.before ?? null) : null,
+        after: first ? null : (room?.after ?? null),
+        block: null,
+        frame: first && Number.isFinite(lo) ? lo - 2 * line.size : (room?.frame ?? null),
+      });
+    });
+    pieces.set(line, made);
   }
-  // 組のほかの行は、つないだ行の添字に
-  groupOf.forEach((k, i) => {
-    if (!place.has(i)) place.set(i, out.indexOf(merged[k]!));
+
+  // 組の行
+  rows.forEach((row, id) => {
+    const from = parts[id]!;
+    if (from.length === 0) return;
+    const main = from.reduce((a, b) => (b.chars.length > a.chars.length ? b : a)).line;
+    /** 推定が、どの行にも入れなかった字 */
+    const strays = row.chars.filter((c) => !lined.has(c));
+    if (from.length === 1 && strays.length === 0 && !rest.has(main) && touched.get(main)!.length === 1 && main.chars.length === from[0]!.chars.length) {
+      // 推定の行が、同じ字だけ：その行のまま
+      row.line = main;
+      const room = layout.rooms.get(main);
+      if (room) rooms.set(main, room);
+      return;
+    }
+    const d = main.direction;
+    // 字は、見える順（推定の行ごとの順を保って、行の向きの位置で並べる）
+    const list = [...from.flatMap((x) => x.chars), ...strays].map((c, n) => ({ c, n, at: along(c, d) }));
+    list.sort((a, b) => a.at - b.at || a.n - b.n);
+    const source = new Map<number, TextLine>();
+    for (const x of from) for (const c of x.chars) source.set(c, x.line);
+    const gaps = from.flatMap((x) => x.gaps);
+    // 別々の行に読まれていた字の間は、前の字が空白でなければ、語の区切り
+    for (let n = 1; n < list.length; n++) {
+      const [a, b] = [list[n - 1]!.c, list[n]!.c];
+      if (source.get(a) !== source.get(b) && !blank(a) && !blank(b)) gaps.push(b);
+    }
+    row.line = make(list.map((x) => x.c), gaps.filter((c) => c !== list[0]!.c), main);
+    // 幅の限り：読み始めの側は最初の片、読み終わりの側は最後の片のもの。先に残りの字があれば、その手前まで
+    const byStart = [...from].sort((a, b) => a.line.start - b.line.start);
+    const [first, last] = [byStart[0]!.line, byStart[byStart.length - 1]!.line];
+    const beyond = (pieces.get(last) ?? []).find((piece) => piece.start >= row.line!.end);
+    rooms.set(row.line, {
+      before: layout.rooms.get(first)?.before ?? null,
+      after: beyond ? null : (layout.rooms.get(last)?.after ?? null),
+      block: null,
+      frame: beyond ? beyond.start - 2 * main.size : (layout.rooms.get(last)?.frame ?? null),
+    });
   });
-  // つないだ行の幅の限り：読み始めの側は最初の行、読み終わりの側は最後の行のもの
-  groups.forEach((group, k) => {
-    const joined = merged[k];
-    if (!joined) return;
-    const parts = group.map((i) => lines[i]!).sort((a, b) => a.start - b.start);
-    const [first, last] = [layout.rooms.get(parts[0]!), layout.rooms.get(parts[parts.length - 1]!)];
-    rooms.set(joined, { before: first?.before ?? null, after: last?.after ?? null, block: null, frame: last?.frame ?? null });
+
+  // 段落：組は、その字のある最初の行のあった所に。組の字のあった段落は、その前後で分かれる
+  const paragraphs: TextParagraph[] = [];
+  const placed = new Set<number>();
+  /** 組 → 続く組のまとまり（渡した順） */
+  const chains: number[][] = [];
+  const chainOf = groups.map((_, g) => {
+    if (g > 0 && follows[g]) chains[chains.length - 1]!.push(g);
+    else chains.push([g]);
+    return chains[chains.length - 1]!;
   });
+  /** 推定の行 → 新しい読み方での行（組の行になった行は、その字の最も多い組の行） */
+  const now = new Map<TextLine, TextLine>();
+  for (const p of layout.paragraphs) {
+    let current: TextLine[] = [];
+    const flush = () => {
+      if (current.length > 0) paragraphs.push({ lines: current });
+      current = [];
+    };
+    for (const line of p.lines) {
+      const ids = touched.get(line);
+      if (!ids) {
+        current.push(line);
+        now.set(line, line);
+        const room = layout.rooms.get(line);
+        if (room) rooms.set(line, room);
+        continue;
+      }
+      flush();
+      for (const id of ids) {
+        for (const g of chainOf[rows[id]!.group]!) {
+          if (placed.has(g)) continue;
+          placed.add(g);
+          const own = rows.filter((r) => r.group === g && r.line).map((r) => r.line!);
+          if (own.length > 0) paragraphs.push({ lines: own });
+        }
+      }
+      for (const piece of pieces.get(line) ?? []) paragraphs.push({ lines: [piece] });
+      const most = ids.reduce((a, b) => (parts[b]!.find((x) => x.line === line)!.chars.length > parts[a]!.find((x) => x.line === line)!.chars.length ? b : a));
+      const target = rows[most]!.line ?? pieces.get(line)?.[0];
+      if (target) now.set(line, target);
+    }
+    flush();
+  }
+  const lines = paragraphs.flatMap((p) => p.lines);
+  const place = new Map<TextLine, number>(lines.map((l, i) => [l, i]));
+  const paragraphOf = new Map<TextLine, number>();
+  paragraphs.forEach((p, i) => p.lines.forEach((l) => paragraphOf.set(l, i)));
   const seen = new Set<string>();
   const breaks: TextBreak[] = [];
   for (const b of layout.breaks) {
-    const [after, before] = [place.get(b.after), place.get(b.before)];
+    const [x, y] = [layout.lines[b.after], layout.lines[b.before]];
+    const [a, c] = [x && now.get(x), y && now.get(y)];
+    const [after, before] = [a && place.get(a), c && place.get(c)];
     if (after === undefined || before === undefined || after === before || seen.has(`${after} ${before}`)) continue;
     seen.add(`${after} ${before}`);
-    breaks.push({ ...b, after, before });
+    // 組の行に当たる判断は、新しい段落のとおりに
+    const moved = touched.has(x!) || touched.has(y!);
+    breaks.push({ ...b, after, before, split: moved ? paragraphOf.get(a!) !== paragraphOf.get(c!) : b.split });
   }
-  return { lines: out, paragraphs, breaks, duplicates: layout.duplicates, rooms };
-}
-
-/**
- * 行を分ける：cuts の各行（TextLayout.lines の添字。左から右に読む行）を、挙げた字（行の chars にある添字）の前で
- * 分ける。推定が1行に読んだ並びを、使う側が別々の行と知っているときに使う（組み直した行の終わりの空白が、同じ高さの
- * 隣の字の近くまで届いたとき。src/edit/）。最初の片は、元の行の場所（段落・行の間の判断）に残る。後ろの片は、
- * それぞれ1行だけの段落で、元の行の段落のすぐ後ろ。分ける所がなければ、渡した layout をそのまま返す。
- */
-export function splitLines(layout: TextLayout, chars: readonly TextChar[], cuts: ReadonlyMap<number, readonly number[]>): TextLayout {
-  const pieces = new Map<TextLine, TextLine[]>();
-  const rooms = new Map(layout.rooms);
-  layout.lines.forEach((line, i) => {
-    const at = new Set(cuts.get(i) ?? []);
-    if (at.size === 0 || line.rtl) return;
-    const parts: number[][] = [[]];
-    for (const c of line.chars) {
-      if (at.has(c) && parts[parts.length - 1]!.length > 0) parts.push([]);
-      parts[parts.length - 1]!.push(c);
-    }
-    if (parts.length < 2) return;
-    const gaps = new Set(line.gaps);
-    const d = line.direction;
-    const made = parts.map((part, n): TextLine => {
-      let start = Infinity;
-      let end = -Infinity;
-      let text = "";
-      for (const c of part) {
-        const ch = chars[c];
-        if (!ch) continue;
-        if (!layout.duplicates.has(c)) text += (gaps.has(c) && c !== part[0] ? " " : "") + ch.text;
-        if (ch.text !== "" && ch.text.trim() === "") continue;
-        const a = ch.matrix[4] * d[0] + ch.matrix[5] * d[1];
-        const b = a + ch.advance[0] * d[0] + ch.advance[1] * d[1];
-        start = Math.min(start, a, b);
-        end = Math.max(end, a, b);
-      }
-      // 空白の字だけの片は、元の行の範囲。両端の片の外側の端は、元の行の端
-      if (!(start <= end)) [start, end] = [line.start, line.end];
-      if (n === 0) start = line.start;
-      if (n === parts.length - 1) end = line.end;
-      return {
-        chars: part,
-        text: text.replace(/\s+/gu, " ").trim(),
-        rtl: false,
-        direction: d,
-        size: line.size,
-        start,
-        end,
-        position: line.position,
-        gaps: line.gaps.filter((g) => g !== part[0] && part.includes(g)),
-      };
-    });
-    pieces.set(line, made);
-    // 片の幅の限り：読み終わりの側は、次の片の手前（frameOf と同じ 2em）。最後の片は、元の行のもの
-    const room = layout.rooms.get(line);
-    rooms.delete(line);
-    made.forEach((piece, n) => {
-      const next = made[n + 1];
-      rooms.set(piece, {
-        before: n === 0 ? (room?.before ?? null) : null,
-        after: next ? null : (room?.after ?? null),
-        block: null,
-        frame: next ? next.start - 2 * line.size : (room?.frame ?? null),
-      });
-    });
-  });
-  if (pieces.size === 0) return layout;
-  const place = new Map<number, number>();
-  const out: TextLine[] = [];
-  const paragraphs: TextParagraph[] = [];
-  let at = 0;
-  for (const p of layout.paragraphs) {
-    const kept: TextLine[] = [];
-    const rest: TextLine[] = [];
-    for (const line of p.lines) {
-      place.set(at++, out.length + kept.length);
-      const made = pieces.get(line);
-      kept.push(made ? made[0]! : line);
-      if (made) rest.push(...made.slice(1));
-    }
-    out.push(...kept);
-    paragraphs.push({ lines: kept });
-    // 後ろの片の分だけ、以降の行の添字がずれる（place は、ここまでの out の長さから数える）
-    for (const piece of rest) {
-      out.push(piece);
-      paragraphs.push({ lines: [piece] });
-    }
-  }
-  const breaks = layout.breaks.map((b): TextBreak => ({ ...b, after: place.get(b.after) ?? b.after, before: place.get(b.before) ?? b.before }));
-  return { lines: out, paragraphs, breaks, duplicates: layout.duplicates, rooms };
+  return { layout: { lines, paragraphs, breaks, duplicates: layout.duplicates, rooms }, rows: result() };
 }

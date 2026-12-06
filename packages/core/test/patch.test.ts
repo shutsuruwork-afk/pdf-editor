@@ -95,7 +95,7 @@ describe("moving glyphs between text-showing operators", () => {
     const host = runOf(p, "b");
     const { content, after } = write(p, new Map([[runOf(p, "a"), []], [host, [...own(p, host), moved(p, "a", host, [20, 0])]]]));
     expect(content).toBe(
-      "BT /F1 10 Tf 100 700 Td 80 Tz 3 Ts 1 Tr /Cs1 cs 0.5 scn /Pattern CS /P1 SCN 100 Tz 0 Ts 0 Tr 0 g 0 G 0 -12 Td (b) Tj 80 Tz 3 Ts 1 Tr /Cs1 cs 0.5 scn /Pattern CS /P1 SCN [-1805(a)] TJ 100 Tz 0 Ts 0 Tr 0 g 0 G ET",
+      "BT /F1 10 Tf 100 700 Td 80 Tz 3 Ts 1 Tr /Cs1 cs 0.5 scn /Pattern CS /P1 SCN 100 Tz 0 Ts 0 Tr 0 g 0 G 0 -12 Td (b) Tj 3 Ts 80 Tz 1 Tr /Cs1 cs 0.5 scn /Pattern CS /P1 SCN [-1805(a)] TJ 100 Tz 0 Tr 0 g 0 G 0 Ts ET",
     );
     const a = after.chars.find((c) => c.text === "a")!;
     expect([a.run.scaling, a.run.rise, a.renderMode, a.fill, a.stroke]).toEqual([80, 3, 1, { space: "Separation", resource: "Cs1", values: [0.5] }, { space: "Pattern", resource: null, values: [], pattern: "P1" }]);
@@ -119,11 +119,55 @@ describe("moving glyphs between text-showing operators", () => {
   });
 
   it("keeps several glyphs of a new line in one operator, positioned by numbers", () => {
-    const p = read("BT /F1 10 Tf 100 700 Td (abc) Tj ET");
+    const p = read("BT /F1 10 Tf 1 0 0 1 100 700 Tm (abc) Tj ET");
     const run = p.text.runs[0]!;
     const { content, after } = write(p, new Map([[run, [own(p, run)[0]!, moved(p, "b", run, [0, -12]), moved(p, "c", run, [8, -12])]]]));
-    expect(content).toBe("BT /F1 10 Tf 100 700 Td (a) Tj 1 0 0 1 100 688 Tm [(b)-244(c)] TJ ET");
+    expect(content).toBe("BT /F1 10 Tf 1 0 0 1 100 700 Tm (a) Tj 1 0 0 1 100 688 Tm [(b)-244(c)] TJ ET");
     expect(at(after)).toEqual([["a", 100, 700], ["b", 100, 688], ["c", 108, 688]]);
+  });
+
+  it("leaves the line matrix alone where it comes from relative moves: another baseline is reached by the text rise", () => {
+    // 行の位置を Td で積み重ねた文書。行の行列を数に書いて戻すと、表示するソフトが自分で積み重ねた値と最後の桁が
+    // 違いうる（後ろの行が、すべてその分ずれる）。立ち上がりは、元の数を書けば戻る
+    const p = read("BT /F1 10 Tf 100 700 Td (ab) Tj (cd) Tj 0 -30 Td (e) Tj ET");
+    const first = runOf(p, "a");
+    const { content, after } = write(p, new Map([[first, [own(p, first)[0]!, moved(p, "b", first, [0, -12])]]]));
+    expect(content).toBe("BT /F1 10 Tf 100 700 Td (a) Tj -12 Ts [556(b)] TJ 0 Ts [-556(cd)] TJ 0 -30 Td (e) Tj ET");
+    expect(at(after)).toEqual([["a", 100, 700], ["b", 100, 688], ["c", 111.12, 700], ["d", 116.12, 700], ["e", 100, 670]]);
+    for (const text of ["c", "d", "e"]) {
+      const before = p.text.chars.find((c) => c.text === text)!;
+      expect(after.chars.find((c) => c.text === text)!.matrix).toEqual(before.matrix);
+    }
+    // 動かした字は、立ち上がりのある実行の字になる：ペンは元の行の上のまま
+    const b = after.chars.find((c) => c.text === "b")!;
+    expect([b.run.rise, b.pen]).toEqual([-12, [0, 0]]);
+    // 字の高さがベースラインからずれる書き方（縦書きの書体）では、行の行列を置いて戻す（下の縦書きのテスト）
+  });
+
+  it("leaves no text rise that has no effect: moved again, moved back, and removed", () => {
+    const p = read("BT /F1 10 Tf 100 700 Td (ab) Tj 0 -30 Td (e) Tj ET");
+    const first = runOf(p, "a");
+    const down = write(p, new Map([[first, [own(p, first)[0]!, moved(p, "b", first, [0, -12])]]]));
+    expect(down.content).toBe("BT /F1 10 Tf 100 700 Td (a) Tj -12 Ts [556(b)] TJ 0 Ts 0 -30 Td (e) Tj ET");
+    const again = (t: PageText, content: string): Page => ({ ...p, text: t, data: Uint8Array.from(content, (c) => c.charCodeAt(0)) });
+    const lifted = (t: PageText) => t.chars.find((c) => c.text === "b")!.run;
+    const shifted = (t: PageText, dy: number) => originalGlyphs(lifted(t), t.chars).map((g) => ({ ...g, pen: [g.pen[0], g.pen[1] + dy] as const, edited: true }));
+    // もう1行下へ：立ち上がりの数が替わるだけ
+    const further = write(again(down.after, down.content), new Map([[lifted(down.after), shifted(down.after, -12)]]));
+    expect(further.content).toBe("BT /F1 10 Tf 100 700 Td (a) Tj -24 Ts [556(b)] TJ 0 Ts 0 -30 Td (e) Tj ET");
+    expect(at(further.after)).toEqual([["a", 100, 700], ["b", 100, 676], ["e", 100, 670]]);
+    // 元の行へ：立ち上がりを設定する命令は残らない
+    const back = write(again(down.after, down.content), new Map([[lifted(down.after), shifted(down.after, 12)]]));
+    expect(back.content).toBe("BT /F1 10 Tf 100 700 Td (a) Tj [556(b)] TJ 0 -30 Td (e) Tj ET");
+    expect(at(back.after)).toEqual([["a", 100, 700], ["b", 100, 700], ["e", 100, 670]]);
+    // 消す：命令ごと消える
+    const gone = write(again(down.after, down.content), new Map([[lifted(down.after), []]]));
+    expect(gone.content).toBe("BT /F1 10 Tf 100 700 Td (a) Tj 0 -30 Td (e) Tj ET");
+    // 文書が元から持つ立ち上がり（上つきの字）は、その値から数える
+    const q = read("BT /F1 10 Tf 100 700 Td (ab) Tj 4 Ts (c) Tj 0 Ts (d) Tj ET");
+    const sup = runOf(q, "c");
+    const moved2 = write(q, new Map([[sup, own(q, sup).map((g) => ({ ...g, pen: [g.pen[0], g.pen[1] - 12] as const, edited: true }))]]));
+    expect(moved2.content).toBe("BT /F1 10 Tf 100 700 Td (ab) Tj -8 Ts (c) Tj 0 Ts (d) Tj ET");
   });
 
   it("leaves no line matrix that has no effect: one overwritten at once, one restored before the next", () => {
@@ -139,11 +183,16 @@ describe("moving glyphs between text-showing operators", () => {
     const up = (run: TextRun) => originalGlyphs(run, after.chars).map((g) => ({ ...g, pen: [g.pen[0], g.pen[1] + 12] as const, edited: true }));
     const back = write(again, new Map(after.runs.map((r) => [r, up(r)])));
     expect(back.content).toBe("BT /F1 10 Tf 1 0 0 1 100 700 Tm (ab) Tj 1 0 0 1 100 688 Tm (cd) Tj ET");
-    // 相対の位置決め（Td）の前では、行の行列を戻す
-    const q = read("BT /F1 10 Tf 100 700 Td (ab) Tj 0 -12 Td (cd) Tj ET");
+    // 絶対の位置（Tm）で置いた行の後ろに、相対の位置決め（Td）が続く：行の行列を戻す（元の Tm と同じ数。同じ値になる）
+    const q = read("BT /F1 10 Tf 1 0 0 1 100 700 Tm (ab) Tj 0 -12 Td (cd) Tj ET");
     const run = q.text.runs[0]!;
     const moved = write(q, new Map([[run, originalGlyphs(run, q.text.chars).map((g) => ({ ...g, pen: [g.pen[0], g.pen[1] + 5] as const, edited: true }))]]));
-    expect(moved.content).toBe("BT /F1 10 Tf 100 700 Td 1 0 0 1 100 705 Tm (ab) Tj 1 0 0 1 100 700 Tm 0 -12 Td (cd) Tj ET");
+    expect(moved.content).toBe("BT /F1 10 Tf 1 0 0 1 100 705 Tm (ab) Tj 1 0 0 1 100 700 Tm 0 -12 Td (cd) Tj ET");
+    // 相対の位置決め（Td）で置いた行は、行の行列に触らない（立ち上がりで動かす）
+    const r = read("BT /F1 10 Tf 100 700 Td (ab) Tj 0 -12 Td (cd) Tj ET");
+    const head = r.text.runs[0]!;
+    const lifted = write(r, new Map([[head, originalGlyphs(head, r.text.chars).map((g) => ({ ...g, pen: [g.pen[0], g.pen[1] + 5] as const, edited: true }))]]));
+    expect(lifted.content).toBe("BT /F1 10 Tf 100 700 Td 5 Ts (ab) Tj 0 Ts 0 -12 Td (cd) Tj ET");
   });
 
   it("draws a glyph of a line with another text matrix in its own size", () => {

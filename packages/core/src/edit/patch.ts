@@ -16,6 +16,12 @@
 //     その字の前で設定し、置き換えた範囲の終わりまでに、必ず元の値に戻す。範囲の後ろの命令は、前と同じ状態で動く。
 //   - 戻せない状態（切り抜き・ExtGState・線の属性など。TextRun.context）が違う命令には、描かない（hostProblem）。
 //   - 行の行列を戻すと、ペンは行の始まりに戻る。区間の残りの字は、そこからの TJ の数で元の位置に置く。
+//   - 行の行列を置いて戻すのは、区間の行の行列が、絶対の位置（Tm・BT）で決まっているときだけ。相対の位置決め
+//     （Td・TD・T*・'・"）を積み重ねて決まった行の行列は、表示するソフトが自分で計算した値で、こちらが数に書いて
+//     戻すと、最後の桁が違いうる（後ろに続く、相対の位置決めの字が、すべてその分ずれる。画素の境目にいる字は、
+//     描かれ方が変わる）。そこでは、行の行列に触らずに、別の行の字を立ち上がり（Ts）とペンの送りで置く：
+//     立ち上がりは、戻すのに計算が要らない（元の数を書くだけ）。縦書きの書体と、向き・拡大の違う字には使えない
+//     （行の行列を置いて戻す）。
 //   - 文字を描く命令のほかで消すのは、置き換える命令の直前の、効果のなくなった Tm（すぐ次の Tm で上書きされるか、
 //     字を描かずにテキストオブジェクトが終わる）と、何も書かなくなった命令の前の区切りの空白1つだけ。
 
@@ -55,6 +61,8 @@ export interface PlacedGlyph {
    * 字間・語間は、置く命令のもののまま（字の位置は pen で決まる）。
    */
   readonly style?: TextRun;
+  /** 元からある字なら、その番号（書き戻す前のページの chars の添字）。新しく入れる字にはない */
+  readonly source?: number;
 }
 
 /** 命令の実行ごとの、新しい字の並び（描く順） */
@@ -67,7 +75,7 @@ export function originalGlyphs(run: TextRun, chars: readonly TextChar[]): Placed
   const out: PlacedGlyph[] = [];
   for (let i = run.first; i < run.first + run.count; i++) {
     const c = chars[i]!;
-    out.push({ bytes: codeBytes(c.glyph.code, c.glyph.length), glyph: c.glyph, pen: c.pen, edited: false });
+    out.push({ bytes: codeBytes(c.glyph.code, c.glyph.length), glyph: c.glyph, pen: c.pen, edited: false, source: i });
   }
   return out;
 }
@@ -102,6 +110,16 @@ export function patchContent(
     const first = list.findIndex((r) => patches.has(r));
     if (first < 0) continue;
     let pen: readonly [number, number] = list[first]!.start;
+    // 区間の行の行列が、絶対の位置（Tm・BT）で決まったか。相対の位置決めで決まったなら、置いて戻さない
+    let absolute = false;
+    for (let k = list[0]!.op; k >= 0; k--) {
+      const o = ops[k]!.operator;
+      if (o === "Tm" || o === "BT") absolute = true;
+      if (LINE.has(o)) break;
+    }
+    /** 書き直した実行ごとの、書いたものの終わりでの立ち上がりと、一緒に消した後ろの Ts（命令の番号） */
+    const exits = new Map<TextRun, number>();
+    let dropped = -1;
     for (let i = first; i < list.length; i++) {
       const run = list[i]!;
       const op = ops[run.op];
@@ -112,7 +130,7 @@ export function patchContent(
         pen = run.end;
         continue;
       }
-      const { pieces, end } = place(run, patch ?? originalGlyphs(run, chars), pen);
+      const { pieces, end } = place(run, patch ?? originalGlyphs(run, chars), pen, absolute);
       const only = pieces.length === 0 ? [] : pieces.length === 1 && "show" in pieces[0]! ? pieces[0].show : null;
       if (verbatim && only && sameItems(only, originalItems(op))) {
         // 元の命令と同じ字・同じ数になった：元のバイトのまま残す。ペンは、元の命令が送った分（終わりの数も含む）だけ進む
@@ -129,23 +147,52 @@ export function patchContent(
       const over = following?.operator === "Tm" || following?.operator === "ET";
       if (over && sets(pieces[pieces.length - 1])) pieces.pop();
       let start = op.start;
+      let stop = op.end;
       const previous = ops[run.op - 1];
       const nothing = pieces.every((p) => ("raw" in p ? p.raw === "" : p.show.length === 0));
-      if ((op.operator === "Tj" || op.operator === "TJ") && previous?.operator === "Tm" && (sets(pieces[0]) || (nothing && over))) start = previous.start;
+      const plain = op.operator === "Tj" || op.operator === "TJ";
+      if (plain && previous?.operator === "Tm" && (sets(pieces[0]) || (nothing && over))) start = previous.start;
+      // 効果のない立ち上がり（Ts）も残さない（別の行へ動かした字を、また動かしても・消しても、命令が溜まらない）：
+      // - 終わりに戻した立ち上がりのすぐ後ろが Ts なら、書かない
+      // - 直前の命令が Ts で、書くものも Ts から始まるか、何も書かずにすぐ後ろが Ts なら、直前の Ts は何にも効かない。
+      //   一緒に置き換えて消す。その前の立ち上がり（すぐ前が、同じ区間の字を描く命令なら分かる）と同じ値を設定する
+      //   命令は、書かない
+      // - 書いたものの終わりの立ち上がりと同じ値を設定する、すぐ後ろの Ts も、一緒に置き換えて消す
+      const lifts = (p: Piece | undefined): p is { raw: string; rise: number } => !!p && "raw" in p && p.rise !== undefined;
+      const lifted = following?.operator === "Ts" && typeof following.operands[0] === "number";
+      if (lifted && lifts(pieces[pieces.length - 1])) pieces.pop();
+      /** 書いたものの始まりでの立ち上がり（分からなければ null） */
+      let entering: number | null = run.rise;
+      if (plain && previous?.operator === "Ts" && dropped !== run.op - 1 && (lifts(pieces[0]) || (nothing && lifted))) {
+        start = previous.start;
+        const prior = list[i - 1];
+        entering = prior && prior.op === run.op - 2 ? (exits.get(prior) ?? prior.rise) : null;
+        const head = pieces[0];
+        if (lifts(head) && head.rise === entering) pieces.shift();
+      }
+      const set = pieces.filter(lifts);
+      const leaving = set.length > 0 ? set[set.length - 1]!.rise : entering;
+      if (lifted && leaving !== null && leaving === following.operands[0]) {
+        stop = following.end;
+        dropped = run.op + 1;
+      }
+      exits.set(run, leaving ?? run.rise);
       const bytes = write(op, pieces);
       // 何も書かないなら、前の区切りの空白（0x20）も1つ消す。後ろに区切りが残るときだけ（空白は注釈を終わらせないので、
       // 消しても命令の読み方は変わらない）。入れた字を消すと、元のバイト列に戻る
-      if (bytes.length === 0 && data[start - 1] === 0x20 && (op.end >= data.length || isWhitespace(data[op.end]!))) start--;
-      replacements.push({ start, end: op.end, bytes });
+      if (bytes.length === 0 && data[start - 1] === 0x20 && (stop >= data.length || isWhitespace(data[stop]!))) start--;
+      replacements.push({ start, end: stop, bytes });
     }
   }
   return splice(data, replacements);
 }
 
 const SHOW = new Set(["Tj", "TJ", "'", '"']);
+/** 行の行列を置く命令（区間の始まり） */
+const LINE = new Set(["BT", "Td", "TD", "Tm", "T*", "'", '"']);
 
 /** 書き換えた命令の場所に書くもの：字を描く命令（TJ の要素の並び）か、状態を設定する命令 */
-type Piece = { readonly show: Item[] } | { readonly raw: string };
+type Piece = { readonly show: Item[] } | { readonly raw: string; /** 立ち上がりを設定する命令なら、その値 */ readonly rise?: number };
 
 type Linear = readonly [number, number, number, number];
 const linearOf = (m: readonly number[]): Linear => [m[0]!, m[1]!, m[2]!, m[3]!];
@@ -169,7 +216,7 @@ function colorOps(c: Color, local: boolean, stroke: boolean): string {
   return `${select} ${values}${values && c.pattern !== undefined ? " " : ""}${c.pattern !== undefined ? formatName(c.pattern) : ""} ${stroke ? "SCN" : "scn"}`;
 }
 
-/** 状態を from から to に変える命令の並び。変えられなければ例外 */
+/** 状態を from から to に変える命令の並び（立ち上がり Ts のほか：それは place が別に書く）。変えられなければ例外 */
 function styleOps(from: TextRun, to: TextRun): string[] {
   const out: string[] = [];
   if (from.font !== to.font || from.fontSize !== to.fontSize) {
@@ -177,7 +224,6 @@ function styleOps(from: TextRun, to: TextRun): string[] {
     out.push(`${formatName(to.fontName)} ${formatNumber(to.fontSize)} Tf`);
   }
   if (from.scaling !== to.scaling) out.push(`${formatNumber(to.scaling)} Tz`);
-  if (from.rise !== to.rise) out.push(`${formatNumber(to.rise)} Ts`);
   if (from.renderMode !== to.renderMode) {
     // 描画モード 4〜7 は、字の形を切り抜きに加える（§9.4.3）：設定して戻しても、切り抜きが変わる
     if (![0, 1, 2, 3].includes(from.renderMode) || ![0, 1, 2, 3].includes(to.renderMode)) throw new EditError("text that adds to the clipping path cannot be moved");
@@ -213,7 +259,7 @@ export function hostProblem(host: TextRun, style: TextRun): string | null {
  * 字を、与えたペンの位置に置く：書くものの並び（字を描く命令と、状態・行の行列を設定して戻す命令）と、終わりのペン。
  * 置く命令のベースラインの上の、置く命令の状態の字だけなら、字を描く命令が1つ。
  */
-function place(run: TextRun, glyphs: readonly PlacedGlyph[], start: readonly [number, number]): { pieces: Piece[]; end: [number, number] } {
+function place(run: TextRun, glyphs: readonly PlacedGlyph[], start: readonly [number, number], absolute: boolean): { pieces: Piece[]; end: [number, number] } {
   const H = run.line;
   const pieces: Piece[] = [];
   let items: Item[] = [];
@@ -221,8 +267,18 @@ function place(run: TextRun, glyphs: readonly PlacedGlyph[], start: readonly [nu
     if (items.length > 0) pieces.push({ show: items });
     items = [];
   };
-  /** 今の状態（どの実行のものか）と、今の行の行列（置く命令のものでなければ、その向きと拡大・原点） */
+  /** 今の状態（どの実行のものか。立ち上がりで置いた字の後は、立ち上がりだけを替えたもの）と、今の行の行列（置く命令のものでなければ、その向きと拡大・原点） */
   let style = run;
+  /** 状態を to に変える。立ち上がりを設定する命令は、ほかと分けて、頭では先・終わりでは後ろに書く（効果のないものを見分けて消せる） */
+  const setStyle = (to: TextRun, closing: boolean) => {
+    if (sameStyle(style, to)) return;
+    flush();
+    const rest = styleOps(style, to);
+    const rise: Piece[] = style.rise !== to.rise ? [{ raw: `${formatNumber(to.rise)} Ts`, rise: to.rise }] : [];
+    const others: Piece[] = rest.length > 0 ? [{ raw: rest.join(" ") }] : [];
+    pieces.push(...(closing ? [...others, ...rise] : [...rise, ...others]));
+    style = to;
+  };
   let block: { linear: Linear; origin: readonly [number, number]; same: boolean } | null = null;
   /** 今の行の行列の空間でのペン */
   const pen: [number, number] = [start[0], start[1]];
@@ -259,9 +315,16 @@ function place(run: TextRun, glyphs: readonly PlacedGlyph[], start: readonly [nu
     // 置く命令の行の上に、同じ向きと拡大で置く字か
     const plain = sameLinear(linearOf(s.matrix), linearOf(run.matrix));
     const tolerance = 1e-9 * Math.max(1, Math.abs(g.pen[other]));
+    /** 立ち上がりで置く字の、置く命令のベースラインからの高さ */
+    let lift = 0;
     // 置く命令の行（行の行列を戻した後は、ペンは行の始まり）のベースラインの上か
     if (plain && Math.abs(g.pen[other] - (block ? 0 : pen[other])) <= tolerance) {
       if (block) restoreLine();
+    } else if (plain && !vertical && !absolute) {
+      // 行の行列に触らずに、立ち上がりで別のベースラインへ
+      if (s === run && !g.edited) throw new EditError("a glyph cannot be moved off its baseline within a text-showing operator");
+      if (block) restoreLine();
+      lift = g.pen[1] - pen[1];
     } else {
       if (s === run && !g.edited) throw new EditError("a glyph cannot be moved off its baseline within a text-showing operator");
       // 字の向きと拡大（テキスト空間）：CTM が同じ向きと拡大なら、その実行の行の行列のもの。違えば、CTM の分を戻す
@@ -284,11 +347,7 @@ function place(run: TextRun, glyphs: readonly PlacedGlyph[], start: readonly [nu
         pen[0] = pen[1] = 0;
       }
     }
-    if (!sameStyle(style, s)) {
-      flush();
-      pieces.push({ raw: styleOps(style, s).join(" ") });
-      style = s;
-    }
+    setStyle(lift === 0 ? s : { ...s, rise: tidy(s.rise + lift) }, false);
     const target = block ? local(g.pen)[axis] : g.pen[axis];
     const along = target - pen[axis];
     const n = adjustment(along, target, pen[axis], unit, g.edited, (v) => adjustAdvance(v, vertical, s.fontSize, s.hScale)[axis]);
@@ -308,9 +367,15 @@ function place(run: TextRun, glyphs: readonly PlacedGlyph[], start: readonly [nu
   }
   flush();
   // 範囲の終わりまでに、状態と行の行列を元に戻す
-  if (!sameStyle(style, run)) pieces.push({ raw: styleOps(style, run).join(" ") });
+  setStyle(run, true);
   if (block) restoreLine();
   return { pieces, end: pen };
+}
+
+/** 立ち上がりの数：短い数で（10 億分の 1 の範囲で）同じ高さになるなら、それを書く */
+function tidy(v: number): number {
+  const rounded = Math.round(v * 1e6) / 1e6 + 0;
+  return Math.abs(rounded - v) <= 1e-9 * Math.max(1, Math.abs(v)) ? rounded : v;
 }
 
 /** ペンを along だけ送って target に置くための TJ の数。要らなければ 0 */

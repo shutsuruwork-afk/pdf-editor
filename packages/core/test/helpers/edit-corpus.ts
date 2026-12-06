@@ -55,13 +55,13 @@ const NO_INK: Record<string, string> = {
 const inFile = (font: PdfFont) => font.embedded || font.kind === "Type3";
 /** 描かれたか（drawn・nothing）を基準に残すのは、字形がファイルの中にあるときだけ。ほかは external */
 const ink = (result: string, fonts: readonly PdfFont[]) => ((result === "drawn" || result === "nothing") && !fonts.every(inFile) ? "external" : result);
-const DPI = 72;
+export const DPI = 72;
 const RENDER_TIMEOUT = 20_000;
 /** 時間切れのときに描き直す時間。これを超える描画は、ほかの理由（終わらない描画）として扱う */
 const RENDER_TIMEOUT_LONG = 180_000;
 const qpdfBadness = (status: number | null) => (status === 0 ? 0 : status === 3 ? 1 : 2);
 
-interface Image {
+export interface Image {
   width: number;
   height: number;
   /** RGB、行ごと */
@@ -86,7 +86,7 @@ function parsePpm(data: Buffer): Image | null {
   return { width, height, pixels: data.subarray(at, at + width * height * 3) };
 }
 
-const hash = (s: string) => {
+export const hash = (s: string) => {
   let h = 2166136261;
   for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
   return h >>> 0;
@@ -105,7 +105,7 @@ function modelOf(line: EditableLine, from: number, to: number): LineCell | null 
 
 const close = (a: number, b: number, tolerance: number) => Math.abs(a - b) <= tolerance * Math.max(1, Math.abs(a), Math.abs(b));
 
-function sameChar(a: TextChar, b: TextChar, tolerance: number): boolean {
+export function sameChar(a: TextChar, b: TextChar, tolerance: number): boolean {
   return (
     a.glyph.code === b.glyph.code &&
     a.glyph.length === b.glyph.length &&
@@ -151,9 +151,12 @@ function lineCounts(before: PageText, line: EditableLine): Map<string, number> {
   return m;
 }
 
-export function editCorpusShard(shard: number, shards: number): void {
-  const baselinePath = fileURLToPath(new URL(`../corpus/edit-${shard}.tsv`, import.meta.url));
-  const tmp = mkdtempSync(join(tmpdir(), "pdf-editor-edit-"));
+/**
+ * 独立した実装（qpdf・poppler）を呼ぶ道具。一時ファイルは、テストの終わりに消す。
+ * write：バイト列をファイルに書く。qpdf：qpdf --check の判定の悪さ（0：よい、1：警告、2：誤り）。render：下の説明。
+ */
+export function externalTools(name: string): { write: (data: Uint8Array) => string; qpdf: (path: string, pw: string) => number; render: (path: string, pw: string, page: number) => Image | null } {
+  const tmp = mkdtempSync(join(tmpdir(), `pdf-editor-${name}-`));
   afterAll(() => rmSync(tmp, { recursive: true, force: true }));
   let counter = 0;
   const write = (data: Uint8Array) => {
@@ -188,6 +191,12 @@ export function editCorpusShard(shard: number, shards: number): void {
     rmSync(file);
     return image;
   };
+  return { write, qpdf, render };
+}
+
+export function editCorpusShard(shard: number, shards: number): void {
+  const baselinePath = fileURLToPath(new URL(`../corpus/edit-${shard}.tsv`, import.meta.url));
+  const { write, qpdf, render } = externalTools("edit");
 
   describe(`editing lines of the pdf.js corpus, shard ${shard + 1}/${shards}`, () => {
     it("writes every edit back as planned, and changes nothing else", async () => {
