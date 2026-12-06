@@ -17,7 +17,7 @@ import type { PdfDocument } from "../document";
 import { PdfError } from "../errors";
 import { deflate } from "../filters";
 import { encodingTable, namedEncoding } from "../font/encodings";
-import { FontLoader, readToUnicode, type FontGlyph, type PdfFont } from "../font/font";
+import { FontLoader, simpleTrueTypeInput, type FontGlyph, type PdfFont } from "../font/font";
 import { glyphNameOf } from "../font/glyphs";
 import { parseCMap } from "../font/cmap";
 import { parseSfnt, type Sfnt } from "../font/sfnt";
@@ -25,7 +25,7 @@ import { appendTrueTypeGlyphs, type GlyphToAdd } from "../font/truetype-write";
 import { appendCffGlyphs, type CffGlyphToAdd } from "../font/cff-write";
 import { cffGlyphOutline, trueTypeGlyphOutline, type GlyphOutline } from "../font/outline";
 import { parseType1, type Type1Program } from "../font/type1";
-import { pdfjsCmap, pdfjsGlyphs, popplerCmap, popplerGlyphs, type SimpleTrueType } from "../font/viewers";
+import { macRomanCode, pdfjsCmap, pdfjsGlyphs, popplerCmap, popplerGlyphs, type SimpleTrueType } from "../font/viewers";
 import { type1GlyphOutline } from "../font/type1-charstring";
 import { appendType1Glyphs } from "../font/type1-write";
 import { parseCff, type Cff } from "../font/cff";
@@ -87,7 +87,7 @@ export function extendFont(doc: PdfDocument, fontRef: PdfRef, additions: readonl
   else throw new EditError(`fonts of type ${subtype ?? "?"} are not extended yet`);
 
   // 当てて読み直し、前からのコードが同じに読めるかを確かめる（合わなければ戻す）
-  const viewersBefore = subtype === "TrueType" && before.trueType ? viewerInput(doc, dict, before.trueType.sfnt) : null;
+  const viewersBefore = subtype === "TrueType" && before.trueType ? simpleTrueTypeInput(doc, dict, before.trueType.sfnt) : null;
   const undo = result.changes.map((c) => [c.ref, doc.getObject(c.ref.num, c.ref.gen)] as const);
   for (const c of result.changes) doc.setObject(c.ref, c.after);
   try {
@@ -97,14 +97,14 @@ export function extendFont(doc: PdfDocument, fontRef: PdfRef, additions: readonl
     const afterDict = asDict(doc.resolve(fontRef));
     if (viewersBefore && after.trueType && afterDict) {
       const added = new Map([...result.added].map((code) => [code, after.trueType!.glyph(after.decode(Uint8Array.of(code))[0]!)] as const));
-      const viewer = compareViewers(viewersBefore, viewerInput(doc, afterDict, after.trueType.sfnt), used, added);
+      const viewer = compareViewers(viewersBefore, simpleTrueTypeInput(doc, afterDict, after.trueType.sfnt), used, added);
       if (viewer) throw new EditError(`extending the font would change it: ${viewer}`);
     }
     for (const a of additions) {
       const bytes = result.codes.get(a.text)!;
       const glyphs = after.decode(bytes);
       const g = glyphs[0];
-      if (glyphs.length !== 1 || !g || g.unicode !== a.text || after.presence(g) !== "present" || !after.widthDeclared(g)) {
+      if (glyphs.length !== 1 || !g || g.unicode !== a.text || after.presence(g) !== "present" || !after.widthDeclared(g) || !after.drawnAlike(g)) {
         throw new EditError(`the added character ${JSON.stringify(a.text)} does not read back`);
       }
     }
@@ -122,7 +122,7 @@ export function extendFont(doc: PdfDocument, fontRef: PdfRef, additions: readonl
  */
 function compareFonts(before: PdfFont, after: PdfFont, added: ReadonlySet<number>, twoByte: boolean, used: ReadonlySet<number>): string | null {
   const same = (a: FontGlyph, b: FontGlyph) => a.code === b.code && a.length === b.length && a.unicode === b.unicode && a.width === b.width && a.cid === b.cid;
-  const writable = (f: PdfFont, g: FontGlyph) => f.presence(g) === "present" && f.widthDeclared(g);
+  const writable = (f: PdfFont, g: FontGlyph) => f.presence(g) === "present" && f.widthDeclared(g) && f.drawnAlike(g);
   /** 字形の本当の送り幅（字の大きさ 1000 あたり） */
   const advanceOf = (g: FontGlyph): number | null => {
     if (after.trueType) {
@@ -182,32 +182,6 @@ function compareFonts(before: PdfFont, after: PdfFont, added: ReadonlySet<number
     }
   }
   return null;
-}
-
-/** 表示するソフトの規則（font/viewers.ts）に渡す、単純な TrueType のフォントの値 */
-function viewerInput(doc: PdfDocument, dict: PdfDict, sfnt: Sfnt): SimpleTrueType {
-  const descriptor = asDict(doc.resolve(dict.get("FontDescriptor")));
-  const encoding = doc.resolve(dict.get("Encoding"));
-  let differences: Map<number, string> | null = null;
-  if (encoding instanceof PdfDict) {
-    const diff = doc.resolve(encoding.get("Differences"));
-    if (Array.isArray(diff)) {
-      differences = new Map();
-      let code = -1;
-      for (const item of diff) {
-        const v = doc.resolve(item);
-        if (typeof v === "number") code = Number.isInteger(v) ? v : -1;
-        else if (v instanceof PdfName && code >= 0) differences.set(code++, v.name);
-      }
-    }
-  }
-  return {
-    sfnt,
-    flags: (descriptor ? numberOf(doc.resolve(descriptor.get("Flags"))) : null) ?? 0,
-    baseEncoding: encoding instanceof PdfName ? encoding.name : encoding instanceof PdfDict ? nameOf(doc.resolve(encoding.get("BaseEncoding"))) : null,
-    differences,
-    toUnicode: readToUnicode(doc, dict),
-  };
 }
 
 /**
@@ -365,7 +339,7 @@ function cmapKeys(prog: Program, p: { readonly code: number; readonly unicode: n
   const cmaps = prog.sfnt.cmaps;
   if (cmaps.length === 0) return [{ platform: 3, encoding: 1, code: p.unicode }, ...((viewer.flags & 4) !== 0 ? [{ platform: 3, encoding: 0, code: 0xf000 + p.code }] : [])];
   const out: { platform: number; encoding: number; code: number }[] = [];
-  const mac = encodingTable("MacRoman").indexOf(p.name);
+  const mac = macRomanCode(p.name);
   const choices = [popplerCmap(viewer), pdfjsCmap(viewer)];
   // Unicode で引くソフトがあれば、Unicode の表のすべてに（表どうしで意味が同じなので、書体の中で食い違わないように）
   if (choices.some((c) => c.key === "unicode")) {
@@ -567,7 +541,7 @@ function extendSimple(doc: PdfDocument, fontRef: PdfRef, dict: PdfDict, addition
   // 編集のあとのフォントを、表示するソフトがどう読むか（cmap の表は増やさないので、プログラムは今のもので）
   let viewer: SimpleTrueType | null = null;
   if (prog.kind === "TrueType") {
-    const before = viewerInput(doc, dict, prog.sfnt);
+    const before = simpleTrueTypeInput(doc, dict, prog.sfnt);
     const differences = new Map(before.differences ?? []);
     for (const q of plan) if (!byCode && names[q.code] !== q.name) differences.set(q.code, q.name);
     viewer = { ...before, differences: before.differences || differences.size > 0 ? differences : null };

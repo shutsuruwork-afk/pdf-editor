@@ -61,7 +61,7 @@ bug886717.pdf	1	UYVXJI+NimbusSanL-Regu	Type1	Q	added	Arimo[wght]	9.1
 bug893730.pdf	1	TYQEHT+Times-Roman	TrueType	Y	added	Tinos-Regular	10.0
 bug903856.pdf	1	NWFTVH+Skia-Regular	TrueType	w	added	Caladea-Regular	39.8
 bug911034.pdf	1	PATKIN+ArialUnicodeMS-WinCharSetFFFF-H2	TrueType	q	added	Arimo[wght]	5.9
-canvas.pdf	1	JONZVR+TrebuchetMS	TrueType	6	added	Roboto[wdth,wght]	13.4
+canvas.pdf	1	JONZVR+TrebuchetMS	TrueType	4	rejected:extending the font would change it: poppler would draw glyph N for cod
 chrome-text-selection-markedContent.pdf	1	BCDHEE+1	TrueType	X	added	Roboto[wdth,wght]	13.3
 cid_cff.pdf	1	ERGTBC+NeoSansIntel	CFF	q	added	Roboto[wdth,wght]	13.8
 comments.pdf	2	RBFYGC+Helvetica	TrueType	V	added	Arimo[wght]	10.7
@@ -175,7 +175,7 @@ issue7492.pdf	1	HPUVSE+Panton-Regular-Identity-H	CFF	T	added	Roboto[wdth,wght]	1
 issue7507.pdf	1	MIUOFZ+SHREE-DEV7-0982	TrueType	5	added	Barlow-Regular	39.7
 issue7544.pdf	1	BAAAAA+Arial	TrueType	L	added	Arimo[wght]	9.1
 issue7769.pdf	1	TT3Do00	Type1	P	added; fontTools cannot read the original program either	Tinos-Regular	9.4
-issue8229.pdf	1	KDGXKF+TTE1A07870t00	TrueType	q	added	Arimo[wght]	21.5
+issue8229.pdf	1	KDGXKF+TTE1A07870t00	TrueType	x	added	Roboto[wdth,wght]	12.5
 issue840.pdf	1	MPDFAA+DejaVuSansBold	TrueType	q	rejected:no free CID for the added glyph
 issue8480.pdf	1	Courier New	TrueType	7	added	NotoSansMono[wdth,wght]	27.3
 issue8707.pdf	1	AAAAAA+Roboto-Regular	TrueType	k	added	Roboto[wdth,wght]	3.9

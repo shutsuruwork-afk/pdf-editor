@@ -279,10 +279,10 @@ bug911034.pdf	10 0	ArialUnicodeMS-WinCharSetFFFF-H2	E	Arimo[wght]	2.5	5.9
 bug911034.pdf	10 0	ArialUnicodeMS-WinCharSetFFFF-H2	S	Arimo[wght]	7.6	5.2
 canvas.pdf	8 0	TrebuchetMS	a	Carlito-Regular	12.7	13.2
 canvas.pdf	8 0	TrebuchetMS	n	SourceSans3[wght]	6.3	13.9
-canvas.pdf	10 0	TrebuchetMS	R	OpenSans[wdth,wght]	6.2	15.0
-canvas.pdf	10 0	TrebuchetMS	k	Roboto[wdth,wght]	5.1	12.6
-canvas.pdf	12 0	TrebuchetMS	O	Carlito-Regular	25.9	18.0
-canvas.pdf	12 0	TrebuchetMS	j	OpenSans-Italic[wdth,wght]	58.5	14.9
+canvas.pdf	10 0	TrebuchetMS	T	OpenSans[wdth,wght]	26.8	13.1
+canvas.pdf	10 0	TrebuchetMS	l	Roboto[wdth,wght]	23.8	10.0
+canvas.pdf	12 0	TrebuchetMS	P	Carlito-Regular	10.2	16.8
+canvas.pdf	12 0	TrebuchetMS	k	Carlito-Italic	14.5	16.2
 checkbox-bad-appearance.pdf	10 0	Ubuntu-Medium	K	Roboto[wdth,wght]	8.2	12.7
 checkbox-bad-appearance.pdf	10 0	Ubuntu-Medium	f	SourceSans3[wght]	14.7	11.4
 chrome-text-selection-markedContent.pdf	46 0	2,Bold	P	Roboto[wdth,wght]	7.5	10.2
@@ -525,8 +525,8 @@ issue14438.pdf	131 0	CMTT9	N	CourierPrime-Regular	10.6	16.9
 issue14438.pdf	131 0	CMTT9	l	CourierPrime-Regular	13.8	16.9
 issue14462_reduced.pdf	44 0	DejaVuSansMono	J	NotoSansMono[wdth,wght]	10.3	7.8
 issue14462_reduced.pdf	44 0	DejaVuSansMono	g	NotoSansMono[wdth,wght]	14.4	8.5
-issue14497.pdf	42 0	ArialNarrow	H	Arimo[wght]	4.9	17.3
-issue14497.pdf	42 0	ArialNarrow	b	Arimo[wght]	7.1	15.6
+issue14497.pdf	42 0	ArialNarrow	O	Arimo[wght]	5.2	7.0
+issue14497.pdf	42 0	ArialNarrow	e	Arimo[wght]	11.2	6.4
 issue1453.pdf	30 0	AvantGarde-Book	c	Roboto[wdth,wght]	19.3	19.0
 issue1453.pdf	30 0	AvantGarde-Book	n	Roboto[wdth,wght]	11.4	19.3
 issue14565.pdf	4 0	CMR10	f	SourceSerif4[opsz,wght]	6.1	10.4
@@ -915,8 +915,8 @@ issue8097_reduced.pdf	5 0	AdvTT2ffda40f.B	K	Carlito-Bold	10.6	8.7
 issue8097_reduced.pdf	5 0	AdvTT2ffda40f.B	f	OpenSans[wdth,wght]	5.9	8.4
 issue8097_reduced.pdf	6 0	AdvTT7b515deb	K	OpenSans[wdth,wght]	11.6	7.5
 issue8097_reduced.pdf	6 0	AdvTT7b515deb	f	OpenSans[wdth,wght]	3.5	6.6
-issue8229.pdf	8 0	TTE1A07870t00	J	Barlow-Bold	56.4	23.1
-issue8229.pdf	8 0	TTE1A07870t00	c	Roboto[wdth,wght]	7.0	24.1
+issue8229.pdf	8 0	TTE1A07870t00	T	Arimo[wght]	3.5	10.4
+issue8229.pdf	8 0	TTE1A07870t00	i	Roboto[wdth,wght]	10.0	11.8
 issue840.pdf	693 0	DejaVuSans	J	OpenSans[wdth,wght]	6.7	10.6
 issue840.pdf	693 0	DejaVuSans	e	OpenSans[wdth,wght]	4.2	10.0
 issue840.pdf	700 0	DejaVuSansBold	H	NotoSans[wdth,wght]	8.6	10.9
@@ -1223,8 +1223,8 @@ tracemonkey_with_editable_annotations.pdf	180 0	Calibri-Bold	E	OpenSans[wdth,wgh
 tracemonkey_with_editable_annotations.pdf	180 0	Calibri-Bold	e	NotoSans[wdth,wght]	6.3	8.9
 two_paragraphs.pdf	32 0	Aptos	e	OpenSans[wdth,wght]	6.0	8.6
 two_paragraphs.pdf	32 0	Aptos	o	OpenSans[wdth,wght]	3.4	8.7
-zero_descent.pdf	569 0	HelveticaNeue LT 45 Light	P	OpenSans[wdth,wght]	39.3	22.8
-zero_descent.pdf	569 0	HelveticaNeue LT 45 Light	i	NotoSans[wdth,wght]	9.1	25.6
+zero_descent.pdf	569 0	HelveticaNeue LT 45 Light	g	Roboto[wdth,wght]	14.3	12.7
+zero_descent.pdf	569 0	HelveticaNeue LT 45 Light	o	Roboto[wdth,wght]	9.1	12.4
 zero_descent.pdf	572 0	HelveticaNeue LT 55 Roman	K	Roboto[wdth,wght]	12.6	9.4
 zero_descent.pdf	572 0	HelveticaNeue LT 55 Roman	f	Arimo[wght]	12.9	10.6
 zero_descent.pdf	575 0	HelveticaNeue LT 65 Medium	K	Arimo[wght]	10.6	11.5

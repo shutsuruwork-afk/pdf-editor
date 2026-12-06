@@ -42,7 +42,9 @@
   確かめ、合わなければ書かない。足した字形は、独立した実装（poppler の描画・fontTools）で取り寄せ元と同じことを確かめる。
   TrueType のコードからグリフへの引き方は表示するソフトごとに違うので、poppler と pdf.js の規則（`src/font/viewers.ts`。
   それぞれのソースから写したもの）でも、前からのコードのグリフが変わらず、足したコードが足したグリフに着くことを確かめる。
-  cmap の表は増やさない（表が増えると、ソフトが前からの字まで別の表で引く）。
+  cmap の表は増やさない（表が増えると、ソフトが前からの字まで別の表で引く）。既存の字で打つときも、こちらの読み取りと
+  両方の規則が同じグリフを引くコードだけを使う（`PdfFont.drawnAlike`）。規則の写しは gate が実際の描画と突き合わせる
+  （`viewers.external.gate.test.ts`。pdf.js は Node の中で描く：`test/tools/pdfjs_render.mjs`）。
 - フォントで読めなかったこと・推測したことは例外にせず `problems` に残す（コーパスの基準に書体ごとの数が残る）。
 - 埋め込みフォントのプログラム（`src/font/{sfnt,cff,type1}.ts`）は、宣言（FontFile の鍵・/Subtype）より中身で形式を
   見分ける。gate がコーパスの全プログラムの読み取りを fontTools（`test/tools/font_dump.py`）と比べ、食い違えば失敗。

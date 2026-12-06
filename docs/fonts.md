@@ -117,6 +117,20 @@
       1つずつ隠して作り、本物と比べる（結果は `docs/decisions.md` の 2026-12-06）。可変フォントの読み取りがあるので、太字も同じ書体から。
       編集の端から端まで（`supplement-corpus` の2つ目の検査、基準 `test/corpus/supplement-similar.tsv`）：TrueType・CFF・
       Type 1 の書体に似た書体から字を足し、兄弟からの写しと同じ検査（行の外の描画・qpdf・fontTools・取り消し）を通す。
+- [x] 表示するソフトの規則（`src/font/viewers.ts`）：単純な TrueType のフォントのコードから、どのグリフを描くか
+      poppler（GfxFont.cc の Gfx8BitFont::getCodeToGIDMap と /Encoding の読み方。24.02）と pdf.js（fonts.js の
+      readCmapTable と TrueType の対応づけ。2026-12）の規則を、それぞれのソースから写した。どちらも MacRomanEncoding に、
+      仕様の表にない Mac OS Roman の 15 字（≠ ∞ π など）を持つ。
+      使い道は2つ。字を足すとき（`supplement.ts`）：書いたあと、両方の規則で前からの字のグリフが変わらず、足したコードが
+      足したグリフに着くことを確かめる。cmap の表は増やさず、ソフトが引く表だけに、そのソフトの引き方で足す。
+      既存の字で打つとき（`PdfFont.drawnAlike`・`encode.ts`）：こちらの読み取りと両方の規則が同じグリフを引くコード
+      だけを書ける字にする。コーパスの TrueType の 383 書体のうち 21 で食い違っていた（記号の Arial の †・® は両方の
+      ソフトで空白、エンコーディングのない書体の ’ は ' に描かれる、など）。合わない字は、字を足す道に回る。
+      検証（gate、`viewers.external.gate.test.ts`、基準 `test/corpus/viewers.tsv`）：コーパスの単純な TrueType の
+      392 の辞書で、規則どうしの食い違うコードのすべてと合うコードを、元の辞書のまま大きく描き、規則が引くグリフの
+      輪郭を塗ったものとインクの端を比べる。poppler は pdftoppm で、pdf.js は Node の中で（`test/tools/pdfjs_render.mjs`）
+      描く。5597 コードのうち合わないのは 72：cmap の目次の壊れた1書体の 68 と、ほか 4（Apple のロゴの字など）。
+      描き方の違い：pdf.js は着くグリフのないコードを描かず、TrueType の字形を左の余白で詰めずに（glyf の座標のまま）描く。
 - [ ] 字の取り寄せ先：部品からの組み立て（é = e + ´）
 - [ ] 新しく打った字の字詰め（カーニング）と合字を、元の組みに合わせる
 - [ ] 日本語（縦書き含む）

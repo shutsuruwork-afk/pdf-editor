@@ -1,6 +1,7 @@
 // 書体で書ける字：Unicode から文字コードを引く。
-// 新しく書けるのは、元のフォントに字形があり（presence）、字幅が辞書に書かれているコードだけ。部分集合のフォントでは
-// ほぼ「文書のどこかで使われている字」に当たる。フォントにない字の補完（代わりの書体の埋め込み）は Phase 3。
+// 新しく書けるのは、元のフォントに字形があり（presence）、字幅が辞書に書かれていて、表示するソフト（poppler・pdf.js）も
+// 同じ字形を描く（drawnAlike）コードだけ。部分集合のフォントでは、ほぼ「文書のどこかで使われている字」に当たる。
+// 書けない字は、書体に字形を足して書けるようにする（supplement.ts）。
 
 import type { FontGlyph, PdfFont } from "../font/font";
 
@@ -47,7 +48,7 @@ export class FontEncoder {
     return [...new Set([...this.observed.keys(), ...this.all().keys()])];
   }
 
-  /** 字形があり、字幅が書かれているコードのすべて。同じ字に複数のコードがあれば、小さいコード */
+  /** 字形があり、字幅が書かれ、表示するソフトも同じ字形を描くコードのすべて。同じ字に複数のコードがあれば、小さいコード */
   private all(): Map<string, EncodedGlyph> {
     if (this.table) return this.table;
     const table = new Map<string, EncodedGlyph>();
@@ -56,7 +57,8 @@ export class FontEncoder {
       const glyphs = font.decode(bytes);
       const g = glyphs[0];
       if (glyphs.length !== 1 || !g || g.length !== bytes.length || g.unicode === "" || table.has(g.unicode)) return;
-      if (!font.widthDeclared(g)) return;
+      // 字幅が書かれていて、表示するソフトもこちらと同じ字形を描くコードだけ
+      if (!font.widthDeclared(g) || !font.drawnAlike(g)) return;
       const presence = font.presence(g);
       if (presence === "present" || presence === "external" || (presence === "empty" && WHITESPACE.test(g.unicode))) {
         table.set(g.unicode, { bytes: bytes.slice(), glyph: g });

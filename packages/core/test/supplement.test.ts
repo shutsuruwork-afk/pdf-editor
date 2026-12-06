@@ -1,7 +1,7 @@
 // フォントに字を足す（src/edit/supplement.ts）：TrueType の書体の辞書とプログラムを、前からのコードを変えずに広げる。
 // 描画の確かめ（poppler が足した字を取り寄せ元と同じに描く）は、コーパスの gate にある。
 import { describe, expect, it } from "vitest";
-import { EditError, FontLoader, PdfDict, PdfDocument, PdfName, PdfRef, PdfStream, extendFont, parseSfnt, pdfjsGlyphs, popplerGlyphs, trueTypeOutline, type PdfObject } from "../src";
+import { EditError, FontEncoders, FontLoader, PdfDict, PdfDocument, PdfName, PdfRef, PdfStream, extendFont, parseSfnt, pdfjsGlyphs, popplerGlyphs, trueTypeOutline, type PdfObject } from "../src";
 import { PdfBuilder, enc } from "./helpers/build";
 import { empty, font, simple, square } from "./helpers/truetype";
 
@@ -148,6 +148,21 @@ describe("extending a simple TrueType font", () => {
       { unicode: "C", width: 590, presence: "present", declared: true },
       { unicode: "Ç", width: 611, presence: "present", declared: true },
     ]);
+  });
+
+  it("does not offer a code that the viewers draw with another glyph than ours", () => {
+    // 記号の書体で、コード 200 は名前 A（字幅はコード 66 と 200 にだけ書いてある）。こちらの読み取りは名前の MacRoman の
+    // コード（65）で (1,0) を引いて A に着くが、poppler・pdf.js は記号の書体をコードそのままで引く（200 は (1,0) になく、
+    // post の名前もない）
+    const dict = "<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+Test /FirstChar 66 /LastChar 200 /Widths [667" + " 0".repeat(133) + " 667] /Encoding << /BaseEncoding /WinAnsiEncoding /Differences [200 /A] >> /FontDescriptor 11 0 R >>";
+    const prog = font({ glyphs: [empty, simple([square(10, 0, 600, 700)]), simple([square(20, 0, 560, 700)])], advances: [500, 667, 667], cmap: [[1, 0, { 65: 1, 66: 2 }]], post: null });
+    const doc = pdf(dict, prog, "/Flags 4");
+    const f = new FontLoader(doc).load(ref);
+    const [a, b] = f.decode(Uint8Array.of(200, 66));
+    expect([f.trueType!.glyph(a!), f.presence(a!), f.widthDeclared(a!)]).toEqual([1, "present", true]);
+    expect([f.drawnAlike(a!), f.drawnAlike(b!)]).toEqual([false, true]);
+    expect(new FontEncoders().of(f).encode("A")).toBeNull();
+    expect(new FontEncoders().of(f).encode("B")?.bytes).toEqual(Uint8Array.of(66));
   });
 
   it("adds to an existing /ToUnicode, after what it already maps", () => {

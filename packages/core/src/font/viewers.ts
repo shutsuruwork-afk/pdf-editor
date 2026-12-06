@@ -27,9 +27,23 @@ const singleCodePoint = (s: string): number | undefined => {
   const p = s.codePointAt(0);
   return p !== undefined && s.length === (p > 0xffff ? 2 : 1) ? p : undefined;
 };
+/**
+ * どちらのソフトの MacRomanEncoding も、仕様の表（Annex D）にない Mac OS Roman の 15 字を持つ（≠ ∞ ≤ ≥ ∂ ∑ ∏ π ∫ Ω √ ≈ ∆ ◊ と
+ * apple）。poppler の FontEncodingTables.cc・pdf.js の encodings.js
+ */
+let viewerMacRoman: string[] | null = null;
+const macRomanTable = (): readonly string[] => {
+  if (!viewerMacRoman) {
+    viewerMacRoman = [...encodingTable("MacRoman")];
+    const extra: [number, string][] = [[173, "notequal"], [176, "infinity"], [178, "lessequal"], [179, "greaterequal"], [182, "partialdiff"], [183, "summation"], [184, "product"], [185, "pi"], [186, "integral"], [189, "Omega"], [195, "radical"], [197, "approxequal"], [198, "Delta"], [215, "lozenge"], [240, "apple"]];
+    for (const [code, name] of extra) viewerMacRoman[code] = name;
+  }
+  return viewerMacRoman;
+};
 let macRoman: Map<string, number> | null = null;
-const macRomanCode = (name: string): number => {
-  macRoman ??= new Map(encodingTable("MacRoman").map((n, c) => [n, c] as const).filter(([n]) => n !== ""));
+/** 表示するソフトの MacRomanEncoding での、グリフ名のコード（なければ 0） */
+export const macRomanCode = (name: string): number => {
+  macRoman ??= new Map(macRomanTable().map((n, c) => [n, c] as const).filter(([n]) => n !== ""));
   return macRoman.get(name) ?? 0;
 };
 const postGlyph = (sfnt: Sfnt, name: string): number => Math.max(0, sfnt.glyphNames?.indexOf(name) ?? -1);
@@ -53,7 +67,7 @@ function popplerEncoding(f: SimpleTrueType): { hasEncoding: boolean; usesMacRoma
   // 埋め込まれた TrueType の基本の表は WinAnsiEncoding
   let hasEncoding = f.baseEncoding !== null && KNOWN.has(f.baseEncoding);
   const usesMacRoman = f.baseEncoding === "MacRomanEncoding";
-  const base = hasEncoding ? encodingTable(f.baseEncoding === "MacRomanEncoding" ? "MacRoman" : f.baseEncoding === "MacExpertEncoding" ? "MacExpert" : "WinAnsi") : encodingTable("WinAnsi");
+  const base = hasEncoding ? (f.baseEncoding === "MacRomanEncoding" ? macRomanTable() : encodingTable(f.baseEncoding === "MacExpertEncoding" ? "MacExpert" : "WinAnsi")) : encodingTable("WinAnsi");
   const enc = [...base];
   if (f.differences) {
     hasEncoding = true;
@@ -175,14 +189,14 @@ export function pdfjsGlyphs(f: SimpleTrueType): number[] {
   const mappings = readable ? [...readable.entries()] : [];
 
   const map = new Map<number, number>();
-  const baseEncoding = hasEncoding && (baseName === "MacRomanEncoding" || baseName === "WinAnsiEncoding") ? encodingTable(baseName === "MacRomanEncoding" ? "MacRoman" : "WinAnsi") : [];
+  const baseEncoding = hasEncoding && (baseName === "MacRomanEncoding" || baseName === "WinAnsiEncoding") ? (baseName === "MacRomanEncoding" ? macRomanTable() : encodingTable("WinAnsi")) : [];
   const standard = encodingTable("Standard");
   const post = f.sfnt.glyphNames;
   let forcePost = false;
   const p = chosen?.platform;
   const e = chosen?.encoding;
   if (hasEncoding && !symbolic && ((p === 3 && e === 1) || (p === 1 && e === 0))) {
-    const mac = encodingTable("MacRoman");
+    const mac = macRomanTable();
     for (let code = 0; code < 256; code++) {
       const name = differences.get(code) ?? (baseEncoding.length && baseEncoding[code] !== "" ? baseEncoding[code]! : standard[code]!);
       if (!name) continue;

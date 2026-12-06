@@ -49,6 +49,7 @@ import {
 import { PdfBuilder, enc } from "./helpers/build";
 import { passwords, pdfDir, pdfjs, sources } from "./helpers/corpus";
 import { fontToolsDump } from "./helpers/font-compare";
+import { fillGlyph, inkBox } from "./helpers/ink";
 import { outlineLines, trueTypeLines, type1Lines } from "./helpers/outline-lines";
 
 const baselinePath = fileURLToPath(new URL("corpus/cross-format.tsv", import.meta.url));
@@ -163,37 +164,6 @@ function trueTypeSource(sfnt: Sfnt): { gid: number; glyph: GlyphOutline } | null
   return best;
 }
 
-/** P6 の画像のインクの範囲（暗い画素の上下左右の端）。インクがなければ null */
-function inkBox(path: string): [number, number, number, number] | null {
-  const data = readFileSync(path);
-  const m = /^P6\s+(\d+)\s+(\d+)\s+255\s/.exec(data.subarray(0, 40).toString("latin1"))!;
-  const [w, h, at] = [Number(m[1]), Number(m[2]), m[0].length];
-  let box: [number, number, number, number] | null = null;
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      if (data[at + (y * w + x) * 3]! >= 128) continue;
-      box = box ? [Math.min(box[0], x), Math.min(box[1], y), Math.max(box[2], x), Math.max(box[3], y)] : [x, y, x, y];
-    }
-  }
-  return box;
-}
-
-/** 字形を塗る内容（size の大きさで、原点 (ox, oy)） */
-function fill(glyph: GlyphOutline, size: number, ox: number, oy: number): string {
-  const k = size / glyph.em;
-  const X = (x: number) => (ox + x * k).toFixed(4);
-  const Y = (y: number) => (oy + y * k).toFixed(4);
-  let ops = "";
-  let [cx, cy] = [0, 0];
-  for (const g of glyph.path) {
-    if (g.op === "move") ops += `${ops ? "h " : ""}${X(g.x)} ${Y(g.y)} m `;
-    else if (g.op === "line") ops += `${X(g.x)} ${Y(g.y)} l `;
-    else if (g.op === "quad") ops += `${X(cx + (2 / 3) * (g.x1 - cx))} ${Y(cy + (2 / 3) * (g.y1 - cy))} ${X(g.x + (2 / 3) * (g.x1 - g.x))} ${Y(g.y + (2 / 3) * (g.y1 - g.y))} ${X(g.x)} ${Y(g.y)} c `;
-    else ops += `${X(g.x1)} ${Y(g.y1)} ${X(g.x2)} ${Y(g.y2)} ${X(g.x)} ${Y(g.y)} c `;
-    [cx, cy] = [g.x, g.y];
-  }
-  return `${ops}h f`;
-}
 
 describe("glyphs copied between TrueType and CFF programs of the pdf.js corpus", () => {
   it("keep the old glyphs, are read by fontTools, keep their shape and are drawn where their outline is", () => {
@@ -224,7 +194,7 @@ describe("glyphs copied between TrueType and CFF programs of the pdf.js corpus",
         b.obj(3, `<< /Type /Page /Parent 2 0 R /MediaBox ${box} /Contents 5 0 R /Resources << /Font << /F1 7 0 R >> >> >>`);
         b.obj(4, `<< /Type /Page /Parent 2 0 R /MediaBox ${box} /Contents 6 0 R >>`);
         b.stream(5, "", enc(`BT /F1 ${size} Tf ${ox.toFixed(4)} ${oy.toFixed(4)} Td ${text} Tj ET`));
-        b.stream(6, "", enc(fill(glyph, size, ox, oy)));
+        b.stream(6, "", enc(fillGlyph(glyph, size, ox, oy)));
         const trailer = font(b);
         b.xrefTable(trailer);
         const pdf = join(tmp, "draw.pdf");

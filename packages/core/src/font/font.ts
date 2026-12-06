@@ -13,6 +13,7 @@ import { collectionUnicode, predefinedCMap, predefinedCMapCollection, systemInfo
 import { cffPresence, glyfPresence, type1Presence, type GlyphPresence } from "./presence";
 import type { Type1Program } from "./type1";
 import { FontProgramCache, cffEncodingNames, sfntUnicodes, symbolicTrueTypeGlyph, trueTypeGlyphOfName, type FontProgram } from "./program";
+import { pdfjsGlyphs, popplerGlyphs, type SimpleTrueType } from "./viewers";
 import type { Sfnt } from "./sfnt";
 import type { Cff } from "./cff";
 
@@ -64,6 +65,12 @@ export interface PdfFont {
    * コードの幅は MissingWidth・/DW で、字形の本当の幅とは限らない（部分集合のフォントは、使った字の幅しか書かない）。
    */
   widthDeclared(glyph: FontGlyph): boolean;
+  /**
+   * 表示するソフト（poppler・pdf.js。font/viewers.ts）が、このグリフのコードに、こちらの読み取り（trueType.glyph）と
+   * 同じ字形を描くか。ソフトごとに引き方の違う、単純な TrueType のフォントでだけ false になりうる。編集で新しく書く
+   * コードは、これが true のものに限る（違えば、打った字が別の字形や空白で描かれる）
+   */
+  drawnAlike(glyph: FontGlyph): boolean;
   /**
    * TrueType の輪郭（glyf）を埋め込んだフォントなら、そのプログラムと、コードを描くグリフの番号（表示するソフトと同じ
    * 道筋で引く。§9.6.5.4・§9.7.4.2）。ほかは null。字形を足す（Phase 3）ときの取り寄せ元・足す先に使う。
@@ -232,6 +239,21 @@ function simpleFont(doc: PdfDocument, dict: PdfDict, subtype: string | null, pro
     return usedStandard && std!.widths.has(names[c] ?? "");
   };
 
+  // 表示するソフトの引き方（単純な TrueType のフォント）。読み取りと食い違うコードを、初めて聞かれたときに求める
+  let alike: boolean[] | null = null;
+  const drawnAlike = (g: FontGlyph): boolean => {
+    if (kind !== "TrueType" || !sfnt || !glyfPresence(sfnt)) return true;
+    if (!alike) {
+      const input = simpleTrueTypeInput(doc, dict, sfnt, toUnicode ? (c) => toUnicode.get(c) : null);
+      const [poppler, pdfjs] = [popplerGlyphs(input), pdfjsGlyphs(input)];
+      alike = glyphs.map((x) => {
+        const ours = trueTypeGid(x);
+        return ours === poppler[x.code] && ours === pdfjs[x.code];
+      });
+    }
+    return alike[g.code] ?? true;
+  };
+
   return {
     kind,
     name: baseFont,
@@ -244,9 +266,39 @@ function simpleFont(doc: PdfDocument, dict: PdfDict, subtype: string | null, pro
     decode: (bytes) => Array.from(bytes, (b) => glyphs[b]!),
     presence,
     widthDeclared: (g) => declared(g.code),
+    drawnAlike,
     trueType: sfnt && program?.format === "TrueType" && glyfPresence(sfnt) ? { sfnt, glyph: trueTypeGid } : null,
     cff: program?.format === "CFF" && cffGids ? { cff: program.cff, glyph: (g: FontGlyph) => cffGids.get(names[g.code] ?? "") ?? 0 } : null,
     type1: program?.format === "Type1" ? { program: program.type1, glyph: (g: FontGlyph) => names[g.code] || null } : null,
+  };
+}
+
+/**
+ * 単純な TrueType のフォントの辞書から、表示するソフトの規則（font/viewers.ts）に渡す値。toUnicode を省くと、辞書の
+ * /ToUnicode を読む
+ */
+export function simpleTrueTypeInput(doc: PdfDocument, dict: PdfDict, sfnt: Sfnt, toUnicode?: ((code: number) => string | undefined) | null): SimpleTrueType {
+  const descriptor = asDict(doc.resolve(dict.get("FontDescriptor")));
+  const encoding = doc.resolve(dict.get("Encoding"));
+  let differences: Map<number, string> | null = null;
+  if (encoding instanceof PdfDict) {
+    const diff = doc.resolve(encoding.get("Differences"));
+    if (Array.isArray(diff)) {
+      differences = new Map();
+      let code = -1;
+      for (const item of diff) {
+        const v = doc.resolve(item);
+        if (typeof v === "number") code = Number.isInteger(v) ? v : -1;
+        else if (v instanceof PdfName && code >= 0) differences.set(code++, v.name);
+      }
+    }
+  }
+  return {
+    sfnt,
+    flags: (descriptor ? num(doc.resolve(descriptor.get("Flags"))) : null) ?? 0,
+    baseEncoding: encoding instanceof PdfName ? encoding.name : encoding instanceof PdfDict ? name(doc.resolve(encoding.get("BaseEncoding"))) : null,
+    differences,
+    toUnicode: toUnicode === undefined ? readToUnicode(doc, dict) : toUnicode,
   };
 }
 
@@ -444,6 +496,7 @@ function compositeFont(doc: PdfDocument, dict: PdfDict, programs: FontProgramCac
     },
     presence,
     widthDeclared,
+    drawnAlike: () => true,
     trueType:
       sfnt && program?.format === "TrueType" && gidOf && glyfPresence(sfnt) ? { sfnt, glyph: (g: FontGlyph) => (g.cid === undefined ? 0 : gidOf(g.cid)) } : null,
     cff: program?.format === "CFF" && program.cff.cids && gidOf ? { cff: program.cff, glyph: (g: FontGlyph) => (g.cid === undefined ? 0 : gidOf(g.cid)) } : null,
@@ -674,6 +727,7 @@ function makeFallback(problem: string): PdfFont {
     decode: (bytes) => Array.from(bytes, (b) => ({ code: b, length: 1, unicode: "", width: 0, space: b === 32 })),
     presence: () => "unknown",
     widthDeclared: () => false,
+    drawnAlike: () => true,
     trueType: null,
     cff: null,
     type1: null,
