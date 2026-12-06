@@ -378,6 +378,55 @@ describe("shapes", () => {
   });
 });
 
+describe("images", () => {
+  const IMAGE: [string, string] = ["/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8", "x"];
+  const SHADING = "<< /ShadingType 2 /ColorSpace /DeviceGray /Coords [0 0 1 0] /Function << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >> >>";
+  const resources = (more = "") => `<< /Font << /F1 10 0 R >> /XObject << /Im 11 0 R /X 12 0 R >> /Shading << /Sh ${SHADING} >> ${more} >>`;
+
+  it("reads image XObjects, inline images and shadings, where they are painted", () => {
+    const t = pageText("q 100 0 0 50 200 300 cm /Im Do Q q 0 20 -10 0 400 500 cm BI /W 1 /H 1 /BPC 8 /CS /G ID x EI Q q 10 10 100 100 re W n /Sh sh Q /Sh sh", { 11: IMAGE }, resources());
+    // 画像は、単位の正方形を CTM で移した所。シェーディングは、切り抜きの範囲の全体
+    expect(t.images.map((i) => [i.kind, i.op, i.box])).toEqual([
+      ["image", 2, [200, 300, 300, 350]],
+      ["inline", 6, [390, 500, 400, 520]],
+      ["shading", 12, [10, 10, 110, 110]],
+      ["shading", 14, null],
+    ]);
+    expect(t.images.map((i) => i.clip)).toEqual([null, null, [10, 10, 110, 110], null]);
+    expect(t.shapes).toEqual([]);
+    expect(t.problems).toEqual([]);
+  });
+
+  it("keeps the opacity and the clip, tells what was drawn before which glyph, and reads inside forms", () => {
+    const t = pageText(
+      "BT /F1 10 Tf (a) Tj ET q /G gs 0 0 300 300 re W n 10 0 0 10 0 0 cm /Im Do Q q 1 0 0 1 100 200 cm /X Do Q q BT /F1 10 Tf 7 Tr (b) Tj ET 5 0 0 5 0 0 cm /Im Do Q",
+      { 11: IMAGE, 12: ["/Type /XObject /Subtype /Form /BBox [0 0 50 50] /Matrix [2 0 0 2 0 0] /Resources << /XObject << /Im 11 0 R >> >>", "q 10 0 0 10 5 5 cm /Im Do Q"] },
+      resources("/ExtGState << /G << /ca 0.5 >> >>"),
+    );
+    expect(t.images.map((i) => [i.box, i.alpha, i.clip, i.before, i.throughText, t.executions[i.execution]!.form?.num ?? null])).toEqual([
+      [[0, 0, 10, 10], 0.5, [0, 0, 300, 300], 1, false, null],
+      // フォームの中：/Matrix と呼んだ側の座標系を掛けた所。/BBox で切り抜かれる
+      [[110, 210, 130, 230], 1, [100, 200, 200, 300], 1, false, 12],
+      [[0, 0, 5, 5], 1, null, 2, true, null],
+    ]);
+  });
+
+  it("marks images in hidden optional content, and images that are themselves optional", () => {
+    const b = new PdfBuilder();
+    b.obj(1, "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [11 0 R] /D << /OFF [11 0 R] >> >> >>");
+    b.obj(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    b.obj(3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /XObject << /Im 12 0 R /Opt 13 0 R >> /Properties << /Off 11 0 R >> >> >>");
+    b.stream(4, "", enc("/Im Do /OC /Off BDC /Im Do BI /W 1 /H 1 /BPC 8 /CS /G ID x EI EMC /Opt Do"));
+    b.obj(11, "<< /Type /OCG /Name (off) >>");
+    b.stream(12, IMAGE[0], enc(IMAGE[1]));
+    b.stream(13, `${IMAGE[0]} /OC 11 0 R`, enc(IMAGE[1]));
+    b.xrefTable("<< /Size 14 /Root 1 0 R >>");
+    const doc = PdfDocument.load(b.bytes());
+    const t = new TextExtractor(doc).page(doc.getPages()[0]!.dict);
+    expect(t.images.map((i) => [i.kind, i.hidden])).toEqual([["image", false], ["image", true], ["inline", true], ["image", true]]);
+  });
+});
+
 describe("annotations", () => {
   it("read the normal appearance, placed by /Rect, /BBox and /Matrix", () => {
     const b = new PdfBuilder();

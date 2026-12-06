@@ -1248,5 +1248,13 @@ export function verifyWritten(before: PageText, after: PageText, patches: Readon
     if (a.execution !== b.execution || !paint(a.fill, b.fill) || !paint(a.stroke, b.stroke) || !box(a.box, b.box) || !box(a.clip, b.clip) || a.lines.length !== b.lines.length || a.throughText !== b.throughText || a.hidden !== b.hidden)
       return `shape ${i} changed`;
   }
+  // 画像：数・範囲・不透明度・切り抜きが元のまま
+  if (after.images.length !== before.images.length) return `${after.images.length} images, expected ${before.images.length}`;
+  for (let i = 0; i < before.images.length; i++) {
+    const a = before.images[i]!;
+    const b = after.images[i]!;
+    const box = (x: readonly number[] | null, y: readonly number[] | null) => (x === null || y === null ? x === y : x.every((v, k) => v === y[k]));
+    if (a.execution !== b.execution || a.kind !== b.kind || !box(a.box, b.box) || !box(a.clip, b.clip) || a.alpha !== b.alpha || a.throughText !== b.throughText || a.hidden !== b.hidden) return `image ${i} changed`;
+  }
   return null;
 }

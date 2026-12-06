@@ -21,7 +21,7 @@
 //   （詰め直しても同じ所で切れるので、結果は同じ。詰め直さないのは、同じであることを計算の誤差に左右させないため）。
 
 import type { FontGlyph, PdfFont } from "../font/font";
-import { glyphAdvance, type PageShape, type PageText, type TextChar, type TextRun } from "../text/extract";
+import { glyphAdvance, type Box, type PageShape, type PageText, type TextChar, type TextRun } from "../text/extract";
 import { drawsNothing, type TextLayout, type Vector } from "../text/layout";
 import { codeBytes, type FontEncoders } from "./encode";
 import { elementText, encodeIn, inferAnchor, penScale, steadyLead, usualLead, type EditableLine, type LineCell, type LineElement } from "./line";
@@ -1412,7 +1412,7 @@ function roomOf(page: ParagraphPage, lines: readonly EditableLine[], shape: Shap
   return Number.isFinite(width) && width > 0 ? width : null;
 }
 
-/** 足した行（row）の帯が、ほかの行の字か、図形に重なるか */
+/** 足した行（row）の帯が、ほかの行の字か、図形・画像に重なるか */
 function overlaps(page: ParagraphPage, row: Row, d: Vector, n: Vector, own: ReadonlySet<number>): boolean {
   const [s0, s1] = [row.start, row.end];
   const [t0, t1] = [row.slot.baseline - row.slot.ascent, row.slot.baseline + row.slot.descent];
@@ -1437,14 +1437,17 @@ function overlaps(page: ParagraphPage, row: Row, d: Vector, n: Vector, own: Read
   // 図形：帯にかかり、帯の全体を覆ってはいないもの（帯の全体を覆う面は、下地）
   const corners = [point2(d, n, s0, t0), point2(d, n, s1, t0), point2(d, n, s0, t1), point2(d, n, s1, t1)];
   const box: readonly [number, number, number, number] = [Math.min(...corners.map((c) => c[0])), Math.min(...corners.map((c) => c[1])), Math.max(...corners.map((c) => c[0])), Math.max(...corners.map((c) => c[1]))];
-  for (const shape of page.text.shapes) {
-    if (!painted(shape)) continue;
-    const b = shape.box;
-    if (!(b[0] < box[2] && b[2] > box[0] && b[1] < box[3] && b[3] > box[1])) continue;
-    const covers = b[0] <= box[0] && b[1] <= box[1] && b[2] >= box[2] && b[3] >= box[3];
-    // 面で塗った図形が帯を覆うなら下地。線だけの枠は、帯が枠の中に収まっていれば重ならない
-    if (covers) continue;
-    return true;
+  const crosses = (b: Box) => {
+    if (!(b[0] < box[2] && b[2] > box[0] && b[1] < box[3] && b[3] > box[1])) return false;
+    // 面で塗った図形・画像が帯を覆うなら下地（色を敷いた欄・読み取った紙の画像）。線だけの枠は、帯が枠の中に
+    // 収まっていれば重ならない
+    return !(b[0] <= box[0] && b[1] <= box[1] && b[2] >= box[2] && b[3] >= box[3]);
+  };
+  for (const shape of page.text.shapes) if (painted(shape) && crosses(shape.box)) return true;
+  // 画像：範囲の決まらないもの（切り抜きのないシェーディング：ページの全体を塗る）は下地
+  for (const image of page.text.images) {
+    if (image.hidden || image.fromAnnotation || image.throughText || !(image.alpha > 0) || !image.box) continue;
+    if (crosses(image.box)) return true;
   }
   return false;
 }

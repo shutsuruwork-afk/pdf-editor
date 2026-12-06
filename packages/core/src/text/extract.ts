@@ -228,10 +228,42 @@ export interface PageShape {
   readonly before: number;
 }
 
+/**
+ * 描いた画像：画像の XObject（Do。§8.9.5）・インライン画像（BI。§8.9.7）・シェーディングの塗り（sh。§8.7.4.2）。
+ * 経路の図形（PageShape）と同じく、見えるかどうかは使う側が決める。
+ */
+export interface PageImage {
+  /** 命令のあるコンテンツの実行（PageText.executions の番号）と、命令の番号 */
+  readonly execution: number;
+  readonly op: number;
+  readonly kind: "image" | "inline" | "shading";
+  /** 注釈の外観の中のものなら、その注釈（PageShape と同じ約束） */
+  readonly annotation: PdfRef | null;
+  readonly fromAnnotation: boolean;
+  readonly widget: boolean;
+  /**
+   * 描く範囲を囲む矩形（ユーザー空間）。画像は、単位の正方形を CTM で移した四辺形。シェーディングは切り抜きの範囲の
+   * 全体を塗るので、切り抜きの範囲（切り抜いていなければ null：ページの全体）
+   */
+  readonly box: Box | null;
+  /** 不透明度（塗りの不透明度。画像のマスクや透明の画素は見ない） */
+  readonly alpha: number;
+  /** 切り抜きの範囲（PageShape.clip と同じ） */
+  readonly clip: Box | null;
+  /** 字の形で切り抜かれている（PageShape.throughText と同じ） */
+  readonly throughText: boolean;
+  /** 既定の構成で表示されない任意コンテンツの中にある（XObject の /OC も） */
+  readonly hidden: boolean;
+  /** これより前に描かれた字の数（PageShape.before と同じ） */
+  readonly before: number;
+}
+
 export interface PageText {
   readonly chars: TextChar[];
   /** 描いた図形（描いた順） */
   readonly shapes: PageShape[];
+  /** 描いた画像（描いた順） */
+  readonly images: PageImage[];
   /** 文字を描く命令の実行（実行した順。字のないものも含む） */
   readonly runs: TextRun[];
   /** コンテンツの実行（TextRun.execution が指す） */
@@ -340,7 +372,7 @@ export class TextExtractor {
     const resources = asDict(this.doc.resolve(inherited(this.doc, page, "Resources")));
     run.execute(parseContent(content.data), resources, null, 0, initialState(IDENTITY), [], null, null, doubt?.error ?? doubt?.guessed ?? null);
     this.annotations(run, page);
-    return { chars: run.chars, shapes: run.shapes, runs: run.runs, executions: run.executions, complete: !run.stopped, problems: run.problems };
+    return { chars: run.chars, shapes: run.shapes, images: run.images, runs: run.runs, executions: run.executions, complete: !run.stopped, problems: run.problems };
   }
 
   /**
@@ -418,6 +450,7 @@ interface FormContent {
 class Run {
   readonly chars: TextChar[] = [];
   readonly shapes: PageShape[] = [];
+  readonly images: PageImage[] = [];
   /** 取り出した図形の辺の数 */
   private edges = 0;
   readonly runs: TextRun[] = [];
@@ -581,6 +614,19 @@ class Run {
       if (path.clip && !(path.curves === 0 && rectangle(path.lines, box))) s.clipExact = false;
       if (path.clip) s.context = this.context(s.context, `${path.evenOdd ? "W*" : "W"} ${path.hash[0]} ${path.hash[1]} ${box.join(" ")}`);
       path = { lines: [], closing: [], curves: 0, box: [Infinity, Infinity, -Infinity, -Infinity], sx: 0, sy: 0, x: 0, y: 0, started: false, open: false, clip: false, evenOdd: false, hash: newHash() };
+    };
+
+    /** 画像・シェーディングを描く */
+    const image = (op: number, kind: PageImage["kind"], concealed = false) => {
+      let box: Box | null = s.clip;
+      if (kind !== "shading") {
+        const m = s.ctm;
+        const xs = [m[4], m[0] + m[4], m[2] + m[4], m[0] + m[2] + m[4]];
+        const ys = [m[5], m[1] + m[5], m[3] + m[5], m[1] + m[3] + m[5]];
+        if (![...xs, ...ys].every(Number.isFinite)) return;
+        box = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+      }
+      this.images.push({ execution, op, kind, annotation: this.annotation, fromAnnotation: this.inAnnotation, widget: this.widget, box, alpha: s.opacity * s.fillAlpha, clip: s.clip, throughText: s.textClip, hidden: hidden || concealed, before: this.chars.length });
     };
 
     /** 文字を描く命令の1回の実行。items は文字列（element は TJ の配列の中の番号）と、TJ の数 */
@@ -865,8 +911,16 @@ class Run {
           }
           break;
         }
-        case "Do":
-          this.form(nameOf(a[0]), resources, s, depth, marks, execution, i);
+        case "Do": {
+          const drawn = this.form(nameOf(a[0]), resources, s, depth, marks, execution, i);
+          if (drawn !== null) image(i, "image", drawn === "hidden");
+          break;
+        }
+        case "BI":
+          image(i, "inline");
+          break;
+        case "sh":
+          image(i, "shading");
           break;
         case "BMC":
         case "BDC": {
@@ -933,13 +987,18 @@ class Run {
     }
   }
 
-  private form(name: string | null, resources: PdfDict | null, state: State, depth: number, marks: readonly MarkedContent[], execution: number, op: number): void {
-    if (name === null) return;
+  /** Do：フォームなら中を描いて null。画像なら、見えるか（XObject の /OC）を返す（描くのは呼んだ側） */
+  private form(name: string | null, resources: PdfDict | null, state: State, depth: number, marks: readonly MarkedContent[], execution: number, op: number): "shown" | "hidden" | null {
+    if (name === null) return null;
     const entry = asDict(this.doc.resolve(resources?.get("XObject")))?.get(name);
     const stream = this.doc.resolve(entry);
-    if (!(stream instanceof PdfStream)) return;
+    if (!(stream instanceof PdfStream)) return null;
     const subtype = this.doc.resolve(stream.dict.get("Subtype"));
-    if (!(subtype instanceof PdfName) || subtype.name !== "Form") return;
+    if (subtype instanceof PdfName && subtype.name === "Image") {
+      const oc = stream.dict.get("OC");
+      return oc !== undefined && !this.extractor.optional.visible(oc) ? "hidden" : "shown";
+    }
+    if (!(subtype instanceof PdfName) || subtype.name !== "Form") return null;
     // XObject の /OC（§8.11.3.3）：/OC の印で囲んだのと同じ
     const oc = stream.dict.get("OC");
     if (oc !== undefined && !this.extractor.optional.visible(oc)) {
@@ -948,6 +1007,7 @@ class Run {
       marks = [...marks, mark];
     }
     this.drawForm(entry instanceof PdfRef ? entry : null, stream, resources, state, depth, `form XObject ${name}`, marks, { execution, op, name });
+    return null;
   }
 
   /** フォーム（XObject・注釈の外観）を、与えた状態から、その /Matrix を CTM に重ねて描く。 */

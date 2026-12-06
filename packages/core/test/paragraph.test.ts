@@ -140,6 +140,26 @@ describe("editing a paragraph: rewrapping", () => {
     }
   });
 
+  it("tells when an added line runs into an image, but not when the image lies under the whole line", () => {
+    const IMAGE: [string, string] = ["/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8", "x"];
+    const resources = "<< /Font << /F1 10 0 R /F2 11 0 R >> /XObject << /Im 20 0 R >> >>";
+    // 足す行（ベースライン 652、100〜154）に掛かる画像・行の全体の下に敷いた画像（読み取った紙）・離れた画像・
+    // インライン画像・見えない画像
+    const cases = [
+      ["q 40 0 0 40 120 620 cm /Im Do Q", true],
+      ["q 600 0 0 800 0 0 cm /Im Do Q", false],
+      ["q 40 0 0 40 120 560 cm /Im Do Q", false],
+      ["q 40 0 0 40 120 620 cm BI /W 1 /H 1 /BPC 8 /CS /G ID x EI Q", true],
+      ["q /G gs 40 0 0 40 120 620 cm /Im Do Q", false],
+    ] as const;
+    for (const [image, overlap] of cases) {
+      const editor = open(`${image} ${stack(100, 700, RAGGED)}`, { 20: IMAGE }, `${resources.slice(0, -2)} /ExtGState << /G << /ca 0 >> >> >>`);
+      expect(insert(editor, "qqqq.", " rrrr ssss tttt uuuu", 5), image).toMatchObject({ changed: true, added: 1, overlap });
+      expect(where(editor, "tttt")).toEqual([100, 652]);
+      expect(editor.page(0).text.images).toHaveLength(1);
+    }
+  });
+
   it("keeps a line break the author chose, where the next word would have fit", () => {
     // 2行目は短い（次の語が入るのに折ってある）：前の行を直しても、この切れ目は残る
     const lines = ["aaaa bbbb cccc dddd eeee", "ffff gggg", "kkkk llll mmmm nnnn oo", "pppppp qqqq."];
