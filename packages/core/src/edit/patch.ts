@@ -63,6 +63,11 @@ export interface PlacedGlyph {
   readonly style?: TextRun;
   /** 元からある字なら、その番号（書き戻す前のページの chars の添字）。新しく入れる字にはない */
   readonly source?: number;
+  /**
+   * 行ごと運ぶ字（後ろに続く行を送る）：別のベースラインへ動かすが、行の中の字の並びは変えない。字の間の数は、
+   * 変えない字と同じに、元の位置を丸めずに再現する（edited は false）
+   */
+  readonly carried?: boolean;
 }
 
 /** 命令の実行ごとの、新しい字の並び（描く順） */
@@ -322,11 +327,11 @@ function place(run: TextRun, glyphs: readonly PlacedGlyph[], start: readonly [nu
       if (block) restoreLine();
     } else if (plain && !vertical && !absolute) {
       // 行の行列に触らずに、立ち上がりで別のベースラインへ
-      if (s === run && !g.edited) throw new EditError("a glyph cannot be moved off its baseline within a text-showing operator");
+      if (s === run && !g.edited && !g.carried) throw new EditError("a glyph cannot be moved off its baseline within a text-showing operator");
       if (block) restoreLine();
       lift = g.pen[1] - pen[1];
     } else {
-      if (s === run && !g.edited) throw new EditError("a glyph cannot be moved off its baseline within a text-showing operator");
+      if (s === run && !g.edited && !g.carried) throw new EditError("a glyph cannot be moved off its baseline within a text-showing operator");
       // 字の向きと拡大（テキスト空間）：CTM が同じ向きと拡大なら、その実行の行の行列のもの。違えば、CTM の分を戻す
       let linear = linearOf(s.line);
       if (!plain && !sameLinear(linearOf(s.ctm), linearOf(run.ctm))) {

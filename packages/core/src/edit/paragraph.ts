@@ -24,6 +24,7 @@ import type { FontGlyph, PdfFont } from "../font/font";
 import { glyphAdvance, type Box, type PageShape, type PageText, type TextChar, type TextRun } from "../text/extract";
 import { drawsNothing, type TextLayout, type Vector } from "../text/layout";
 import { codeBytes, type FontEncoders } from "./encode";
+import { flowBelow, flowExceeds, flowShifts, type FlowAnnotation, type FlowStop } from "./flow";
 import { elementText, encodeIn, inferAnchor, penScale, steadyLead, usualLead, type EditableLine, type LineCell, type LineElement } from "./line";
 import { EditError, type PlacedGlyph } from "./patch";
 
@@ -120,6 +121,10 @@ export interface ParagraphPage {
   vocabulary(): ReadonlySet<string>;
   /** 段落（paragraphs の番号）を前に組み直したときの形。覚えていなければ null（行から読む） */
   composition?(paragraph: number): Composition | null;
+  /** どのページにも同じ所にある行（柱・ページ番号。lines の番号）：後ろを送るときに、動かさない */
+  pinned?(): ReadonlySet<number>;
+  /** ページの注釈：後ろを送るときに、流れのものとして扱う */
+  annotations?(): readonly FlowAnnotation[];
 }
 
 export interface ParagraphPlan {
@@ -150,9 +155,21 @@ export interface ParagraphPlan {
   readonly open: number;
   /** 空の段落の手前の、最後の字の終わり（ユーザー空間の点） */
   readonly anchor: Vector;
-  /** この編集で足した行の数と、足した行（前の編集で足したものも）が、ほかの字や図形に重なるか */
+  /** この編集で足した行の数と、足した行（前の編集で足したものも）のうち後ろを送れていないものが、ほかの字や図形に重なるか */
   readonly added: number;
   readonly overlap: boolean;
+  /** 足した行（前の編集で足したものも）が、ページの範囲に収まっていない：描いても、見えないか切れる */
+  readonly outside: boolean;
+  /**
+   * 後ろに続くものを送った長さ（行送りの向き。下へが正、送っていなければ 0。層ごとに違うときは、いちばん大きいもの）と、
+   * 送った行（lines の番号 → 送った長さ。patches に入っている）。足した行の後ろを送りきれなかったときは、流れを
+   * 止めたもの
+   */
+  readonly sent: number;
+  readonly carried: ReadonlyMap<number, number>;
+  /** 一緒に送る注釈（page.annotations() の番号）→ 送る向きと長さ（ユーザー空間） */
+  readonly annotations: ReadonlyMap<number, readonly [number, number]>;
+  readonly stop: FlowStop | null;
   /** キャレットのある行の終わりに残る、文書に書けない隙間の幅と、その行の最後の字（PlannedEdit と同じ意味） */
   readonly trailing: readonly number[];
   /** 最後の字：書き戻す字（placed）と、元の字ならその番号（char） */
@@ -343,7 +360,7 @@ function wordSpaces(line: EditableLine): number[] {
  * 行の切れ目・選んだ行の切れ目。何でもない行の切れ目（空白のすぐ後ろで折り返した所・和文の字の間）は、文の中に
  * ないものなので、越えて、その先の1つを消す（行の頭での後退は、前の行の終わりの字を消す）。
  */
-export function planParagraphEdit(page: ParagraphPage, from: Position, to: Position, text: string, encoders: FontEncoders, erase: -1 | 0 | 1 = 0): ParagraphPlan {
+export function planParagraphEdit(page: ParagraphPage, from: Position, to: Position, text: string, encoders: FontEncoders, erase: -1 | 0 | 1 = 0, options: { flow?: boolean } = {}): ParagraphPlan {
   const { chars } = page.text;
   if (from.line > to.line || (from.line === to.line && from.index > to.index)) [from, to] = [to, from];
   const paragraphOf = (line: number) => page.paragraphs.findIndex((p) => p.includes(line));
@@ -356,7 +373,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     const lines = page.paragraphs[p]!;
     lines.forEach((index, k) => group.push({ line: page.lines[index]!, index, para: p - pa, first: k === 0, last: k === lines.length - 1 }));
   }
-  const failed = (problem: ReflowProblem): ParagraphPlan => ({ problem, patches: new Map(), rejected: [], missing: new Map(), caret: [0, 0], caretAt: { line: 0, index: 0 }, lines: [], shapes: [], prefer: [], open: 0, anchor: [0, 0], added: 0, overlap: false, trailing: [], last: null, splits: [] });
+  const failed = (problem: ReflowProblem): ParagraphPlan => ({ problem, patches: new Map(), rejected: [], missing: new Map(), caret: [0, 0], caretAt: { line: 0, index: 0 }, lines: [], shapes: [], prefer: [], open: 0, anchor: [0, 0], added: 0, overlap: false, outside: false, sent: 0, carried: new Map(), annotations: new Map(), stop: null, trailing: [], last: null, splits: [] });
   if (group.some((g) => g.line.locked)) return failed("locked");
   const d = group[0]!.line.direction;
   const n = group[0]!.line.normal;
@@ -851,6 +868,142 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     const row = (before?.kind === "soft" ? rows.find((r) => r.paragraph === q && after && r.items.includes(after)) : null) ?? rows.find((r) => r.paragraph === q) ?? rows[rows.length - 1]!;
     return { point: point(row.start, row.slot.baseline), line: rows.indexOf(row), index: 0 };
   };
+  // 後ろに続くものを送る（flow.ts）：段落の下の端が動いた分だけ、同じ流れの後ろに続くものを、互いの間隔を保って
+  // 動かす。「落ち着いた行」は、自分の場所のある行（文書の元の行と、後ろを送って場所を空けた行）。足した行のうち、
+  // 後ろを送れていないものは落ち着いていない：下のものに重なりうる（覚えの added・結果の overlap）。送る長さは、
+  // 落ち着いた最後の行と、組んだ後の行の場所だけで決まる（1字ずつ打っても、まとめて入れても、同じだけ送る）
+  const tiny = 1e-6 * group[0]!.line.line.size;
+  const settledLines = group.filter((_, gi) => !ownSlot(gi).added);
+  // 落ち着いた最後の行から上へ、同じ列に続く行
+  let tailFrom = settledLines.length - 1;
+  while (tailFrom > 0) {
+    const [p, q] = [settledLines[tailFrom - 1]!, settledLines[tailFrom]!];
+    const pitch = shapes[q.para]!.pitch;
+    const down = q.line.baseline - p.line.baseline;
+    if (down <= 0 || down > 3 * pitch || (q.line.stops[0] ?? 0) > inkEnd(p.line) + pitch || inkEnd(q.line) < (p.line.stops[0] ?? 0) - pitch) break;
+    tailFrom--;
+  }
+  const tail = settledLines.slice(Math.max(0, tailFrom));
+  const model = tail[tail.length - 1] ?? group[0]!;
+  const tailPitch = shapes[model.para]!.pitch;
+  /** 落ち着いた最後の行のベースライン（落ち着いた行がなければ、最初の行の1つ上） */
+  const rest = tail.length > 0 ? model.line.baseline : group[0]!.line.baseline - tailPitch;
+  const columnLines = (tail.length > 0 ? tail : group).map((g) => g.line);
+  const columnStart = Math.min(...columnLines.map((l) => l.stops[0] ?? 0));
+  const columnEnd = Math.max(...columnLines.map(inkEnd));
+  const tailTop = tail.length > 0 ? tail[0]!.line.baseline : rest;
+  const inTail = (slot: Slot) => slot.baseline >= tailTop - tiny && slot.start < columnEnd + slot.pitch && slot.end > columnStart - slot.pitch;
+  const inkRows = rows.filter((r) => r.items.some(isInk));
+  const tailRows = inkRows.filter((r) => inTail(r.slot)).sort((a, b) => a.slot.baseline - b.slot.baseline);
+  // 組んだ後の、この列の最後の行。字が1つも残らなければ、最初の行の場所は残す（画面が、そこにキャレットを残す）。
+  // この列に行が残らなければ（前の段だけに収まった）、列の最初の行の1つ上
+  const after = tailRows.length > 0 ? tailRows[tailRows.length - 1]!.slot.baseline : inkRows.length === 0 ? tailTop : tailTop - tailPitch;
+  /** 送る行（lines の番号）→ 送る長さ（行送りの向き。下へが正）・送りきれなかったときに流れを止めたもの・組んだ後の、落ち着いた最後の行 */
+  const carriedLines = new Map<number, number>();
+  const carriedAnnotations = new Map<number, readonly [number, number]>();
+  /** いちばん長く送った長さ（行・注釈） */
+  let sent = 0;
+  let stop: FlowStop | null = null;
+  let settledBottom: number | null = null;
+  /** 流れの列（行の向きの範囲） */
+  let flowColumn: readonly [number, number] = [columnStart, columnEnd];
+  if (options.flow !== false && Math.abs(after - rest) > tiny) {
+    const descent = model.line.descent;
+    const head = tail.find((g) => g.para === model.para && g.first);
+    const flow = flowBelow(
+      page,
+      {
+        own: new Set(group.map((g) => g.index)),
+        direction: d,
+        normal: n,
+        size: model.line.line.size,
+        execution: [...executions][0]!,
+        start: columnStart,
+        end: columnEnd,
+        top: tail.length > 0 ? Math.min(...tail.map((g) => g.line.baseline - g.line.ascent)) : rest - model.line.ascent,
+        bottom: rest + descent,
+        first: head ? { baseline: head.line.baseline, start: head.line.stops[0] ?? 0, end: inkEnd(head.line) } : null,
+      },
+      page.pinned?.() ?? new Set(),
+    );
+    settledBottom = rest;
+    flowColumn = flow.column;
+    if (after > rest) {
+      // 伸びた：限りと切り抜きの窓に収まるだけ（行の単位で）送る。収まらない行は、落ち着かない
+      for (const r of tailRows) {
+        if (r.slot.baseline <= settledBottom + tiny) continue;
+        const exceeded = flowExceeds(flow, r.slot.baseline + descent, flowShifts(flow, r.slot.baseline + descent), tiny);
+        if (exceeded) {
+          stop = exceeded;
+          break;
+        }
+        settledBottom = r.slot.baseline;
+      }
+    } else settledBottom = after; // 縮んだ：空いた分だけ、後ろを上げる
+    const shifts = flowShifts(flow, settledBottom + descent);
+    flow.tiers.forEach((tier, k) => {
+      if (!(Math.abs(shifts[k]!) > tiny)) return;
+      if (tier.lines.length + tier.annotations.length > 0 && Math.abs(shifts[k]!) > Math.abs(sent)) sent = shifts[k]!;
+      for (const i of tier.lines) carriedLines.set(i, shifts[k]!);
+      for (const i of tier.annotations) carriedAnnotations.set(i, [shifts[k]! * n[0], shifts[k]! * n[1]]);
+    });
+  }
+  /** 落ち着いていない行（足したままの行）か */
+  const unsettled = (r: Row): boolean => (settledBottom !== null && inTail(r.slot) ? r.slot.baseline > settledBottom + tiny : r.slot.added);
+  /** 運ぶ字（ページの chars の番号）→ 行送りの向きに動かす長さ */
+  const carry = new Map<number, number>();
+  if (carriedLines.size > 0) {
+    const lineOfChar = new Map<number, number>();
+    page.lines.forEach((l, i) => {
+      for (const e of l.elements) if (e.kind === "cell") for (const c of e.chars) lineOfChar.set(c, i);
+    });
+    for (const [i, by] of carriedLines) for (const e of page.lines[i]!.elements) if (e.kind === "cell") for (const c of e.chars) carry.set(c, by);
+    // 同じ命令の中の、どの行にも入らない字（何も描かない字など）も一緒に運ぶ：命令の字が、すべて同じだけ運ぶ行のものなら
+    for (const run of new Set([...carry.keys()].map((c) => chars[c]!.run))) {
+      let by: number | null | undefined;
+      for (let i = run.first; i < run.first + run.count && by !== null; i++) {
+        const l = lineOfChar.get(i);
+        if (l === undefined) continue;
+        const own = carriedLines.get(l);
+        by = own === undefined || (by !== undefined && by !== own) ? null : own;
+      }
+      if (by != null) for (let i = run.first; i < run.first + run.count; i++) if (!carry.has(i)) carry.set(i, by);
+    }
+    // 字のどれも行に入らない命令（空白だけの行など。行の推定には現れないが、文字列の取り出しに現れ、表示する
+    // ソフトによっては、字のない所に印を描く）：内容の順で、すぐ前の「行の字のある命令」と同じだけ運ぶ。前が
+    // 運ばれなければ、すぐ後ろの命令と同じだけ。付く先を、内容の順だけで決める（位置で決めない）：送った後も、
+    // 同じ先に付く（打って消せば、元の場所に戻る）。列の外の命令・切り抜きの中の命令は、置いていく
+    const execution = [...executions][0]!;
+    const ordered = page.text.runs.filter((r) => r.execution === execution && r.count > 0);
+    /** 命令の、行にある字が、すべて同じだけ運ばれるなら、その長さ。行にある字がなければ undefined、そろわなければ null */
+    const carriedBy = (run: TextRun): number | null | undefined => {
+      let by: number | null | undefined;
+      for (let i = run.first; i < run.first + run.count && by !== null; i++) {
+        if (lineOfChar.get(i) === undefined) continue;
+        const own = carry.get(i);
+        by = own === undefined || (by !== undefined && by !== own) ? null : own;
+      }
+      return by;
+    };
+    const each = ordered.map(carriedBy);
+    const tol = 0.1 * model.line.line.size;
+    for (let k = 0; k < ordered.length; k++) {
+      if (each[k] !== undefined) continue;
+      const run = ordered[k]!;
+      const unit = run.font.vertical ? run.fontSize : run.fontSize * run.hScale;
+      const det = run.matrix[0] * run.matrix[3] - run.matrix[1] * run.matrix[2];
+      if (run.fromAnnotation || run.clip || !(Math.abs(unit) > 0) || !Number.isFinite(unit) || !(Math.abs(det) > 0) || !Number.isFinite(det)) continue;
+      const [first, last] = [chars[run.first]!, chars[run.first + run.count - 1]!];
+      const [a, b] = [first.matrix[4] * d[0] + first.matrix[5] * d[1], (last.matrix[4] + last.advance[0]) * d[0] + (last.matrix[5] + last.advance[1]) * d[1]];
+      if (!(Math.min(a, b) < flowColumn[1] + tol && Math.max(a, b) > flowColumn[0] - tol)) continue;
+      let [before, after] = [k - 1, k + 1];
+      while (before >= 0 && each[before] === undefined) before--;
+      while (after < ordered.length && each[after] === undefined) after++;
+      const by = (before >= 0 ? each[before] : null) ?? (after < ordered.length ? each[after] : null);
+      if (by != null) for (let i = run.first; i < run.first + run.count; i++) carry.set(i, by);
+    }
+  }
+
   // 字の動き → 命令ごとの字の並び
   const moves = new Map<number, { along: number; across: number }>();
   const gone = new Set<number>();
@@ -867,18 +1020,18 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     const still = across === 0 && Math.abs(along) <= 1e-9 * Math.max(1, Math.abs(item.e.start));
     if (!still) for (const i of item.e.chars) moves.set(i, { along, across });
   }
+  /** 行送りの向きの動きを、命令のペンの空間へ */
+  const lift = (c: TextChar, pen: readonly [number, number], across: number): [number, number] => {
+    const m = c.run.matrix;
+    const det = m[0] * m[3] - m[1] * m[2];
+    if (!(Math.abs(det) > 0) || !Number.isFinite(det)) throw new EditError("the coordinate system of the text cannot be inverted");
+    const [vx, vy] = [across * n[0], across * n[1]];
+    return [pen[0] + (vx * m[3] - vy * m[2]) / det, pen[1] + (vy * m[0] - vx * m[1]) / det];
+  };
   const shift = (c: TextChar, along: number, across: number): [number, number] => {
     const k = penScale(c.run, d);
-    let pen: [number, number] = c.font.vertical ? [c.pen[0], c.pen[1] + along / k] : [c.pen[0] + along / k, c.pen[1]];
-    if (across !== 0) {
-      // 行送りの向きの動きを、命令のペンの空間へ
-      const m = c.run.matrix;
-      const det = m[0] * m[3] - m[1] * m[2];
-      if (!(Math.abs(det) > 0) || !Number.isFinite(det)) throw new EditError("the coordinate system of the text cannot be inverted");
-      const [vx, vy] = [across * n[0], across * n[1]];
-      pen = [pen[0] + (vx * m[3] - vy * m[2]) / det, pen[1] + (vy * m[0] - vx * m[1]) / det];
-    }
-    return pen;
+    const pen: [number, number] = c.font.vertical ? [c.pen[0], c.pen[1] + along / k] : [c.pen[0] + along / k, c.pen[1]];
+    return across !== 0 ? lift(c, pen, across) : pen;
   };
   // 動かした先で切り抜かれないこと：字の枠の、切り抜きからのはみ出しが、元より増えない
   let clipped = false;
@@ -920,6 +1073,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
   }
   const runs = new Set<TextRun>();
   for (const item of stream) if (item.kind === "old" && item.e.kind === "cell") for (const i of item.e.chars) runs.add(chars[i]!.run);
+  for (const i of carry.keys()) runs.add(chars[i]!.run);
   const patches = new Map<TextRun, PlacedGlyph[]>();
   const placedOld = new Map<number, PlacedGlyph>();
   for (const run of runs) {
@@ -934,8 +1088,15 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
       if (gone.has(i)) touched = true;
       else {
         const move = moves.get(i);
+        const lifted = carry.get(i);
         const bytes = codeBytes(c.glyph.code, c.glyph.length);
-        if (move) {
+        if (lifted !== undefined && !move) {
+          // 後ろに続く行の字：行ごと運ぶ（行の中の字の並びは、元のまま。切り抜きの中に収まることは、流れの推定が見た）
+          touched = true;
+          const placed: PlacedGlyph = { bytes, glyph: c.glyph, pen: lift(c, c.pen, lifted), edited: false, carried: true, source: i };
+          own.set(i, placed);
+          glyphs.push(placed);
+        } else if (move) {
           touched = true;
           visible(c, move.along, move.across);
           const placed: PlacedGlyph = { bytes, glyph: c.glyph, pen: shift(c, move.along, move.across), edited: true, source: i };
@@ -962,7 +1123,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     start: r.start,
     end: r.end,
     paragraph: r.paragraph,
-    added: r.slot.added,
+    added: unsettled(r),
     empty: !r.items.some(isInk),
     chosen: r.chosen,
     stretch: r.stretch,
@@ -977,9 +1138,10 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
   const lastInk = rows[rows.length - 1 - open]!;
   const anchor = point(Math.max(lastInk.end, lastInk.start), lastInk.slot.baseline);
 
-  // 足した行（前の編集で足した行も）が、ほかの字・図形に重なるか
-  const addedRows = rows.filter((r) => r.slot.added && r.items.some(isInk));
-  const overlap = addedRows.some((r) => overlaps(page, r, d, n, new Set(group.map((g) => g.index))));
+  // 足した行（前の編集で足した行も）のうち、後ろを送れていないものが、ほかの字・図形に重なるか（送ったものは、送った先で見る）
+  const addedRows = rows.filter((r) => unsettled(r) && r.items.some(isInk));
+  const overlap = addedRows.some((r) => overlaps(page, r, d, n, new Set(group.map((g) => g.index)), carriedLines));
+  const outside = addedRows.some((r) => leaves(page, r, d, n));
 
   // キャレットのある行の終わりの、文書に書けない隙間
   const { point: caret, ...caretRowAt } = caretOf();
@@ -1033,7 +1195,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     }
     return [...cells].map(refOf);
   });
-  return { problem: null, patches, rejected, missing: new Map(), caret, caretAt: caretRowAt, lines: composed, shapes: composedShapes, prefer, open, anchor, added: rows.filter((r) => r.slot.own === null).length, overlap, trailing: last ? trailing : [], last, splits };
+  return { problem: null, patches, rejected, missing: new Map(), caret, caretAt: caretRowAt, lines: composed, shapes: composedShapes, prefer, open, anchor, added: rows.filter((r) => r.slot.own === null).length, overlap, outside, sent, carried: carriedLines, annotations: carriedAnnotations, stop, trailing: last ? trailing : [], last, splits };
 }
 
 /**
@@ -1412,8 +1574,18 @@ function roomOf(page: ParagraphPage, lines: readonly EditableLine[], shape: Shap
   return Number.isFinite(width) && width > 0 ? width : null;
 }
 
+/** 足した行（row）の帯が、ページの範囲に収まっていないか */
+function leaves(page: ParagraphPage, row: Row, d: Vector, n: Vector): boolean {
+  const [x0, y0, x1, y1] = page.bounds;
+  const tol = 1e-6 * Math.max(1, Math.abs(x0), Math.abs(y0), Math.abs(x1), Math.abs(y1));
+  const [t0, t1] = [row.slot.baseline - row.slot.ascent, row.slot.baseline + row.slot.descent];
+  return [point2(d, n, row.start, t0), point2(d, n, row.end, t0), point2(d, n, row.start, t1), point2(d, n, row.end, t1)].some(
+    ([x, y]) => x < x0 - tol || x > x1 + tol || y < y0 - tol || y > y1 + tol,
+  );
+}
+
 /** 足した行（row）の帯が、ほかの行の字か、図形・画像に重なるか */
-function overlaps(page: ParagraphPage, row: Row, d: Vector, n: Vector, own: ReadonlySet<number>): boolean {
+function overlaps(page: ParagraphPage, row: Row, d: Vector, n: Vector, own: ReadonlySet<number>, carried: ReadonlyMap<number, number> = new Map()): boolean {
   const [s0, s1] = [row.start, row.end];
   const [t0, t1] = [row.slot.baseline - row.slot.ascent, row.slot.baseline + row.slot.descent];
   const inside = (x: number, y: number) => {
@@ -1427,12 +1599,14 @@ function overlaps(page: ParagraphPage, row: Row, d: Vector, n: Vector, own: Read
     const l = page.lines[i]!;
     if (l.locked === "invisible") continue;
     const cos = l.direction[0] * d[0] + l.direction[1] * d[1];
+    // 後ろへ送る行は、送った先で見る
+    const moved = carried.get(i) ?? 0;
     if (Math.abs(cos) > 0.9999) {
       const [a, b] = [l.stops[0] ?? 0, inkEnd(l)].map((v) => v * cos).sort((x, y) => x - y) as [number, number];
-      const base = l.baseline * cos;
+      const base = l.baseline * cos + moved;
       const [u0, u1] = [base - l.ascent, base + l.descent];
       if (a < s1 && b > s0 && u0 < t1 && u1 > t0) return true;
-    } else if (l.line.chars.some((c) => inside(page.text.chars[c]!.matrix[4], page.text.chars[c]!.matrix[5]))) return true;
+    } else if (l.line.chars.some((c) => inside(page.text.chars[c]!.matrix[4] + moved * n[0], page.text.chars[c]!.matrix[5] + moved * n[1]))) return true;
   }
   // 図形：帯にかかり、帯の全体を覆ってはいないもの（帯の全体を覆う面は、下地）
   const corners = [point2(d, n, s0, t0), point2(d, n, s1, t0), point2(d, n, s0, t1), point2(d, n, s1, t1)];

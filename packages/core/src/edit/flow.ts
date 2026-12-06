@@ -1,0 +1,528 @@
+// 後ろに続くもの（流れ）の推定：段落の行が増えた・減ったとき、段落の下の何が一緒に動き、何が動かず、どこで止まるか。
+//
+// 見ている人には、ページは上から下へ読む「流れ」の集まりに見える（段・欄・囲み）。行が増えれば、同じ流れの後ろに
+// 続くものが、互いの間隔を保ったまま下がる。別の流れ（隣の段）と、ページに付いたもの（柱・ページ番号）は動かない。
+// PDF には流れが書かれていないので、見えているものの位置から決める：
+//
+//   段落の最後の行の下で、ページを横に切る。切れ目の下の、段落の「列」の中にあるものが、まとまって動く。
+//
+//   - もの：字は段落（の、同じ列に続く行）ごと、見える図形・画像・注釈は1つずつ。1つのものを、動く部分と動かない
+//     部分に分けない。
+//   - 列は、段落の行の範囲から始める。下のものが列に掛かるたびに、それを含む幅に広げる。掛かったものと、その横に
+//     並ぶ項目（下の「行」）は、まとまり（房）：全部が動くか、全部が動かない。動くのは、列と切れ目で囲んだ中の
+//     すべて：その辺は、何もない所を通る。
+//   - 同じ高さから始まる、横に並んだ項目（見出しと値・線のない表の行）は1つの行で、一緒に動く。項目のどの行の
+//     高さから始まっていてもよい。段落の横の項目は、段落と同じ行：最初の層の床は、その行のいちばん下。
+//   - 広げる先の動かないもの（段落の横に並ぶ段・切れ目より下で、列の外と決まったもの）が、掛かるものの横まで
+//     続いていれば、広げない：それは、別の流れにも属する。流れは、その手前で止まる。
+//   - 広げる先の動かないものが、掛かるものより上で終わっていれば、掛かるもの（段をまたぐ見出しなど）は、上にある
+//     ものの「いちばん下」に支えられている。そこで、流れを「層」に分ける：層は、その上の動かないものの下の端（床）を
+//     持ち、上の層の下の端が床より下へ出た分だけ動く。段落の段がいちばん低ければ、段落と同じだけ動き、隣の段の
+//     ほうが低ければ、段落がそこまで伸びる間は動かない。縮むときも同じ式：床より上へは上がらない。床に支えられて
+//     いないものは、下に空きがあっても、段落が伸びた分だけ動く（間隔を詰めて吸収しない）。
+//     送る量は、元の配置と、段落の下の端の位置だけで決まる（1字ずつ打っても、まとめて入れても、同じ。打って
+//     消せば、元に戻る）。送った後の配置から決め直すと答えが変わる規則は、置かない。
+//   - 段落を囲む図形・画像は、段落を入れている枠・面：動かず、その下の端より先へは送らない。
+//   - どのページにも同じ所にあるもの（柱・ページ番号。呼ぶ側が渡す）は、動かない。
+//   - 注釈（リンクの範囲・記入欄・書き込み）も、流れのもの。場所を表す項目をずらせる注釈は、字と一緒に動く
+//     （外観は /Rect に合わせて描かれるので、外観ごと動く）。
+//   - 見えないもの（描かない字・画面に出ない注釈）は、流れを決めない：動くものの範囲の中にあれば、一緒に動く。
+//   - まだ動かせないもの（図形・画像・動かせない注釈・編集できない行・別のコンテンツの字）は、流れを止める。
+//
+// 流れが止まる所（限り）より先へは、送らない。迷う所では、送らない側に倒す：送らなければ、足した行が下に重なって
+// 見え、知らせも出る。間違って送ると、見ていない所が黙って変わる。
+
+import type { PdfRef } from "../objects";
+import type { Box, PageText, TextChar } from "../text/extract";
+import type { Vector } from "../text/layout";
+import type { EditableLine } from "./line";
+
+/** 流れを止めたもの */
+export type FlowStop =
+  | "page" // ページの下の端
+  | "container" // 段落を入れている枠・面（段落を囲む図形・画像）の下の端・送る行を切り抜いている窓の端
+  | "pinned" // どのページにも同じ所にあるもの（柱・ページ番号）
+  | "held" // 動かないものにも支えられているもの（別の流れにも属する）
+  | "fixed"; // まだ動かせないもの（図形・画像・動かせない注釈・編集できない行・別のコンテンツの字・切り抜きの決まらない字）
+
+/** ページの注釈（edit/annotations の PlacedAnnotation） */
+export interface FlowAnnotation {
+  readonly ref: PdfRef | null;
+  readonly box: Box;
+  readonly movable: boolean;
+  readonly visible: boolean;
+  readonly drawn: boolean;
+}
+
+export interface FlowPage {
+  readonly text: PageText;
+  readonly lines: readonly EditableLine[];
+  readonly paragraphs: readonly (readonly number[])[];
+  readonly bounds: readonly [number, number, number, number];
+  /** ページの注釈（なければ、注釈のないページとして扱う） */
+  annotations?(): readonly FlowAnnotation[];
+}
+
+/** 流れの始まり：行の増えた・減った段落 */
+export interface FlowOrigin {
+  /** 組み直す範囲の行（lines の番号）。流れに入らず、流れを止めもしない */
+  readonly own: ReadonlySet<number>;
+  /** 行の向きと、行送りの向き（単位ベクトル）。下の座標は、行の向き s・行送りの向き t */
+  readonly direction: Vector;
+  readonly normal: Vector;
+  /** 字の大きさ */
+  readonly size: number;
+  /** 段落の字を描いているコンテンツの実行 */
+  readonly execution: number;
+  /** 切れ目のすぐ上に続く、段落の行の範囲：行の向きの始まりと終わり・上の端・下の端（＝切れ目） */
+  readonly start: number;
+  readonly end: number;
+  readonly top: number;
+  readonly bottom: number;
+  /** 段落の最初の行：ベースラインと、行の向きの範囲（横に並ぶ項目を探す）。その段落が切れ目の上に続いていなければ null */
+  readonly first: { readonly baseline: number; readonly start: number; readonly end: number } | null;
+}
+
+/** 流れの層：同じだけ動くもののまとまり */
+export interface FlowTier {
+  /** この層の上にある動かないものの、いちばん下（床。なければ -Infinity）。上の層の下の端が、ここより下へ出た分だけ動く */
+  readonly floor: number;
+  /** 送る行（lines の番号）。層の中の、見えない字だけの行も含む */
+  readonly lines: readonly number[];
+  /** 送る注釈（FlowPage.annotations の番号） */
+  readonly annotations: readonly number[];
+  /** この層のもののいちばん下（元の位置。ものがなければ -Infinity） */
+  readonly bottom: number;
+  /** 切り抜きの窓の中で、下へ・上へ動かせる長さ（窓がなければ Infinity） */
+  readonly down: number;
+  readonly up: number;
+}
+
+export interface Flow {
+  /** 段落の下の端（切れ目のすぐ上の行の下の端） */
+  readonly cut: number;
+  /** 層（上から）。最初の層の床は、段落の横に並ぶ項目のいちばん下 */
+  readonly tiers: readonly FlowTier[];
+  /** 列（行の向きの範囲） */
+  readonly column: readonly [number, number];
+  /** 下の限りと、それを決めたもの */
+  readonly limit: number;
+  readonly stop: FlowStop;
+}
+
+/**
+ * 段落の下の端が bottom に来たときに、層ごとに送る長さ（下へが正）。上へ送る長さは、切り抜きの窓の中に収まる
+ * ところまで
+ */
+export function flowShifts(flow: Flow, bottom: number): number[] {
+  const out: number[] = [];
+  // 上の層の下の端（元の位置と、送った後）
+  let [before, after] = [flow.cut, bottom];
+  for (const tier of flow.tiers) {
+    const press = Math.max(before, tier.floor);
+    let by = Math.max(after, tier.floor) - press;
+    if (by < 0 && tier.lines.length + tier.annotations.length > 0) by = Math.max(by, -tier.up);
+    out.push(by);
+    before = Math.max(press, tier.bottom);
+    after = before + by;
+  }
+  return out;
+}
+
+/** 層ごとの長さ shifts で送ると、限り・切り抜きの窓を越えるなら、越えたものの種類。収まれば null */
+export function flowExceeds(flow: Flow, bottom: number, shifts: readonly number[], tolerance: number): FlowStop | null {
+  if (bottom > flow.limit + tolerance) return flow.stop;
+  for (let k = 0; k < flow.tiers.length; k++) {
+    const tier = flow.tiers[k]!;
+    if (tier.lines.length + tier.annotations.length === 0) continue;
+    if (tier.bottom + shifts[k]! > flow.limit + tolerance) return flow.stop;
+    if (shifts[k]! > tier.down + tolerance) return "container";
+  }
+  return null;
+}
+
+interface Thing {
+  readonly kind: "text" | "shape" | "image" | "annotation";
+  readonly s0: number;
+  readonly s1: number;
+  readonly t0: number;
+  readonly t1: number;
+  /** 字：行（lines の番号）と、最初の行（ベースライン・範囲・大きさ） */
+  readonly lines: readonly number[];
+  /** 注釈：FlowPage.annotations の番号 */
+  readonly annotations: readonly number[];
+  readonly first: { readonly baseline: number; readonly start: number; readonly end: number; readonly size: number } | null;
+  /** 字：それぞれの行（first と同じ形。段落の向きの行だけ） */
+  readonly heads: readonly NonNullable<Thing["first"]>[];
+  /** 動かせるか・どのページにも同じ所にあるか・見えるか（見えない字だけの行は、流れを決めない） */
+  readonly movable: boolean;
+  readonly pinned: boolean;
+  readonly visible: boolean;
+  /** 何かを描くか（下のものを支える床になる）。外観のない注釈の範囲は、字の周りに余白を取った場所：床にしない */
+  readonly ink: boolean;
+  /** 切り抜きの中で、下へ・上へ動かせる長さ */
+  readonly clipDown: number;
+  readonly clipUp: number;
+}
+
+/**
+ * 段落の後ろに続くもの。pinned は、動かさない行（lines の番号：どのページにも同じ所にあるもの）
+ */
+export function flowBelow(page: FlowPage, origin: FlowOrigin, pinned: ReadonlySet<number> = new Set()): Flow {
+  const d = origin.direction;
+  const n = origin.normal;
+  const size = origin.size;
+  const tol = 0.1 * size;
+  const proj = (x: number, y: number): [number, number] => [x * d[0] + y * d[1], x * n[0] + y * n[1]];
+  const spanOf = (b: readonly [number, number, number, number]) => {
+    const c = [proj(b[0], b[1]), proj(b[2], b[1]), proj(b[0], b[3]), proj(b[2], b[3])];
+    return { s0: Math.min(...c.map((p) => p[0])), s1: Math.max(...c.map((p) => p[0])), t0: Math.min(...c.map((p) => p[1])), t1: Math.max(...c.map((p) => p[1])) };
+  };
+  /** 切り抜きの範囲を行送りの向きで測れるか（行送りの向きが、ページの縦か横） */
+  const upright = Math.abs(n[0]) < 1e-9 || Math.abs(n[1]) < 1e-9;
+
+  // 行の枠
+  const boxes = page.lines.map((l) => lineSpan(page, l, d, proj));
+  const charsOf = (l: EditableLine): TextChar[] => l.elements.flatMap((e) => (e.kind === "cell" ? e.chars.map((c) => page.text.chars[c]!) : []));
+  /** 行を、この段落と同じコンテンツの中で、字の並びを変えずに動かせるか。切り抜きの中で動かせる長さも */
+  const carry = (l: EditableLine, box: Span): { movable: boolean; down: number; up: number } => {
+    let [down, up] = [Infinity, Infinity];
+    if (l.locked !== null && l.locked !== "invisible") return { movable: false, down: 0, up: 0 };
+    for (const c of charsOf(l)) {
+      const r = c.run;
+      const unit = r.font.vertical ? r.fontSize : r.fontSize * r.hScale;
+      const det = r.matrix[0] * r.matrix[3] - r.matrix[1] * r.matrix[2];
+      if (r.execution !== origin.execution || c.source.fromAnnotation || !(Math.abs(unit) > 0) || !Number.isFinite(unit) || !(Math.abs(det) > 0) || !Number.isFinite(det)) return { movable: false, down: 0, up: 0 };
+      if (r.clip) {
+        if (!r.clipExact || !upright) return { movable: false, down: 0, up: 0 };
+        const clip = spanOf(r.clip);
+        down = Math.min(down, Math.max(0, clip.t1 - box.t1));
+        up = Math.min(up, Math.max(0, box.t0 - clip.t0));
+      }
+    }
+    return { movable: true, down, up };
+  };
+
+  // 注釈：場所の分かっている注釈の外観の字・図形・画像は、その注釈が表す（注釈が動けば、外観ごと動く）
+  const annotations = page.annotations?.() ?? [];
+  const keyOf = (r: PdfRef | null) => (r ? `${r.num} ${r.gen}` : "");
+  const placed = new Set(annotations.map((a) => keyOf(a.ref)).filter((k) => k !== ""));
+  const ofAnnotation = (l: EditableLine): boolean => {
+    const cs = charsOf(l);
+    return cs.length > 0 && cs.every((c) => c.source.fromAnnotation && placed.has(keyOf(c.source.annotation)));
+  };
+
+  // 字のまとまり：段落の、同じ列に続く行
+  const things: Thing[] = [];
+  for (const paragraph of page.paragraphs) {
+    let run: number[] = [];
+    const flush = () => {
+      if (run.length === 0) return;
+      const spans = run.map((i) => boxes[i]!);
+      const carried = run.map((i) => carry(page.lines[i]!, boxes[i]!));
+      const heads = run.flatMap((i, k) => {
+        const l = page.lines[i]!;
+        return l.direction[0] * d[0] + l.direction[1] * d[1] > 0.9999 ? [{ line: k, baseline: l.baseline, start: spans[k]!.s0, end: spans[k]!.s1, size: l.line.size }] : [];
+      });
+      things.push({
+        kind: "text",
+        s0: Math.min(...spans.map((b) => b.s0)),
+        s1: Math.max(...spans.map((b) => b.s1)),
+        t0: Math.min(...spans.map((b) => b.t0)),
+        t1: Math.max(...spans.map((b) => b.t1)),
+        lines: run,
+        annotations: [],
+        first: heads[0]?.line === 0 ? heads[0] : null,
+        heads,
+        movable: carried.every((c) => c.movable),
+        pinned: run.some((i) => pinned.has(i)),
+        visible: run.some((i) => page.lines[i]!.locked !== "invisible"),
+        ink: true,
+        clipDown: Math.min(...carried.map((c) => c.down)),
+        clipUp: Math.min(...carried.map((c) => c.up)),
+      });
+      run = [];
+    };
+    for (const i of paragraph) {
+      if (origin.own.has(i) || ofAnnotation(page.lines[i]!)) {
+        flush();
+        continue;
+      }
+      const prev = run.length > 0 ? run[run.length - 1]! : null;
+      if (prev !== null) {
+        const [a, b] = [page.lines[prev]!, page.lines[i]!];
+        const [p, q] = [boxes[prev]!, boxes[i]!];
+        const pitch = 1.2 * Math.max(a.line.size, b.line.size);
+        const parallel = a.direction[0] * b.direction[0] + a.direction[1] * b.direction[1] > 0.9999;
+        const down = q.t0 - p.t0;
+        if (!parallel || down <= 0 || down > 3 * pitch || q.s0 > p.s1 + pitch || q.s1 < p.s0 - pitch) flush();
+      }
+      run.push(i);
+    }
+    flush();
+  }
+  // 図形と画像：見えるものだけ。範囲は、切り抜きの中に見える部分（切り抜きのないシェーディングは、ページの全体）
+  for (const shape of page.text.shapes) {
+    if (shape.hidden || !((shape.fill !== null && shape.fill.alpha > 0) || (shape.stroke !== null && shape.stroke.alpha > 0))) continue;
+    if (shape.fromAnnotation && placed.has(keyOf(shape.annotation))) continue;
+    const seenBox = clipped(shape.box, shape.clip);
+    if (seenBox) things.push({ kind: "shape", ...spanOf(seenBox), lines: [], annotations: [], first: null, heads: [], movable: false, pinned: false, visible: true, ink: true, clipDown: 0, clipUp: 0 });
+  }
+  for (const image of page.text.images) {
+    if (image.hidden || !(image.alpha > 0)) continue;
+    if (image.fromAnnotation && placed.has(keyOf(image.annotation))) continue;
+    const seenBox = clipped(image.box ?? page.bounds, image.clip);
+    if (seenBox) things.push({ kind: "image", ...spanOf(seenBox), lines: [], annotations: [], first: null, heads: [], movable: false, pinned: false, visible: true, ink: true, clipDown: 0, clipUp: 0 });
+  }
+  annotations.forEach((a, i) => {
+    things.push({ kind: "annotation", ...spanOf(a.box), lines: [], annotations: [i], first: null, heads: [], movable: a.movable, pinned: false, visible: a.visible, ink: a.drawn, clipDown: Infinity, clipUp: Infinity });
+  });
+  const seen = things.filter((x) => x.visible);
+  const texts = seen.filter((x) => x.kind === "text");
+
+  /** 横に並んだ項目か：最初の行が同じ高さ（0.3em 以内）で、重ならず、どちらかが短い（10em 未満。行の推定の「並ぶ行」と同じ） */
+  type Head = NonNullable<Thing["first"]>;
+  const level = (a: Head, b: Head): boolean => {
+    if (Math.abs(a.baseline - b.baseline) > 0.3 * Math.max(a.size, b.size)) return false;
+    if (Math.min(a.end, b.end) - Math.max(a.start, b.start) > 0) return false;
+    return a.end - a.start < 10 * a.size || b.end - b.start < 10 * b.size;
+  };
+  /** 2つの項目が1つの行をなすか：行の帯（2つの上の端から下の端まで）の、それぞれの幅の中に、ほかの字がない */
+  const row = (a: Span, b: Thing, except: ReadonlySet<Thing>): boolean => {
+    const [t0, t1] = [Math.min(a.t0, b.t0), Math.max(a.t1, b.t1)];
+    return !texts.some((x) => x !== b && !except.has(x) && x.t1 > t0 + tol && x.t0 < t1 - tol && ((x.s1 > a.s0 + tol && x.s0 < a.s1 - tol) || (x.s1 > b.s0 + tol && x.s0 < b.s1 - tol)));
+  };
+
+  // 段落の行：段落と、その横に並ぶ項目
+  const self: Span = { s0: origin.start, s1: origin.end, t0: origin.top, t1: origin.bottom };
+  const mates = new Set<Thing>();
+  if (origin.first) {
+    const head: Head = { ...origin.first, size };
+    for (const x of texts) if (x.first && level(head, x.first) && row(self, x, mates)) mates.add(x);
+  }
+  const floor = Math.max(-Infinity, ...[...mates].map((x) => x.t1));
+  // 切れ目：段落の行（段落と、横に並ぶ項目）のいちばん下
+  const cut = Math.max(origin.bottom, floor);
+  let hull: [number, number] = [Math.min(origin.start, ...[...mates].map((x) => x.s0)), Math.max(origin.end, ...[...mates].map((x) => x.s1))];
+  const overlapsRange = (x: Span, a: number, b: number) => x.s0 < b - tol && x.s1 > a + tol;
+
+  // 限り：ページの下の端と、段落を入れている枠・面の下の端
+  let limit = spanOf(page.bounds).t1;
+  let stop: FlowStop = "page";
+  const others = seen.filter((x) => !mates.has(x));
+  /**
+   * 切れ目より下のもの（上から）と、切れ目より下にないもの（段落の横に並ぶもの・切れ目をまたぐもの）。
+   * 注釈の範囲は、字の周りに余白を持つ（次の行のリンクの範囲が、切れ目に少し掛かる）：中央が切れ目より下なら、下のもの
+   */
+  const low = (x: Thing) => (x.kind === "annotation" ? (x.t0 + x.t1) / 2 >= cut : x.t0 >= cut - tol);
+  const beside = others.filter((x) => !low(x) && x.t1 > origin.top + tol);
+  const sideways = new Set(beside);
+  const below = others.filter(low).sort((a, b) => a.t0 - b.t0 || a.s0 - b.s0);
+  /**
+   * 流れのものではないもの：
+   * - 段落のもの（apart）：入れ物（段落を囲む図形・画像。その中で、ものが動く）と、段落の列の中で切れ目までで
+   *   終わる図形・画像・注釈（段落の中の下線・地の色・リンクの範囲）。流れを決めない
+   * - 切れ目までで終わる字（ended）：同じ行の別の欄・隣の段の、切れ目より上の部分。動かないが、下のものを支える
+   *   （床になる）
+   */
+  const apart = new Set<Thing>();
+  const ended = new Set<Thing>();
+  /** 最初の層の床：段落の横に並ぶ項目と、段落の行の横にある字の、いちばん下 */
+  let rest = floor;
+  for (const x of beside) {
+    const inColumn = overlapsRange(x, hull[0], hull[1]);
+    // 入れ物：段落（切れ目のすぐ上に続く行）を囲む図形・画像。その下の端まで（下の端が切れ目より上でも）
+    const encloses = inColumn && (x.kind === "shape" || x.kind === "image") && x.s0 <= origin.start + tol && x.s1 >= origin.end - tol && x.t0 <= origin.top + tol && x.t1 >= origin.bottom - tol;
+    if (encloses) {
+      apart.add(x);
+      if (x.t1 < limit) [limit, stop] = [x.t1, "container"];
+    } else if (x.t1 <= cut + (x.kind === "annotation" ? 0.5 * size : tol)) {
+      // 切れ目までで終わる（注釈の範囲は、字の周りの余白の分だけ、切れ目より下へ出る）：段落の行のもの。
+      // 同じ行の別の欄の字は、行が減っても、その下の端より上へは上げない
+      if (inColumn && x.kind !== "text") apart.add(x);
+      else ended.add(x);
+      if (inColumn && x.kind === "text") rest = Math.max(rest, x.t1);
+    } else if (inColumn) {
+      // 切れ目をまたいで、段落の列に掛かる、別のもの：その先へは送らない
+      if (cut < limit) [limit, stop] = [cut, x.kind === "text" ? "held" : "fixed"];
+    }
+  }
+
+  const moved = new Set<Thing>();
+  const skipped = new Set<Thing>();
+  /** 層：床と、送るもの。riders は、一緒に送る見えないもの（層の下の端を決めない） */
+  const tiers: { floor: number; things: Thing[]; riders: Thing[] }[] = [{ floor: rest, things: [], riders: [] }];
+  /** まとまりに入りうるもの：切れ目より下のものと、切れ目をまたぐもの（段落の横から続く段） */
+  const around = [...below, ...beside.filter((x) => !apart.has(x) && !ended.has(x))];
+  for (const o of below) {
+    if (moved.has(o)) continue;
+    if (o.t0 >= limit - tol) break;
+    if (!overlapsRange(o, hull[0], hull[1])) {
+      skipped.add(o);
+      continue;
+    }
+    // 列に掛かる。まとまりを作る：横に並ぶ項目（同じ行）と、広げた列の中で縦に重なるもの（横に並ぶ段。間を横に
+    // 切れない）。まとまりは、列を横切る何もない帯で、上下のものから分かれている：分けずに、動くか、流れを止めるか
+    const unit = new Set<Thing>([o]);
+    const grown: [number, number] = [Math.min(hull[0], o.s0), Math.max(hull[1], o.s1)];
+    let [u0, u1] = [o.t0, o.t1];
+    for (let more = true; more; ) {
+      more = false;
+      for (const x of around) {
+        if (unit.has(x) || moved.has(x)) continue;
+        const within = overlapsRange(x, grown[0], grown[1]) && x.t1 > u0 + tol && x.t0 < u1 - tol;
+        // 横に並ぶ項目：どちらかの最初の行が、相手のどれかの行と同じ高さ（表の行の見出しが、上の段落の最後の行と
+        // 読まれた欄の横にある、など）
+        const mate =
+          !within && x.kind === "text" && x.t0 >= cut - tol &&
+          [...unit].some((u) => ((x.first !== null && u.heads.some((h) => level(h, x.first!))) || (u.first !== null && x.heads.some((h) => level(u.first!, h)))) && row(u, x, unit));
+        if (!within && !mate) continue;
+        unit.add(x);
+        [grown[0], grown[1]] = [Math.min(grown[0], x.s0), Math.max(grown[1], x.s1)];
+        [u0, u1] = [Math.min(u0, x.t0), Math.max(u1, x.t1)];
+        more = true;
+      }
+    }
+    const members = [...unit];
+    // 広げる先の、まとまりの外のもの：どれも、まとまりより上で終わっている（縦に重なれば、まとまりに入っている）
+    const reaches = (x: Span) => (grown[0] < hull[0] - tol && overlapsRange(x, grown[0], hull[0])) || (grown[1] > hull[1] + tol && overlapsRange(x, hull[1], grown[1]));
+    const fresh = [...beside, ...skipped].filter((x) => x.ink && !unit.has(x) && !apart.has(x) && reaches(x));
+    // 列に掛からずに入ったもの（横に並ぶ項目・横に並ぶ段）が、動かない字のすぐ下に続いている（1em より近い）：
+    // その字の段の続きとも読める
+    const stacked = (u: Thing) =>
+      !overlapsRange(u, hull[0], hull[1]) &&
+      [...beside, ...skipped].some((y) => y.kind === "text" && !unit.has(y) && y.s0 < u.s1 - tol && y.s1 > u.s0 + tol && u.t0 - y.t1 > -tol && u.t0 - y.t1 < (u.first?.size ?? size));
+    let reason: FlowStop | null = null;
+    if (members.some((u) => u.pinned)) reason = "pinned";
+    else if (members.some((u) => !u.movable)) reason = "fixed";
+    // 切れ目より下にないもの（段落の横から続く段）と一緒のまとまり・別の段の続きとも読めるもの
+    else if (members.some((u) => sideways.has(u)) || members.some(stacked)) reason = "held";
+    if (reason) {
+      // 流れのものは、列に掛かる o の上の端より先へ行けない
+      [limit, stop] = [o.t0, reason];
+      break;
+    }
+    // 広げた先に、上で終わる動かないものがある：ここからは、その下の端にも支えられた、新しい層
+    if (fresh.length > 0) tiers.push({ floor: Math.max(...fresh.map((x) => x.t1)), things: [], riders: [] });
+    for (const u of members) {
+      moved.add(u);
+      skipped.delete(u);
+      tiers[tiers.length - 1]!.things.push(u);
+    }
+    hull = grown;
+  }
+  // 層の中の、見えないもの（読み取りの層・隠した字だけの行、画面に出ない注釈）は、一緒に送る。動かせなければ、
+  // 置いていく。行は、送るものの範囲に収まっていれば。注釈の範囲は、下のものより大きいことがある（付箋の印）：
+  // 中央が、送るものの範囲にあれば
+  for (const x of things) {
+    if (x.visible || !x.movable) continue;
+    const [cs, ct] = [(x.s0 + x.s1) / 2, (x.t0 + x.t1) / 2];
+    const inside = (t: Thing) =>
+      x.kind === "annotation" ? cs >= t.s0 && cs <= t.s1 && ct >= t.t0 && ct <= t.t1 : x.t0 >= t.t0 - tol && x.t1 <= t.t1 + tol && x.s0 >= t.s0 - tol && x.s1 <= t.s1 + tol;
+    if (x.kind !== "annotation" && x.t0 < cut - tol) continue;
+    tiers.find((tier) => tier.things.some(inside))?.riders.push(x);
+  }
+  return {
+    cut: origin.bottom,
+    tiers: tiers.map((tier) => ({
+      floor: tier.floor,
+      lines: [...tier.things, ...tier.riders].flatMap((x) => x.lines),
+      annotations: [...tier.things, ...tier.riders].flatMap((x) => x.annotations),
+      bottom: Math.max(-Infinity, ...tier.things.map((x) => x.t1)),
+      down: Math.min(Infinity, ...[...tier.things, ...tier.riders].map((x) => x.clipDown)),
+      up: Math.min(Infinity, ...[...tier.things, ...tier.riders].map((x) => x.clipUp)),
+    })),
+    column: hull,
+    limit,
+    stop,
+  };
+}
+
+/** 行の場所と文（隣のページの行と比べるために、ページごとに覚える） */
+export interface LineMark {
+  /** 数（とローマ数字だけの行）を "0" に置き換えた文 */
+  readonly text: string;
+  readonly size: number;
+  readonly direction: Vector;
+  readonly baseline: number;
+  readonly start: number;
+  readonly end: number;
+}
+
+const ROMAN = /^[ivxlcdm]+$/i;
+
+export function lineMarks(lines: readonly EditableLine[]): LineMark[] {
+  return lines.map((l) => {
+    const t = l.line.text.trim();
+    return { text: ROMAN.test(t) ? "0" : t.replace(/\d+/g, "0"), size: l.line.size, direction: l.direction, baseline: l.baseline, start: l.stops[0] ?? 0, end: l.stops[l.stops.length - 1] ?? 0 };
+  });
+}
+
+/**
+ * どのページにも同じ所にある行（柱・ページ番号）：隣のページの同じ場所（同じ向き・同じ大きさ・同じベースラインで、
+ * 行の始まり・中央・終わりのどれかがそろう）に、数のほかは同じ文の行がある。ページの全体が隣と同じ文書（同じ書式の
+ * 繰り返し）では、すべての行がそうなる：どれも動かさない
+ */
+export function pinnedLines(lines: readonly EditableLine[], others: readonly (readonly LineMark[])[]): Set<number> {
+  const out = new Set<number>();
+  lineMarks(lines).forEach((l, i) => {
+    if (l.text === "") return;
+    const near = 0.05 * l.size;
+    const same = (m: LineMark) =>
+      m.text === l.text &&
+      Math.abs(m.size - l.size) <= 0.01 * l.size &&
+      m.direction[0] * l.direction[0] + m.direction[1] * l.direction[1] >= 0.9999 &&
+      Math.abs(m.baseline - l.baseline) <= near &&
+      (Math.abs(m.start - l.start) <= near || Math.abs(m.end - l.end) <= near || Math.abs((m.start + m.end) / 2 - (l.start + l.end) / 2) <= near);
+    if (others.some((list) => list.some(same))) out.add(i);
+  });
+  return out;
+}
+
+/** 矩形 box の、切り抜き clip の中に見える部分（見えなければ null） */
+export function clipped(box: Box, clip: Box | null): Box | null {
+  if (!clip) return box;
+  const b: Box = [Math.max(box[0], clip[0]), Math.max(box[1], clip[1]), Math.min(box[2], clip[2]), Math.min(box[3], clip[3])];
+  // 太さのない線（幅か高さが 0）は残す
+  return b[0] <= b[2] && b[1] <= b[3] ? b : null;
+}
+
+interface Span {
+  readonly s0: number;
+  readonly s1: number;
+  readonly t0: number;
+  readonly t1: number;
+}
+
+/** 行の枠（字のある範囲 × 上の端から下の端）を、与えた向きの座標で */
+function lineSpan(page: FlowPage, l: EditableLine, d: Vector, proj: (x: number, y: number) => [number, number]): Span {
+  const cos = l.direction[0] * d[0] + l.direction[1] * d[1];
+  if (Math.abs(cos) > 0.9999) {
+    // 平行な行：字（何も描かない字を除く）の範囲。逆向きの行は、上下も逆
+    let [a, b] = [Infinity, -Infinity];
+    for (const e of l.elements) {
+      if (e.kind !== "cell" || e.blank) continue;
+      a = Math.min(a, e.start, e.start + e.advance);
+      b = Math.max(b, e.start, e.start + e.advance);
+    }
+    if (!(a <= b)) [a, b] = [l.stops[0] ?? 0, l.stops[l.stops.length - 1] ?? 0];
+    const [s0, s1] = [a * cos, b * cos].sort((x, y) => x - y) as [number, number];
+    const base = l.baseline * cos;
+    return cos > 0 ? { s0, s1, t0: base - l.ascent, t1: base + l.descent } : { s0, s1, t0: base - l.descent, t1: base + l.ascent };
+  }
+  // 向きの違う行：字の枠の角
+  let [s0, s1, t0, t1] = [Infinity, -Infinity, Infinity, -Infinity];
+  for (const i of l.line.chars) {
+    const c = page.text.chars[i]!;
+    const m = c.matrix;
+    for (const [x, y] of c.font.vertical ? [[-0.5, 0], [0.5, 0]] : [[0, c.font.descent], [0, c.font.ascent]]) {
+      const px = x! * m[0] + y! * m[2] + m[4];
+      const py = x! * m[1] + y! * m[3] + m[5];
+      for (const [qx, qy] of [[px, py], [px + c.advance[0], py + c.advance[1]]]) {
+        const [s, t] = proj(qx!, qy!);
+        [s0, s1, t0, t1] = [Math.min(s0, s), Math.max(s1, s), Math.min(t0, t), Math.max(t1, t)];
+      }
+    }
+  }
+  return { s0, s1, t0, t1 };
+}

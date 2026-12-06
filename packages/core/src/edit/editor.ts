@@ -20,6 +20,7 @@ import { forbiddingFont, type ForbiddingFont } from "../font/license";
 import { parseSfnt } from "../font/sfnt";
 import { SimilarFont, type SimilarSignature } from "../font/similar";
 import { PdfDict, PdfName, PdfStream, type PdfObject, type PdfRef } from "../objects";
+import { pageAnnotations, shiftedAnnotation, type PlacedAnnotation } from "./annotations";
 import { TextExtractor, inherited, type PageText, type TextExecution, type TextRun } from "../text/extract";
 import { formatName } from "../writer";
 import { sameColor, type Color } from "../text/color";
@@ -29,6 +30,7 @@ import { GlyphSources, familyOf } from "./sources";
 import { extendFont, type FontAddition } from "./supplement";
 import type { PdfFont } from "../font/font";
 import { editableLine, inferAnchor, lineText, planLineEdit, withGaps, withHeld, type Anchor, type EditableLine, type HeldGap, type LineChange } from "./line";
+import { lineMarks, pinnedLines, type FlowStop, type LineMark } from "./flow";
 import { planParagraphEdit, textBetween, type ComposedLine, type Composition, type ParagraphPlan, type Position, type ReflowProblem } from "./paragraph";
 import { EditError, originalGlyphs, patchContent, type PlacedGlyph } from "./patch";
 
@@ -77,6 +79,16 @@ export interface EditResult {
    */
   readonly added?: number;
   readonly overlap?: boolean;
+  /** 足した行（前の編集で足したものも）が、ページの範囲に収まっていない（収まるまで、編集のたびに true） */
+  readonly outside?: boolean;
+  /**
+   * 後ろに続くもの（同じ流れの、段落より下の行）を送った長さ（行送りの向き。下へが正。送っていなければ 0。層ごとに
+   * 違うときは、いちばん大きいもの）。足した行の後ろを送りきれなかったときは、held に、流れを止めたもの（送れた分
+   * だけ送り、残りの行は overlap で見る）。"unwritable" は、送る行を描いている命令が、行ごと運ぶ書き戻しに合わず、
+   * 何も送れなかった
+   */
+  readonly sent?: number;
+  readonly held?: FlowStop | "unwritable";
   /**
    * 終わりに続く空の段落の数：字のない行は文書に書けないので、呼ぶ側が覚えておき、続けて入れる文字列の前に
    * その数の "\n" を付けて、anchor（空の段落の手前の、最後の字の終わり）に入れる
@@ -195,6 +207,8 @@ export class DocumentEditor {
    * char はその行の最後の字（ページの chars の添字）。文書が次に変わるまで覚えていて、その行の要素として見せる。
    */
   private pending: { readonly page: number; readonly gaps: readonly HeldGap[] } | null = null;
+  /** ページ（の辞書）ごとの、行の場所と文：隣のページと比べて、どのページにも同じ所にある行を見分ける。ページが変わるまで使い回す */
+  private readonly marks = new WeakMap<PdfDict, readonly LineMark[]>();
 
   /** 文書の編集を禁じるフォント（ライセンスの印が「表示・印刷のみ」か「埋め込み禁止」）。あれば、すべての行を編集させない */
   readonly license: ForbiddingFont | null;
@@ -437,6 +451,18 @@ export class DocumentEditor {
     this.pending = next;
   }
 
+  /** ページ index の行の場所と文（lineMarks）。ページがなければ null */
+  marksOf(index: number): readonly LineMark[] | null {
+    const entry = this.pages[index];
+    if (!entry) return null;
+    let marks = this.marks.get(entry.dict);
+    if (!marks) {
+      marks = lineMarks(this.page(index).lines);
+      this.marks.set(entry.dict, marks);
+    }
+    return marks;
+  }
+
   /** ページ page の、覚えた隙間 */
   held(page: number): readonly HeldGap[] {
     return this.pending?.page === page ? this.pending.gaps : [];
@@ -473,6 +499,8 @@ export class PageEditor {
   readonly bounds: readonly [number, number, number, number];
   private words: Set<string> | null = null;
   private charLine: Map<number, number> | null = null;
+  private fixed: Set<number> | null = null;
+  private readonly placed: readonly PlacedAnnotation[];
   /** 段落（paragraphs の番号）ごとの、覚えた組みの形と、その項目（覚えた読み方の composed の番号） */
   private readonly compositions = new Map<number, Composition>();
   private readonly entries = new Map<number, number>();
@@ -484,6 +512,8 @@ export class PageEditor {
   ) {
     const doc = editor.doc;
     this.bounds = pageBounds(doc, entry.dict);
+    // 注釈は、文書が変わる前に読んでおく（辞書は、後の編集で置き換わる）
+    this.placed = pageAnnotations(doc, entry.dict);
     const read = editor.read(index, entry.dict, this.bounds);
     this.text = read.text;
     const reading = editor.reading(index);
@@ -535,6 +565,23 @@ export class PageEditor {
   /** 段落を前に組み直したときの形（覚えていなければ null） */
   composition(paragraph: number): Composition | null {
     return this.compositions.get(paragraph) ?? null;
+  }
+
+  /**
+   * どのページにも同じ所にある行（柱・ページ番号。lines の番号）：前後2ページまでのどれかの同じ所に、数のほかは同じ
+   * 文の行がある。後ろを送るときに、動かさない
+   */
+  /** ページの注釈（後ろを送るときに、流れのものとして扱う）。この編集器を作ったときの文書のもの */
+  annotations(): readonly PlacedAnnotation[] {
+    return this.placed;
+  }
+
+  pinned(): ReadonlySet<number> {
+    if (!this.fixed) {
+      const others = [-2, -1, 1, 2].map((k) => this.editor.marksOf(this.index + k)).filter((m): m is readonly LineMark[] => m !== null);
+      this.fixed = pinnedLines(this.lines, others);
+    }
+    return this.fixed;
   }
 
   /** 行のある段落の番号 */
@@ -701,7 +748,7 @@ export class PageEditor {
     const { editor } = this;
     const origin = this.lines[from.line];
     if (!origin || !this.lines[to.line]) throw new EditError("no such line");
-    const plan = planParagraphEdit(this, from, to, text, editor.encoders, options.erase ?? 0);
+    let plan = planParagraphEdit(this, from, to, text, editor.encoders, options.erase ?? 0);
     const here = PageEditor.point(origin, origin.stops[Math.min(from.index, origin.stops.length - 1)] ?? 0, origin.baseline);
     if (plan.problem) {
       // 段落として組み直せない：1行の中の編集なら、行を伸び縮みさせて直す
@@ -742,7 +789,18 @@ export class PageEditor {
       const wanted = [...plan.missing.keys()].filter((f) => f.trueType || f.cff).map((f) => familyOf(f.name));
       return { changed: false, rejected: plan.rejected, caret: here, index: from.index, position: from, ...(wanted.length > 0 ? { wantedFonts: [...new Set(wanted)] } : {}) };
     }
-    const written = plan.patches.size > 0 ? this.write(plan.patches) : null;
+    let written: ReturnType<PageEditor["write"]>;
+    /** 後ろを送る書き戻しができなかった */
+    let unsent = false;
+    try {
+      written = plan.patches.size > 0 ? this.write(plan.patches, plan.annotations) : null;
+    } catch (e) {
+      // 後ろに続く行を運ぶ書き戻しが、決めたとおりにならなかった：送らずに組み直す（足した行は、下に重なりうる）
+      if (!(e instanceof EditError) || (plan.carried.size === 0 && plan.annotations.size === 0)) throw e;
+      plan = planParagraphEdit(this, from, to, text, editor.encoders, options.erase ?? 0, { flow: false });
+      written = plan.patches.size > 0 ? this.write(plan.patches) : null;
+      unsent = true;
+    }
     // 組んだ行の字の、書き戻した後の番号（元からある字は付け直し、新しい字は書き戻して読んだ番号）
     const moved = written ? charsAfter(this.text, plan.patches, written.placedAt) : null;
     const rows = plan.lines.map((l) => [...l.chars.map((i) => (moved ? moved[i]! : i)), ...l.placed.map((g) => written?.placedAt.get(g) ?? -1)].filter((i) => i >= 0));
@@ -766,7 +824,8 @@ export class PageEditor {
     const page = editor.page(this.index);
     const position = plan.open > 0 ? null : page.caretOf(plan, rows);
     const emptied = plan.lines.every((l) => l.empty);
-    return { changed: true, rejected: [], caret: plan.caret, index: position?.index ?? 0, position, emptied, added: plan.added, overlap: plan.overlap, open: plan.open, anchor: emptied ? null : page.locate(plan.anchor, Infinity) };
+    const held = unsent ? "unwritable" : plan.stop;
+    return { changed: true, rejected: [], caret: plan.caret, index: position?.index ?? 0, position, emptied, added: plan.added, overlap: plan.overlap, ...(plan.outside ? { outside: true } : {}), sent: plan.sent, ...(held ? { held } : {}), open: plan.open, anchor: emptied ? null : page.locate(plan.anchor, Infinity) };
   }
 
   /**
@@ -872,6 +931,26 @@ export class PageEditor {
     for (let p = Math.min(pa, pb); p <= Math.max(pa, pb); p++) for (const i of this.paragraphs[p]!) touched.push(this.lines[i]!);
     const edited = new Set(touched.flatMap((l) => l.elements.flatMap((e) => (e.kind === "cell" ? e.chars : []))));
     const stale = (k: LineKey) => touched.some((l) => matches(l, k));
+    // 後ろへ送った行：覚えた組みの行の高さと、覚えた読み替えの行の場所を、送った分だけ動かす
+    const normal = this.lines[first]!.normal;
+    const sent = [...plan.carried.keys()];
+    /** 送った行 i の、その行の行送りの向きでの動き */
+    const shiftOf = (i: number) => {
+      const l = this.lines[i]!;
+      return (plan.carried.get(i) ?? 0) * (l.normal[0] * normal[0] + l.normal[1] * normal[1]);
+    };
+    const remembered = current.composed.map((c): Composed => {
+      if (sent.length === 0) return c;
+      const offs = c.rows.map((row) => {
+        const l = row.length > 0 ? this.lineOf(row[0]!) : -1;
+        return plan.carried.has(l) ? shiftOf(l) : 0;
+      });
+      return offs.some((v) => v !== 0) ? { ...c, baselines: c.baselines.map((b, k) => b + (offs[k] ?? 0)) } : c;
+    });
+    const rekey = (k: LineKey): LineKey => {
+      const i = sent.find((x) => matches(this.lines[x]!, k));
+      return i !== undefined ? { ...k, baseline: k.baseline + shiftOf(i) } : k;
+    };
     const fresh: Composed[] = [];
     plan.shapes.forEach((shape, q) => {
       const own = plan.lines.map((l, i) => ({ l, chars: rows[i]! })).filter((x) => x.l.paragraph === q && !x.l.empty && x.chars.length > 0);
@@ -885,24 +964,25 @@ export class PageEditor {
     const taken = new Set<number>();
     const head: number[] = [];
     const a = this.entries.get(Math.min(pa, pb));
-    for (let g = a; g !== undefined && g > 0 && current.composed[g]!.follows && !gone(current.composed[g - 1]!); g--) head.unshift(g - 1);
+    for (let g = a; g !== undefined && g > 0 && remembered[g]!.follows && !gone(remembered[g - 1]!); g--) head.unshift(g - 1);
     const tail: number[] = [];
     const b = this.entries.get(Math.max(pa, pb));
-    for (let g = b; g !== undefined && g + 1 < current.composed.length && current.composed[g + 1]!.follows && !gone(current.composed[g + 1]!); g++) tail.push(g + 1);
+    for (let g = b; g !== undefined && g + 1 < remembered.length && remembered[g + 1]!.follows && !gone(remembered[g + 1]!); g++) tail.push(g + 1);
     for (const g of [...head, ...tail]) taken.add(g);
-    const rest = carried(current.composed.map((c, g) => (taken.has(g) ? null : c)), edited, moved);
-    const joined = [...carried(head.map((g) => current.composed[g]!), edited, moved, true), ...fresh, ...carried(tail.map((g) => current.composed[g]!), edited, moved, true)];
+    const rest = carried(remembered.map((c, g) => (taken.has(g) ? null : c)), edited, moved);
+    const joined = [...carried(head.map((g) => remembered[g]!), edited, moved, true), ...fresh, ...carried(tail.map((g) => remembered[g]!), edited, moved, true)];
     return {
-      pins: current.pins.filter((p) => !(stale(p.a) && stale(p.b))),
+      pins: current.pins.filter((p) => !(stale(p.a) && stale(p.b))).map((p) => (sent.length > 0 ? { ...p, a: rekey(p.a), b: rekey(p.b) } : p)),
       composed: [...rest, ...joined.map((c, i) => (i === 0 ? { ...c, follows: false } : { ...c, follows: true }))],
     };
   }
 
   /**
    * 命令ごとの新しい字の並びを、文書に書き戻す（まだ履歴には入れない）。触ったページの道筋だけを複製し、読み直して
-   * 確かめ、合わなければ元に戻して EditError。書いても同じバイト列になるなら null（文書は変わらない）
+   * 確かめ、合わなければ元に戻して EditError。書いても同じバイト列になるなら null（文書は変わらない）。
+   * annotations は、一緒に送る注釈（annotations() の番号 → 送る向きと長さ）：辞書の、場所を表す項目をずらす
    */
-  private write(patches: Map<TextRun, PlacedGlyph[]>): { changes: Change[]; placedAt: Map<PlacedGlyph, number> } | null {
+  private write(patches: Map<TextRun, PlacedGlyph[]>, annotations: ReadonlyMap<number, readonly [number, number]> = new Map()): { changes: Change[]; placedAt: Map<PlacedGlyph, number> } | null {
     const { editor, text } = this;
     const doc = editor.doc;
     // 書き換える命令のあるコンテンツ：ページの内容（最初の実行）か、フォームの1回の描画
@@ -945,11 +1025,29 @@ export class PageEditor {
       }
     }
     const changes: Change[] = [{ ref: pageRef, before: doc.getObject(pageRef.num, pageRef.gen), after: page }];
+    const sent = [...annotations].map(([index, by]) => ({ annotation: this.annotations()[index]!, by }));
+    for (const { annotation, by } of sent) {
+      const ref = annotation.ref;
+      const before = ref ? doc.getObject(ref.num, ref.gen) : null;
+      if (!ref || !(before instanceof PdfDict)) throw new EditError("an annotation cannot be sent on");
+      changes.push({ ref, before, after: shiftedAnnotation(doc, before, by[0], by[1]) });
+    }
 
     editor.apply(changes);
     const placedAt = new Map<PlacedGlyph, number>();
     try {
-      const problem = verifyWritten(text, editor.page(this.index).text, patches, placedAt);
+      const after = editor.page(this.index);
+      const shifts = new Map(sent.map(({ annotation, by }) => [`${annotation.ref!.num} ${annotation.ref!.gen}`, by]));
+      let problem = verifyWritten(text, after.text, patches, placedAt, shifts);
+      // 注釈：送ったものは、送った先に。ほかは、元のまま
+      const moved = new Map(sent.map(({ annotation, by }) => [annotation, by]));
+      const now = after.annotations();
+      const was = this.annotations();
+      if (!problem && now.length !== was.length) problem = "the annotations of the page changed";
+      for (let i = 0; i < was.length && !problem; i++) {
+        const by = moved.get(was[i]!) ?? [0, 0];
+        if (!was[i]!.box.every((v, k) => Math.abs(v + by[k % 2]! - now[i]!.box[k]!) <= 1e-6 * Math.max(1, Math.abs(v)))) problem = "an annotation is not where it was sent";
+      }
       if (problem) throw new EditError(`the edit was not written back as planned: ${problem}`);
     } catch (e) {
       editor.revert(changes);
@@ -1179,15 +1277,27 @@ function indexAfter(before: PageText, patches: ReadonlyMap<TextRun, readonly Pla
  * ほかの字（同じフォームのほかの描画も）は元の字が元の状態・元の位置にあること。設定して戻した状態が後ろに
  * 残っていないことは、後ろの字の状態と、図形（色・切り抜き）が元のままであることで確かめる。
  * 合わなければ、その説明を返す。placedAt には、patches の字 → 書き戻した後の字の番号 を入れる。
+ * sent は、一緒に送った注釈（参照の「番号 世代」→ 送った向きと長さ）：その外観の字・図形・画像は、送った分だけ先にあること。
  */
-export function verifyWritten(before: PageText, after: PageText, patches: ReadonlyMap<TextRun, readonly PlacedGlyph[]>, placedAt: Map<PlacedGlyph, number>): string | null {
+export function verifyWritten(
+  before: PageText,
+  after: PageText,
+  patches: ReadonlyMap<TextRun, readonly PlacedGlyph[]>,
+  placedAt: Map<PlacedGlyph, number>,
+  sent: ReadonlyMap<string, readonly [number, number]> = new Map(),
+): string | null {
   if (!after.complete) return "the page is not read to the end";
+  /** 送った注釈の外観のものなら、送った向きと長さ */
+  const sentBy = (annotation: PdfRef | null) => (annotation ? sent.get(`${annotation.num} ${annotation.gen}`) : undefined);
+  /** ユーザー空間の値が、by だけ先にあるか（外観の行列は、ずらした /Rect から計算し直される：最後の桁は変わりうる） */
+  const near = (now: number, was: number, by: number) => Math.abs(was + by - now) <= 1e-9 * Math.max(1, Math.abs(was), Math.abs(by));
   let at = 0;
   for (let r = 0; r < before.runs.length; r++) {
     const run = before.runs[r]!;
     const glyphs = patches.get(run) ?? originalGlyphs(run, before.chars);
     const hidden = run.count > 0 ? before.chars[run.first]!.hidden : null;
     const scale = Math.max(Math.abs(run.matrix[0]) + Math.abs(run.matrix[2]), Math.abs(run.matrix[1]) + Math.abs(run.matrix[3]));
+    const by = sentBy(run.annotation);
     for (let k = 0; k < glyphs.length; k++, at++) {
       const want = glyphs[k]!;
       const c = after.chars[at];
@@ -1202,17 +1312,25 @@ export function verifyWritten(before: PageText, after: PageText, patches: Readon
       const sameFont = got.font === style.font || (isFallbackFont(got.font) && isFallbackFont(style.font));
       const lift = got.rise - style.rise;
       if (
-        !sameFont || got.fontSize !== style.fontSize || got.scaling !== style.scaling || (lift !== 0 && (!want.edited || style.font.vertical)) || got.renderMode !== style.renderMode ||
+        !sameFont || got.fontSize !== style.fontSize || got.scaling !== style.scaling || (lift !== 0 && ((!want.edited && !want.carried) || style.font.vertical)) || got.renderMode !== style.renderMode ||
         !sameColor(got.fill, style.fill) || !sameColor(got.stroke, style.stroke) || got.fillAlpha !== style.fillAlpha || got.strokeAlpha !== style.strokeAlpha ||
         got.charSpacing !== run.charSpacing || got.wordSpacing !== run.wordSpacing || got.context !== run.context || got.execution !== run.execution ||
         (hidden !== null && c.hidden !== hidden)
       )
         return `${where}: the text state changed`;
       const unit = Math.abs(style.font.vertical ? style.fontSize : style.fontSize * style.hScale);
+      if (by) {
+        // 送った注釈の外観の字：外観の中では元のまま、ページの上では送った分だけ先
+        if (!got.matrix.every((v, i) => near(v, run.matrix[i]!, i < 4 ? 0 : by[i - 4]!))) return `${where}: the appearance of an annotation is not where it was sent`;
+        for (const axis of [0, 1] as const) {
+          if (!(Math.abs(c.pen[axis] - want.pen[axis]) <= 1e-9 * Math.max(1, Math.abs(want.pen[axis])))) return `${where}: at ${c.pen[axis]}, expected ${want.pen[axis]}`;
+        }
+        continue;
+      }
       if (style === run && got.matrix.every((v, i) => v === run.matrix[i])) {
         // 置いた実行の行の上：ペンの位置で比べる（立ち上がりで置いた字は、ペンから、その分だけ上）
         for (const axis of [0, 1] as const) {
-          const tolerance = want.edited ? 1e-7 * unit + 1e-9 : 1e-9 * Math.max(1, Math.abs(want.pen[axis]));
+          const tolerance = want.edited || want.carried ? 1e-7 * unit + 1e-9 : 1e-9 * Math.max(1, Math.abs(want.pen[axis]));
           const at = c.pen[axis] + (axis === 1 ? lift : 0);
           if (!(Math.abs(at - want.pen[axis]) <= tolerance)) return `${where}: at ${at}, expected ${want.pen[axis]}`;
         }
@@ -1220,7 +1338,7 @@ export function verifyWritten(before: PageText, after: PageText, patches: Readon
       }
       // 別の行・別の状態で描いた字：ユーザー空間の字の行列で比べる。行の行列 × CTM の向きと拡大は style のもの、
       // 原点は want.pen を置いた実行の空間から移した点（立ち上がりの分だけ、字の縦の向きにずれる）
-      if (!want.edited) return `${where}: a glyph that was not edited is drawn elsewhere`;
+      if (!want.edited && !want.carried) return `${where}: a glyph that was not edited is drawn elsewhere`;
       const m = style.matrix;
       const h = run.matrix;
       const size = style.fontSize;
@@ -1237,13 +1355,15 @@ export function verifyWritten(before: PageText, after: PageText, patches: Readon
     }
   }
   if (at !== after.chars.length) return `${after.chars.length} glyphs on the page, expected ${at}`;
-  // 図形：数・色・不透明度・範囲・切り抜きが元のまま
+  // 図形：数・色・不透明度・範囲・切り抜きが元のまま（送った注釈の外観のものは、範囲と切り抜きが、送った分だけ先）
+  const boxes = (by: readonly [number, number] | undefined) => (x: readonly number[] | null, y: readonly number[] | null) =>
+    x === null || y === null ? x === y : x.every((v, k) => (by ? near(y[k]!, v, by[k % 2]!) : v === y[k]));
   if (after.shapes.length !== before.shapes.length) return `${after.shapes.length} shapes, expected ${before.shapes.length}`;
   for (let i = 0; i < before.shapes.length; i++) {
     const a = before.shapes[i]!;
     const b = after.shapes[i]!;
     const paint = (x: { color: Color; alpha: number } | null, y: { color: Color; alpha: number } | null) => (x === null || y === null ? x === y : sameColor(x.color, y.color) && x.alpha === y.alpha);
-    const box = (x: readonly number[] | null, y: readonly number[] | null) => (x === null || y === null ? x === y : x.every((v, k) => v === y[k]));
+    const box = boxes(sentBy(a.annotation));
     // （命令の番号は、状態を設定する命令を足すとずれるので比べない）
     if (a.execution !== b.execution || !paint(a.fill, b.fill) || !paint(a.stroke, b.stroke) || !box(a.box, b.box) || !box(a.clip, b.clip) || a.lines.length !== b.lines.length || a.throughText !== b.throughText || a.hidden !== b.hidden)
       return `shape ${i} changed`;
@@ -1253,7 +1373,7 @@ export function verifyWritten(before: PageText, after: PageText, patches: Readon
   for (let i = 0; i < before.images.length; i++) {
     const a = before.images[i]!;
     const b = after.images[i]!;
-    const box = (x: readonly number[] | null, y: readonly number[] | null) => (x === null || y === null ? x === y : x.every((v, k) => v === y[k]));
+    const box = boxes(sentBy(a.annotation));
     if (a.execution !== b.execution || a.kind !== b.kind || !box(a.box, b.box) || !box(a.clip, b.clip) || a.alpha !== b.alpha || a.throughText !== b.throughText || a.hidden !== b.hidden) return `image ${i} changed`;
   }
   return null;

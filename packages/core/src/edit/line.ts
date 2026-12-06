@@ -178,6 +178,35 @@ export function penScale(run: TextRun, direction: Vector): number {
   return dot(penAxis(run), direction);
 }
 
+/**
+ * どの行にも入らなかった重ね書き：行にある先の字 → その重ね書き。行の推定は、重ね書きを、内容の順で続く行に入れる。
+ * 文をひととおり描いた後で、もう一度重ねて描いた字（別の色・別のレイヤーの重ね）は、先の字の行から離れていて、
+ * どの行にも入らない。先の字のセルにまとめないと、直した・送った字の上に、元の字が残る
+ */
+const strays = new WeakMap<TextLayout, Map<number, number[]>>();
+function strayCopies(layout: TextLayout): Map<number, number[]> {
+  let out = strays.get(layout);
+  if (out) return out;
+  out = new Map();
+  const placed = new Set<number>();
+  for (const l of layout.lines) for (const c of l.chars) placed.add(c);
+  for (const d of layout.duplicates.keys()) {
+    if (placed.has(d)) continue;
+    let p = d;
+    for (let k = 0; k < 8 && !placed.has(p); k++) {
+      const q = layout.duplicates.get(p);
+      if (q === undefined) break;
+      p = q;
+    }
+    if (!placed.has(p)) continue;
+    const list = out.get(p);
+    if (list) list.push(d);
+    else out.set(p, [d]);
+  }
+  strays.set(layout, out);
+  return out;
+}
+
 /** 行を、編集できる要素の列にする */
 export function editableLine(text: Pick<PageText, "chars" | "executions" | "complete">, layout: TextLayout, line: TextLine): EditableLine {
   const { chars, complete } = text;
@@ -208,6 +237,16 @@ export function editableLine(text: Pick<PageText, "chars" | "executions" | "comp
     const list = copies.get(p);
     if (list) list.push(i);
     else copies.set(p, [i]);
+  }
+  // どの行にも入らなかった重ね書きは、先の字のセルに
+  const stray = strayCopies(layout);
+  for (const i of line.chars) {
+    const far = stray.get(i);
+    if (!far) continue;
+    const p = primary(i);
+    const list = copies.get(p);
+    if (list) list.push(...far);
+    else copies.set(p, [...far]);
   }
 
   const elements: LineElement[] = [];

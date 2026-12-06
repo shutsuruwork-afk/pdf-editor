@@ -329,7 +329,7 @@ perf_patterns_tiling_colored.pdf	1	7/7	11/11	0	same	drawn	drawn
 perf_shadings_axial_radial.pdf	1	9/9	11/11	0	same	drawn	nothing:U+48
 perf_shadings_mesh_patches.pdf	1	0/0	0/0	0	-	-	-
 perf_structure_colorspace_fills.pdf	1	0/0	0/0	0	-	-	-
-perf_structure_forms.pdf	1	742/769	6/6	0	-	-	-
+perf_structure_forms.pdf	1	740/769	6/6	0	-	-	-
 perf_structure_shared_resources.pdf	3	183/183	29/29	0	same	drawn	drawn
 perf_text_cff_embedded_variants.pdf	1	223/223	9/11	0	same	drawn	drawn
 perf_text_cmap_mixed.pdf	1	50/101	5/5	0	same	drawn	drawn

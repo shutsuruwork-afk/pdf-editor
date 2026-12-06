@@ -199,6 +199,14 @@ async function linesOf(data: Uint8Array): Promise<string[][]> {
   return Array.from({ length: editor.pageCount }, (_, i) => editor.page(i).lines.map(lineText));
 }
 
+/** 保存されたPDFの1ページ目の行と、ベースラインの高さ */
+async function rowsOf(data: Uint8Array): Promise<[string, number][]> {
+  const doc = PdfDocument.load(new Uint8Array(data));
+  await loadPredefined(predefinedResources(doc));
+  const page = new DocumentEditor(doc).page(0);
+  return page.lines.map((l) => [lineText(l), Math.round(-l.baseline * 10) / 10]);
+}
+
 /** 選択の枠のすべて（行ごとに1つ。ページの枠の左上からの CSS px の、左・上・右・下） */
 const selections = (page: Page, n: number) =>
   page.evaluate(
@@ -220,17 +228,20 @@ const RAGGED = ["aaaa bbbb cccc dddd eeee", "ffff gggg hhhh iiiiiii", "kkkk llll
 
 /**
  * 1ページ（300×200pt）：RAGGED の段落（20, 170 から、行送り 12）と、離れた下に Helvetica 12pt の "Other text."（20, 60）。
- * clipped なら、段落の行を1行ずつ切り抜いて描く（字を別の行へ動かせない）
+ * clipped なら、段落の行を1行ずつ切り抜いて描く（字を別の行へ動かせない）。extra は、後ろに足す内容。top と count を
+ * 渡すと、段落の初めの count 行だけを、高さ top から置く（"Other text." は置かない）
  */
-function paragraphs(clipped = false): Buffer {
+function paragraphs(clipped = false, extra = "", top = 170, count = RAGGED.length): Buffer {
+  const rows = RAGGED.slice(0, count);
   const lines = clipped
-    ? RAGGED.map((l, i) => `q 10 ${167 - 12 * i} 280 12 re W n BT /F2 10 Tf 20 ${170 - 12 * i} Td (${l}) Tj ET Q`).join(" ")
-    : `BT /F2 10 Tf 20 170 Td ${RAGGED.map((l, i) => `${i ? "0 -12 Td " : ""}(${l}) Tj`).join(" ")} ET`;
+    ? rows.map((l, i) => `q 10 ${top - 3 - 12 * i} 280 12 re W n BT /F2 10 Tf 20 ${top - 12 * i} Td (${l}) Tj ET Q`).join(" ")
+    : `BT /F2 10 Tf 20 ${top} Td ${rows.map((l, i) => `${i ? "0 -12 Td " : ""}(${l}) Tj`).join(" ")} ET`;
+  const other = top === 170 ? "BT /F1 12 Tf 20 60 Td (Other text.) Tj ET" : "";
   return makePdf([
     "<< /Type /Catalog /Pages 2 0 R >>",
     "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
     "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R /F2 6 0 R >> >> >>",
-    { dict: "", stream: `${lines} BT /F1 12 Tf 20 60 Td (Other text.) Tj ET` },
+    { dict: "", stream: `${lines} ${other} ${extra}` },
     "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
     "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>",
   ]);
@@ -825,22 +836,54 @@ describe("editing text in place in a real browser", () => {
     await s.context.close();
   }, 90_000);
 
-  it("tells when added lines run into what follows, and why a paragraph cannot be rewrapped", async () => {
-    // 行のすぐ下に、別の行がある：改行で足した行は、下の行に重なる（後ろに続くものは、まだ送らない）
+  it("sends on what follows added lines, tells when it cannot and why, and why a paragraph cannot be rewrapped", async () => {
+    // 行のすぐ下に、別の行がある：改行で足した行の分だけ、下の行を送る（重ならない）。つなぎ直すと、元の画に戻る
     const s = await openEditor({ init: NO_PICKER });
+    const untouched = await picture(s.page, 1);
     await s.page.mouse.click(...(await at(s.page, 1, 60, 154)));
     await press(s.page, 1, "Enter");
-    const overlapping = notice(s.page).filter({ hasText: "行が増えて、下にある文字や図に重なりました" });
-    await overlapping.waitFor();
-    // 足した行に打ち続けても、重なっている間は知らせる。段落をつなぎ直して、足した行がなくなれば、知らせない
-    await type(s.page, 1, "x");
-    expect(await overlapping.count()).toBe(1);
+    // （"World" が、元の次の行の高さに入る。次の行と、その段落に続く見えない字の行は、1行ぶん下へ）
+    expect(await rowsOf((await download(s.page)).data)).toEqual([["Hello ", 150], ["World", 120], ["Second line", 90], ["ghost", 60]]);
+    expect(await notice(s.page).filter({ hasText: "行が増えて" }).count()).toBe(0);
     await press(s.page, 1, "Backspace");
-    expect(await overlapping.count()).toBe(1);
-    await press(s.page, 1, "Backspace");
-    expect(await overlapping.count()).toBe(0);
+    expect(await picture(s.page, 1)).toBe(untouched);
     expect(s.problems).toEqual([]);
     await s.context.close();
+
+    // 段落のすぐ下に罫線：図・罫線は、まだ送れない。足した行は罫線に重なり、送れない理由と一緒に知らせる
+    const r = await openEditor({ init: NO_PICKER }, paragraphs(false, "20 126 m 164 126 l S"), 1);
+    await r.page.mouse.click(...(await inRow(r.page, 3, 5)));
+    await press(r.page, 1, "Enter");
+    const overlapping = notice(r.page).filter({ hasText: "行が増えて、下にある文字や図に重なりました（図・罫線・画像を送ることは、まだできません）" });
+    await overlapping.waitFor();
+    // 足した行に打ち続けても、重なっている間は知らせる。段落をつなぎ直して、足した行がなくなれば、知らせない
+    await type(r.page, 1, "x");
+    expect(await overlapping.count()).toBe(1);
+    await press(r.page, 1, "Backspace");
+    expect(await overlapping.count()).toBe(1);
+    await press(r.page, 1, "Backspace");
+    expect(await overlapping.count()).toBe(0);
+    expect(r.problems).toEqual([]);
+    await r.context.close();
+
+    // ページの下の端の近くの段落（30・18）：足した行（6）がページに収まる間は、何も知らせない。次の行（-6）は
+    // ページの外：描いても見えないことを知らせる。打ち続けても、出ている間は知らせる。つなぎ直せば、知らせない
+    const low = await openEditor({ init: NO_PICKER }, paragraphs(false, "", 30, 2), 1);
+    await low.page.mouse.click(...(await at(low.page, 1, 20 + 6 * 5, 21)));
+    await press(low.page, 1, "Enter");
+    expect(await notice(low.page).filter({ hasText: "行が増えて" }).count()).toBe(0);
+    for (let i = 0; i < 4; i++) await low.page.keyboard.press("ArrowRight");
+    await press(low.page, 1, "Enter");
+    const beyond = notice(low.page).filter({ hasText: "行が増えて、ページの外にはみ出しました。" });
+    await beyond.waitFor();
+    expect(await rowsOf((await download(low.page)).data)).toEqual([[RAGGED[0], 30], ["ffff ", 18], ["gggg", 6], [" hhhh iiiiiii", -6]]);
+    await type(low.page, 1, "x");
+    expect(await beyond.count()).toBe(1);
+    await press(low.page, 1, "Backspace");
+    await press(low.page, 1, "Backspace");
+    expect(await beyond.count()).toBe(0);
+    expect(low.problems).toEqual([]);
+    await low.context.close();
 
     // 行ごとに切り抜いて描いた段落：字を別の行へ動かせない。改行・行をまたぐ編集は、理由を伝えて、何も変えない
     const c = await openEditor({ init: NO_PICKER }, paragraphs(true), 1);

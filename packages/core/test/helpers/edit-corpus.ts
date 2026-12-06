@@ -155,7 +155,11 @@ function lineCounts(before: PageText, line: EditableLine): Map<string, number> {
  * 独立した実装（qpdf・poppler）を呼ぶ道具。一時ファイルは、テストの終わりに消す。
  * write：バイト列をファイルに書く。qpdf：qpdf --check の判定の悪さ（0：よい、1：警告、2：誤り）。render：下の説明。
  */
-export function externalTools(name: string): { write: (data: Uint8Array) => string; qpdf: (path: string, pw: string) => number; render: (path: string, pw: string, page: number) => Image | null } {
+export function externalTools(name: string): {
+  write: (data: Uint8Array) => string;
+  qpdf: (path: string, pw: string) => number;
+  render: (path: string, pw: string, page: number, timeout?: number, dpi?: number) => Image | null;
+} {
   const tmp = mkdtempSync(join(tmpdir(), `pdf-editor-${name}-`));
   afterAll(() => rmSync(tmp, { recursive: true, force: true }));
   let counter = 0;
@@ -171,17 +175,17 @@ export function externalTools(name: string): { write: (data: Uint8Array) => stri
   };
   /**
    * ページ（0 から）を描いた画素。描けなければ null。時間切れは結果を時間に左右させない（機械の速さで合否が揺れる）
-   * ため、長い時間でもう一度描く。それでも時間切れなら null
+   * ため、長い時間でもう一度描く。それでも時間切れなら null。dpi は解像度（既定は DPI）
    */
-  const render = (path: string, pw: string, page: number, timeout = RENDER_TIMEOUT): Image | null => {
+  const render = (path: string, pw: string, page: number, timeout = RENDER_TIMEOUT, dpi = DPI): Image | null => {
     const prefix = join(tmp, `r${counter++}`);
     const n = String(page + 1);
-    const r = spawnSync("pdftoppm", ["-r", String(DPI), "-f", n, "-l", n, "-cropbox", "-singlefile", ...(pw ? ["-upw", pw] : []), path, prefix], { timeout });
+    const r = spawnSync("pdftoppm", ["-r", String(dpi), "-f", n, "-l", n, "-cropbox", "-singlefile", ...(pw ? ["-upw", pw] : []), path, prefix], { timeout });
     if (r.error && (r.error as NodeJS.ErrnoException).code === "ENOENT") throw r.error;
     const file = `${prefix}.ppm`;
     if (r.error && (r.error as NodeJS.ErrnoException).code === "ETIMEDOUT" && timeout < RENDER_TIMEOUT_LONG) {
       rmSync(file, { force: true });
-      return render(path, pw, page, RENDER_TIMEOUT_LONG);
+      return render(path, pw, page, RENDER_TIMEOUT_LONG, dpi);
     }
     if (r.status !== 0 || !existsSync(file)) {
       rmSync(file, { force: true });

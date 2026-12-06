@@ -101,7 +101,24 @@ const REFUSED: Record<ReflowProblem, string> = {
 const refused = (problem: ReflowProblem) => `${REFUSED[problem]}、改行や行をまたぐ編集はできません（行の中の文字は書き換えられます）。`;
 
 const CANNOT = "この箇所は、ほかを変えずに書き換えることができないため、編集しませんでした。";
-const OVERLAP = "行が増えて、下にある文字や図に重なりました（後ろに続くものを送ることは、まだできません）。";
+const OVERLAP = "行が増えて、下にある文字や図に重なりました";
+/** 後ろに続くものを、送りきれなかった理由（足した行が、下のものに重なったとき） */
+const HELD: Record<NonNullable<EditResult["held"]>, string> = {
+  page: "後ろに続くものを、ページの下の端より先へは送れません",
+  container: "後ろに続くものを、囲みや地の色の外へは送れません",
+  pinned: "ページ番号や柱など、どのページにも同じ所にあるものは動かしません",
+  held: "下にあるものが隣の段とつながっているため、送れません",
+  fixed: "図・罫線・画像を送ることは、まだできません",
+  unwritable: "この文書の文字の描き方では、後ろに続く行を送れません",
+};
+/**
+ * 足した行が収まらなかったときの知らせ（収まっていれば null）：下のものに重なった（送りきれなかった理由を添える）か、
+ * ページの外に出た（描いても見えない）。送りきれなくても、空いた所に収まっていれば、知らせない
+ */
+const crowded = (result: EditResult): string | null => {
+  if (result.overlap) return `${OVERLAP}${result.held ? `（${HELD[result.held]}）` : ""}。${result.outside ? "ページの外にはみ出した行もあります。" : ""}`;
+  return result.outside ? "行が増えて、ページの外にはみ出しました。" : null;
+};
 
 /** 行の形（基準線・両端・文字列）。編集の前後で同じなら、その行は動いていない */
 export function lineKey(line: EditableLine): string {
@@ -220,10 +237,11 @@ export class EditSession {
     return { text, id: ++this.notices, ...(tone ? { tone } : {}) };
   }
 
-  /** 編集の後の知らせ：足した行の重なりと、似た書体で補った字（小さく） */
+  /** 編集の後の知らせ：足した行が収まらなかったこと（重なり・はみ出しと、その理由）と、似た書体で補った字（小さく） */
   private told(result: EditResult): Notice | null {
     const used = result.similar ?? [];
-    if (result.overlap) return this.say(used.length > 0 ? `${OVERLAP}${similarNotice(used)}` : OVERLAP);
+    const full = crowded(result);
+    if (full) return this.say(used.length > 0 ? `${full}${similarNotice(used)}` : full);
     return used.length > 0 ? this.say(similarNotice(used), "info") : null;
   }
 

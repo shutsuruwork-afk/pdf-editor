@@ -119,17 +119,17 @@ describe("editing a paragraph: rewrapping", () => {
     expect(editor.canUndo).toBe(false);
   });
 
-  it("adds lines below the paragraph when it grows, and tells when they run into what follows", () => {
-    const below = "BT /F2 10 Tf 100 652 Td (Next section) Tj ET";
+  it("adds lines below the paragraph when it grows, and tells when they run into what cannot be sent on", () => {
+    // 下に続く行を送る・送らない（test/flow.test.ts）は別に確かめる。ここでは、動かせないもの（罫線）に当たる行
+    const below = "100 654 m 244 654 l S";
     for (const [rest, overlap] of [["", false], [below, true]] as const) {
       const editor = open(`${stack(100, 700, RAGGED)} ${rest}`);
       const r = insert(editor, "qqqq.", " rrrr ssss tttt uuuu", 5);
-      expect(r).toMatchObject({ changed: true, added: 1, overlap });
+      expect(r).toMatchObject({ changed: true, added: 1, overlap, sent: 0 });
+      expect(r.held).toBe(rest ? "fixed" : undefined);
       expect(read(editor)[0]).toEqual([...RAGGED.slice(0, 3), "pppppp qqqq. rrrr ssss ", "tttt uuuu"]);
       // 足した行は、最後の行の下に、同じ行送りで
       expect(where(editor, "tttt")).toEqual([100, 652]);
-      // 後ろに続くものは、動かさない
-      if (rest) expect(where(editor, "Next")).toEqual([100, 652]);
       // 足した行は覚えている：行を足さない次の編集でも、重なっている間は知らせる
       expect(replace(editor, "aaaa", "aaa")).toMatchObject({ changed: true, added: 0, overlap });
       expect(type(editor, "bbbb", "b")).toEqual({ line: 0, index: 5 });
