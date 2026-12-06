@@ -109,11 +109,14 @@ function pickInsertion(line: EditableLine, random: () => number): { index: numbe
     i = j;
   }
   if (words.length === 0) return { index: 0, text: "" };
-  const cells = (from: number, to: number) => e.slice(from, to).map((x) => (x as LineCell).text).join("");
+  // 結合する字（前の字に重ねる印。送りがない）は入れない：同じ印のすぐ隣に入れると、同じ場所に同じ字が重なり、
+  // 重ね書き（見える字は1つ）として読まれるので、入れた字として確かめられない
+  const cells = (from: number, to: number) => e.slice(from, to).map((x) => (x as LineCell).text).filter((t) => !/^\p{M}+$/u.test(t)).join("");
   const pick = () => words[Math.floor(random() * words.length)]!;
   if (words.length >= 2) {
     const [a, b, c] = [pick(), pick(), pick()];
-    return { index: a[1], text: ` ${cells(b[0], Math.min(b[1], b[0] + 8))} ${cells(c[0], Math.min(c[1], c[0] + 8))}` };
+    const [first, second] = [cells(b[0], Math.min(b[1], b[0] + 8)), cells(c[0], Math.min(c[1], c[0] + 8))];
+    return { index: a[1], text: first === "" || second === "" ? "" : ` ${first} ${second}` };
   }
   const [from, to] = words[0]!;
   if (to - from < 2) return { index: to, text: cells(from, to) };

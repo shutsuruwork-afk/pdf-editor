@@ -231,6 +231,14 @@ describe("line and paragraph inference", () => {
     expect(layout.lines.map((l) => [l.text, l.chars.length])).toEqual([["Bold", 8]]);
   });
 
+  it("does not take a narrow glyph that is set twice in a row for overprint", () => {
+    // 横に半分に縮めた行：「.」「l」の送り（1.39pt・1.11pt）は、字の大きさの 0.15 倍より狭い。続けた同じ字は、
+    // 送り1つ分だけ離れている（重ね書きは、送りの半分より近い）
+    const { layout } = page("BT /F1 10 Tf 50 Tz 100 700 Td (a..b ill) Tj ET");
+    expect(layout.lines.map((l) => l.text)).toEqual(["a..b ill"]);
+    expect(layout.duplicates.size).toBe(0);
+  });
+
   it("splits paragraphs at extra spacing, a change of size and an early break", () => {
     const { layout } = page(
       [

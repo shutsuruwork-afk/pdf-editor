@@ -28,7 +28,7 @@ import { FontEncoders } from "./encode";
 import { GlyphSources, familyOf } from "./sources";
 import { extendFont, type FontAddition } from "./supplement";
 import type { PdfFont } from "../font/font";
-import { editableLine, inferAnchor, lineText, planLineEdit, withHeld, type Anchor, type EditableLine, type HeldGap, type LineChange } from "./line";
+import { editableLine, inferAnchor, lineText, planLineEdit, withGaps, withHeld, type Anchor, type EditableLine, type HeldGap, type LineChange } from "./line";
 import { planParagraphEdit, type ComposedLine, type Composition, type ParagraphPlan, type Position, type ReflowProblem } from "./paragraph";
 import { EditError, originalGlyphs, patchContent, type PlacedGlyph } from "./patch";
 
@@ -100,6 +100,16 @@ export interface Pin {
  */
 export interface Composed extends Composition {
   readonly rows: readonly (readonly number[])[];
+  /**
+   * 行ごとの、組んだときのベースライン。字の原点から読むベースライン（中央値）は、行にどの字があるかで変わる
+   * （小さい字を少し下げて混ぜた行）：組んだ行は、置いた高さを行の高さとして読む
+   */
+  readonly baselines: readonly number[];
+  /**
+   * 組んだ行の、語の間の隙間（空白の字のない所）：隙間のすぐ後ろの字と、並ぶ隙間の幅。隙間かどうかの推定は、行の
+   * ほかの字にもよる（別の行へ動かした字間が隙間に読めたり、隙間が字間に読めたりする）：組んだ行は、組んだとおりに読む
+   */
+  readonly gaps: readonly { readonly char: number; readonly widths: readonly number[] }[];
   /**
    * 並びの前の項目の段落の、すぐ後ろに続く段落（1つの編集で組んだ段落の並び：改行で分けた2つの段落など）。
    * 読む順は、覚えた並びのとおり（推定の読む順は内容の順にもよるので、分けた段落の順が入れ替わることがある）
@@ -468,7 +478,7 @@ export class PageEditor {
     });
     const read = regroup(inferred, lines, reading.pins);
     this.layout = read.layout;
-    this.lines = read.lines;
+    const placed = [...read.lines];
     let at = 0;
     this.paragraphs = this.layout.paragraphs.map((p) => p.lines.map(() => at++));
     // 覚えた組みの形：段落が、覚えた行のとおり（同じ行が、同じ順）のときにだけ当てる
@@ -480,8 +490,15 @@ export class PageEditor {
       if (own && own.length === rows.length && own.every((l, i) => l === rows[i])) {
         this.compositions.set(p, c);
         this.entries.set(p, g);
+        rows.forEach((l, k) => {
+          const line = placed[l]!.locked ? placed[l]! : withGaps(placed[l]!, c.gaps);
+          const baseline = c.baselines[k] ?? line.baseline;
+          const off = baseline - line.baseline;
+          placed[l] = off !== 0 ? { ...line, baseline, ascent: line.ascent + off, descent: line.descent - off } : line;
+        });
       }
     });
+    this.lines = placed;
   }
 
   /** 段落を前に組み直したときの形（覚えていなければ null） */
@@ -705,7 +722,7 @@ export class PageEditor {
       return { changed: false, rejected: [], caret: plan.caret, index: from.index, position: plan.open > 0 ? null : page.caretOf(plan, rows), added: 0, overlap: false, open: plan.open, anchor: page.locate(plan.anchor, Infinity) };
     }
     // 覚える読み方：組んだ行と段落・その形
-    editor.commit(written?.changes ?? [], { page: this.index, ...this.readingFor(plan, rows, moved, from.line, to.line) });
+    editor.commit(written?.changes ?? [], { page: this.index, ...this.readingFor(plan, rows, moved, from.line, to.line, gaps) });
     editor.hold(this.index, gaps);
     const page = editor.page(this.index);
     const position = plan.open > 0 ? null : page.caretOf(plan, rows);
@@ -798,7 +815,7 @@ export class PageEditor {
    * いた段落（前に分けた段落の残り）とも続ける。ユーザーの読み替え（pins）は、両側とも編集した段落の行のものを除く
    * （行の場所が変わるので、もう当たらない。段落の分かれ方は、覚えた組みが決める）
    */
-  private readingFor(plan: ParagraphPlan, rows: readonly (readonly number[])[], moved: Int32Array | null, first: number, last: number): Reading {
+  private readingFor(plan: ParagraphPlan, rows: readonly (readonly number[])[], moved: Int32Array | null, first: number, last: number, held: readonly HeldGap[]): Reading {
     const current = this.editor.reading(this.index);
     const [pa, pb] = [this.paragraphOf(first), this.paragraphOf(last)];
     const touched: EditableLine[] = [];
@@ -808,7 +825,10 @@ export class PageEditor {
     const fresh: Composed[] = [];
     plan.shapes.forEach((shape, q) => {
       const own = plan.lines.map((l, i) => ({ l, chars: rows[i]! })).filter((x) => x.l.paragraph === q && !x.l.empty && x.chars.length > 0);
-      if (own.length > 0) fresh.push({ rows: own.map((x) => x.chars), shape, chosen: own.map((x) => x.l.chosen), follows: fresh.length > 0 });
+      if (own.length === 0) return;
+      const chars = new Set(own.flatMap((x) => x.chars));
+      const gaps = held.filter((g) => g.side === "before" && chars.has(g.char)).map((g) => ({ char: g.char, widths: g.widths }));
+      fresh.push({ rows: own.map((x) => x.chars), shape, chosen: own.map((x) => x.l.chosen), stretch: own.map((x) => x.l.stretch), baselines: own.map((x) => x.l.baseline), gaps, follows: fresh.length > 0 });
     });
     // 編集した範囲の最初の段落の前・最後の段落の後ろに続いていた、覚えた段落（編集していないもの）
     const gone = (c: Composed) => c.rows.some((row) => row.some((i) => edited.has(i)));
@@ -1008,7 +1028,8 @@ function carried(composed: readonly (Composed | null)[], edited: ReadonlySet<num
     if (!c || c.rows.some((row) => row.some((i) => edited.has(i)))) continue;
     const rows = moved ? c.rows.map((row) => row.map((i) => moved[i] ?? -1)) : c.rows;
     if (rows.some((row) => row.some((i) => i < 0))) continue;
-    out.push({ ...c, rows, follows });
+    const gaps = moved ? c.gaps.map((g) => ({ ...g, char: moved[g.char] ?? -1 })).filter((g) => g.char >= 0) : c.gaps;
+    out.push({ ...c, rows, gaps, follows });
     cut = false;
   }
   return out;

@@ -7,6 +7,7 @@ import { type1Font } from "./helpers/type1";
 import { PdfBuilder, enc } from "./helpers/build";
 import { empty, font as trueTypeFont, simple, square } from "./helpers/truetype";
 import { HELVETICA, build, contentOf, edit, lineOf, lines, open, placed, streamText } from "./helpers/edit";
+import { steadyLead, usualLead, type LineElement } from "../src/edit/line";
 
 describe("editing a line in place", () => {
   it("rewrites only the text-showing operator", () => {
@@ -1101,5 +1102,62 @@ describe("typing a character whose glyph the font's program already has", () => 
     const cid = e.doc.getObject(20, 0) as PdfDict;
     expect(cid.get("W")).toEqual([1, [667, 667], 3, [611]]);
     expect(cid.get("FontDescriptor")).toEqual(new PdfRef(12, 0));
+  });
+});
+
+describe("lines that cannot be edited because of how their glyphs are set", () => {
+  const str = (b: Uint8Array) => String.fromCharCode(...b);
+
+  it("locks a line with right-to-left characters, in the supplementary planes too", () => {
+    const G = simple([square(10, 0, 600, 700)]);
+    const program = str(trueTypeFont({ glyphs: [empty, G, G, G], advances: [500, 600, 600, 600], cmap: [[3, 1, { 65: 1 }]], post: [".notdef", "A", "B", "C"] }));
+    const e = open(
+      "BT /F1 12 Tf 100 700 Td <00010001> Tj 0 -40 Td <00020002> Tj 0 -40 Td <00030003> Tj ET",
+      {
+        10: "<< /Type /Font /Subtype /Type0 /BaseFont /ABCDEF+Test /Encoding /Identity-H /DescendantFonts [20 0 R] /ToUnicode 30 0 R >>",
+        12: "<< /Type /FontDescriptor /FontName /ABCDEF+Test /Flags 4 /FontBBox [0 -200 700 900] /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 /FontFile2 14 0 R >>",
+        14: ["", program],
+        20: "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /ABCDEF+Test /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor 12 0 R /DW 600 /CIDToGIDMap /Identity >>",
+        // A、ヘブライ文字のアレフ、古ハンガリー文字（U+10C80。補助面の、右から左の文字）
+        30: ["", "begincmap 1 begincodespacerange <0000> <FFFF> endcodespacerange 3 beginbfchar <0001> <0041> <0002> <05D0> <0003> <D803DC80> endbfchar endcmap"],
+      },
+      "<< /Font << /F1 10 0 R >> >>",
+    );
+    expect(e.page(0).lines.map((l) => [lineText(l), l.locked])).toEqual([["AA", null], ["\u05d0\u05d0", "bidi"], ["\u{10c80}\u{10c80}", "bidi"]]);
+  });
+
+  it("locks a line whose glyph widths do not agree with where its glyphs are set", () => {
+    // 辞書の字幅は 2000（10pt で 20pt）。字は、1字ごとに 15pt 戻して、5pt おきに描いてある。新しい字を、字幅と
+    // ふつうの字間で置くと、隣の字に重なる。字間を少し詰めただけの行（2行目）は、編集できる
+    const WIDE = `<< /Type /Font /Subtype /Type1 /BaseFont /Wide /FirstChar 65 /LastChar 122 /Widths [${Array(58).fill(2000).join(" ")}] >>`;
+    const e = open("BT /F3 10 Tf 100 700 Td [(S) 1500 (o) 1500 (m) 1500 (e)] TJ 0 -40 Td [(T) 100 (i) 100 (g) 100 (h) 100 (t)] TJ ET", { 12: WIDE }, "<< /Font << /F3 12 0 R >> >>");
+    expect(e.page(0).lines.map((l) => [lineText(l), l.locked])).toEqual([["Some", "metrics"], ["Tight", null]]);
+    expect(() => e.page(0).replace(0, { from: 4, to: 4, text: "x" })).toThrow(EditError);
+  });
+});
+
+describe("the usual letter spacing of lines", () => {
+  /** 字間が leads の行（字の送りは 5） */
+  const cells = (leads: readonly number[], text = "a"): LineElement[] => {
+    let x = 0;
+    return [0, ...leads].map((lead, i) => {
+      const e = { kind: "cell" as const, chars: [i], text, start: x + lead, advance: 5, lead, blank: false };
+      x += lead + 5;
+      return e;
+    });
+  };
+
+  it("is the median over the letters of all the lines given, leaders and punctuation aside", () => {
+    expect(usualLead(cells([0, 0.2, 0, 0.1, 0]))).toBe(0);
+    expect(usualLead(cells([0.1, 0.1]), cells([0.3, 0.3, 0.3]))).toBe(0.3);
+    // 点線（目次の「.....」）の間隔は、語の字間ではない
+    expect(usualLead([...cells([0.1, 0.1]), ...cells([2, 2, 2, 2, 2], ".").map((e) => ({ ...e, lead: 2 }))])).toBe(0.1);
+    expect(usualLead(cells([]))).toBe(0);
+  });
+
+  it("is the line's own only where more than half of its letters are spaced alike", () => {
+    expect(steadyLead(cells([0.5, 0.5, 0.5003, 0.9, 0.1]))).toBe(0.5);
+    expect(steadyLead(cells([0.1, 0.2, 0.3, 0.4]))).toBeNull();
+    expect(steadyLead(cells([]))).toBeNull();
   });
 });

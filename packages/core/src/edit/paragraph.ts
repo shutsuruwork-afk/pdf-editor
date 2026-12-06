@@ -55,6 +55,8 @@ export interface ComposedLine {
   readonly empty: boolean;
   /** 後ろの行の切れ目が、次の語が入るのに折ったもの（作者・ユーザーが選んだ切れ目） */
   readonly chosen: boolean;
+  /** 語の間の広げ方（ふつうの幅の何倍にして組んだか。両端ぞろえのほかは 1） */
+  readonly stretch: number;
   /** 行の字：元からある字（書き戻す前のページの chars の番号）と、新しく入れた字（patches の中の字） */
   readonly chars: readonly number[];
   readonly placed: readonly PlacedGlyph[];
@@ -81,10 +83,15 @@ export interface ParagraphShape {
   readonly shrink: number;
 }
 
-/** 組み直した段落の、覚えておく形：組みの形と、行ごとの「後ろの切れ目は選んだもの」（行の数だけ） */
+/**
+ * 組み直した段落の、覚えておく形：組みの形と、行ごとの「後ろの切れ目は選んだもの」・語の間の広げ方（行の数だけ）。
+ * 広げ方は、描かれた行から読み直すと、組んだときの値に戻らない（行の語の間の中央値から求めるので、行にどの語が
+ * あるかで変わる）：覚えた値を使えば、語の間の広げる前の幅が、次の編集でも同じになる
+ */
 export interface Composition {
   readonly shape: ParagraphShape;
   readonly chosen: readonly boolean[];
+  readonly stretch: readonly number[];
 }
 
 /** 組み直しに使う、ページの読み取り（PageEditor が持つもの） */
@@ -204,6 +211,8 @@ const isBlank = (i: Cell): boolean => (i.kind === "old" ? blankCell(i.e) : i.bla
 /** 語の区切り：空白の字・隙間・行の切れ目 */
 const isSep = (i: Item): boolean => i.kind === "gap" || i.kind === "soft" || (i.kind === "old" && i.e.kind === "gap") || (isCell(i) && isBlank(i));
 const isInk = (i: Item | null | undefined): i is Cell => isCell(i) && !isBlank(i);
+/** 隙間（空白の字のない書体の空白。描かれない） */
+const isGap = (x: Item): boolean => x.kind === "gap" || (x.kind === "old" && x.e.kind === "gap");
 const advanceOf = (i: Item): number => (i.kind === "old" ? (i.e.kind === "cell" ? i.e.advance : i.e.width) : i.kind === "new" ? i.advance : i.kind === "gap" ? i.width : 0);
 const lineOf = (i: OldItem | NewItem): number => (i.kind === "old" ? i.line : i.model.line);
 /** 行の切れ目 items[i] の、文の中での意味（前後の要素から） */
@@ -269,6 +278,8 @@ interface Row {
   readonly kept: boolean;
   /** 後ろの切れ目が、選んだもの（次の語が入るのに折った） */
   readonly chosen: boolean;
+  /** 語の間の広げ方（ふつうの幅の何倍にして組んだか） */
+  readonly stretch: number;
 }
 
 /** 行の、字（空白でない）の終わり */
@@ -378,12 +389,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     else {
       const shape = { ...memos[p]!.shape };
       shapes.push(shape);
-      if (shape.align === "justify") {
-        lines.forEach((l, k) => {
-          const m = median(wordSpaces(l));
-          if (m !== null && m > 0 && shape.space > 0) stretch[first + k] = m / shape.space;
-        });
-      }
+      if (shape.align === "justify") lines.forEach((_, k) => (stretch[first + k] = memos[p]!.stretch[k] ?? 1));
     }
   }
   const bodyStart = (slot: Slot) => slot.start - (slot.wasFirst ? slot.indent : 0);
@@ -724,7 +730,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     if (own && slot.own !== null && whole(slot.own) && own.first === first && (shape.align !== "justify" || own.last === final) && shapes[own.para] === shape) {
       const at = new Map<Item, number>();
       for (const x of items) at.set(x, (x as OldItem).e.start);
-      return { slot, paragraph, first, items, at, start: slot.start, end: slot.end, kept: true, chosen };
+      return { slot, paragraph, first, items, at, start: slot.start, end: slot.end, kept: true, chosen, stretch: stretch[slot.own] ?? 1 };
     }
     // 字の間隔：元の行の場所に残る隣どうしは元のまま、ほかは段落のふつうの間隔（arrange）。行ごと別の場所へ動く
     // ときも同じ（1字ずつ打って語が1つずつ動いても、まとめて動いても、同じ組みになる）
@@ -740,7 +746,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     const start = shape.align === "end" ? slot.end - width : shape.align === "center" ? (slot.start + slot.end) / 2 - width / 2 : startOf(slot, first, shape);
     const at = new Map<Item, number>();
     for (const [x, v] of relative) at.set(x, start + v);
-    return { slot, paragraph, first, items, at, start, end: start + width, kept: false, chosen };
+    return { slot, paragraph, first, items, at, start, end: start + width, kept: false, chosen, stretch: scale };
   }
 
   const caretOf = (): { point: Vector; line: number; index: number } => {
@@ -751,7 +757,10 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
       const row = rowOf.get(item);
       const s = row?.at.get(item);
       if (!row || s === undefined) return null;
-      return { point: point(s + (end ? advanceOf(item) : 0), row.slot.baseline), line: rows.indexOf(row), index: row.items.indexOf(item) + (end ? 1 : 0) };
+      const k = row.items.indexOf(item);
+      // 隙間の終わりは、次の要素の始まり（語の間を広げた行では、隙間も広がっている）
+      const following = end && isGap(item) ? row.at.get(row.items[k + 1]!) : undefined;
+      return { point: point(following ?? s + (end ? advanceOf(item) : 0), row.slot.baseline), line: rows.indexOf(row), index: k + (end ? 1 : 0) };
     };
     if (before && before.kind !== "para" && before.kind !== "soft") {
       const p = at(before, true);
@@ -894,6 +903,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     added: r.slot.own === null,
     empty: !r.items.some(isInk),
     chosen: r.chosen,
+    stretch: r.stretch,
     chars: r.items.flatMap((x) => (x.kind === "old" && x.e.kind === "cell" ? x.e.chars : [])),
     placed: r.items.flatMap((x) => (x.kind === "new" ? (placedAll.get(x) ?? []) : [])),
   }));
@@ -915,7 +925,6 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
   const caretRow = rows[caretRowAt.line] ?? null;
   const trailing: number[] = [];
   let last: ParagraphPlan["last"] = null;
-  const isGap = (x: Item): boolean => x.kind === "gap" || (x.kind === "old" && x.e.kind === "gap");
   /** 字の、書き戻した後の探し方：書き戻す字（命令を書き換えるとき）と、元の字ならその番号 */
   const refOf = (cell: Cell): { placed?: PlacedGlyph; char?: number } => {
     if (cell.kind === "new") return { placed: placedNew.get(cell)! };
@@ -1052,14 +1061,28 @@ function arrange(items: readonly Item[], ctx: Arrange, scale: number, own: numbe
     }
     return 0;
   };
-  /** 区切りを、from から順に置く */
-  const settle = (from: number): number => {
+  /**
+   * 区切りを、from から順に置く。room は、語の間の幅（前の語の終わりから次の語の始まりまで）：隙間は、空白の字が
+   * 残した幅を、元の幅の割合で分け合う（描かれないので、幅は前後の字で決まる。書いてから読み直すと、こう読める）
+   */
+  const settle = (from: number, room?: number): number => {
+    let share = 1;
+    if (room !== undefined) {
+      let [glyphs, gaps] = [0, 0];
+      let before: Item | null = word;
+      for (const s of group) {
+        if (isGap(s)) gaps += advanceOf(s);
+        else glyphs += lead(s, before) + advanceOf(s);
+        before = s;
+      }
+      if (gaps > 0) share = Math.max(0, room - glyphs) / gaps;
+    }
     let cursor = from;
     let before: Item | null = word;
     for (const s of group) {
       const l = lead(s, before);
       at.set(s, cursor + l);
-      cursor += l + advanceOf(s);
+      cursor += l + advanceOf(s) * (isGap(s) ? share : 1);
       before = s;
     }
     return cursor;
@@ -1076,7 +1099,7 @@ function arrange(items: readonly Item[], ctx: Arrange, scale: number, own: numbe
     } else if (group.length === 0) position = wordEnd + lead(item, prev);
     else {
       const natural = between(group, word, item as Cell, ctx, own);
-      settle(wordEnd);
+      settle(wordEnd, natural * scale);
       position = wordEnd + natural * scale;
       seps += natural;
     }
@@ -1169,7 +1192,10 @@ function shapeOf(page: ParagraphPage, lines: readonly EditableLine[], stretch: n
     if (even && inner.length === 1 && natural !== null) {
       const s = spaces[0]!;
       const mean = s.reduce((a, b) => a + b, 0) / Math.max(1, s.length);
-      justified = s.length >= 2 && Math.max(...s) - Math.min(...s) <= 0.02 * mean && Math.abs(mean - natural) > 0.03 * natural;
+      // 広げていない幅：その行が空白の字で空けていれば、その字の送り（書体が違えば、空白の幅も違う：等幅の見出しと
+      // 本文の2行を、広げた行と取り違えない）。隙間で空けていれば、最後の行の語の間
+      const plain = glyphSpace(page, lines[0]!) ?? natural;
+      justified = s.length >= 2 && Math.max(...s) - Math.min(...s) <= 0.02 * mean && Math.abs(mean - plain) > 0.03 * plain;
     }
     if (justified) {
       align = "justify";
@@ -1188,6 +1214,29 @@ function shapeOf(page: ParagraphPage, lines: readonly EditableLine[], stretch: n
   }
   const measure = lines.length >= 2 ? (align === "end" || align === "center" ? Math.max(...lines.map((l) => inkEnd(l) - start(l))) : Math.max(...extent)) : null;
   return { align, indent, pitch, measure, space, spaceGlyph, shrink };
+}
+
+/**
+ * 行の語の間の、広げる前の幅：空白の字だけで空けた語の間の、空白の字の送り（語の間隔 Tw を足す前のもの）の合計の
+ * 中央値。空白の字で空けた語の間がなければ null
+ */
+function glyphSpace(page: ParagraphPage, line: EditableLine): number | null {
+  const { chars } = page.text;
+  const widths: number[] = [];
+  let sum: number | null = null;
+  let seen = false;
+  for (const e of line.elements) {
+    if (e.kind === "cell" && !blankCell(e)) {
+      if (seen && sum !== null && sum > 0) widths.push(sum);
+      [seen, sum] = [true, 0];
+    } else if (e.kind === "gap") sum = null;
+    else if (sum !== null) {
+      const c = chars[e.chars[0]!]!;
+      const [tx, ty] = glyphAdvance(c.glyph, c.font, c.run.fontSize, c.run.charSpacing, 0, c.run.hScale);
+      sum += (c.font.vertical ? ty : tx) * penScale(c.run, line.direction);
+    }
+  }
+  return median(widths);
 }
 
 /** ページの、同じ大きさ（5% 以内）の字の段落の行送り。なければ、字の大きさの 1.2 倍 */

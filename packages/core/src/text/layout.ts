@@ -438,14 +438,17 @@ interface Fragment {
 /**
  * 太字に見せるための重ね書き（同じ字を、ほぼ同じ場所に、同じ大きさで）を見つける。何も描かない字（文字列ごと
  * 重ねて描けば、空白も重なる）は、重ねた先（duplicateOf）だけを残す：行の推定では、もともと字として数えない。
- * 何も描かない字は、送りの半分より近いものだけ（続けて並べた狭い空白・幅のない字を、重ね書きと取り違えない）
+ * 重ね書きは、字の送りの半分より近い：続けて並べた同じ字（狭い字の「..」「ll」、字間を詰めた行、狭い空白）は、
+ * 送り1つ分だけ離れているので、重ね書きと取り違えない。送りのない字（位置を1字ずつ決めて描く書体）は、字の
+ * 大きさだけで決める（何も描かない字は、重ね書きにしない）
  */
 function markDuplicates(chars: readonly TextChar[], glyphs: readonly Glyph[]): void {
   const cells = new Map<string, Glyph[]>();
   for (const g of glyphs) {
     const text = chars[g.index]!.text;
     const advance = chars[g.index]!.advance;
-    const near = g.ink ? 0.15 * g.size : Math.min(0.15 * g.size, 0.5 * Math.hypot(advance[0], advance[1]));
+    const step = Math.hypot(advance[0], advance[1]);
+    const near = step > 0 || !g.ink ? Math.min(0.15 * g.size, 0.5 * step) : 0.15 * g.size;
     if (text === "") continue;
     const cell = g.size * 0.5;
     const kx = Math.floor(g.center[0] / cell);

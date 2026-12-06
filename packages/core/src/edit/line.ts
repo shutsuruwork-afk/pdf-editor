@@ -6,6 +6,7 @@
 // 同じ行の中の編集（Phase 2）なので、行は折り返さず、寄せの基準（始まり・中央・終わり）を保って伸び縮みする。
 
 import { isFallbackFont, type FontGlyph, type PdfFont } from "../font/font";
+import { bidiClass, bidiClassIndex } from "../text/bidi";
 import { glyphAdvance, type PageText, type TextChar, type TextRun } from "../text/extract";
 import { drawsNothing, type TextLayout, type TextLine, type Vector } from "../text/layout";
 import { codeBytes, type EncodedGlyph, type FontEncoders } from "./encode";
@@ -42,7 +43,7 @@ export type LineLock =
   | "invisible" // 見えない字だけの行（スキャンした画像に重ねた文字認識の層、表示されないレイヤーの字など）
   | "direction" // 字が、行の向きに進まない（横書きの字を1字ずつ縦に積んだ行など）
   | "bidi" // 右から左に書く文字を含む
-  | "metrics" // 字幅が分からない字を含む（字幅を書いていない書体・読めない書体）。字の位置を決められない
+  | "metrics" // 字幅が分からない字を含む（字幅を書いていない書体・読めない書体・字幅が字の置き方と合わない行）。字の位置を決められない
   | "container" // 行の字が、複数のコンテンツ（ページとフォームなど）にまたがる
   | "damaged" // 内容のデータが壊れていて、推測で読んだ（書き直すと、ほかの閲覧ソフトでの見え方が変わりうる）
   | "incomplete" // ページの字を最後まで読めなかった
@@ -146,7 +147,15 @@ export function encodeIn(encoders: FontEncoders, font: PdfFont, ch: string): Enc
   return ok ? g : null;
 }
 
-const RTL = /[\p{Script=Hebrew}\p{Script=Arabic}\p{Script=Syriac}\p{Script=Thaana}\p{Script=Nko}]/u;
+/**
+ * 右から左に書く字（双方向の類が R・AL。UAX #9）を含むか。行の向きの推定（src/text/layout.ts）と同じ表で決める：
+ * 文字体系の名前で数えると、補助面の右から左の文字（古ハンガリー文字・アドラム文字など）が漏れる
+ */
+const RTL_CLASSES = new Set([bidiClassIndex("R"), bidiClassIndex("AL")]);
+function rightToLeft(text: string): boolean {
+  for (const ch of text) if (RTL_CLASSES.has(bidiClass(ch.codePointAt(0)!))) return true;
+  return false;
+}
 
 /**
  * 描いても見えない字：描画モードが「見えない」（3・7）、塗り・線の不透明度が 0、表示されない任意コンテンツの中。
@@ -226,7 +235,7 @@ export function editableLine(text: Pick<PageText, "chars" | "executions" | "comp
   else if (executions.size > 1) locked = "container";
   else if ([...executions].some(guessed)) locked = "damaged";
   else if (members.length > 0 && members.every(invisible)) locked = "invisible";
-  else if (members.some((c) => RTL.test(c.text))) locked = "bidi";
+  else if (line.rtl || members.some((c) => rightToLeft(c.text))) locked = "bidi";
   else if (members.some((c) => !measurable(c))) locked = "metrics";
   else if (
     members.some((c) => {
@@ -237,6 +246,7 @@ export function editableLine(text: Pick<PageText, "chars" | "executions" | "comp
     })
   )
     locked = "direction";
+  else if (crowded(elements)) locked = "metrics";
 
   // ベースライン：字の原点の、行送りの向きの座標の中央値
   const origins = cells.map((e) => {
@@ -262,12 +272,51 @@ export function editableLine(text: Pick<PageText, "chars" | "executions" | "comp
 }
 
 /**
+ * 字幅が、字の置き方と合わない行：字の送りに、行のふつうの字間（usualLead）を足すと、次の字が、その字の送りの
+ * 半分より近くに来る。辞書の字幅が実際の字と違い、位置を1字ずつ直して描いてある文書（直す量は字ごとに違う）で、
+ * 新しい字を置くと、隣の字に重なる（読み直すと、重ね書きに読める：重ね書きは、送りの半分より近い字）
+ */
+function crowded(elements: readonly LineElement[]): boolean {
+  const usual = usualLead(elements);
+  return usual < 0 && elements.some((e) => e.kind === "cell" && !e.blank && e.advance > 0 && e.advance + usual < 0.5 * e.advance);
+}
+
+/**
  * 字の送り幅が、文書から決まるか。単純フォントは /Widths（か標準14書体の表）にあるコード。合成フォントは /W になければ
  * /DW と決まっている（§9.7.4.3）。決まらない字は、表示するソフトが代わりの書体の幅で送るので、位置が分からない。
  */
 function measurable(c: TextChar): boolean {
   if (isFallbackFont(c.font)) return false;
   return c.font.kind === "Type0" || c.font.widthDeclared(c.glyph);
+}
+
+/**
+ * 組んだ行を、組んだとおりの隙間で読む：隙間は、覚えた字（gaps）の前にだけある。覚えた字の前は、覚えた数の隙間に
+ * 分け（withHeld の before と同じ）、ほかの字の前に読めた隙間は、字間に戻す。行の終わりの隙間は、そのまま
+ */
+export function withGaps(line: EditableLine, gaps: readonly { readonly char: number; readonly widths: readonly number[] }[]): EditableLine {
+  const own = gaps.filter((g) => line.elements.some((e) => e.kind === "cell" && e.chars.includes(g.char)));
+  const held = own.length > 0 ? withHeld(line, own.map((g) => ({ ...g, side: "before" as const }))) : line;
+  const kept = new Set(own.map((g) => g.char));
+  const elements: LineElement[] = [];
+  /** 前の字の後ろに並ぶ隙間 */
+  let pending: LineGap[] = [];
+  let seen = false;
+  let changed = false;
+  for (const e of held.elements) {
+    if (e.kind === "gap") {
+      pending.push(e);
+      continue;
+    }
+    if (pending.length > 0 && seen && !e.chars.some((c) => kept.has(c))) {
+      elements.push({ ...e, lead: e.lead + pending.reduce((sum, g) => sum + g.width, 0) });
+      changed = true;
+    } else elements.push(...pending, e);
+    pending = [];
+    seen = true;
+  }
+  elements.push(...pending);
+  return changed ? { ...held, elements, stops: stopsOf(elements) } : held;
 }
 
 /** 終わりの隙間を除いた、要素の数 */
