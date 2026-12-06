@@ -1,7 +1,7 @@
 // フォントに字を足す（src/edit/supplement.ts）：TrueType の書体の辞書とプログラムを、前からのコードを変えずに広げる。
 // 描画の確かめ（poppler が足した字を取り寄せ元と同じに描く）は、コーパスの gate にある。
 import { describe, expect, it } from "vitest";
-import { EditError, FontEncoders, FontLoader, PdfDict, PdfDocument, PdfName, PdfRef, PdfStream, extendFont, parseSfnt, pdfjsGlyphs, popplerGlyphs, trueTypeOutline, type PdfObject } from "../src";
+import { EditError, FontEncoders, FontLoader, PdfDict, textSpacePath, PdfDocument, PdfName, PdfRef, PdfStream, extendFont, parseSfnt, pdfjsGlyphs, popplerGlyphs, trueTypeOutline, type PdfObject } from "../src";
 import { PdfBuilder, enc } from "./helpers/build";
 import { empty, font, simple, square } from "./helpers/truetype";
 
@@ -163,6 +163,17 @@ describe("extending a simple TrueType font", () => {
     expect([f.drawnAlike(a!), f.drawnAlike(b!)]).toEqual([false, true]);
     expect(new FontEncoders().of(f).encode("A")).toBeNull();
     expect(new FontEncoders().of(f).encode("B")?.bytes).toEqual(Uint8Array.of(66));
+  });
+
+  it("gives a glyph's outline in text space, for drawing typed characters at once", () => {
+    const doc = pdf(winAnsi, program([[3, 1, { 65: 1, 66: 2 }]]));
+    const f = new FontLoader(doc).load(ref);
+    const path = textSpacePath(f, f.decode(Uint8Array.of(65))[0]!)!;
+    const xs = path.map((s) => s.x);
+    const ys = path.map((s) => s.y);
+    expect([Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)].map((v) => Math.round(v * 1000) / 1000)).toEqual([0.01, 0, 0.6, 0.7]);
+    // 字形のないコード（ここでは 67）は null
+    expect(textSpacePath(f, f.decode(Uint8Array.of(67))[0]!)).toBeNull();
   });
 
   it("adds to an existing /ToUnicode, after what it already maps", () => {

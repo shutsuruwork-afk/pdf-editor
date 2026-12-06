@@ -26,6 +26,10 @@ export function open(data: Uint8Array, password: string): Opened {
     wasmUrl: asset("wasm"),
     iccUrl: asset("iccs"),
     enableXfa: false,
+    // 字は書体の輪郭をそのまま塗る（ブラウザの字の描画に任せない）。打った字の即時の映し（edit/echo.ts）も輪郭を
+    // 塗るので、描き直しが届いたときに字の縁の見え方が変わらない（ブラウザの字の描画は字形を画素に合わせる）。
+    // ブラウザごとの字の描画の違いにも左右されない
+    disableFontFace: true,
   });
   return { promise: task.promise, destroy: () => task.destroy() };
 }

@@ -35,6 +35,18 @@
   `src/edit/similar-fonts.json`（gate の `similar-fonts` が書体から作ったものと同じか確かめる）。書体のファイルは
   `vite.config.ts` が `scripts/fonts.mts` の置き場所から配信先に置く（ライセンスの OFL.txt も）。
 
+## 即時の映し
+- 打った字は、pdf.js の描き直しを待たずに見せる（`src/edit/echo.ts`）：形の変わった行（段落の組み直しで動いた行も）を
+  core の字形の輪郭で、重ねた層に SVG で描き、前の版の字は字形を背景の色で塗って消す。描き直しが届けば消える。確かに描けないときは描かずに待つ。描き直しは、
+  映しがあれば打つ手が止まってから（`ECHO_WAIT`）。pdf.js は字を輪郭で塗る（`disableFontFace`）ので、映しと同じに
+  見える。重ねた層は `overflow: clip`（送れない。送れると、ページの画とずれる）。
+
+## 快適さ
+- 時間のかかる処理には印（`src/perf.ts` の `timed`。User Timing の measure：edit・rewrite・pdfjs-open・page-render）を
+  付ける。`test/comfort.gate.test.ts` が実在のPDFで、開くまで・打ってから画面に出るまで・画面が固まった時間と、
+  その内訳を測り、予算と比べる（CI では作業の要約に表を出す）。目標は、打った字が 0.1 秒以内に見え、画面が
+  0.05 秒以上固まらないこと。
+
 ## 検査
 - 画面の検査は `test/*.gate.test.ts`（gate だけ。表示は `view`、編集は `edit`。共通の道具は `test/helpers/app.ts`）。本番と同じ `/pdf-editor/` 配下にビルドし、Chromium（Playwright）で開いて
   画素まで確かめる。配信元以外への通信・GET 以外の通信・読み込みの失敗・エラーは、それだけで失敗にする。

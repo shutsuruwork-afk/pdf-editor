@@ -1,9 +1,11 @@
 // ページの上に重ねる編集の層：行の上でのポインターの操作、キャレットと選択（行をまたぐ）の表示、キーボードと IME の入力。
-// 文字はページの画（pdf.js が描いたもの）そのもので、ここには置かない。入力は、キャレットの位置に置いた見えない
+// 文字はページの画（pdf.js が描いたもの）そのもので、ここには置かない（打った直後だけ、描き直しが届くまで、
+// 編集した行を描いて見せる：echo.ts）。入力は、キャレットの位置に置いた見えない
 // textarea で受ける（IME の候補の窓がキャレットのそばに出る。変換中の文字列は、その textarea を見せて表示する）。
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { PageEditor, type EditableLine, type Vector } from "@pdf-editor/core";
 import type { PageGeometry } from "../view/PdfView";
+import { drawEcho } from "./echo";
 import { ordered, type EditSession } from "./session";
 
 /** 行の枠から、これだけ離れたところまでを行の上とみなす（CSS px） */
@@ -40,6 +42,10 @@ export function PageOverlay({ session, page, geometry }: Props) {
     const r = root.current!.getBoundingClientRect();
     return toUser(ev.clientX - r.left, ev.clientY - r.top);
   };
+
+  // 即時の映し（描き直しが届くまで、編集した行を描いて見せる）
+  const echoEditor = snap.echo?.page === page && geometry.rendered !== null && geometry.rendered < snap.revision ? session.page(page) : null;
+  const echo = echoEditor && snap.echo ? drawEcho(echoEditor, snap.echo, geometry) : null;
 
   const selection = snap.selection?.page === page ? snap.selection : null;
   const ghost = snap.ghost?.page === page ? snap.ghost : null;
@@ -219,9 +225,22 @@ export function PageOverlay({ session, page, geometry }: Props) {
       onPointerUp={onPointerUp}
       onPointerCancel={onPointerUp}
       onPointerLeave={() => setHover(null)}
-      style={{ position: "absolute", inset: 0, overflow: "hidden", cursor: hover ? (hover.locked ? "not-allowed" : "text") : "default", userSelect: "none", WebkitUserSelect: "none" }}
+      // overflow は clip（hidden は、キャレットがページの外に出たとき、入力欄を見せようとしてブラウザが層ごと送り、
+      // ページの画とずれる）
+      style={{ position: "absolute", inset: 0, overflow: "clip", cursor: hover ? (hover.locked ? "not-allowed" : "text") : "default", userSelect: "none", WebkitUserSelect: "none" }}
     >
       <svg width="100%" height="100%" style={{ position: "absolute", inset: 0, pointerEvents: "none" }} aria-hidden="true">
+        {echo && (
+          <g data-echo={snap.revision}>
+            {echo.covers.map((points, i) => (
+              <polygon key={i} points={points} fill={echo.background} />
+            ))}
+            {echo.erase && <path d={echo.erase} fill={echo.background} stroke={echo.background} strokeWidth={1.5} strokeLinejoin="round" />}
+            {echo.glyphs.map((g, i) => (
+              <path key={i} d={g.d} fill={g.fill} />
+            ))}
+          </g>
+        )}
         {hovered && (!selection || hover!.line !== selection.focus.line) && (
           <polygon className={hover!.locked ? "line-hover locked" : "line-hover"} points={box(hovered, hovered.stops[0]!, hovered.stops[hovered.stops.length - 1]!)} />
         )}

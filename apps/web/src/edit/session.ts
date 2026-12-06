@@ -1,8 +1,9 @@
 // 編集の状態：どの行のどこにキャレット（選択）があるか、取り消しの履歴、利用者への知らせ。
 // 文字の書き換えそのもの（どの命令をどう書き直すか・段落をどう組み直すか）は core の DocumentEditor が行う。
 // ここは操作を編集に結ぶだけ。
-import { DocumentEditor, EditError, PageEditor, PdfError, type EditResult, type EditableLine, type LineLock, type PdfDocument, type Position, type ReflowProblem, type Vector } from "@pdf-editor/core";
+import { DocumentEditor, EditError, PageEditor, PdfError, textSpacePath, type EditResult, type EditableLine, type LineLock, type PageText, type PdfDocument, type Position, type ReflowProblem, type Vector } from "@pdf-editor/core";
 import similarFonts from "./similar-fonts.json";
+import { timed } from "../perf";
 
 /**
  * 選択。anchor（動かない側）・focus（キャレットのある側）は、行と、その行の要素の境目の番号（同じならキャレット）。
@@ -30,6 +31,25 @@ export interface Notice {
   readonly tone?: "info";
 }
 
+/**
+ * 即時の映し：編集したばかりの行。画面のページの画（pdf.js）は描き直しが届くまで前の版のままなので、そのあいだ、
+ * 前の版の字を背景の色で隠し、今の版の行の字形を描いて見せる（PageOverlay）。
+ */
+export interface Echo {
+  readonly page: number;
+  /**
+   * 続けて編集し始める前の、ページの行の形（lineKey）。今の版の行のうち、ここにない形の行が、映して描く行
+   * （段落の組み直しで動いた行も）
+   */
+  readonly base: ReadonlySet<string>;
+  /**
+   * 編集でなくなった・変わった行の、前の字（隠すもの）と、その編集でなった版。glyphs は字形の輪郭（ユーザー空間の
+   * "M x y L x y C …"。字形の分からない字があれば null）で、quad は行の枠（ユーザー空間の4点、字の大きさの分だけ
+   * 広げたもの）。字形があれば字形だけを隠し（すぐそばの罫線や図を消さない）、なければ枠ごと隠す
+   */
+  readonly covers: readonly { readonly revision: number; readonly quad: readonly Vector[]; readonly glyphs: readonly (readonly number[])[] | null }[];
+}
+
 export interface Snapshot {
   /** 文書の版（変わるたびに増える） */
   readonly revision: number;
@@ -40,6 +60,8 @@ export interface Snapshot {
   readonly canRedo: boolean;
   /** 保存していない変更があるか */
   readonly dirty: boolean;
+  /** 即時の映し（取り消し・やり直しのあとは null：描き直しを待つ） */
+  readonly echo: Echo | null;
 }
 
 /** 字のない所のキャレットで、次に打つ字をどこへ入れるか */
@@ -80,6 +102,51 @@ const refused = (problem: ReflowProblem) => `${REFUSED[problem]}、改行や行�
 
 const CANNOT = "この箇所は、ほかを変えずに書き換えることができないため、編集しませんでした。";
 const OVERLAP = "行が増えて、下にある文字や図に重なりました（後ろに続くものを送ることは、まだできません）。";
+
+/** 行の形（基準線・両端・文字列）。編集の前後で同じなら、その行は動いていない */
+export function lineKey(line: EditableLine): string {
+  const text = line.elements.map((e) => (e.kind === "cell" ? e.text : " ")).join("");
+  return `${line.baseline.toFixed(2)}|${line.stops[0]!.toFixed(2)}|${line.stops[line.stops.length - 1]!.toFixed(2)}|${text}`;
+}
+
+/**
+ * 行の字形の輪郭（ユーザー空間。輪郭ごとに [x0, y0, 種類, …] の数の並び：種類 1 は線で x y、2 は3次の曲線で x1 y1 x2 y2 x y）。
+ * 見えない字は含めない。字形の分からない字があれば null
+ */
+export function lineGlyphs(text: PageText, line: EditableLine): number[][] | null {
+  const out: number[][] = [];
+  for (const element of line.elements) {
+    if (element.kind !== "cell") continue;
+    for (const i of element.chars) {
+      const ch = text.chars[i]!;
+      if (ch.hidden || ch.renderMode === 3 || ch.renderMode === 7) continue;
+      const path = textSpacePath(ch.font, ch.glyph, "glyf");
+      if (!path) {
+        if (ch.text.trim() === "") continue;
+        return null;
+      }
+      const [a, b, c, d, e, f] = ch.matrix;
+      const at = (x: number, y: number) => [a * x + c * y + e, b * x + d * y + f];
+      let contour: number[] | null = null;
+      for (const s of path) {
+        if (s.op === "move") {
+          contour = [...at(s.x, s.y)];
+          out.push(contour);
+        } else if (contour && s.op === "line") contour.push(1, ...at(s.x, s.y));
+        else if (contour && s.op === "curve") contour.push(2, ...at(s.x1, s.y1), ...at(s.x2, s.y2), ...at(s.x, s.y));
+      }
+    }
+  }
+  return out;
+}
+
+/** 行の枠（ユーザー空間の4点）。字のはみ出し（アクセント・斜体）のぶん、字の大きさの 0.2 倍だけ広げる */
+export function lineQuad(line: EditableLine): Vector[] {
+  const margin = 0.2 * line.line.size;
+  const [from, to] = [line.stops[0]! - margin, line.stops[line.stops.length - 1]! + margin];
+  const [top, bottom] = [line.baseline - line.ascent - margin, line.baseline + line.descent + margin];
+  return [PageEditor.point(line, from, top), PageEditor.point(line, to, top), PageEditor.point(line, to, bottom), PageEditor.point(line, from, bottom)];
+}
 
 const isSpace = (line: EditableLine, i: number) => {
   const e = line.elements[i];
@@ -126,7 +193,7 @@ export class EditSession {
       : font
         ? this.say(`この文書には、ライセンスで文書の編集を禁じたフォント（${font.name || "名前のないフォント"}）が含まれているため、編集できません。`)
         : null;
-    this.snapshot = { revision: 0, selection: null, ghost: null, notice, canUndo: false, canRedo: false, dirty: false };
+    this.snapshot = { revision: 0, selection: null, ghost: null, notice, canUndo: false, canRedo: false, dirty: false, echo: null };
   }
 
   readonly subscribe = (listener: () => void): (() => void) => {
@@ -137,7 +204,9 @@ export class EditSession {
   readonly getSnapshot = (): Snapshot => this.snapshot;
 
   private set(change: Partial<Snapshot>): void {
-    this.snapshot = { ...this.snapshot, ...change, revision: this.editor.revision, canUndo: this.editor.canUndo, canRedo: this.editor.canRedo };
+    // 版が変わったのに映しを渡さない変更（取り消しなど）は、映しを消す
+    const echo = "echo" in change ? change.echo! : this.editor.revision === this.snapshot.revision ? this.snapshot.echo : null;
+    this.snapshot = { ...this.snapshot, ...change, echo, revision: this.editor.revision, canUndo: this.editor.canUndo, canRedo: this.editor.canRedo };
     for (const l of this.listeners) l();
   }
 
@@ -382,9 +451,12 @@ export class EditSession {
     const pending = this.pending;
     // 字がすべてなくなったときに、打ち直す範囲：選んで消したならその範囲、1つずつ消したなら最後の字のあった行の全体
     const whole = from.line === to.line ? { from: { line: from.line, index: 0 }, to: { line: from.line, index: origin.elements.length } } : { from, to };
+    // 即時の映しのために、編集の前の行の形と枠を覚える
+    const shapes = page.lines.map((l) => ({ key: lineKey(l), line: l }));
+    const textBefore = page.text;
     let result: EditResult;
     try {
-      result = "at" in change ? page.erase(change.at, change.erase) : page.edit(from, to, change.text, similar ? { similar: true } : {});
+      result = timed("edit", () => ("at" in change ? page.erase(change.at, change.erase) : page.edit(from, to, change.text, similar ? { similar: true } : {})));
     } catch (e) {
       if (!(e instanceof EditError)) throw e;
       const locked = origin.locked ?? page.lines[to.line]!.locked;
@@ -428,7 +500,12 @@ export class EditSession {
     this.undone.length = 0;
     this.run = kind !== null && selection ? { kind, at: selection, space } : null;
     this.pending = next;
-    this.set({ selection, ghost, notice: this.told(result), dirty: true });
+    // 即時の映し：形の変わった・なくなった行の前の枠を隠し、続けて編集している間は、始める前の形を基準に重ねる
+    const now = new Set(after?.lines.map(lineKey) ?? []);
+    const shown = this.snapshot.echo?.page === pageIndex ? this.snapshot.echo : null;
+    const covers = shapes.filter((x) => !now.has(x.key)).map((x) => ({ revision: this.editor.revision, quad: lineQuad(x.line), glyphs: lineGlyphs(textBefore, x.line) }));
+    const echo: Echo = { page: pageIndex, base: shown?.base ?? new Set(shapes.map((x) => x.key)), covers: [...(shown?.covers ?? []), ...covers].slice(-64) };
+    this.set({ selection, ghost, notice: this.told(result), dirty: true, echo });
   }
 
   /** 字をすべて消した段落に、打ち直す：消したことを取り消して、消した範囲を置き換える */

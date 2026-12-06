@@ -5,6 +5,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { PdfRef } from "@pdf-editor/core";
 import type { Opened, PDFDocumentProxy } from "./pdfjs";
+import { timedAsync } from "../perf";
 
 type PdfJs = typeof import("./pdfjs");
 
@@ -17,6 +18,10 @@ export interface ViewPage {
 export interface PageGeometry {
   /** ユーザー空間の点 (x, y) → ページの枠の左上からの CSS px：(a·x + c·y + e, b·x + d·y + f) */
   readonly toView: readonly [number, number, number, number, number, number];
+  /** 今見えているページの画の版（まだ描いていなければ null） */
+  readonly rendered: number | null;
+  /** 今見えているページの画（pdf.js が描いた canvas。ページの枠いっぱいに伸ばしてある） */
+  readonly canvas: () => HTMLCanvasElement | null;
 }
 
 /** 表示する1ページ。index は pdf.js でのページ番号（0始まり）、null なら pdf.js では描けない。大きさは回転後の pt。 */
@@ -66,8 +71,11 @@ export function PdfView({ data, password, pages, source, revision = 0, overlay }
       const pdfjs = await import("./pdfjs");
       if (cancelled) return;
       opened = pdfjs.open(data, password);
-      const pdf = await opened.promise;
-      const slots = await layout(pdf, pages);
+      const o = opened;
+      const { pdf, slots } = await timedAsync("pdfjs-open", async () => {
+        const pdf = await o.promise;
+        return { pdf, slots: await layout(pdf, pages) };
+      });
       if (cancelled) return;
       shown = true;
       setState({ status: "ready", pdfjs, opened, pdf, slots, revision, source });
@@ -177,6 +185,7 @@ function PageSlot({ pdfjs, pdf, slot, number, scale, revision, overlay }: PageSl
     const timer = setTimeout(
       async () => {
         try {
+          const started = performance.now();
           const page = await pdf.getPage(index + 1);
           if (stopped) return;
           const ratio = Math.min(window.devicePixelRatio || 1, Math.sqrt(MAX_CANVAS_PIXELS / (cssWidth * cssHeight)));
@@ -189,6 +198,7 @@ function PageSlot({ pdfjs, pdf, slot, number, scale, revision, overlay }: PageSl
           cancel = () => task.cancel();
           await task.promise;
           if (stopped) return;
+          performance.measure("page-render", { start: started, end: performance.now() });
           el.replaceChildren(canvas);
           drawn.current = { pdf, scale };
           setStatus("rendered");
@@ -221,7 +231,12 @@ function PageSlot({ pdfjs, pdf, slot, number, scale, revision, overlay }: PageSl
           {state === "missing" ? "このページは表示できません" : "このページを描けませんでした"}
         </p>
       )}
-      {index !== null && overlay?.(number - 1, { toView: [t[0]! * scale, t[1]! * scale, t[2]! * scale, t[3]! * scale, t[4]! * scale, t[5]! * scale] })}
+      {index !== null &&
+        overlay?.(number - 1, {
+          toView: [t[0]! * scale, t[1]! * scale, t[2]! * scale, t[3]! * scale, t[4]! * scale, t[5]! * scale],
+          rendered,
+          canvas: () => (holder.current?.firstElementChild instanceof HTMLCanvasElement ? holder.current.firstElementChild : null),
+        })}
     </div>
   );
 }

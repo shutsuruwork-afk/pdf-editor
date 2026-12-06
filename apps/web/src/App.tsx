@@ -4,6 +4,7 @@ import { PageOverlay } from "./edit/PageOverlay";
 import { EditSession, type Snapshot } from "./edit/session";
 import { canChooseDestination, canPickFile, pickFile, saveFile, type SaveHandle } from "./save";
 import { PdfView, type PageGeometry } from "./view/PdfView";
+import { timed } from "./perf";
 
 type Loaded = { name: string; size: number } & ({ doc: PdfDocument } | { error: string });
 /** 読めて、中身まで見られる状態になった文書と、そのとき使ったパスワード。id は開くたびに変わる */
@@ -142,7 +143,10 @@ export function App() {
 
 const SIMILAR_KEY = "pdf-editor.similar";
 
-const IDLE: Snapshot = { revision: 0, selection: null, ghost: null, notice: null, canUndo: false, canRedo: false, dirty: false };
+/** 即時の映しがあるときに、最後の編集から描き直しまで待つ時間（ms） */
+const ECHO_WAIT = 350;
+
+const IDLE: Snapshot = { revision: 0, selection: null, ghost: null, notice: null, canUndo: false, canRedo: false, dirty: false, echo: null };
 const noSubscription = () => () => {};
 const idle = () => IDLE;
 
@@ -151,7 +155,7 @@ type View = { data: Uint8Array; revision: number } | { error: string };
 /** 画面に描くバイト列：保存と同じ、前の版を残さない書き直し（見えているもの＝保存されるもの） */
 function render(doc: PdfDocument, revision: number): View {
   try {
-    return { data: doc.rewrite(), revision };
+    return { data: timed("rewrite", () => doc.rewrite()), revision };
   } catch (err) {
     // 書き出せない文書（カタログがないなど）は、描くものもない
     if (!(err instanceof PdfError)) throw err;
@@ -206,10 +210,11 @@ function Workspace({ doc, password, name, source, onDirty }: { doc: PdfDocument;
         setLatest(render(doc, snap.revision));
         cost.current = performance.now() - started;
       },
-      Math.min(250, cost.current),
+      // 打った字をすぐ映しているあいだは、打つ手が止まるまで描き直しを待つ（打つたびに画面を止めない）
+      snap.echo ? Math.max(ECHO_WAIT, cost.current) : Math.min(250, cost.current),
     );
     return () => clearTimeout(timer);
-  }, [doc, snap.revision]);
+  }, [doc, snap.revision, snap.echo]);
   const view = latest ?? first;
 
   useEffect(() => {

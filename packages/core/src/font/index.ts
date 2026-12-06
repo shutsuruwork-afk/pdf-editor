@@ -19,3 +19,4 @@ export * from "./similar";
 export * from "./type1-charstring";
 export * from "./type1-write";
 export * from "./viewers";
+export * from "./draw";
