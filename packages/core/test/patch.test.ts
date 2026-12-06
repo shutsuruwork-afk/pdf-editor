@@ -95,7 +95,7 @@ describe("moving glyphs between text-showing operators", () => {
     const host = runOf(p, "b");
     const { content, after } = write(p, new Map([[runOf(p, "a"), []], [host, [...own(p, host), moved(p, "a", host, [20, 0])]]]));
     expect(content).toBe(
-      "BT /F1 10 Tf 100 700 Td 80 Tz 3 Ts 1 Tr /Cs1 cs 0.5 scn /Pattern CS /P1 SCN  100 Tz 0 Ts 0 Tr 0 g 0 G 0 -12 Td (b) Tj 80 Tz 3 Ts 1 Tr /Cs1 cs 0.5 scn /Pattern CS /P1 SCN [-1805(a)] TJ 100 Tz 0 Ts 0 Tr 0 g 0 G ET",
+      "BT /F1 10 Tf 100 700 Td 80 Tz 3 Ts 1 Tr /Cs1 cs 0.5 scn /Pattern CS /P1 SCN 100 Tz 0 Ts 0 Tr 0 g 0 G 0 -12 Td (b) Tj 80 Tz 3 Ts 1 Tr /Cs1 cs 0.5 scn /Pattern CS /P1 SCN [-1805(a)] TJ 100 Tz 0 Ts 0 Tr 0 g 0 G ET",
     );
     const a = after.chars.find((c) => c.text === "a")!;
     expect([a.run.scaling, a.run.rise, a.renderMode, a.fill, a.stroke]).toEqual([80, 3, 1, { space: "Separation", resource: "Cs1", values: [0.5] }, { space: "Pattern", resource: null, values: [], pattern: "P1" }]);
@@ -122,8 +122,28 @@ describe("moving glyphs between text-showing operators", () => {
     const p = read("BT /F1 10 Tf 100 700 Td (abc) Tj ET");
     const run = p.text.runs[0]!;
     const { content, after } = write(p, new Map([[run, [own(p, run)[0]!, moved(p, "b", run, [0, -12]), moved(p, "c", run, [8, -12])]]]));
-    expect(content).toBe("BT /F1 10 Tf 100 700 Td (a) Tj 1 0 0 1 100 688 Tm [(b)-244(c)] TJ 1 0 0 1 100 700 Tm ET");
+    expect(content).toBe("BT /F1 10 Tf 100 700 Td (a) Tj 1 0 0 1 100 688 Tm [(b)-244(c)] TJ ET");
     expect(at(after)).toEqual([["a", 100, 700], ["b", 100, 688], ["c", 108, 688]]);
+  });
+
+  it("leaves no line matrix that has no effect: one overwritten at once, one restored before the next", () => {
+    // 行ごとに Tm で置いた文書：行を下へ動かすと、直前の Tm が替わるだけ（戻す Tm は、次の Tm・ET の前には書かない）
+    const p = read("BT /F1 10 Tf 1 0 0 1 100 700 Tm (ab) Tj 1 0 0 1 100 688 Tm (cd) Tj ET");
+    const [first, second] = p.text.runs as [TextRun, TextRun];
+    const down = (run: TextRun) => own(p, run).map((g) => ({ ...g, pen: [g.pen[0], g.pen[1] - 12] as const, edited: true }));
+    const { content, after } = write(p, new Map([[first, down(first)], [second, down(second)]]));
+    expect(content).toBe("BT /F1 10 Tf 1 0 0 1 100 688 Tm (ab) Tj 1 0 0 1 100 676 Tm (cd) Tj ET");
+    expect(at(after)).toEqual([["a", 100, 688], ["b", 105.56, 688], ["c", 100, 676], ["d", 105, 676]]);
+    // 動かした行を、もう一度動かしても、命令は増えない
+    const again = { ...p, text: after, data: Uint8Array.from(content, (c) => c.charCodeAt(0)) };
+    const up = (run: TextRun) => originalGlyphs(run, after.chars).map((g) => ({ ...g, pen: [g.pen[0], g.pen[1] + 12] as const, edited: true }));
+    const back = write(again, new Map(after.runs.map((r) => [r, up(r)])));
+    expect(back.content).toBe("BT /F1 10 Tf 1 0 0 1 100 700 Tm (ab) Tj 1 0 0 1 100 688 Tm (cd) Tj ET");
+    // 相対の位置決め（Td）の前では、行の行列を戻す
+    const q = read("BT /F1 10 Tf 100 700 Td (ab) Tj 0 -12 Td (cd) Tj ET");
+    const run = q.text.runs[0]!;
+    const moved = write(q, new Map([[run, originalGlyphs(run, q.text.chars).map((g) => ({ ...g, pen: [g.pen[0], g.pen[1] + 5] as const, edited: true }))]]));
+    expect(moved.content).toBe("BT /F1 10 Tf 100 700 Td 1 0 0 1 100 705 Tm (ab) Tj 1 0 0 1 100 700 Tm 0 -12 Td (cd) Tj ET");
   });
 
   it("draws a glyph of a line with another text matrix in its own size", () => {
@@ -131,7 +151,7 @@ describe("moving glyphs between text-showing operators", () => {
     const p = read("BT 10 0 0 10 100 700 Tm /F1 1 Tf (ab) Tj 1 0 0 1 100 688 Tm /F1 10 Tf (cd) Tj ET");
     const host = runOf(p, "c");
     const { content, after } = write(p, new Map([[runOf(p, "a"), own(p, runOf(p, "a")).slice(0, 1)], [host, [...own(p, host), moved(p, "b", host, [10.56, 0])]]]));
-    expect(content).toBe("BT 10 0 0 10 100 700 Tm /F1 1 Tf (a) Tj 1 0 0 1 100 688 Tm /F1 10 Tf (cd) Tj 10 0 0 10 110.56 688 Tm /F1 1 Tf (b) Tj /F1 10 Tf 1 0 0 1 100 688 Tm ET");
+    expect(content).toBe("BT 10 0 0 10 100 700 Tm /F1 1 Tf (a) Tj 1 0 0 1 100 688 Tm /F1 10 Tf (cd) Tj 10 0 0 10 110.56 688 Tm /F1 1 Tf (b) Tj /F1 10 Tf ET");
     const b = after.chars.find((c) => c.text === "b")!;
     expect(b.matrix.map(round)).toEqual([10, 0, 0, 10, 110.56, 688]);
   });

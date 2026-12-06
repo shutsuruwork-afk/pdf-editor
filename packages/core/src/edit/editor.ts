@@ -614,8 +614,10 @@ export class PageEditor {
     // 覚える読み方：組んだ行は、段落ごとに続き。段落の間と、範囲の前後の行との間は、切れ目
     const before = editor.reading(this.index);
     const pins = this.pinsFor(plan.lines, from.line, to.line);
-    const reading = samePins(before, pins) ? undefined : { page: this.index, pins };
     const written = plan.patches.size > 0 ? this.write(plan.patches) : null;
+    // 文書が変わらないなら、今の読み方が変わるときだけ覚える（今と同じ読み方を覚えても、取り消しの単位が増えるだけ）
+    const same = samePins(before, pins) || (!written && regroup(this.layout, [...this.lines], pins).layout === this.layout);
+    const reading = same ? undefined : { page: this.index, pins };
     if (!written && !reading) {
       // 文書も読み方も変わらない：変わるのは、行の終わりの（文書に書けない）隙間だけ
       if (plan.last?.char !== undefined) editor.hold(this.index, plan.last.char, plan.trailing);
@@ -824,21 +826,23 @@ function samePins(a: readonly Pin[], b: readonly Pin[]): boolean {
 }
 
 /**
- * 推定した読み方に、覚えた読み方を当てる：覚えた2行が、推定で別の段落の終わりと始まりなら、つなぐ。同じ段落の
- * 続きなら、そこで分ける。行の場所に当たる行がなければ、何もしない。行（TextLine）は同じもので、順は新しい段落の順。
- * 何も変わらなければ、渡した layout・lines をそのまま返す。
+ * 推定した読み方に、覚えた読み方を当てる。続き：前の行の後ろ・後ろの行の前で段落を切って、前の行で終わる段落に
+ * 後ろの行から始まる段落を続ける（推定がどう分けていても、2行は同じ段落の隣り合う行になる）。切れ目：同じ段落の
+ * 隣り合う2行なら、そこで分ける。行の場所に当たる行がなければ、何もしない。行（TextLine）は同じもので、順は新しい
+ * 段落の順。何も変わらなければ、渡した layout・lines をそのまま返す。
  */
 function regroup(layout: TextLayout, lines: EditableLine[], pins: readonly Pin[]): { layout: TextLayout; lines: EditableLine[] } {
   if (pins.length === 0) return { layout, lines };
   let at = 0;
   let paragraphs = layout.paragraphs.map((p) => p.lines.map(() => at++));
   const find = (k: LineKey): number => {
+    // 当たる行が2つあれば（重ねて描かれた行）、両端の近いほう
     let best = -1;
-    let reach = -Infinity;
+    let off = Infinity;
     lines.forEach((l, i) => {
       if (!matches(l, k)) return;
-      const overlap = Math.min(l.stops[l.stops.length - 1] ?? 0, k.end) - Math.max(l.stops[0] ?? 0, k.start) - Math.abs(l.baseline - k.baseline);
-      if (overlap > reach) [best, reach] = [i, overlap];
+      const d = Math.abs((l.stops[0] ?? 0) - k.start) + Math.abs((l.stops[l.stops.length - 1] ?? 0) - k.end) + Math.abs(l.baseline - k.baseline);
+      if (d < off) [best, off] = [i, d];
     });
     return best;
   };
@@ -849,14 +853,38 @@ function regroup(layout: TextLayout, lines: EditableLine[], pins: readonly Pin[]
     const pa = paragraphs.findIndex((p) => p.includes(a));
     const pb = paragraphs.findIndex((p) => p.includes(b));
     const [A, B] = [paragraphs[pa]!, paragraphs[pb]!];
+    const [i, j] = [A.indexOf(a), B.indexOf(b)];
     if (pin.split) {
-      const i = A.indexOf(a);
-      if (pa !== pb || A[i + 1] !== b) continue;
+      if (pa !== pb || j !== i + 1) continue;
       paragraphs.splice(pa, 1, A.slice(0, i + 1), A.slice(i + 1));
     } else {
-      if (pa === pb || A[A.length - 1] !== a || B[0] !== b) continue;
-      paragraphs[pa] = [...A, ...B];
-      paragraphs = paragraphs.filter((_, i) => i !== pb);
+      // もう隣り合っている。または、同じ段落で後ろの行のほうが前にある（続けると輪になる）
+      if (pa === pb && j <= i + 1) continue;
+      const next: number[][] = [];
+      let head: number[] = [];
+      let tail: number[] = [];
+      for (const p of paragraphs) {
+        if (p !== A && p !== B) {
+          next.push(p);
+          continue;
+        }
+        let piece: number[] = [];
+        const close = () => {
+          if (piece.length === 0) return;
+          if (piece[0] === b) tail = piece;
+          else next.push(piece);
+          if (piece[piece.length - 1] === a) head = piece;
+          piece = [];
+        };
+        for (const l of p) {
+          if (l === b) close();
+          piece.push(l);
+          if (l === a) close();
+        }
+        close();
+      }
+      head.push(...tail);
+      paragraphs = next;
     }
     changed = true;
   }

@@ -16,6 +16,8 @@
 //     その字の前で設定し、置き換えた範囲の終わりまでに、必ず元の値に戻す。範囲の後ろの命令は、前と同じ状態で動く。
 //   - 戻せない状態（切り抜き・ExtGState・線の属性など。TextRun.context）が違う命令には、描かない（hostProblem）。
 //   - 行の行列を戻すと、ペンは行の始まりに戻る。区間の残りの字は、そこからの TJ の数で元の位置に置く。
+//   - 文字を描く命令のほかで消すのは、置き換える命令の直前の、効果のなくなった Tm（すぐ次の Tm で上書きされるか、
+//     字を描かずにテキストオブジェクトが終わる）と、何も書かなくなった命令の前の区切りの空白1つだけ。
 
 import type { ContentOp } from "../content/parse";
 import { PdfError } from "../errors";
@@ -118,7 +120,23 @@ export function patchContent(
         continue;
       }
       pen = end;
-      replacements.push({ start: op.start, end: op.end, bytes: write(op, pieces) });
+      // 効果のない行の行列を残さない（編集を重ねても、置いて戻す命令が溜まらない）：
+      // - 終わりに置いた行の行列のすぐ後ろが Tm か ET なら、その行列は何にも効かない。書かない
+      // - 直前の命令が Tm で、書くものも Tm から始まるか、何も書かずにすぐ後ろが Tm か ET なら、直前の Tm は何にも
+      //   効かない。一緒に置き換えて消す
+      const sets = (p: Piece | undefined) => !!p && "raw" in p && p.raw.endsWith(" Tm");
+      const following = ops[run.op + 1];
+      const over = following?.operator === "Tm" || following?.operator === "ET";
+      if (over && sets(pieces[pieces.length - 1])) pieces.pop();
+      let start = op.start;
+      const previous = ops[run.op - 1];
+      const nothing = pieces.every((p) => ("raw" in p ? p.raw === "" : p.show.length === 0));
+      if ((op.operator === "Tj" || op.operator === "TJ") && previous?.operator === "Tm" && (sets(pieces[0]) || (nothing && over))) start = previous.start;
+      const bytes = write(op, pieces);
+      // 何も書かないなら、前の区切りの空白（0x20）も1つ消す。後ろに区切りが残るときだけ（空白は注釈を終わらせないので、
+      // 消しても命令の読み方は変わらない）。入れた字を消すと、元のバイト列に戻る
+      if (bytes.length === 0 && data[start - 1] === 0x20 && (op.end >= data.length || isWhitespace(data[op.end]!))) start--;
+      replacements.push({ start, end: op.end, bytes });
     }
   }
   return splice(data, replacements);

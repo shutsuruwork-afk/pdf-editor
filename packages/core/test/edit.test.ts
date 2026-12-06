@@ -145,7 +145,7 @@ describe("editing a line in place", () => {
   it("removes an operator that shows nothing any more", () => {
     const e = open("BT /F1 10 Tf 100 700 Td (ab) Tj 0 -20 Td (cd)Tj ET");
     edit(e, "cd", "cd", "");
-    expect(contentOf(e)).toBe("BT /F1 10 Tf 100 700 Td (ab) Tj 0 -20 Td  ET");
+    expect(contentOf(e)).toBe("BT /F1 10 Tf 100 700 Td (ab) Tj 0 -20 Td ET");
     expect(lines(e)).toEqual(["ab"]);
   });
 

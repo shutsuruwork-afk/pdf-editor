@@ -1,0 +1,418 @@
+// 段落の編集と組み直し（src/edit/paragraph.ts・PageEditor.edit）。等幅の Courier（10pt で1字 6pt）で組んだ段落を
+// 編集して、行の切れ目と字の位置を確かめる。行の中だけの編集（折り返さない）は edit.test.ts。
+import { describe, expect, it } from "vitest";
+import { lineText, type DocumentEditor, type EditResult, type PageEditor } from "../src";
+import { contentOf, open, type Objects } from "./helpers/edit";
+
+/** 行を、行送り 12 で積む（1つのテキストオブジェクト。行ごとに Td） */
+const stack = (x: number, y: number, lines: readonly string[], font = "F2", size = 10) =>
+  `BT /${font} ${size} Tf ${x} ${y} Td ${lines.map((l, i) => `${i ? "0 -12 Td " : ""}(${l.replace(/[()\\]/g, "\\$&")}) Tj`).join(" ")} ET`;
+const round = (x: number) => Math.round(x * 1000) / 1000 + 0;
+/** 段落ごとの行の文字列 */
+const read = (editor: DocumentEditor) => {
+  const page = editor.page(0);
+  return page.paragraphs.map((p) => p.map((i) => lineText(page.lines[i]!)));
+};
+/** 行ごとの、最初の字の位置（x, y）。横書きの行のベースラインは、行送りの向き（下）の座標 */
+const starts = (editor: DocumentEditor) => editor.page(0).lines.map((l) => [round(l.stops[0]!), round(-l.baseline)]);
+/** 語 word の最初の字の位置 */
+const where = (editor: DocumentEditor, word: string): [number, number] => {
+  const chars = editor.page(0).text.chars;
+  const text = chars.map((c) => c.text).join("");
+  const i = text.indexOf(word);
+  expect(i, word).toBeGreaterThanOrEqual(0);
+  return [round(chars[i]!.matrix[4]), round(chars[i]!.matrix[5])];
+};
+/** 文字列 text を含む行と、その中の find の始まりの境目 */
+const find = (page: PageEditor, find: string, offset = 0) => {
+  const line = page.lines.findIndex((l) => lineText(l).includes(find));
+  expect(line, find).toBeGreaterThanOrEqual(0);
+  return { line, index: lineText(page.lines[line]!).indexOf(find) + offset };
+};
+/** find の前（offset で後ろへ）に text を入れる */
+const insert = (editor: DocumentEditor, before: string, text: string, offset = 0): EditResult => {
+  const page = editor.page(0);
+  const at = find(page, before, offset);
+  return page.edit(at, at, text);
+};
+/** 文字列 target を replacement に置き換える（1行の中） */
+const replace = (editor: DocumentEditor, target: string, replacement: string): EditResult => {
+  const page = editor.page(0);
+  const from = find(page, target);
+  return page.edit(from, { line: from.line, index: from.index + target.length }, replacement);
+};
+
+// 幅 24 字（144pt。100〜244）の、右をそろえない段落。どの行も、次の行の最初の語は入らない
+const RAGGED = ["aaaa bbbb cccc dddd eeee", "ffff gggg hhhh iiiiiii", "kkkk llll mmmm nnnn oo", "pppppp qqqq."];
+
+describe("editing a paragraph: rewrapping", () => {
+  it("sends the words that no longer fit to the next lines", () => {
+    const editor = open(stack(100, 700, RAGGED));
+    expect(read(editor)).toEqual([RAGGED]);
+    const r = insert(editor, "gggg", "XX ");
+    expect(r).toMatchObject({ changed: true, rejected: [], added: 0, overlap: false, open: 0 });
+    // 2行目からあふれた語が3行目の頭へ、3行目からあふれた語が4行目の頭へ。行の終わりの空白は、上の行に残る
+    expect(read(editor)).toEqual([["aaaa bbbb cccc dddd eeee", "ffff XX gggg hhhh ", "iiiiiii kkkk llll mmmm ", "nnnn oo pppppp qqqq."]]);
+    expect(starts(editor)).toEqual([[100, 700], [100, 688], [100, 676], [100, 664]]);
+    expect(where(editor, "gggg")).toEqual([148, 688]);
+    expect(where(editor, "iiiiiii")).toEqual([100, 676]);
+    expect(where(editor, "kkkk")).toEqual([148, 676]);
+    expect(where(editor, "nnnn")).toEqual([100, 664]);
+    expect(where(editor, "pppppp")).toEqual([148, 664]);
+    // キャレットは、入れた字の後ろ
+    expect(r.caret.map(round)).toEqual([148, 688]);
+    expect(r.position).toEqual({ line: 1, index: 8 });
+    // 1行目の命令は、元のバイトのまま。動いた字は、元の命令の場所で、行の行列を置いて描く
+    expect(contentOf(editor)).toBe(
+      "BT /F2 10 Tf 100 700 Td (aaaa bbbb cccc dddd eeee) Tj 0 -12 Td (ffff XX gggg hhhh ) Tj 1 0 0 1 100 676 Tm (iiiiiii ) Tj 1 0 0 1 100 688 Tm " +
+        "0 -12 Td [-4800(kkkk llll mmmm )] TJ 1 0 0 1 100 664 Tm (nnnn oo ) Tj 1 0 0 1 100 676 Tm 0 -12 Td [-4800(pppppp qqqq.)] TJ ET",
+    );
+  });
+
+  it("pulls words up from the next lines when a line gets room", () => {
+    const editor = open(stack(100, 700, RAGGED));
+    replace(editor, "gggg ", "");
+    expect(read(editor)).toEqual([["aaaa bbbb cccc dddd eeee", "ffff hhhh iiiiiii kkkk ", "llll mmmm nnnn oo pppppp ", "qqqq."]]);
+    expect(where(editor, "kkkk")).toEqual([208, 688]);
+    expect(where(editor, "llll")).toEqual([100, 676]);
+    expect(where(editor, "pppppp")).toEqual([208, 676]);
+    expect(where(editor, "qqqq")).toEqual([100, 664]);
+  });
+
+  it("pulls the first word of a line up to the line before, once it fits there", () => {
+    const editor = open(stack(100, 700, RAGGED));
+    // 3行目の最初の語を短くする：2行目の後ろ（22 字の後ろに、空白と1字）に入る
+    replace(editor, "kkkk", "k");
+    expect(read(editor)).toEqual([["aaaa bbbb cccc dddd eeee", "ffff gggg hhhh iiiiiii k ", "llll mmmm nnnn oo pppppp ", "qqqq."]]);
+    expect(where(editor, "k ")).toEqual([238, 688]);
+  });
+
+  it("rewrites nothing but the lines that change", () => {
+    const content = stack(100, 700, RAGGED);
+    const editor = open(content);
+    // 同じ幅の字に替える：その行の命令だけが変わる
+    replace(editor, "mmmm", "MMMM");
+    expect(contentOf(editor)).toBe(content.replace("mmmm", "MMMM"));
+    // 最後の行に足す：前の行は1バイトも変わらない
+    const r = insert(editor, "qqqq.", " rrr", 5);
+    expect(contentOf(editor)).toBe(content.replace("mmmm", "MMMM").replace("qqqq.", "qqqq. rrr"));
+    expect(r.position).toEqual({ line: 3, index: 16 });
+    // 何も変えない編集は、文書を変えない
+    const same = replace(editor, "aaaa", "aaaa");
+    expect(same.changed).toBe(false);
+    expect(editor.canUndo && editor.undo() && editor.undo()).toBe(true);
+    expect(contentOf(editor)).toBe(content);
+    expect(editor.canUndo).toBe(false);
+  });
+
+  it("adds lines below the paragraph when it grows, and tells when they run into what follows", () => {
+    const below = "BT /F2 10 Tf 100 652 Td (Next section) Tj ET";
+    for (const [rest, overlap] of [["", false], [below, true]] as const) {
+      const editor = open(`${stack(100, 700, RAGGED)} ${rest}`);
+      const r = insert(editor, "qqqq.", " rrrr ssss tttt uuuu", 5);
+      expect(r).toMatchObject({ changed: true, added: 1, overlap });
+      expect(read(editor)[0]).toEqual([...RAGGED.slice(0, 3), "pppppp qqqq. rrrr ssss ", "tttt uuuu"]);
+      // 足した行は、最後の行の下に、同じ行送りで
+      expect(where(editor, "tttt")).toEqual([100, 652]);
+      // 後ろに続くものは、動かさない
+      if (rest) expect(where(editor, "Next")).toEqual([100, 652]);
+    }
+  });
+
+  it("keeps a line break the author chose, where the next word would have fit", () => {
+    // 2行目は短い（次の語が入るのに折ってある）：前の行を直しても、この切れ目は残る
+    const lines = ["aaaa bbbb cccc dddd eeee", "ffff gggg", "kkkk llll mmmm nnnn oo", "pppppp qqqq."];
+    const editor = open(stack(100, 700, lines));
+    expect(read(editor)).toEqual([lines]);
+    insert(editor, "gggg", "XX ");
+    expect(read(editor)).toEqual([["aaaa bbbb cccc dddd eeee", "ffff XX gggg", "kkkk llll mmmm nnnn oo", "pppppp qqqq."]]);
+    // 切れ目を消せば（次の行の頭で後退）、つながって流れる
+    const page = editor.page(0);
+    page.edit({ line: 1, index: page.lines[1]!.elements.length }, { line: 2, index: 0 }, "");
+    expect(read(editor)).toEqual([["aaaa bbbb cccc dddd eeee", "ffff XX ggggkkkk llll ", "mmmm nnnn oo pppppp ", "qqqq."]]);
+  });
+
+  it("wraps a single line where the page gives it room, with the line pitch of the page", () => {
+    // 右に別の段がある見出し：その手前（2em）までが行の幅。行送りは、同じ大きさの段落から
+    const editor = open(`${stack(100, 700, ["Heading of the page"])} ${stack(300, 700, ["Other column"])} ${stack(100, 600, RAGGED)}`);
+    const r = insert(editor, "page", " grows longer and longer", 4);
+    expect(r).toMatchObject({ changed: true, added: 1, overlap: false });
+    expect(read(editor).slice(0, 2)).toEqual([["Heading of the page grows ", "longer and longer"], ["Other column"]]);
+    expect(where(editor, "longer and")).toEqual([100, 688]);
+    // 次の編集でも、同じ段落として組む
+    insert(editor, "grows", "now ");
+    expect(read(editor)[0]).toEqual(["Heading of the page now grows ", "longer and longer"]);
+    // 行をまたいで消すと、元の1行に戻る
+    const page = editor.page(0);
+    page.edit(find(page, " now grows"), { line: 1, index: page.lines[1]!.elements.length }, "");
+    expect(read(editor)[0]).toEqual(["Heading of the page"]);
+    expect(contentOf(editor)).toContain("(Heading of the page) Tj ET");
+  });
+
+  it("hangs the wrapped lines of a list item under its text", () => {
+    const editor = open(`${stack(100, 700, ["- item one"])} ${stack(100, 600, RAGGED)}`);
+    insert(editor, "one", " and a long tail that will not fit in the line any more, so it wraps around", 3);
+    expect(read(editor)[0]).toEqual(["- item one and a long tail that will not fit in the line any more, ", "so it wraps around"]);
+    expect(where(editor, "so it")).toEqual([112, 688]);
+  });
+});
+
+describe("editing a paragraph: alignment", () => {
+  it("stretches the word spaces of a justified paragraph again", () => {
+    // 語の間を Tw で広げて、どの行も 244 まで届かせた段落（最後の行は広げない）
+    const lines = ["aaaa bbbb cccc dddd eeee", "ffff gggg hhhh iiiiii", "kkkkkk llll mmmm nnnn", "pppp qqqq."];
+    const content = `BT /F2 10 Tf 100 700 Td (${lines[0]}) Tj 0 -12 Td 6 Tw (${lines[1]}) Tj 0 -12 Td (${lines[2]}) Tj 0 -12 Td 0 Tw (${lines[3]}) Tj ET`;
+    const editor = open(content);
+    expect(read(editor)).toEqual([lines]);
+    expect(where(editor, "iiiiii")).toEqual([208, 688]);
+    // ちょうど入る：語の間は、広げない幅になる。後ろの行は1バイトも変わらない
+    insert(editor, "gggg", "XX ");
+    expect(read(editor)).toEqual([[lines[0], "ffff XX gggg hhhh iiiiii", lines[2], lines[3]]]);
+    expect(["XX", "gggg", "hhhh", "iiiiii"].map((w) => where(editor, w)[0])).toEqual([130, 148, 178, 208]);
+    expect(contentOf(editor)).toContain(`0 -12 Td (${lines[2]}) Tj 0 -12 Td 0 Tw (${lines[3]}) Tj ET`);
+    // あふれる：送った先の行も、端まで広げ直す。最後の行は広げない
+    insert(editor, "gggg", "Y", -1);
+    expect(read(editor)).toEqual([[lines[0], "ffff XXY gggg hhhh ", "iiiiii kkkkkk llll mmmm ", "nnnn pppp qqqq."]]);
+    // 2行目：18 字（108pt）と 3 つの語の間で 144pt → 語の間は 18pt
+    expect(["ffff", "XXY", "gggg", "hhhh"].map((w) => where(editor, w))).toEqual([[100, 688], [142, 688], [178, 688], [220, 688]]);
+    // 3行目：20 字と 3 つの語の間 → 語の間は 8pt
+    expect(["iiiiii", "kkkkkk", "llll", "mmmm"].map((w) => where(editor, w))).toEqual([[100, 676], [144, 676], [188, 676], [220, 676]]);
+    expect(["nnnn", "pppp", "qqqq"].map((w) => where(editor, w))).toEqual([[100, 664], [130, 664], [160, 664]]);
+    expect(editor.undo() && editor.undo()).toBe(true);
+    expect(contentOf(editor)).toBe(content);
+  });
+
+  it("keeps the lines of a centered paragraph centered", () => {
+    const at = (x: number, y: number, s: string) => `BT /F2 10 Tf ${x} ${y} Td (${s}) Tj ET`;
+    // 中央が 294 の2行（幅 108 と 84）
+    const editor = open(`${at(240, 700, "A title set in two")} ${at(252, 688, "centered lines")} ${stack(100, 600, RAGGED)}`);
+    expect(read(editor)[0]).toEqual(["A title set in two", "centered lines"]);
+    replace(editor, "lines", "rows");
+    expect(where(editor, "centered")).toEqual([255, 688]);
+    // 幅の限り（いちばん長い行の幅 108）を超えると、中央にそろえたまま折り返す
+    insert(editor, "set", "now ");
+    expect(read(editor)[0]).toEqual(["A title now set in ", "two centered rows"]);
+    expect([where(editor, "A title"), where(editor, "two")]).toEqual([[240, 700], [243, 688]]);
+  });
+
+  it("keeps the lines of a right-aligned paragraph at their right edge", () => {
+    const at = (x: number, y: number, s: string) => `BT /F2 10 Tf ${x} ${y} Td (${s}) Tj ET`;
+    // 右端が 500 の3行
+    const editor = open(`${at(380, 700, "Total of the invoice")} ${at(404, 688, "including taxes,")} ${at(446, 676, "in euros.")} ${stack(100, 600, RAGGED)}`);
+    expect(read(editor)[0]).toEqual(["Total of the invoice", "including taxes,", "in euros."]);
+    replace(editor, "taxes", "all taxes");
+    expect(where(editor, "including")).toEqual([380, 688]);
+    insert(editor, "taxes", "the ");
+    expect(read(editor)[0]).toEqual(["Total of the invoice", "including all the ", "taxes, in euros."]);
+    expect([where(editor, "including"), where(editor, "taxes")]).toEqual([[398, 688], [404, 676]]);
+  });
+});
+
+describe("editing a paragraph: breaks", () => {
+  it("starts a new paragraph on the next line at a line feed, and joins paragraphs when the break is deleted", () => {
+    const content = stack(100, 700, RAGGED);
+    const editor = open(content);
+    const r = insert(editor, "gggg", "\n");
+    expect(r).toMatchObject({ changed: true, added: 1 });
+    expect(read(editor)).toEqual([["aaaa bbbb cccc dddd eeee", "ffff "], ["gggg hhhh iiiiiii kkkk ", "llll mmmm nnnn oo pppppp ", "qqqq."]]);
+    expect(starts(editor)).toEqual([[100, 700], [100, 688], [100, 676], [100, 664], [100, 652]]);
+    // キャレットは、新しい段落の頭
+    expect(r.position).toEqual({ line: 2, index: 0 });
+    // 分けた段落は、続けて編集しても別の段落（前の段落に入る余地があっても、流れ込まない）
+    replace(editor, "ffff ", "f");
+    expect(read(editor)).toEqual([["aaaa bbbb cccc dddd eeee", "f"], ["gggg hhhh iiiiiii kkkk ", "llll mmmm nnnn oo pppppp ", "qqqq."]]);
+    // 段落の頭で後退：前の段落とつながる（語の間には空白が入る）
+    const page = editor.page(0);
+    const joined = page.edit({ line: 1, index: page.lines[1]!.elements.length }, { line: 2, index: 0 }, "");
+    expect(joined.changed).toBe(true);
+    expect(read(editor)).toEqual([["aaaa bbbb cccc dddd eeee", "f gggg hhhh iiiiiii kkkk ", "llll mmmm nnnn oo pppppp ", "qqqq."]]);
+    expect(joined.position).toEqual({ line: 1, index: 2 });
+    // もう一度後退すると、その空白が消える
+    const again = editor.page(0);
+    again.edit({ line: 1, index: 1 }, { line: 1, index: 2 }, "");
+    expect(read(editor)[0]![1]).toBe("fgggg hhhh iiiiiii kkkk ");
+    while (editor.undo());
+    expect(contentOf(editor)).toBe(content);
+    expect(read(editor)).toEqual([RAGGED]);
+    // やり直しても、段落の読み方ごと戻る
+    expect(editor.redo() && editor.redo()).toBe(true);
+    expect(read(editor)).toEqual([["aaaa bbbb cccc dddd eeee", "f"], ["gggg hhhh iiiiiii kkkk ", "llll mmmm nnnn oo pppppp ", "qqqq."]]);
+  });
+
+  it("remembers a break that moves no glyph", () => {
+    // 行の頭で改行：字は動かないが、そこから別の段落として読む。取り消せる
+    const content = stack(100, 700, RAGGED);
+    const editor = open(content);
+    const page = editor.page(0);
+    const r = page.edit({ line: 2, index: 0 }, { line: 2, index: 0 }, "\n");
+    expect(r.changed).toBe(true);
+    expect(contentOf(editor)).toBe(content);
+    expect(read(editor)).toEqual([RAGGED.slice(0, 2), RAGGED.slice(2)]);
+    // 分けた後の段落の最初の語を短くしても、前の段落には上がらない
+    replace(editor, "kkkk", "k");
+    expect(read(editor)).toEqual([RAGGED.slice(0, 2), ["k llll mmmm nnnn oo", "pppppp qqqq."]]);
+    expect(editor.undo() && editor.undo()).toBe(true);
+    expect(read(editor)).toEqual([RAGGED]);
+  });
+
+  it("holds a line feed at the end of a paragraph until text follows", () => {
+    const content = stack(100, 700, RAGGED);
+    const editor = open(content);
+    const page = editor.page(0);
+    const end = { line: 3, index: page.lines[3]!.elements.length };
+    // 段落の終わりで改行：字のない行は文書に書けない。キャレットの位置と、続きを入れる場所を返す
+    const r = page.edit(end, end, "\n");
+    expect(r).toMatchObject({ changed: false, open: 1, position: null, anchor: end });
+    expect(r.caret.map(round)).toEqual([100, 652]);
+    expect(contentOf(editor)).toBe(content);
+    // 続けて入れる文字列の前に、改行を付けて入れる
+    const typed = editor.page(0).edit(r.anchor!, r.anchor!, "\nNew");
+    expect(typed).toMatchObject({ changed: true, open: 0, position: { line: 4, index: 3 } });
+    expect(read(editor)).toEqual([RAGGED, ["New"]]);
+    expect(where(editor, "New")).toEqual([100, 652]);
+    // 空の行をはさんで
+    const more = editor.page(0).edit({ line: 4, index: 3 }, { line: 4, index: 3 }, "\n\nLast");
+    expect(more.changed).toBe(true);
+    expect(read(editor)).toEqual([RAGGED, ["New"], ["Last"]]);
+    expect(where(editor, "Last")).toEqual([100, 628]);
+  });
+
+  it("replaces a selection that spans paragraphs", () => {
+    const first = ["aaaa bbbb cccc dddd eeee", "ffff gggg."];
+    const second = ["hhhh iiii jjjj kkkk llll", "mmmm nnnn."];
+    const editor = open(`${stack(100, 700, first)} ${stack(100, 664, second)}`);
+    expect(read(editor)).toEqual([first, second]);
+    const page = editor.page(0);
+    const r = page.edit(find(page, "gggg"), find(page, "jjjj"), "X ");
+    expect(r.changed).toBe(true);
+    // 後ろの段落の残りは、前の段落の続きとして、前の段落の行送りで組む
+    expect(read(editor)).toEqual([["aaaa bbbb cccc dddd eeee", "ffff X jjjj kkkk llll", "mmmm nnnn."]]);
+    expect(starts(editor)).toEqual([[100, 700], [100, 688], [100, 676]]);
+  });
+
+  it("lets the reader's choice of a break be set and undone", () => {
+    const editor = open(stack(100, 700, RAGGED));
+    const page = editor.page(0);
+    expect(page.setBreak(1, 2, true)).toBe(true);
+    expect(read(editor)).toEqual([RAGGED.slice(0, 2), RAGGED.slice(2)]);
+    // 同じ読み方をもう一度選んでも、変わらない
+    expect(editor.page(0).setBreak(1, 2, true)).toBe(false);
+    expect(editor.page(0).setBreak(1, 2, false)).toBe(true);
+    expect(read(editor)).toEqual([RAGGED]);
+    expect(editor.undo()).toBe(true);
+    expect(read(editor)).toEqual([RAGGED.slice(0, 2), RAGGED.slice(2)]);
+  });
+});
+
+describe("editing a paragraph: words across lines", () => {
+  it("joins a word hyphenated at a line end when the whole word is found on the page", () => {
+    const lines = ["aaaa bbbb cccc dddd exam-", "ple ffff gggg hhhh iiii", "kkkk llll."];
+    for (const [other, joined] of [["An example of it", "example"], ["Nothing of it", "exam-ple"]] as const) {
+      const editor = open(`${stack(100, 700, lines)} ${stack(100, 600, [other])}`);
+      expect(read(editor)[0]).toEqual(lines);
+      // 1行目を短くすると、分けた語の後ろ半分が上がってくる
+      replace(editor, "bbbb ", "");
+      expect(read(editor)[0]).toEqual([`aaaa cccc dddd ${joined} `, "ffff gggg hhhh iiii kkkk ", "llll."]);
+    }
+  });
+
+  it("breaks between characters of text written without spaces, but not before a closing mark", () => {
+    // 小文字を漢字（一 から順に）に、"." を句点に読ませる Courier（字の幅は 6pt のまま）
+    const cjk: Objects = {
+      20: "<< /Type /Font /Subtype /Type1 /BaseFont /Courier /ToUnicode 21 0 R >>",
+      21: ["", "1 begincodespacerange <00> <FF> endcodespacerange 2 beginbfrange <61> <7A> <4E00> <2E> <2E> <3002> endbfrange"],
+    };
+    const lines = ["abcdefghijklmnopqrstuvwx", "abcdefghijklmnopqrstuvw.", "abcdefgh."];
+    const kanji = (t: string) => [...t].map((c) => (c === "." ? "。" : String.fromCodePoint(0x4e00 + c.charCodeAt(0) - 0x61))).join("");
+    const editor = open(stack(100, 700, lines, "F3"), cjk, "<< /Font << /F1 10 0 R /F2 11 0 R /F3 20 0 R >> >>");
+    const page = editor.page(0);
+    expect(page.paragraphs.map((p) => p.map((i) => lineText(page.lines[i]!)))).toEqual([lines.map(kanji)]);
+    // 1行目の頭に1字足す：1字ずつ次の行へ送られる。句点は行の頭に来ない（前の字ごと送る）
+    const r = page.edit({ line: 0, index: 0 }, { line: 0, index: 0 }, kanji("z"));
+    expect(r.changed).toBe(true);
+    expect(read(editor)).toEqual([["zabcdefghijklmnopqrstuvw", "xabcdefghijklmnopqrstuv", "w.abcdefgh."].map(kanji)]);
+    expect(where(editor, kanji("w.a"))).toEqual([100, 676]);
+  });
+});
+
+describe("editing a paragraph: what cannot be rewrapped", () => {
+  it("does not move glyphs out of the clip they are drawn under", () => {
+    // 行ごとに切り抜いて描いた文書：字を別の行へ動かすと、切り抜かれて見えなくなる
+    const line = (y: number, s: string) => `q 90 ${y - 3} 300 12 re W n BT /F2 10 Tf 100 ${y} Td (${s}) Tj ET Q`;
+    const content = RAGGED.map((s, i) => line(700 - 12 * i, s)).join(" ");
+    const editor = open(content);
+    expect(read(editor)).toEqual([RAGGED]);
+    // 改行・行をまたぐ編集は断る
+    const page = editor.page(0);
+    const refused = page.edit(find(page, "gggg"), find(page, "gggg"), "\n");
+    expect(refused).toMatchObject({ changed: false, refused: "clip" });
+    expect(contentOf(editor)).toBe(content);
+    // 行の中の編集は、行を伸ばして直す（折り返さない）
+    const r = insert(editor, "gggg", "XX ");
+    expect(r.changed).toBe(true);
+    expect(read(editor)[0]).toEqual([RAGGED[0], "ffff XX gggg hhhh iiiiiii", RAGGED[2], RAGGED[3]]);
+    // 切り抜きの中に収まる動きは、できる
+    const fits = replace(editor, "XX gggg ", "");
+    expect(fits.changed).toBe(true);
+  });
+
+  it("edits line by line where the lines of a paragraph are not all in one content, or not all editable", () => {
+    const form: Objects = { 20: ["/Type /XObject /Subtype /Form /BBox [0 0 600 800] /Resources << /Font << /F2 11 0 R >> >>", stack(100, 676, RAGGED.slice(2))] };
+    const cases = [
+      // 後ろの2行は、フォームの中
+      ["container", open(`${stack(100, 700, RAGGED.slice(0, 2))} /Fm1 Do`, form, "<< /Font << /F1 10 0 R /F2 11 0 R >> /XObject << /Fm1 20 0 R >> >>")],
+      // 3行目は、見えない字（描画モード 3）
+      ["locked", open(`BT /F2 10 Tf 100 700 Td (${RAGGED[0]}) Tj 0 -12 Td (${RAGGED[1]}) Tj 0 -12 Td 3 Tr (${RAGGED[2]}) Tj 0 -12 Td 0 Tr (${RAGGED[3]}) Tj ET`)],
+    ] as const;
+    for (const [problem, editor] of cases) {
+      expect(read(editor), problem).toEqual([RAGGED]);
+      const page = editor.page(0);
+      expect(page.edit(find(page, "gggg"), find(page, "gggg"), "\n"), problem).toMatchObject({ changed: false, refused: problem });
+      expect(page.edit(find(page, "gggg"), find(page, "llll"), ""), problem).toMatchObject({ changed: false, refused: problem });
+      const r = insert(editor, "gggg", "XX ");
+      expect(r, problem).toMatchObject({ changed: true, position: { line: 1, index: 8 } });
+      expect(read(editor), problem).toEqual([[RAGGED[0], "ffff XX gggg hhhh iiiiiii", RAGGED[2], RAGGED[3]]]);
+    }
+  });
+
+  it("rewraps in the direction of the lines, whatever the matrix they are drawn under", () => {
+    // 2倍に拡大して左に 90° 回した段落：行は下から上へ進み、次の行は右。字の位置は (1700 − 2y, 2x)
+    const content = `q 0 2 -2 0 1700 0 cm ${stack(100, 700, RAGGED)} Q`;
+    const editor = open(content);
+    expect(read(editor)).toEqual([RAGGED]);
+    const r = insert(editor, "gggg", "XX ");
+    expect(r).toMatchObject({ changed: true, added: 0 });
+    expect(read(editor)).toEqual([["aaaa bbbb cccc dddd eeee", "ffff XX gggg hhhh ", "iiiiiii kkkk llll mmmm ", "nnnn oo pppppp qqqq."]]);
+    expect(["gggg", "iiiiiii", "kkkk", "nnnn", "pppppp"].map((w) => where(editor, w))).toEqual([[324, 296], [348, 200], [348, 296], [372, 200], [372, 296]]);
+    expect(r.caret.map(round)).toEqual([324, 296]);
+    // 行の行列は、字の空間（cm の内側）の値
+    expect(contentOf(editor)).toContain("(ffff XX gggg hhhh ) Tj 1 0 0 1 100 676 Tm (iiiiiii ) Tj 1 0 0 1 100 688 Tm 0 -12 Td [-4800(kkkk llll mmmm )] TJ");
+    expect(editor.undo()).toBe(true);
+    expect(contentOf(editor)).toBe(content);
+  });
+
+  it("moves glyphs in the state of their own operator: font, size and color stay with the word", () => {
+    // 2行目の最後の語は、別の書体（太字）・色
+    const content =
+      "BT /F2 10 Tf 100 700 Td (aaaa bbbb cccc dddd eeee) Tj 0 -12 Td (ffff gggg hhhh ) Tj 1 0 0 rg /F3 10 Tf (iiiiiii) Tj 0 g /F2 10 Tf 0 -12 Td (kkkk llll mmmm nnnn oo) Tj 0 -12 Td (pppppp qqqq.) Tj ET";
+    const bold: Objects = { 20: "<< /Type /Font /Subtype /Type1 /BaseFont /Courier-Bold >>" };
+    const editor = open(content, bold, "<< /Font << /F1 10 0 R /F2 11 0 R /F3 20 0 R >> >>");
+    expect(read(editor)).toEqual([RAGGED]);
+    insert(editor, "gggg", "XXXXXXXX ");
+    const page = editor.page(0);
+    expect(read(editor)[0]!.slice(0, 3).map((s) => s.trim())).toEqual(["aaaa bbbb cccc dddd eeee", "ffff XXXXXXXX gggg hhhh", "iiiiiii kkkk llll mmmm"]);
+    const moved = page.text.chars.filter((c) => c.text === "i");
+    expect(moved.map((c) => [c.font.name, c.fill.values.join(" "), round(c.matrix[5])])).toEqual(Array.from({ length: 7 }, () => ["Courier-Bold", "1 0 0", 676]));
+    expect(page.text.chars.find((c) => c.text === "k")).toMatchObject({ font: { name: "Courier" }, fill: { values: [0] } });
+  });
+
+  it("rewraps a paragraph drawn by a form XObject, in a copy of the form", () => {
+    const form: Objects = { 20: ["/Type /XObject /Subtype /Form /BBox [0 0 600 800] /Resources << /Font << /F2 11 0 R >> >>", stack(100, 700, RAGGED)] };
+    const editor = open("/Fm1 Do", form, "<< /Font << /F1 10 0 R /F2 11 0 R >> /XObject << /Fm1 20 0 R >> >>");
+    expect(read(editor)).toEqual([RAGGED]);
+    insert(editor, "gggg", "XX ");
+    expect(read(editor)).toEqual([["aaaa bbbb cccc dddd eeee", "ffff XX gggg hhhh ", "iiiiiii kkkk llll mmmm ", "nnnn oo pppppp qqqq."]]);
+    expect(editor.undo()).toBe(true);
+    expect(read(editor)).toEqual([RAGGED]);
+  });
+});
