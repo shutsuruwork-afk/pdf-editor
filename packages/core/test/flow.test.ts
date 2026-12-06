@@ -73,6 +73,12 @@ describe("sending what follows a paragraph", () => {
     const r = insert(editor, "qqqq.", ONE, 5);
     expect(r).toMatchObject({ changed: true, added: 1, overlap: false, sent: 12 });
     expect(r.held).toBeUndefined();
+    // 送ったかたまり：見えるものを囲む矩形（送る前の位置）と、送った向きと長さ。画面は、ページの画のこの矩形を移す
+    const blocks = (r.moved ?? []).map((m) => ({ quad: m.quad.map((p) => p.map(round)), by: m.by.map(round) }));
+    expect(blocks).toEqual([
+      { quad: [[100, 648], [226, 648], [226, 626], [100, 626]], by: [0, -12] },
+      { quad: [[100, 608], [142, 608], [142, 598], [100, 598]], by: [0, -12] },
+    ]);
     expect(where(editor, "tttt")).toEqual([100, 652]);
     expect(where(editor, "Second")).toEqual([100, 628]);
     expect(where(editor, "on here")).toEqual([100, 616]);
@@ -305,6 +311,7 @@ describe("sending what follows a paragraph", () => {
     const r = insert(editor, "nnnn oo", " pppp qqqq rrrr ssss", 7);
     expect(r).toMatchObject({ changed: true, added: 1, overlap: false, sent: 0, held: "page" });
     expect(r.outside).toBeUndefined();
+    expect(r.moved).toBeUndefined();
     expect(where(editor, "Last")).toEqual([100, 12]);
   });
 
@@ -485,13 +492,30 @@ describe("sending what follows a paragraph", () => {
       expect(boxes(hidden)).toEqual([[96, 578, 120, 602]]);
     });
 
+    it("does not send an annotation that lies over the paragraph and over what follows", () => {
+      // 段落の最後の行（664）と次の段落の行（640）の両方に掛かる蛍光ペン：下のものとして送ると、段落の行から外れる。
+      // 分けられないので、送らない（足した行は、空いている1行ぶんに収まる）
+      const objects: Objects = {
+        30: "<< /Type /Annot /Subtype /Highlight /Rect [98 637 228 674] /QuadPoints [100 672 172 672 100 662 172 662 100 648 226 648 100 638 226 638] >>",
+      };
+      const editor = withAnnotations(`${body} ${next}`, "30 0 R", objects);
+      const r = insert(editor, "qqqq.", ONE, 5);
+      expect(r).toMatchObject({ changed: true, added: 1, overlap: false, sent: 0, held: "annotation" });
+      expect(r.moved).toBeUndefined();
+      expect([where(editor, "Second"), where(editor, "Heading")]).toEqual([[100, 640], [100, 600]]);
+      expect(boxes(editor)).toEqual([[98, 637, 228, 674]]);
+      // もう1行足すと、次の段落に重なる
+      expect(insert(editor, "uuuu", ` vvvv wwww xxxx yyyy zzzz`, 4)).toMatchObject({ changed: true, overlap: true, sent: 0, held: "annotation" });
+      expect(boxes(editor)).toEqual([[98, 637, 228, 674]]);
+    });
+
     it("stops at an annotation it cannot send", () => {
       // /Annots に直接置かれた辞書は、置き換えられない。知らない種類の注釈は、場所を表す項目が分からない
       for (const annots of ["<< /Type /Annot /Subtype /Link /Rect [98 597 150 610] >>", "30 0 R"]) {
         const editor = withAnnotations(`${body} ${next}`, annots, { 30: "<< /Type /Annot /Subtype /Watermark /Rect [98 597 150 610] >>" });
         // 見出し（600）の注釈の上の端（610）まで：次の段落の下の端（626.43）から 16.43。1行ぶんだけ送れる
         const r = insert(editor, "qqqq.", TWO, 5);
-        expect(r, annots).toMatchObject({ changed: true, added: 2, sent: 12, held: "fixed" });
+        expect(r, annots).toMatchObject({ changed: true, added: 2, sent: 12, held: "annotation" });
         expect([where(editor, "Second"), where(editor, "Heading")]).toEqual([[100, 628], [100, 600]]);
         expect(boxes(editor)).toEqual([[98, 597, 150, 610]]);
       }

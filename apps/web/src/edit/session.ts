@@ -33,22 +33,47 @@ export interface Notice {
 
 /**
  * 即時の映し：編集したばかりの行。画面のページの画（pdf.js）は描き直しが届くまで前の版のままなので、そのあいだ、
- * 前の版の字を背景の色で隠し、今の版の行の字形を描いて見せる（PageOverlay）。
+ * ページの画の写しに、編集の順に「前の字を消す・後ろへ送ったかたまりを移す」を当て、今の版の変わった行の字形を
+ * 上に描いて見せる（echo.ts・PageOverlay）。ページの画がどの版まで届いていても合うように、行と操作に版を持つ。
  */
 export interface Echo {
   readonly page: number;
+  /** 続けて編集し始める前の版。ページの画がこれより古いあいだは、映さない（画と、ここに持つ行の形が合わない） */
+  readonly since: number;
   /**
-   * 続けて編集し始める前の、ページの行の形（lineKey）。今の版の行のうち、ここにない形の行が、映して描く行
-   * （段落の組み直しで動いた行も）
+   * 今の版の行のうち、続けて編集している間に形の変わったもの（lineKey）と、今の形になった版：ページの画がその版より
+   * 古ければ、字形を描く。ここにない行は、始める前からページの画にある（かたまりごと移っただけの行も）
    */
-  readonly base: ReadonlySet<string>;
+  readonly fresh: ReadonlyMap<string, number>;
   /**
-   * 編集でなくなった・変わった行の、前の字（隠すもの）と、その編集でなった版。glyphs は字形の輪郭（ユーザー空間の
-   * "M x y L x y C …"。字形の分からない字があれば null）で、quad は行の枠（ユーザー空間の4点、字の大きさの分だけ
-   * 広げたもの）。字形があれば字形だけを隠し（すぐそばの罫線や図を消さない）、なければ枠ごと隠す
+   * 編集で変わった・なくなった行の、前の字（画から消すもの）。born はその形になった版、revision はその形でなくなった版：
+   * ページの画が、その間の版のときにだけ消す。glyphs は字形の輪郭（ユーザー空間。lineGlyphs。字形の分からない字が
+   * あれば null）で、quad は行の枠（ユーザー空間の4点、字の大きさの分だけ広げたもの）。字形があれば字形だけを消し
+   * （すぐそばの罫線や図を消さない）、なければ枠ごと消す
    */
-  readonly covers: readonly { readonly revision: number; readonly quad: readonly Vector[]; readonly glyphs: readonly (readonly number[])[] | null }[];
+  readonly covers: readonly EchoCover[];
+  /**
+   * 編集で後ろへ送ったかたまり（EditResult.moved）と、その編集でなった版：その編集の前の位置の矩形（ユーザー空間の
+   * 4点）の中の画を、by だけ移す。矩形の中に見えるものは、すべて同じだけ動いている
+   */
+  readonly moves: readonly EchoMove[];
 }
+
+export interface EchoCover {
+  readonly born: number;
+  readonly revision: number;
+  readonly quad: readonly Vector[];
+  readonly glyphs: readonly (readonly number[])[] | null;
+}
+
+export interface EchoMove {
+  readonly revision: number;
+  readonly quad: readonly Vector[];
+  readonly by: Vector;
+}
+
+/** これより多くの行を消すことになったら、映さずに描き直しを待つ（打つたびの手間が、行の数だけ増える） */
+const MAX_COVERS = 256;
 
 export interface Snapshot {
   /** 文書の版（変わるたびに増える） */
@@ -108,6 +133,7 @@ const HELD: Record<NonNullable<EditResult["held"]>, string> = {
   container: "後ろに続くものを、囲みや地の色の外へは送れません",
   pinned: "ページ番号や柱など、どのページにも同じ所にあるものは動かしません",
   held: "下にあるものが隣の段とつながっているため、送れません",
+  annotation: "段落から下の行にまたがる注釈（蛍光ペンなど）や、動かせない種類の注釈があるため、送れません",
   fixed: "図・罫線・画像を送ることは、まだできません",
   unwritable: "この文書の文字の描き方では、後ろに続く行を送れません",
 };
@@ -120,11 +146,33 @@ const crowded = (result: EditResult): string | null => {
   return result.outside ? "行が増えて、ページの外にはみ出しました。" : null;
 };
 
-/** 行の形（基準線・両端・文字列）。編集の前後で同じなら、その行は動いていない */
+const lineString = (line: EditableLine) => line.elements.map((e) => (e.kind === "cell" ? e.text : " ")).join("");
+
+/** 行の形（基準線・両端・文字列）。同じ版の同じ行は、同じ形 */
 export function lineKey(line: EditableLine): string {
-  const text = line.elements.map((e) => (e.kind === "cell" ? e.text : " ")).join("");
-  return `${line.baseline.toFixed(2)}|${line.stops[0]!.toFixed(2)}|${line.stops[line.stops.length - 1]!.toFixed(2)}|${text}`;
+  return `${line.baseline}|${line.stops[0]!}|${line.stops[line.stops.length - 1]!}|${lineString(line)}`;
 }
+
+/** 行の中ほどの点（ユーザー空間） */
+function lineCenter(line: EditableLine): Vector {
+  return PageEditor.point(line, (line.stops[0]! + line.stops[line.stops.length - 1]!) / 2, line.baseline - (line.ascent - line.descent) / 2);
+}
+
+/** 点 p が、四角形 quad（順に並んだ4点）の中にあるか */
+function insideQuad(quad: readonly Vector[], p: Vector): boolean {
+  let sign = 0;
+  for (let i = 0; i < quad.length; i++) {
+    const [a, b] = [quad[i]!, quad[(i + 1) % quad.length]!];
+    const cross = (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]);
+    if (cross === 0) continue;
+    if (sign !== 0 && Math.sign(cross) !== sign) return false;
+    sign = Math.sign(cross);
+  }
+  return true;
+}
+
+/** 行の位置が同じとみなす差（ユーザー空間）。読み直した数の最後の桁の違いより十分に大きく、行の間隔より十分に小さい */
+const SAME_PLACE = 0.01;
 
 /**
  * 行の字形の輪郭（ユーザー空間。輪郭ごとに [x0, y0, 種類, …] の数の並び：種類 1 は線で x y、2 は3次の曲線で x1 y1 x2 y2 x y）。
@@ -225,6 +273,29 @@ export class EditSession {
     const echo = "echo" in change ? change.echo! : this.editor.revision === this.snapshot.revision ? this.snapshot.echo : null;
     this.snapshot = { ...this.snapshot, ...change, echo, revision: this.editor.revision, canUndo: this.editor.canUndo, canRedo: this.editor.canRedo };
     for (const l of this.listeners) l();
+    const at = this.snapshot.selection?.page ?? this.snapshot.ghost?.page;
+    if (at !== undefined) this.warm(at);
+  }
+
+  /** 前後のページを先に読んである（読んでいる）ページ */
+  private warmed = -1;
+
+  /**
+   * キャレットを置いたページの前後2ページを、手の空いたときに先に読んでおく：行が増えて後ろを送るとき、core は
+   * 柱・ページ番号を見分けるのに前後のページの行を読む（PageEditor.pinned）。打ってから読むと、最初の1回だけ
+   * 待たせる。1ページずつ、手の空くのを待って読む（まとめて読むと、その間に打った字が待つ）
+   */
+  private warm(page: number): void {
+    if (this.warmed === page) return;
+    this.warmed = page;
+    const around = [-1, 1, -2, 2].map((k) => page + k);
+    const next = () => {
+      const index = around.shift();
+      if (index === undefined || this.warmed !== page) return;
+      this.editor.marksOf(index);
+      idle(next);
+    };
+    idle(next);
   }
 
   /** キャレット・選択を置く（字のない所のキャレットは、やめる） */
@@ -472,6 +543,7 @@ export class EditSession {
     // 即時の映しのために、編集の前の行の形と枠を覚える
     const shapes = page.lines.map((l) => ({ key: lineKey(l), line: l }));
     const textBefore = page.text;
+    const revisionBefore = this.editor.revision;
     let result: EditResult;
     try {
       result = timed("edit", () => ("at" in change ? page.erase(change.at, change.erase) : page.edit(from, to, change.text, similar ? { similar: true } : {})));
@@ -518,12 +590,70 @@ export class EditSession {
     this.undone.length = 0;
     this.run = kind !== null && selection ? { kind, at: selection, space } : null;
     this.pending = next;
-    // 即時の映し：形の変わった・なくなった行の前の枠を隠し、続けて編集している間は、始める前の形を基準に重ねる
-    const now = new Set(after?.lines.map(lineKey) ?? []);
-    const shown = this.snapshot.echo?.page === pageIndex ? this.snapshot.echo : null;
-    const covers = shapes.filter((x) => !now.has(x.key)).map((x) => ({ revision: this.editor.revision, quad: lineQuad(x.line), glyphs: lineGlyphs(textBefore, x.line) }));
-    const echo: Echo = { page: pageIndex, base: shown?.base ?? new Set(shapes.map((x) => x.key)), covers: [...(shown?.covers ?? []), ...covers].slice(-64) };
+    const echo = timed("echo", () => this.echoed(pageIndex, revisionBefore, shapes, textBefore, after, result.moved ?? []));
     this.set({ selection, ghost, notice: this.told(result), dirty: true, echo });
+  }
+
+  /** ページの画（pdf.js が描いたもの）が、どの版まで届いたか（ページ → 版）。画面が知らせる */
+  private readonly drawn = new Map<number, number>();
+
+  /** ページ page の画が、版 revision のものになった（画面が、描き直しが届くたびに呼ぶ） */
+  rendered(page: number, revision: number): void {
+    this.drawn.set(page, revision);
+  }
+
+  /**
+   * 編集の後の即時の映し：続けて編集している間、編集ごとの操作（前の字を消す・かたまりを移す）と、形の変わった行を
+   * 重ねて持つ。
+   * - 編集の前の行と後の行を、同じ文で、同じ所（後ろへ送ったかたまりの中の行は、送った先）にあるもので対にする。
+   *   対になった行は、ページの画の中でそのまま（か、かたまりごと移って）残る。位置は数で比べる（丸めた文字列で
+   *   比べると、丸めの境目の行が「変わった」ことになり、移した画の上に字形を重ねて描いてしまう）
+   * - 対にならなかった前の行は消し（covers）、後の行は字形を描く（fresh）
+   * - ページの画が届いた版より前の操作は、もう要らない：忘れる
+   */
+  private echoed(page: number, before: number, shapes: readonly { key: string; line: EditableLine }[], textBefore: PageText, after: PageEditor | null, moved: NonNullable<EditResult["moved"]>): Echo | null {
+    const revision = this.editor.revision;
+    const drawn = this.drawn.get(page) ?? -1;
+    const shown = this.snapshot.echo?.page === page ? this.snapshot.echo : null;
+    const since = shown?.since ?? before;
+    const lines = after?.lines ?? [];
+    const byText = new Map<string, number[]>();
+    lines.forEach((l, j) => {
+      const text = lineString(l);
+      byText.set(text, [...(byText.get(text) ?? []), j]);
+    });
+    const taken = new Set<number>();
+    const fresh = new Map<string, number>();
+    const covers = (shown?.covers ?? []).filter((c) => c.revision > drawn);
+    for (const x of shapes) {
+      const by = moved.find((m) => insideQuad(m.quad, lineCenter(x.line)))?.by ?? [0, 0];
+      const along = by[0] * x.line.direction[0] + by[1] * x.line.direction[1];
+      const across = by[0] * x.line.normal[0] + by[1] * x.line.normal[1];
+      const [from, to] = [x.line.stops[0]!, x.line.stops[x.line.stops.length - 1]!];
+      const j = (byText.get(lineString(x.line)) ?? []).find((j) => {
+        const l = lines[j]!;
+        return (
+          !taken.has(j) &&
+          Math.abs(l.baseline - (x.line.baseline + across)) < SAME_PLACE &&
+          Math.abs(l.stops[0]! - (from + along)) < SAME_PLACE &&
+          Math.abs(l.stops[l.stops.length - 1]! - (to + along)) < SAME_PLACE
+        );
+      });
+      const born = shown?.fresh.get(x.key);
+      if (j !== undefined) {
+        // そのまま残る行：形の変わった版を引き継ぐ（ページの画に届いていれば、忘れる）
+        taken.add(j);
+        if (born !== undefined && born > drawn) fresh.set(lineKey(lines[j]!), born);
+        continue;
+      }
+      covers.push({ born: born ?? since, revision, quad: lineQuad(x.line), glyphs: lineGlyphs(textBefore, x.line) });
+    }
+    if (covers.length > MAX_COVERS) return null;
+    lines.forEach((l, j) => {
+      if (!taken.has(j)) fresh.set(lineKey(l), revision);
+    });
+    const moves = [...(shown?.moves ?? []).filter((m) => m.revision > drawn), ...moved.map((m) => ({ revision, quad: m.quad, by: m.by }))];
+    return { page, since, fresh, covers, moves };
   }
 
   /** 字をすべて消した段落に、打ち直す：消したことを取り消して、消した範囲を置き換える */
@@ -658,6 +788,13 @@ interface LocalFont {
   readonly fullName: string;
   readonly family: string;
   blob(): Promise<Blob>;
+}
+
+/** 手の空いたときに呼ぶ（requestIdleCallback。なければ、少し後で） */
+function idle(run: () => void): void {
+  const request = (globalThis as { requestIdleCallback?: (run: () => void, options?: { timeout: number }) => number }).requestIdleCallback;
+  if (request) request.call(globalThis, run, { timeout: 2000 });
+  else setTimeout(run, 200);
 }
 
 const hasLocalFonts = () => typeof (globalThis as { queryLocalFonts?: unknown }).queryLocalFonts === "function";

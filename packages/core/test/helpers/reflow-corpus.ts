@@ -212,7 +212,7 @@ function outsideMoves(page: PageEditor, inside: ReadonlySet<number>, after: Page
 
 /**
  * 注釈（決まり 3）：動いた行の上にある注釈（中央が、その行の枠の中）は、その行と同じだけ動き、動かない行の上の
- * 注釈は、元のまま。行の上にない注釈（図や余白への書き込み）は、動かないか、どれかの行と同じだけ・編集が送ったと
+ * 注釈は、元のまま。動いた注釈は、動かない行（編集した段落の行も）に掛かっていない。行の上にない注釈（図や余白への書き込み）は、動かないか、どれかの行と同じだけ・編集が送ったと
  * 言う長さ（sent）だけ動く。own は、編集した段落の行（行として数えない）。合わなければ説明を返す
  */
 function annotationsDiffer(page: PageEditor, after: PageEditor, shifts: ReadonlyMap<number, number>, own: ReadonlySet<number>, n: Vec, sent: number): string | null {
@@ -236,6 +236,18 @@ function annotationsDiffer(page: PageEditor, after: PageEditor, shifts: Readonly
       if (s < Math.min(l.stops[0]!, l.stops[l.stops.length - 1]!) || s > Math.max(l.stops[0]!, l.stops[l.stops.length - 1]!) || t < l.baseline - l.ascent || t > l.baseline + l.descent) continue;
       const with_ = shifts.get(li) ?? 0;
       if (Math.abs(with_ - k) > 2e-4) return `${at} moved by ${k}, the line under it by ${with_}: ${JSON.stringify(lineText(l))}`;
+    }
+    // 動いた注釈は、動かない行の上から外れない：範囲の中に中央のある行は、編集した段落の行も含めて、どれも注釈と
+    // 同じだけ動く（段落の行から下の行にまたがる蛍光ペンを、下のものとして送ると、段落の行から外れる）。画面に
+    // 出ない注釈は、範囲が下のものより大きいことがあるので、見ない
+    if (Math.abs(k) <= 2e-4 || !was[i]!.visible) continue;
+    for (let li = 0; li < page.lines.length; li++) {
+      const l = page.lines[li]!;
+      if (l.stops.length === 0) continue;
+      const [x, y] = PageEditor.point(l, (l.stops[0]! + l.stops[l.stops.length - 1]!) / 2, l.baseline - (l.ascent - l.descent) / 2);
+      if (x <= a[0] || x >= a[2] || y <= a[1] || y >= a[3]) continue;
+      const with_ = own.has(li) ? 0 : (shifts.get(li) ?? 0);
+      if (Math.abs(with_ - k) > 2e-4) return `${at} moved by ${k} off a line it lies over, which moved by ${with_}: ${JSON.stringify(lineText(l))}`;
     }
   }
   return null;

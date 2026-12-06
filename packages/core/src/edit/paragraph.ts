@@ -110,6 +110,12 @@ export interface Composition {
 }
 
 /** 組み直しに使う、ページの読み取り（PageEditor が持つもの） */
+/** 後ろへ送ったかたまり（ページの画の、この矩形を by だけ移すと、送った後の画になる） */
+export interface MovedBlock {
+  readonly quad: readonly [Vector, Vector, Vector, Vector];
+  readonly by: Vector;
+}
+
 export interface ParagraphPage {
   readonly text: PageText;
   readonly layout: TextLayout;
@@ -169,6 +175,11 @@ export interface ParagraphPlan {
   readonly carried: ReadonlyMap<number, number>;
   /** 一緒に送る注釈（page.annotations() の番号）→ 送る向きと長さ（ユーザー空間） */
   readonly annotations: ReadonlyMap<number, readonly [number, number]>;
+  /**
+   * 送ったかたまり：見えるものを囲む矩形（編集の前の位置。ユーザー空間の4点）と、送る向きと長さ。矩形の中に見える
+   * ものは、すべて同じだけ動く
+   */
+  readonly moved: readonly MovedBlock[];
   readonly stop: FlowStop | null;
   /** キャレットのある行の終わりに残る、文書に書けない隙間の幅と、その行の最後の字（PlannedEdit と同じ意味） */
   readonly trailing: readonly number[];
@@ -373,7 +384,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     const lines = page.paragraphs[p]!;
     lines.forEach((index, k) => group.push({ line: page.lines[index]!, index, para: p - pa, first: k === 0, last: k === lines.length - 1 }));
   }
-  const failed = (problem: ReflowProblem): ParagraphPlan => ({ problem, patches: new Map(), rejected: [], missing: new Map(), caret: [0, 0], caretAt: { line: 0, index: 0 }, lines: [], shapes: [], prefer: [], open: 0, anchor: [0, 0], added: 0, overlap: false, outside: false, sent: 0, carried: new Map(), annotations: new Map(), stop: null, trailing: [], last: null, splits: [] });
+  const failed = (problem: ReflowProblem): ParagraphPlan => ({ problem, patches: new Map(), rejected: [], missing: new Map(), caret: [0, 0], caretAt: { line: 0, index: 0 }, lines: [], shapes: [], prefer: [], open: 0, anchor: [0, 0], added: 0, overlap: false, outside: false, sent: 0, carried: new Map(), annotations: new Map(), moved: [], stop: null, trailing: [], last: null, splits: [] });
   if (group.some((g) => g.line.locked)) return failed("locked");
   const d = group[0]!.line.direction;
   const n = group[0]!.line.normal;
@@ -901,6 +912,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
   /** 送る行（lines の番号）→ 送る長さ（行送りの向き。下へが正）・送りきれなかったときに流れを止めたもの・組んだ後の、落ち着いた最後の行 */
   const carriedLines = new Map<number, number>();
   const carriedAnnotations = new Map<number, readonly [number, number]>();
+  const movedBlocks: MovedBlock[] = [];
   /** いちばん長く送った長さ（行・注釈） */
   let sent = 0;
   let stop: FlowStop | null = null;
@@ -946,6 +958,9 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
       if (tier.lines.length + tier.annotations.length > 0 && Math.abs(shifts[k]!) > Math.abs(sent)) sent = shifts[k]!;
       for (const i of tier.lines) carriedLines.set(i, shifts[k]!);
       for (const i of tier.annotations) carriedAnnotations.set(i, [shifts[k]! * n[0], shifts[k]! * n[1]]);
+      for (const c of tier.cells) {
+        movedBlocks.push({ quad: [point2(d, n, c.s0, c.t0), point2(d, n, c.s1, c.t0), point2(d, n, c.s1, c.t1), point2(d, n, c.s0, c.t1)], by: [shifts[k]! * n[0], shifts[k]! * n[1]] });
+      }
     });
   }
   /** 落ち着いていない行（足したままの行）か */
@@ -1195,7 +1210,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     }
     return [...cells].map(refOf);
   });
-  return { problem: null, patches, rejected, missing: new Map(), caret, caretAt: caretRowAt, lines: composed, shapes: composedShapes, prefer, open, anchor, added: rows.filter((r) => r.slot.own === null).length, overlap, outside, sent, carried: carriedLines, annotations: carriedAnnotations, stop, trailing: last ? trailing : [], last, splits };
+  return { problem: null, patches, rejected, missing: new Map(), caret, caretAt: caretRowAt, lines: composed, shapes: composedShapes, prefer, open, anchor, added: rows.filter((r) => r.slot.own === null).length, overlap, outside, sent, carried: carriedLines, annotations: carriedAnnotations, moved: movedBlocks, stop, trailing: last ? trailing : [], last, splits };
 }
 
 /**

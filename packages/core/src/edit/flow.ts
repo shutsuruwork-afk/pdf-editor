@@ -43,7 +43,8 @@ export type FlowStop =
   | "container" // 段落を入れている枠・面（段落を囲む図形・画像）の下の端・送る行を切り抜いている窓の端
   | "pinned" // どのページにも同じ所にあるもの（柱・ページ番号）
   | "held" // 動かないものにも支えられているもの（別の流れにも属する）
-  | "fixed"; // まだ動かせないもの（図形・画像・動かせない注釈・編集できない行・別のコンテンツの字・切り抜きの決まらない字）
+  | "annotation" // 送れない注釈：段落の行から下のものにまたがるもの（複数行の蛍光ペンなど）・場所を動かせない種類のもの
+  | "fixed"; // まだ動かせないもの（図形・画像・編集できない行・別のコンテンツの字・切り抜きの決まらない字）
 
 /** ページの注釈（edit/annotations の PlacedAnnotation） */
 export interface FlowAnnotation {
@@ -93,9 +94,21 @@ export interface FlowTier {
   readonly annotations: readonly number[];
   /** この層のもののいちばん下（元の位置。ものがなければ -Infinity） */
   readonly bottom: number;
+  /**
+   * この層の、まとまって動くかたまり（房）ごとの、見えるものを囲む矩形（元の位置。行の向き s・行送りの向き t）。
+   * 矩形の中に見えるものは、すべてこの層と一緒に動く（ページの画の、その矩形を移せば、送った後の画になる）
+   */
+  readonly cells: readonly FlowCell[];
   /** 切り抜きの窓の中で、下へ・上へ動かせる長さ（窓がなければ Infinity） */
   readonly down: number;
   readonly up: number;
+}
+
+export interface FlowCell {
+  readonly s0: number;
+  readonly s1: number;
+  readonly t0: number;
+  readonly t1: number;
 }
 
 export interface Flow {
@@ -312,9 +325,12 @@ export function flowBelow(page: FlowPage, origin: FlowOrigin, pinned: ReadonlySe
   const others = seen.filter((x) => !mates.has(x));
   /**
    * 切れ目より下のもの（上から）と、切れ目より下にないもの（段落の横に並ぶもの・切れ目をまたぐもの）。
-   * 注釈の範囲は、字の周りに余白を持つ（次の行のリンクの範囲が、切れ目に少し掛かる）：中央が切れ目より下なら、下のもの
+   * 注釈の範囲は、字の周りに余白を持つ（次の行のリンクの範囲が、切れ目に少し掛かる）：余白の分（字の大きさの半分）
+   * までは、切れ目より上に出ていても、下のもの。それより上から始まる注釈（段落の行にも掛かる、複数行の蛍光ペン
+   * など）は、切れ目をまたぐ：下のものとして送ると、段落の行から外れる
    */
-  const low = (x: Thing) => (x.kind === "annotation" ? (x.t0 + x.t1) / 2 >= cut : x.t0 >= cut - tol);
+  const margin = (x: Thing) => (x.kind === "annotation" ? 0.5 * size : tol);
+  const low = (x: Thing) => x.t0 >= cut - margin(x);
   const beside = others.filter((x) => !low(x) && x.t1 > origin.top + tol);
   const sideways = new Set(beside);
   const below = others.filter(low).sort((a, b) => a.t0 - b.t0 || a.s0 - b.s0);
@@ -336,22 +352,23 @@ export function flowBelow(page: FlowPage, origin: FlowOrigin, pinned: ReadonlySe
     if (encloses) {
       apart.add(x);
       if (x.t1 < limit) [limit, stop] = [x.t1, "container"];
-    } else if (x.t1 <= cut + (x.kind === "annotation" ? 0.5 * size : tol)) {
+    } else if (x.t1 <= cut + margin(x)) {
       // 切れ目までで終わる（注釈の範囲は、字の周りの余白の分だけ、切れ目より下へ出る）：段落の行のもの。
       // 同じ行の別の欄の字は、行が減っても、その下の端より上へは上げない
       if (inColumn && x.kind !== "text") apart.add(x);
       else ended.add(x);
       if (inColumn && x.kind === "text") rest = Math.max(rest, x.t1);
     } else if (inColumn) {
-      // 切れ目をまたいで、段落の列に掛かる、別のもの：その先へは送らない
-      if (cut < limit) [limit, stop] = [cut, x.kind === "text" ? "held" : "fixed"];
+      // 切れ目をまたいで、段落の列に掛かる、別のもの：その先へは送らない（1つのものを、動く部分と動かない部分に
+      // 分けない）
+      if (cut < limit) [limit, stop] = [cut, x.kind === "text" ? "held" : x.kind === "annotation" ? "annotation" : "fixed"];
     }
   }
 
   const moved = new Set<Thing>();
   const skipped = new Set<Thing>();
   /** 層：床と、送るもの。riders は、一緒に送る見えないもの（層の下の端を決めない） */
-  const tiers: { floor: number; things: Thing[]; riders: Thing[] }[] = [{ floor: rest, things: [], riders: [] }];
+  const tiers: { floor: number; things: Thing[]; riders: Thing[]; cells: FlowCell[] }[] = [{ floor: rest, things: [], riders: [], cells: [] }];
   /** まとまりに入りうるもの：切れ目より下のものと、切れ目をまたぐもの（段落の横から続く段） */
   const around = [...below, ...beside.filter((x) => !apart.has(x) && !ended.has(x))];
   for (const o of below) {
@@ -394,7 +411,7 @@ export function flowBelow(page: FlowPage, origin: FlowOrigin, pinned: ReadonlySe
       [...beside, ...skipped].some((y) => y.kind === "text" && !unit.has(y) && y.s0 < u.s1 - tol && y.s1 > u.s0 + tol && u.t0 - y.t1 > -tol && u.t0 - y.t1 < (u.first?.size ?? size));
     let reason: FlowStop | null = null;
     if (members.some((u) => u.pinned)) reason = "pinned";
-    else if (members.some((u) => !u.movable)) reason = "fixed";
+    else if (members.some((u) => !u.movable)) reason = members.every((u) => u.movable || u.kind === "annotation") ? "annotation" : "fixed";
     // 切れ目より下にないもの（段落の横から続く段）と一緒のまとまり・別の段の続きとも読めるもの
     else if (members.some((u) => sideways.has(u)) || members.some(stacked)) reason = "held";
     if (reason) {
@@ -403,12 +420,13 @@ export function flowBelow(page: FlowPage, origin: FlowOrigin, pinned: ReadonlySe
       break;
     }
     // 広げた先に、上で終わる動かないものがある：ここからは、その下の端にも支えられた、新しい層
-    if (fresh.length > 0) tiers.push({ floor: Math.max(...fresh.map((x) => x.t1)), things: [], riders: [] });
+    if (fresh.length > 0) tiers.push({ floor: Math.max(...fresh.map((x) => x.t1)), things: [], riders: [], cells: [] });
     for (const u of members) {
       moved.add(u);
       skipped.delete(u);
       tiers[tiers.length - 1]!.things.push(u);
     }
+    tiers[tiers.length - 1]!.cells.push({ s0: Math.min(...members.map((u) => u.s0)), s1: Math.max(...members.map((u) => u.s1)), t0: u0, t1: u1 });
     hull = grown;
   }
   // 層の中の、見えないもの（読み取りの層・隠した字だけの行、画面に出ない注釈）は、一緒に送る。動かせなければ、
@@ -429,6 +447,7 @@ export function flowBelow(page: FlowPage, origin: FlowOrigin, pinned: ReadonlySe
       lines: [...tier.things, ...tier.riders].flatMap((x) => x.lines),
       annotations: [...tier.things, ...tier.riders].flatMap((x) => x.annotations),
       bottom: Math.max(-Infinity, ...tier.things.map((x) => x.t1)),
+      cells: tier.cells,
       down: Math.min(Infinity, ...[...tier.things, ...tier.riders].map((x) => x.clipDown)),
       up: Math.min(Infinity, ...[...tier.things, ...tier.riders].map((x) => x.clipUp)),
     })),

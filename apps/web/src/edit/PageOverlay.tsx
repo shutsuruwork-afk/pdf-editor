@@ -2,10 +2,11 @@
 // 文字はページの画（pdf.js が描いたもの）そのもので、ここには置かない（打った直後だけ、描き直しが届くまで、
 // 編集した行を描いて見せる：echo.ts）。入力は、キャレットの位置に置いた見えない
 // textarea で受ける（IME の候補の窓がキャレットのそばに出る。変換中の文字列は、その textarea を見せて表示する）。
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { PageEditor, type EditableLine, type Vector } from "@pdf-editor/core";
 import type { PageGeometry } from "../view/PdfView";
-import { drawEcho } from "./echo";
+import { drawEcho, paintEcho } from "./echo";
+import { timed } from "../perf";
 import { ordered, type EditSession } from "./session";
 
 /** 行の枠から、これだけ離れたところまでを行の上とみなす（CSS px） */
@@ -45,7 +46,28 @@ export function PageOverlay({ session, page, geometry }: Props) {
 
   // 即時の映し（描き直しが届くまで、編集した行を描いて見せる）
   const echoEditor = snap.echo?.page === page && geometry.rendered !== null && geometry.rendered < snap.revision ? session.page(page) : null;
-  const echo = echoEditor && snap.echo ? drawEcho(echoEditor, snap.echo, geometry) : null;
+  // （同じ版・同じ画・同じ倍率なら、作り直さない：キャレットの点滅やポインターの動きでも、この層は描き直される）
+  const echo = useMemo(
+    () => (echoEditor && snap.echo ? timed("echo", () => drawEcho(echoEditor, snap.echo!, geometry)) : null),
+    // geometry は描き直すたびに新しい：中身（a〜f と rendered）で比べる
+    [echoEditor, snap.echo, geometry.rendered, a, b, c, d, e, f],
+  );
+  // ページの画が届いた版を、編集の側に知らせる（次の編集の映しは、届いた画を基準に始める）
+  useEffect(() => {
+    if (geometry.rendered !== null) session.rendered(page, geometry.rendered);
+  }, [session, page, geometry.rendered]);
+  // 映しの下地：ページの画の写しに、前の字を消す・後ろへ送ったかたまりを移す、を当てたもの。描く前に用意する
+  const echoCanvas = useRef<HTMLCanvasElement>(null);
+  useLayoutEffect(() => {
+    const target = echoCanvas.current;
+    const source = geometry.canvas();
+    if (!target) return;
+    const placed = echo && source && root.current ? timed("echo", () => paintEcho(target, source, root.current!.clientWidth, echo)) : null;
+    target.style.display = placed ? "block" : "none";
+    if (!placed) return;
+    Object.assign(target.style, { left: `${placed.left}px`, top: `${placed.top}px`, width: `${placed.width}px`, height: `${placed.height}px` });
+    // （geometry.canvas は、同じ版なら同じ画を返す）
+  }, [echo]);
 
   const selection = snap.selection?.page === page ? snap.selection : null;
   const ghost = snap.ghost?.page === page ? snap.ghost : null;
@@ -229,13 +251,10 @@ export function PageOverlay({ session, page, geometry }: Props) {
       // ページの画とずれる）
       style={{ position: "absolute", inset: 0, overflow: "clip", cursor: hover ? (hover.locked ? "not-allowed" : "text") : "default", userSelect: "none", WebkitUserSelect: "none" }}
     >
+      {echo && <canvas ref={echoCanvas} data-echo-picture="" style={{ position: "absolute", display: "none", pointerEvents: "none" }} aria-hidden="true" />}
       <svg width="100%" height="100%" style={{ position: "absolute", inset: 0, pointerEvents: "none" }} aria-hidden="true">
         {echo && (
           <g data-echo={snap.revision}>
-            {echo.covers.map((points, i) => (
-              <polygon key={i} points={points} fill={echo.background} />
-            ))}
-            {echo.erase && <path d={echo.erase} fill={echo.background} stroke={echo.background} strokeWidth={1.5} strokeLinejoin="round" />}
             {echo.glyphs.map((g, i) => (
               <path key={i} d={g.d} fill={g.fill} />
             ))}

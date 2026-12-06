@@ -12,7 +12,7 @@ annotation-border-styles.pdf	1	0/4	7/7/7	-	same	back	same	sent:3	-
 annotation-choice-widget.pdf	1	0/24	7/7/8	unchanged:1	same	back	same	sent:1,fixed:1	-
 annotation-highlight-without-appearance.pdf	1	0/2	5/5/7	unchanged:2	same	back	same	-	-
 annotation-line-without-appearance-empty-Rect.pdf	1	0/1	3/3/3	-	same	back	same	-	-
-annotation-link-text-popup.pdf	1	0/3	7/7/7	-	same	back	same	fixed:2	-
+annotation-link-text-popup.pdf	1	0/3	7/7/7	-	same	back	same	annotation:1,fixed:1	-
 annotation-square-circle-without-appearance.pdf	1	0/2	6/6/7	unchanged:1	same	back	same	sent:2	-
 annotation-squiggly.pdf	1	0/2	7/7/7	-	same	differs	same	sent:1	-
 annotation-strikeout.pdf	1	0/2	7/7/7	-	same	differs	same	sent:1	-
@@ -108,7 +108,7 @@ checkbox_no_appearance.pdf	1	0/0	0/0/0	-	-	-	-	-	-
 cidfont_cmap_overflow.pdf	1	0/1	0/0/0	-	-	-	-	-	-
 cmykjpeg.pdf	1	0/0	0/0/0	-	-	-	-	-	-
 colorspace_atan.pdf	1	0/0	0/0/0	-	-	-	-	-	-
-comments.pdf	2	38/74	23/23/24	font:1	same	differs	same	sent:11,container:3	same
+comments.pdf	2	38/74	23/23/24	font:1	same	differs	same	sent:3,annotation:5,container:3	-
 copy_paste_ligatures.pdf	1	0/1	2/2/3	font:1	same	back	same	page:1	-
 dates_save.pdf	1	0/3	0/0/0	-	-	-	-	-	-
 devicen.pdf	1	0/0	0/0/0	-	-	-	-	-	-
@@ -163,7 +163,7 @@ issue14307.pdf	1	0/2	7/7/7	-	same	back	same	sent:1	-
 issue14462_reduced.pdf	1	0/1	2/2/3	unchanged:1	same	back	same	page:2	-
 issue1453.pdf	1	0/1	0/2/3	unchanged:1	-	-	-	-	-
 issue14627.pdf	1	1/2	0/0/0	-	-	-	-	-	-
-issue14802.pdf	1	0/1	2/2/3	unchanged:1	same	back	same	fixed:2	-
+issue14802.pdf	1	0/1	2/2/3	unchanged:1	same	back	same	annotation:2	-
 issue14847.pdf	2	0/7	7/7/7	-	same	back	same	sent:1	-
 issue14953.pdf	1	0/1	3/3/3	-	same	back	same	page:2	-
 issue15053.pdf	1	0/5	7/7/7	-	same	back	same	sent:2	same
@@ -342,7 +342,7 @@ poppler-395-0-fuzzed.pdf	0	0/0	0/0/0	-	-	-	-	-	-
 poppler-85140-0.pdf	0	0/0	0/0/0	-	-	-	-	-	-
 poppler-91414-0-54.pdf	1	0/1	3/3/3	-	same	back	skip:render	-	-
 postscript_type4_stack_depth.pdf	1	0/2	7/7/7	-	same	back	same	fixed:6	-
-pr19449.pdf	1	0/1	3/3/3	-	same	back	same	fixed:1	-
+pr19449.pdf	1	0/1	3/3/3	-	same	back	same	annotation:1	-
 prefilled_f1040.pdf	2	31/393	0/0/0	-	-	-	-	-	-
 radial_gradients.pdf	2	0/10	14/14/14	-	same	back	same	fixed:4	-
 red_stamp.pdf	1	0/0	0/0/0	-	-	-	-	-	-

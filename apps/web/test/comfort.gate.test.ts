@@ -1,5 +1,6 @@
 // 快適さを測る：本番と同じビルドを Chromium で開き、実在のPDFで、開くまで・1字打ってから画面に出るまでの時間と、
-// 画面が固まった時間（50 ms を越える長いタスク）を測る。gate だけで走る。コーパス（scripts/corpus.sh）が要る。
+// 画面が固まった時間（50 ms を越える長いタスク）を測る。行を足して後ろを送る編集（改行）も、同じに測る。
+// gate だけで走る。コーパス（scripts/corpus.sh）が要る。
 // 結果は表にして、CI では作業の要約（GITHUB_STEP_SUMMARY）に、手元では標準エラーに出す。時間は機械で変わるので、
 // 予算（BUDGET）は今の作りの悪化を止める緩いもの。目標（打った字は 0.1 秒以内に見え、画面は 0.05 秒以上固まらない。
 // docs/plan.md）に近づいたら締める。
@@ -8,6 +9,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { DocumentEditor, PdfDocument, loadPredefined } from "@pdf-editor/core";
 import { pdfDir } from "../../../packages/core/test/helpers/corpus";
+import type { Page } from "playwright";
 import { openApp, slot, startApp, upload, waitRendered, type App } from "./helpers/app";
 
 let app: App;
@@ -48,11 +50,88 @@ async function target(data: Uint8Array): Promise<{ x: number; y: number; size: n
 const median = (v: number[]) => [...v].sort((a, b) => a - b)[Math.floor(v.length / 2)]!;
 
 /**
+ * 1ページ目で、行の途中で改行すると後ろの行が送られる段落：その2行目の中ほどの字の原点（PDF の座標）・字の大きさと、
+ * 送られる行の数。なければ null
+ */
+async function flowing(data: Uint8Array): Promise<{ x: number; y: number; size: number; bounds: readonly number[]; moved: number; ch: string } | null> {
+  await loadPredefined("all");
+  const editor = new DocumentEditor(PdfDocument.load(data));
+  const count = editor.page(0).paragraphs.length;
+  for (let p = 0, tried = 0; p < count && tried < 12; p++) {
+    const page = editor.page(0);
+    const at = page.paragraphs[p]?.[1];
+    const line = at === undefined ? undefined : page.lines[at];
+    if (at === undefined || !line || line.locked || line.direction[0] !== 1 || line.direction[1] !== 0) continue;
+    const cells = line.elements.flatMap((e, i) => (e.kind === "cell" ? [{ chars: e.chars, index: i }] : []));
+    if (cells.length < 8) continue;
+    const mid = cells[Math.floor(cells.length / 2)]!;
+    const c = page.text.chars[mid.chars[0]!]!;
+    // 続けて打つ字：改行した所の字と同じ字（書体にある字）
+    if ([...c.text].length !== 1 || c.text.trim() === "") continue;
+    const baselines = page.lines.map((l) => l.baseline);
+    tried++;
+    let moved = 0;
+    try {
+      const r = page.edit({ line: at, index: mid.index }, { line: at, index: mid.index }, "\n");
+      // 送られた行：行の数は1つ増え、後ろの行は、同じ順のまま基準線が変わる
+      const after = editor.page(0).lines;
+      if (r.changed && r.sent && after.length === baselines.length + 1) moved = after.filter((l, i) => i > at + 1 && Math.abs(l.baseline - baselines[i - 1]!) > 0.01).length;
+    } catch {
+      // 書き換えられない段落：次へ
+    }
+    if (editor.canUndo) editor.undo();
+    if (moved >= 2) return { x: c.matrix[4], y: c.matrix[5], size: Math.hypot(c.matrix[2], c.matrix[3]), bounds: page.bounds, moved, ch: c.text };
+  }
+  return null;
+}
+
+/**
+ * 2つの画（PNG の base64）の、目に見えて違う画素の割合。字の縁のぼかし方の小さな違いは数えない：5×5 でぼかしてから
+ * 比べる（実在の4文書で、打った字の映しは 1.6% まで。色違いの字・ずれた行は 3% を越える）
+ */
+async function differing(page: Page, a: string, b: string): Promise<number> {
+  return page.evaluate(async ([a, b]) => {
+    const pixels = async (src: string) => {
+      const img = new Image();
+      img.src = `data:image/png;base64,${src}`;
+      await img.decode();
+      const c = document.createElement("canvas");
+      [c.width, c.height] = [img.width, img.height];
+      const ctx = c.getContext("2d")!;
+      ctx.drawImage(img, 0, 0);
+      return { data: ctx.getImageData(0, 0, c.width, c.height).data, w: img.width, h: img.height };
+    };
+    const [{ data: p, w, h }, { data: q }] = [await pixels(a!), await pixels(b!)];
+    const blur = (d: Uint8ClampedArray, x: number, y: number, k: number) => {
+      let [sum, n] = [0, 0];
+      for (let dy = -2; dy <= 2; dy++)
+        for (let dx = -2; dx <= 2; dx++) {
+          const [xx, yy] = [x + dx, y + dy];
+          if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
+          sum += d[(yy * w + xx) * 4 + k]!;
+          n++;
+        }
+      return sum / n;
+    };
+    let n = 0;
+    for (let y = 0; y < h; y++)
+      for (let x = 0; x < w; x++) {
+        let diff = 0;
+        for (let k = 0; k < 3; k++) diff += Math.abs(blur(p, x, y, k) - blur(q, x, y, k));
+        if (diff > 64) n++;
+      }
+    return n / (w * h);
+  }, [a, b]);
+}
+
+/**
  * 予算（ms）。CI の機械はこの作業環境より遅いことがあるので、測った値の 2〜3 倍ほど。打った字が見えるまでは、即時の
  * 映しで 0.03〜0.1 秒（目標 0.1 秒）。画面が固まる時間は、まだ目標（0.05 秒）から遠い：打つ手が止まったあとの
- * pdf.js の描き直しと、core の編集が画面の流れで動くため（docs/plan.md の次にやること 2）
+ * pdf.js の描き直しと、core の編集が画面の流れで動くため（docs/plan.md の次にやること 2）。行を足して後ろを送る
+ * 改行（breakToScreen）は、映しで 0.17〜0.38 秒：core の編集（段落の組み直し・流れの推定・書いた後の確かめ）と、
+ * 長い段落を組み直したときの映しの用意が大半
  */
-const BUDGET = { open: 4500, keyToScreen: 300, longTaskWhileTyping: 1000 };
+const BUDGET = { open: 4500, keyToScreen: 300, longTaskWhileTyping: 1000, breakToScreen: 1000 };
 
 describe("comfort", () => {
   it("measures opening and typing on real documents", async () => {
@@ -114,44 +193,7 @@ describe("comfort", () => {
           const echoShot = await shot();
           await page.waitForSelector(`[data-page="1"][data-rendered-revision="${last}"]`, { timeout: 60_000 });
           await page.waitForSelector(`[data-overlay="1"] [data-echo]`, { state: "detached", timeout: 10_000 });
-          differs = await page.evaluate(async ([a, b]) => {
-            const pixels = async (src: string) => {
-              const img = new Image();
-              img.src = `data:image/png;base64,${src}`;
-              await img.decode();
-              const c = document.createElement("canvas");
-              [c.width, c.height] = [img.width, img.height];
-              const ctx = c.getContext("2d")!;
-              ctx.drawImage(img, 0, 0);
-              return ctx.getImageData(0, 0, c.width, c.height).data;
-            };
-            const [p, q] = [await pixels(a!), await pixels(b!)];
-            // 字の縁のぼかし方の小さな違いは数えない：5×5 でぼかしてから比べる（実在の4文書で 1.6% まで。色違いの字・
-            // ずれた行は 3% を越える）
-            const img = new Image();
-            img.src = `data:image/png;base64,${a!}`;
-            await img.decode();
-            const [w, h] = [img.width, img.height];
-            const blur = (d: Uint8ClampedArray, x: number, y: number, k: number) => {
-              let [sum, n] = [0, 0];
-              for (let dy = -2; dy <= 2; dy++)
-                for (let dx = -2; dx <= 2; dx++) {
-                  const [xx, yy] = [x + dx, y + dy];
-                  if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
-                  sum += d[(yy * w + xx) * 4 + k]!;
-                  n++;
-                }
-              return sum / n;
-            };
-            let n = 0;
-            for (let y = 0; y < h; y++)
-              for (let x = 0; x < w; x++) {
-                let diff = 0;
-                for (let k = 0; k < 3; k++) diff += Math.abs(blur(p, x, y, k) - blur(q, x, y, k));
-                if (diff > 64) n++;
-              }
-            return n / (w * h);
-          }, [echoShot, await shot()]);
+          differs = await differing(page, echoShot, await shot());
         }
       }
       const longType: number[] = await page.evaluate(() => (window as unknown as { __long: [number, number][] }).__long.map((e) => e[1]));
@@ -161,7 +203,7 @@ describe("comfort", () => {
         for (const m of performance.getEntriesByType("measure")) (out[m.name] ??= []).push(m.duration);
         return out;
       });
-      breakdown.push(`${file}\t${["edit", "rewrite", "pdfjs-open", "page-render"].map((n) => `${n} ${parts[n]?.length ? Math.round(median(parts[n])) : "-"}`).join("\t")}`);
+      breakdown.push(`${file}\t${["edit", "echo", "rewrite", "pdfjs-open", "page-render"].map((n) => `${n} ${parts[n]?.length ? Math.round(median(parts[n])) : "-"}`).join("\t")}`);
       const sum = (v: number[]) => Math.round(v.reduce((a, b) => a + b, 0));
       rows.push([file, (data.length / 1048576).toFixed(1), pages, open, ready, keyRev.length ? median(keyRev) : "-", keyScreen.length ? median(keyScreen) : "-", `${echoed}/6`, differs < 0 ? "-" : `${(differs * 100).toFixed(1)}%`, `${Math.round(Math.max(0, ...longOpen))}/${sum(longOpen)}`, `${Math.round(Math.max(0, ...longType))}/${sum(longType)}`].join("\t"));
       expect(s.problems).toEqual([]);
@@ -179,6 +221,89 @@ describe("comfort", () => {
     const report = `### 快適さ（ms）\n\n${rows.map((r) => `| ${r.split("\t").join(" | ")} |`).join("\n").replace("\n", `\n|${" --- |".repeat(rows[0]!.split("\t").length)}\n`)}\n\n1字ごとの内訳（中央値）\n\n${breakdown.map((b) => `- ${b.replace(/\t/g, " · ")}`).join("\n")}\n`;
     if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, report);
     else process.stderr.write(report);
+    expect(over).toEqual([]);
+  }, 1_800_000);
+
+  it("measures a line break that sends on the lines that follow", async () => {
+    // 2段組の論文・1段の本・行の多いページ・注釈（書き込み・蛍光ペン・スタンプ）も一緒に送るもの
+    const files = ["tracemonkey.pdf", "pdkids.pdf", "perf_text_type1.pdf", "tracemonkey_with_annotations.pdf"];
+    const over: string[] = [];
+    const rows: string[] = ["file\tlines sent on\tkey→revision ms\tkey→visible ms\techoed\techo differs\tedit ms\techo ms\tlong tasks (max/total ms)\ttyped on and erased: echo differs"];
+    let measured = 0;
+    for (const file of files) {
+      const data = readFileSync(join(pdfDir, file));
+      const t = await flowing(new Uint8Array(data));
+      if (!t) {
+        rows.push([file, "-", "-", "-", "-", "-", "-", "-", "-", "-"].join("\t"));
+        continue;
+      }
+      measured++;
+      const s = await openApp(app, { width: 1100, height: 1400, init: LONG_TASKS });
+      const page = s.page;
+      await upload(page, file, data);
+      await waitRendered(page, 1);
+      await page.getByText("文字をクリックすると、その行を書き換えられます").waitFor({ timeout: 60_000 });
+      const box = (await slot(page, 1).boundingBox())!;
+      const [x0, , x1, y1] = t.bounds;
+      const scale = box.width / (x1! - x0!);
+      await page.mouse.click(box.x + (t.x - x0! + t.size * 0.05) * scale, box.y + (y1! - t.y - t.size * 0.3) * scale);
+      await page.waitForSelector("[data-caret]", { state: "attached", timeout: 10_000 });
+      // 点滅するキャレットは比べない
+      await page.addStyleTag({ content: "[data-caret] { visibility: hidden !important; }" });
+      // 読む人は、押してすぐには打たない：手の空いたときの先読み（前後のページ）が済むだけ待つ
+      await page.waitForTimeout(1000);
+      await page.evaluate(() => {
+        performance.clearMeasures();
+        (window as unknown as { __long: unknown[] }).__long = [];
+      });
+      const before = await page.evaluate(() => Number(document.querySelector("main")!.getAttribute("data-revision")));
+      const t0 = Date.now();
+      await page.keyboard.press("Enter");
+      await page.waitForSelector(`main[data-revision="${before + 1}"]`, { timeout: 30_000 });
+      const t1 = Date.now();
+      await page.waitForSelector(`[data-overlay="1"] [data-echo="${before + 1}"], [data-page="1"][data-rendered-revision="${before + 1}"]`, { state: "attached", timeout: 60_000 });
+      const t2 = Date.now();
+      const echoed = (await page.locator(`[data-overlay="1"] [data-echo="${before + 1}"]`).count()) > 0;
+      // ページの見えている所の全体で比べる（送った行は、打った所から離れた所にある）
+      const clip = { x: box.x, y: box.y, width: box.width, height: Math.min(box.height, 1400 - box.y) };
+      const shot = async () => (await page.screenshot({ clip })).toString("base64");
+      const echoShot = echoed ? await shot() : null;
+      const parts: Record<string, number> = await page.evaluate(() => {
+        const out: Record<string, number> = {};
+        for (const m of performance.getEntriesByType("measure")) out[m.name] = (out[m.name] ?? 0) + m.duration;
+        return out;
+      });
+      const long: number[] = await page.evaluate(() => (window as unknown as { __long: [number, number][] }).__long.map((e) => e[1]));
+      await page.waitForSelector(`[data-page="1"][data-rendered-revision="${before + 1}"]`, { timeout: 60_000 });
+      await page.waitForSelector(`[data-overlay="1"] [data-echo]`, { state: "detached", timeout: 10_000 });
+      const differs = echoShot ? await differing(page, echoShot, await shot()) : -1;
+      // 続けて、字を打ち、その字と改行を消す（送った行が戻る）：描き直しが届く前に重ねた映しも、描き直しと同じに見える
+      let last = before + 1;
+      for (const key of [t.ch, "Backspace", "Backspace"]) {
+        if (key === t.ch) await page.keyboard.type(key);
+        else await page.keyboard.press(key);
+        await page.waitForSelector(`main[data-revision="${++last}"]`, { timeout: 30_000 });
+      }
+      const again = (await page.locator(`[data-overlay="1"] [data-echo="${last}"]`).count()) > 0 ? await shot() : null;
+      await page.waitForSelector(`[data-page="1"][data-rendered-revision="${last}"]`, { timeout: 60_000 });
+      await page.waitForSelector(`[data-overlay="1"] [data-echo]`, { state: "detached", timeout: 10_000 });
+      const differsAgain = again ? await differing(page, again, await shot()) : -1;
+      rows.push([file, t.moved, t1 - t0, t2 - t0, echoed ? "yes" : "no", differs < 0 ? "-" : `${(differs * 100).toFixed(2)}%`, Math.round(parts.edit ?? 0), Math.round(parts.echo ?? 0), `${Math.round(Math.max(0, ...long))}/${Math.round(long.reduce((a, b) => a + b, 0))}`, differsAgain < 0 ? "-" : `${(differsAgain * 100).toFixed(2)}%`].join("\t"));
+      expect(s.problems).toEqual([]);
+      over.push(...[
+        t2 - t0 > BUDGET.breakToScreen ? `${file}: a line break took ${t2 - t0} ms to show` : "",
+        !echoed ? `${file}: the line break was not shown before the page was drawn again` : "",
+        // 送った行が元の所に残る・ずれると、ページの全体の 1% を越える（実在の文書で、合っていれば 0.3% まで）
+        differs > 0.01 ? `${file}: the instant echo of a line break differs from the page drawn again in ${(differs * 100).toFixed(2)}% of its pixels` : "",
+        differsAgain > 0.01 ? `${file}: after typing on and erasing the line break, the instant echo differs from the page drawn again in ${(differsAgain * 100).toFixed(2)}% of its pixels` : "",
+      ].filter(Boolean));
+      await s.context.close();
+    }
+    const report = `### 行を足して後ろを送る改行（ms）\n\n${rows.map((r) => `| ${r.split("\t").join(" | ")} |`).join("\n").replace("\n", `\n|${" --- |".repeat(rows[0]!.split("\t").length)}\n`)}\n`;
+    if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, report);
+    else process.stderr.write(report);
+    // 測る文書がなくなっていたら（推定や流れの規則が変わって、どの段落も送らなくなった）、気づけるように
+    expect(measured).toBe(files.length);
     expect(over).toEqual([]);
   }, 1_800_000);
 });

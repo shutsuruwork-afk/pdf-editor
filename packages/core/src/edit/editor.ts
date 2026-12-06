@@ -31,7 +31,7 @@ import { extendFont, type FontAddition } from "./supplement";
 import type { PdfFont } from "../font/font";
 import { editableLine, inferAnchor, lineText, planLineEdit, withGaps, withHeld, type Anchor, type EditableLine, type HeldGap, type LineChange } from "./line";
 import { lineMarks, pinnedLines, type FlowStop, type LineMark } from "./flow";
-import { planParagraphEdit, textBetween, type ComposedLine, type Composition, type ParagraphPlan, type Position, type ReflowProblem } from "./paragraph";
+import { planParagraphEdit, textBetween, type ComposedLine, type Composition, type MovedBlock, type ParagraphPlan, type Position, type ReflowProblem } from "./paragraph";
 import { EditError, originalGlyphs, patchContent, type PlacedGlyph } from "./patch";
 
 /** オブジェクトの置き換え（取り消しの単位） */
@@ -89,6 +89,11 @@ export interface EditResult {
    */
   readonly sent?: number;
   readonly held?: FlowStop | "unwritable";
+  /**
+   * 後ろへ送ったかたまり：見えるものを囲む矩形（編集の前の位置。ユーザー空間の4点）と、送った向きと長さ。矩形の中に
+   * 見えるものは、すべて同じだけ動いた。画面は、ページの画のその矩形を移せば、描き直さずに送った後を見せられる
+   */
+  readonly moved?: readonly MovedBlock[];
   /**
    * 終わりに続く空の段落の数：字のない行は文書に書けないので、呼ぶ側が覚えておき、続けて入れる文字列の前に
    * その数の "\n" を付けて、anchor（空の段落の手前の、最後の字の終わり）に入れる
@@ -451,13 +456,22 @@ export class DocumentEditor {
     this.pending = next;
   }
 
-  /** ページ index の行の場所と文（lineMarks）。ページがなければ null */
+  /**
+   * ページ index の行の場所と文（lineMarks）。ページがなければ null。読めないページは、行がないものとして扱う
+   * （隣のページが読めないことで、このページの編集を止めない）。同じページは一度だけ読む：画面は、手の空いた
+   * ときに先に呼んでおける
+   */
   marksOf(index: number): readonly LineMark[] | null {
     const entry = this.pages[index];
     if (!entry) return null;
     let marks = this.marks.get(entry.dict);
     if (!marks) {
-      marks = lineMarks(this.page(index).lines);
+      try {
+        marks = lineMarks(this.page(index).lines);
+      } catch (e) {
+        if (!(e instanceof PdfError)) throw e;
+        marks = [];
+      }
       this.marks.set(entry.dict, marks);
     }
     return marks;
@@ -567,15 +581,16 @@ export class PageEditor {
     return this.compositions.get(paragraph) ?? null;
   }
 
-  /**
-   * どのページにも同じ所にある行（柱・ページ番号。lines の番号）：前後2ページまでのどれかの同じ所に、数のほかは同じ
-   * 文の行がある。後ろを送るときに、動かさない
-   */
   /** ページの注釈（後ろを送るときに、流れのものとして扱う）。この編集器を作ったときの文書のもの */
   annotations(): readonly PlacedAnnotation[] {
     return this.placed;
   }
 
+  /**
+   * どのページにも同じ所にある行（柱・ページ番号。lines の番号）：前後2ページまでのどれかの同じ所に、数のほかは同じ
+   * 文の行がある。後ろを送るときに、動かさない。隣のページを読むので、最初の1回は時間がかかる：画面は、手の空いた
+   * ときに先に呼んでおく
+   */
   pinned(): ReadonlySet<number> {
     if (!this.fixed) {
       const others = [-2, -1, 1, 2].map((k) => this.editor.marksOf(this.index + k)).filter((m): m is readonly LineMark[] => m !== null);
@@ -825,7 +840,7 @@ export class PageEditor {
     const position = plan.open > 0 ? null : page.caretOf(plan, rows);
     const emptied = plan.lines.every((l) => l.empty);
     const held = unsent ? "unwritable" : plan.stop;
-    return { changed: true, rejected: [], caret: plan.caret, index: position?.index ?? 0, position, emptied, added: plan.added, overlap: plan.overlap, ...(plan.outside ? { outside: true } : {}), sent: plan.sent, ...(held ? { held } : {}), open: plan.open, anchor: emptied ? null : page.locate(plan.anchor, Infinity) };
+    return { changed: true, rejected: [], caret: plan.caret, index: position?.index ?? 0, position, emptied, added: plan.added, overlap: plan.overlap, ...(plan.outside ? { outside: true } : {}), sent: plan.sent, ...(held ? { held } : {}), ...(plan.moved.length > 0 ? { moved: plan.moved } : {}), open: plan.open, anchor: emptied ? null : page.locate(plan.anchor, Infinity) };
   }
 
   /**

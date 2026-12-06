@@ -115,7 +115,7 @@ doc_1_3_pages.pdf	2	0/2	3/3/6	font:2,unchanged:1	same	back	same	-	-
 doc_actions.pdf	2	0/0	0/0/0	-	-	-	-	-	-
 empty_protected.pdf	1	0/0	0/0/0	-	-	-	-	-	-
 evaljs.pdf	2	0/3	0/0/0	-	-	-	-	-	-
-extract_link.pdf	2	0/2	6/6/6	-	same	back	same	fixed:1	-
+extract_link.pdf	2	0/2	6/6/6	-	same	back	same	annotation:1	-
 file_pdfjs_test.pdf	2	12/30	24/24/24	-	same	differs	same	sent:11,fixed:4	-
 find_all.pdf	1	0/1	2/2/3	unchanged:1	same	back	same	-	-
 font_ascent_descent.pdf	1	0/2	0/0/0	-	-	-	-	-	-
@@ -166,7 +166,7 @@ issue14705.pdf	1	0/0	0/0/0	-	-	-	-	-	-
 issue14814.pdf	2	0/1	2/2/3	unchanged:1	same	back	same	-	-
 issue14862.pdf	1	0/3	3/3/3	-	same	back	same	sent:1	-
 issue14999_reduced.pdf	1	1/1	0/0/0	-	-	-	-	-	-
-issue15092.pdf	1	0/12	8/8/8	-	same	back	same	sent:2,fixed:2	-
+issue15092.pdf	1	0/12	8/8/8	-	same	back	same	sent:2,annotation:2	-
 issue15150.pdf	1	0/0	0/0/0	-	-	-	-	-	-
 issue15367.pdf	2	0/2	6/6/6	-	same	back	same	-	-
 issue15443.pdf	1	0/1	0/0/0	-	-	-	-	-	-
@@ -328,7 +328,7 @@ perf_paths_hairlines.pdf	1	0/0	0/0/0	-	-	-	-	-	-
 perf_paths_polygons.pdf	1	0/0	0/0/0	-	-	-	-	-	-
 perf_patterns_tiling_uncolored.pdf	1	0/0	0/0/0	-	-	-	-	-	-
 perf_shadings_function_based.pdf	1	0/0	0/0/0	-	-	-	-	-	-
-perf_structure_annotations.pdf	1	7/48	12/12/12	-	same	back	same	fixed:2,held:4	-
+perf_structure_annotations.pdf	1	7/48	12/12/12	-	same	back	same	annotation:6	-
 perf_structure_content_array.pdf	1	2/2	11/11/11	-	same	back	same	sent:4	same
 perf_structure_optional_content.pdf	1	0/0	0/0/0	-	-	-	-	-	-
 perf_text_cff.pdf	1	14/16	12/12/12	-	same	differs	same	held:5	-
