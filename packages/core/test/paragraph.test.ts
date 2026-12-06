@@ -126,9 +126,12 @@ describe("editing a paragraph: rewrapping", () => {
     expect(read(editor)).toEqual([lines]);
     insert(editor, "gggg", "XX ");
     expect(read(editor)).toEqual([["aaaa bbbb cccc dddd eeee", "ffff XX gggg", "kkkk llll mmmm nnnn oo", "pppppp qqqq."]]);
-    // 切れ目を消せば（次の行の頭で後退）、つながって流れる
-    const page = editor.page(0);
-    page.edit({ line: 1, index: page.lines[1]!.elements.length }, { line: 2, index: 0 }, "");
+    // 次の行の頭で後退：選んだ切れ目が、ふつうの行の切れ目になり、後ろの行が流れ込む
+    const r = editor.page(0).erase({ line: 2, index: 0 }, -1);
+    expect(r).toMatchObject({ changed: true, position: { line: 1, index: 13 } });
+    expect(read(editor)).toEqual([["aaaa bbbb cccc dddd eeee", "ffff XX gggg kkkk llll ", "mmmm nnnn oo pppppp ", "qqqq."]]);
+    // もう一度後退すると、語の間の空白が消える
+    editor.page(0).erase(r.position!, -1);
     expect(read(editor)).toEqual([["aaaa bbbb cccc dddd eeee", "ffff XX ggggkkkk llll ", "mmmm nnnn oo pppppp ", "qqqq."]]);
   });
 
@@ -202,9 +205,121 @@ describe("editing a paragraph: alignment", () => {
     expect(read(editor)[0]).toEqual(["Total of the invoice", "including taxes,", "in euros."]);
     replace(editor, "taxes", "all taxes");
     expect(where(editor, "including")).toEqual([380, 688]);
-    insert(editor, "taxes", "the ");
-    expect(read(editor)[0]).toEqual(["Total of the invoice", "including all the ", "taxes, in euros."]);
-    expect([where(editor, "including"), where(editor, "taxes")]).toEqual([[398, 688], [404, 676]]);
+    // 2行目の後ろの切れ目は、作者が選んだもの（"in" は入るのに折ってある）：あふれた語は、自分の行に折り返す
+    const r = insert(editor, "taxes", "the ");
+    expect(r).toMatchObject({ changed: true, added: 1 });
+    expect(read(editor)[0]).toEqual(["Total of the invoice", "including all the ", "taxes,", "in euros."]);
+    expect(["including", "taxes", "in euros"].map((w) => where(editor, w))).toEqual([[398, 688], [464, 676], [446, 664]]);
+  });
+});
+
+describe("editing a paragraph: the shape it was composed with", () => {
+  /** 字（空白でないもの）と位置 */
+  const ink = (editor: DocumentEditor) => editor.page(0).text.chars.filter((c) => c.text.trim() !== "").map((c) => [c.text, Math.round(c.matrix[4] * 1e6) / 1e6, Math.round(c.matrix[5] * 1e6) / 1e6]);
+  const justified = (() => {
+    const lines = ["aaaa bbbb cccc dddd eeee", "ffff gggg hhhh iiiiii", "kkkkkk llll mmmm nnnn", "pppp qqqq."];
+    return `BT /F2 10 Tf 100 700 Td (${lines[0]}) Tj 0 -12 Td 6 Tw (${lines[1]}) Tj 0 -12 Td (${lines[2]}) Tj 0 -12 Td 0 Tw (${lines[3]}) Tj ET`;
+  })();
+
+  it("composes the same paragraph whether the text is typed character by character or inserted at once", () => {
+    const typed = "XX and some more words, typed one by one";
+    for (const content of [stack(100, 700, RAGGED), justified, `${stack(100, 700, ["Heading of the page"])} ${stack(300, 700, ["Other column"])} ${stack(100, 600, RAGGED)}`]) {
+      for (const [word, offset] of [["gggg", 0], ["bbbb", 2], ["qqqq", 5], ["page", 4]] as const) {
+        const once = open(content);
+        if (!once.page(0).lines.some((l) => lineText(l).includes(word))) continue;
+        insert(once, word, typed, offset);
+        const stepwise = open(content);
+        let at: { line: number; index: number } | null = find(stepwise.page(0), word, offset);
+        for (const ch of typed) {
+          const r = stepwise.page(0).edit(at!, at!, ch);
+          expect(r.changed).toBe(true);
+          at = r.position!;
+        }
+        expect(read(stepwise).map((p) => p.map((l) => l.trimEnd()))).toEqual(read(once).map((p) => p.map((l) => l.trimEnd())));
+        expect(ink(stepwise)).toEqual(ink(once));
+        // 打った字を1つずつ消すと、元の行に戻る
+        for (let k = 0; k < [...typed].length; k++) {
+          const r = stepwise.page(0).erase(at!, -1);
+          expect(r.changed).toBe(true);
+          at = r.position!;
+        }
+        expect(ink(stepwise)).toEqual(ink(open(content)));
+      }
+    }
+  });
+
+  it("leaves a line next to the paragraph where it is, however close the end of a row comes to it", () => {
+    // 見出しの行の終わりの空白が、同じ高さの隣の行の近く（1.5em 以内）まで届く。推定は2つを1行に読むが、
+    // 組んだ行を覚えているので、隣の行は別の行のまま（組み直す段落に入らない）
+    const neighbour = stack(300, 700, ["Other column"]);
+    const editor = open(`${stack(100, 700, ["Heading of the page"])} ${neighbour} ${stack(100, 600, RAGGED)}`);
+    let at = find(editor.page(0), "page", 4);
+    for (const ch of "XX and some more words") at = editor.page(0).edit(at, at, ch).position!;
+    expect(read(editor).slice(0, 2)).toEqual([["Heading of the pageXX and some ", "more words"], ["Other column"]]);
+    expect(contentOf(editor)).toContain(neighbour);
+    expect(where(editor, "Other")).toEqual([300, 700]);
+  });
+
+  it("forgets the shape of a paragraph when one of its lines is edited as a single line", () => {
+    const editor = open(stack(100, 700, RAGGED));
+    insert(editor, "aaaa", "X ");
+    expect(editor.page(0).composition(0)).not.toBeNull();
+    // 1行だけを伸ばす（組み直さない）：行は、組んだときの長さではなくなる
+    const line = editor.page(0).lines[3]!;
+    expect(editor.page(0).replace(3, { from: line.elements.length, to: line.elements.length, text: " And more, beyond the measure." }).changed).toBe(true);
+    expect(editor.page(0).composition(0)).toBeNull();
+    expect(read(editor)[0]![3]).toBe("nnnn oo pppppp qqqq. And more, beyond the measure.");
+    // 取り消すと、覚えた形も戻る
+    expect(editor.undo()).toBe(true);
+    expect(editor.page(0).composition(0)).not.toBeNull();
+  });
+
+  it("keeps the measure when the longest line is rewrapped", () => {
+    const editor = open(stack(100, 700, RAGGED));
+    // どの行も 22 字以下になる（行の幅の限りは、元の 24 字のまま）
+    insert(editor, "aaaa", "X ");
+    expect(read(editor)).toEqual([["X aaaa bbbb cccc dddd ", "eeee ffff gggg hhhh ", "iiiiiii kkkk llll mmmm ", "nnnn oo pppppp qqqq."]]);
+    insert(editor, "mmmm", "ZZ", 4);
+    expect(read(editor)).toEqual([["X aaaa bbbb cccc dddd ", "eeee ffff gggg hhhh ", "iiiiiii kkkk llll mmmmZZ ", "nnnn oo pppppp qqqq."]]);
+    // 取り消すと、覚えた形も戻る（元の行から読み直す）
+    expect(editor.undo() && editor.undo()).toBe(true);
+    expect(read(editor)).toEqual([RAGGED]);
+  });
+
+  it("keeps the alignment, the measure and the indent of a paragraph that shrinks to one line", () => {
+    // 両端ぞろえ：1行まで消してから、打ち直す
+    const editor = open(justified);
+    let page = editor.page(0);
+    page.edit(find(page, " cccc"), { line: 3, index: page.lines[3]!.elements.length }, "");
+    expect(read(editor)).toEqual([["aaaa bbbb"]]);
+    insert(editor, "bbbb", " cccc dddd eee ffff gggg", 4);
+    expect(read(editor)).toEqual([["aaaa bbbb cccc dddd eee ", "ffff gggg"]]);
+    // 1行目は端（244）まで広げる：19 字と、4 つの語の間（7.5pt ずつ）
+    expect(["aaaa", "bbbb", "cccc", "dddd", "eee", "ffff", "gggg"].map((w) => where(editor, w))).toEqual([[100, 700], [131.5, 700], [163, 700], [194.5, 700], [226, 700], [100, 688], [130, 688]]);
+
+    // 字下げ：最初の行は 124 から、2行目からは 100 から。どの行も 238 まで
+    const body = ["ffff gggg hhhh iiiiiiii", "kkkk llll mmmm nnnn ooo", "pppppp qqqq."];
+    const indented = open(`BT /F2 10 Tf 124 700 Td (Aaaa bbbb cccc dddd) Tj -24 -12 Td (${body[0]}) Tj 0 -12 Td (${body[1]}) Tj 0 -12 Td (${body[2]}) Tj ET`);
+    expect(read(indented)).toEqual([["Aaaa bbbb cccc dddd", ...body]]);
+    page = indented.page(0);
+    page.edit(find(page, " cccc"), { line: 3, index: page.lines[3]!.elements.length }, "");
+    expect(read(indented)).toEqual([["Aaaa bbbb"]]);
+    insert(indented, "bbbb", " cccc dddd eeee ffff", 4);
+    expect(read(indented)).toEqual([["Aaaa bbbb cccc dddd ", "eeee ffff"]]);
+    expect([where(indented, "Aaaa"), where(indented, "eeee")]).toEqual([[124, 700], [100, 688]]);
+  });
+
+  it("keeps a chosen line break through a line that fills up", () => {
+    const lines = ["aaaa bbbb cccc dddd eeee", "ffff gggg", "kkkk llll mmmm nnnn oo", "pppppp qqqq."];
+    const editor = open(stack(100, 700, lines));
+    // 2行目が端まで届く：切れ目は、幅で決まったものと見分けられなくなるが、選んだ切れ目のまま
+    insert(editor, "gggg", " hhhh iiii jjjj", 4);
+    expect(read(editor)).toEqual([[lines[0], "ffff gggg hhhh iiii jjjj", lines[2], lines[3]]]);
+    replace(editor, " hhhh iiii jjjj", "");
+    expect(read(editor)).toEqual([lines]);
+    // 読み手が切れ目を読み替えたら、その段落の形は行から読み直す
+    expect(editor.page(0).setBreak(1, 2, true)).toBe(true);
+    expect(read(editor)).toEqual([lines.slice(0, 2), lines.slice(2)]);
   });
 });
 

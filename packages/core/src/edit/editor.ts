@@ -23,13 +23,13 @@ import { PdfDict, PdfName, PdfStream, type PdfObject, type PdfRef } from "../obj
 import { TextExtractor, inherited, type PageText, type TextExecution, type TextRun } from "../text/extract";
 import { formatName } from "../writer";
 import { sameColor, type Color } from "../text/color";
-import { layoutText, type TextLayout, type Vector } from "../text/layout";
+import { joinLines, layoutText, splitLines, type TextLayout, type TextLine, type Vector } from "../text/layout";
 import { FontEncoders } from "./encode";
 import { GlyphSources, familyOf } from "./sources";
 import { extendFont, type FontAddition } from "./supplement";
 import type { PdfFont } from "../font/font";
 import { editableLine, inferAnchor, lineText, planLineEdit, withTrailing, type Anchor, type EditableLine, type LineChange } from "./line";
-import { planParagraphEdit, type ComposedLine, type Position, type ReflowProblem } from "./paragraph";
+import { planParagraphEdit, type ComposedLine, type Composition, type ParagraphPlan, type Position, type ReflowProblem } from "./paragraph";
 import { EditError, originalGlyphs, patchContent, type PlacedGlyph } from "./patch";
 
 /** オブジェクトの置き換え（取り消しの単位） */
@@ -92,10 +92,23 @@ export interface Pin {
   readonly split: boolean;
 }
 
+/** 覚えた組みの形：組み直した段落の行（場所）と、そのときの形・選んだ切れ目。次の編集でも、同じ形で組む */
+export interface Composed extends Composition {
+  readonly lines: readonly LineKey[];
+}
+
+/** ページの、覚えた読み方：行の続き・切れ目と、組み直した段落の形 */
+export interface Reading {
+  readonly pins: readonly Pin[];
+  readonly composed: readonly Composed[];
+}
+
+const UNREAD: Reading = { pins: [], composed: [] };
+
 /** 取り消しの単位：オブジェクトの置き換えと、覚えた読み方の変化 */
 interface Step {
   readonly changes: Change[];
-  readonly reading: { readonly page: number; readonly before: readonly Pin[]; readonly after: readonly Pin[] }[];
+  readonly reading: { readonly page: number; readonly before: Reading; readonly after: Reading }[];
 }
 
 /** 似た書体から作った字 */
@@ -134,9 +147,10 @@ export class DocumentEditor {
   private readonly undone: Step[] = [];
   /**
    * ページごとの、覚えた読み方。段落を組み直した・改行で分けた・つないだ結果を、行の位置で覚え、書き戻した後に
-   * 推定し直した読み方に当て直す（組み直した段落が、次の編集でも同じ段落であるように）。取り消し・やり直しで戻る
+   * 推定し直した読み方に当て直す（組み直した段落が、次の編集でも同じ段落で、同じ形に組まれるように）。
+   * 取り消し・やり直しで戻る
    */
-  private readonly pins = new Map<number, readonly Pin[]>();
+  private readonly readings = new Map<number, Reading>();
   private pages: PageEntry[];
   private readonly editors = new Map<number, PageEditor>();
   /**
@@ -185,7 +199,7 @@ export class DocumentEditor {
     if (!step) return false;
     const changes = step.changes;
     for (let i = changes.length - 1; i >= 0; i--) this.doc.setObject(changes[i]!.ref, changes[i]!.before);
-    for (let i = step.reading.length - 1; i >= 0; i--) this.pins.set(step.reading[i]!.page, step.reading[i]!.before);
+    for (let i = step.reading.length - 1; i >= 0; i--) this.readings.set(step.reading[i]!.page, step.reading[i]!.before);
     this.undone.push(step);
     this.refresh(changes);
     return true;
@@ -197,7 +211,7 @@ export class DocumentEditor {
     if (!step) return false;
     const changes = step.changes;
     for (const c of changes) this.doc.setObject(c.ref, c.after);
-    for (const r of step.reading) this.pins.set(r.page, r.after);
+    for (const r of step.reading) this.readings.set(r.page, r.after);
     this.done.push(step);
     this.refresh(changes);
     return true;
@@ -219,7 +233,7 @@ export class DocumentEditor {
   discardLast(): void {
     const step = this.done.pop();
     if (!step) return;
-    for (let i = step.reading.length - 1; i >= 0; i--) this.pins.set(step.reading[i]!.page, step.reading[i]!.before);
+    for (let i = step.reading.length - 1; i >= 0; i--) this.readings.set(step.reading[i]!.page, step.reading[i]!.before);
     this.revert(step.changes);
   }
 
@@ -328,13 +342,14 @@ export class DocumentEditor {
   }
 
   /**
-   * apply した置き換えを、取り消せる編集として履歴に入れる。reading は、ページの覚えた読み方を pins に替える
+   * apply した置き換えを、取り消せる編集として履歴に入れる。reading は、ページの覚えた読み方を替える
    * （文書は変わらず、読み方だけが変わる編集もある：そのときも版を進め、ページの編集器を作り直す）
    */
-  commit(changes: Change[], reading?: { readonly page: number; readonly pins: readonly Pin[] }): void {
-    const step: Step = { changes, reading: reading ? [{ page: reading.page, before: this.pins.get(reading.page) ?? [], after: reading.pins }] : [] };
-    if (reading) {
-      this.pins.set(reading.page, reading.pins);
+  commit(changes: Change[], reading?: { readonly page: number } & Reading): void {
+    const after: Reading | null = reading ? { pins: reading.pins, composed: reading.composed } : null;
+    const step: Step = { changes, reading: reading && after ? [{ page: reading.page, before: this.reading(reading.page), after }] : [] };
+    if (reading && after) {
+      this.readings.set(reading.page, after);
       this.revision++;
       this.editors.delete(reading.page);
     }
@@ -343,8 +358,8 @@ export class DocumentEditor {
   }
 
   /** ページの、覚えた読み方 */
-  reading(page: number): readonly Pin[] {
-    return this.pins.get(page) ?? [];
+  reading(page: number): Reading {
+    return this.readings.get(page) ?? UNREAD;
   }
 
   /**
@@ -402,6 +417,8 @@ export class PageEditor {
   /** ページの範囲（CropBox、なければ MediaBox。ユーザー空間の [x0, y0, x1, y1]） */
   readonly bounds: readonly [number, number, number, number];
   private words: Set<string> | null = null;
+  /** 段落（paragraphs の番号）ごとの、覚えた組みの形 */
+  private readonly compositions = new Map<number, Composition>();
 
   constructor(
     private readonly editor: DocumentEditor,
@@ -412,20 +429,62 @@ export class PageEditor {
     this.text = editor.extractor.page(entry.dict);
     for (const c of this.text.chars) editor.encoders.of(c.font).observe(c.glyph);
     this.bounds = pageBounds(doc, entry.dict);
-    const inferred = layoutText(this.text.chars, { bounds: this.bounds, shapes: this.text.shapes });
+    let inferred = layoutText(this.text.chars, { bounds: this.bounds, shapes: this.text.shapes });
     const held = editor.held(index);
-    const lines = inferred.lines.map((l) => {
-      const found = editableLine(this.text, inferred, l);
-      const locked = !doc.mayModify ? "restricted" : editor.license ? "license" : null;
-      const line: EditableLine = locked ? { ...found, locked } : found;
-      const last = line.elements[line.elements.length - 1];
-      return held && !line.locked && last?.kind === "cell" && last.chars.includes(held.char) ? withTrailing(line, held.widths) : line;
-    });
-    const read = regroup(inferred, lines, editor.reading(index));
+    const built = new Map<TextLine, EditableLine>();
+    const build = (layout: TextLayout) =>
+      layout.lines.map((l) => {
+        const known = built.get(l);
+        if (known) return known;
+        const found = editableLine(this.text, layout, l);
+        const locked = !doc.mayModify ? "restricted" : editor.license ? "license" : null;
+        const line: EditableLine = locked ? { ...found, locked } : found;
+        const last = line.elements[line.elements.length - 1];
+        const made = held && !line.locked && last?.kind === "cell" && last.chars.includes(held.char) ? withTrailing(line, held.widths) : line;
+        built.set(l, made);
+        return made;
+      });
+    let lines = build(inferred);
+    const reading = editor.reading(index);
+    const keys = reading.composed.flatMap((c) => c.lines);
+    // 組み直した行が、推定で、同じ高さの隣の字と1行に読まれていたら（行の終わりの空白が、隣の近くまで届いた）、
+    // 組み直した行の端で分ける。隣の字を、組み直した段落の字として動かさないため
+    const cuts = new Map<number, number[]>();
+    for (const k of keys) {
+      // 覚えた行が、そのまま1行に読まれていれば、重なるほかの行は、重ねて描かれた別の行
+      if (lines.some((l) => within(l, k, true))) continue;
+      lines.forEach((l, i) => {
+        const at = beyond(l, k);
+        if (at.length > 0) cuts.set(i, [...(cuts.get(i) ?? []), ...at]);
+      });
+    }
+    if (cuts.size > 0) {
+      inferred = splitLines(inferred, this.text.chars, cuts);
+      lines = build(inferred);
+    }
+    // 組み直した行が、推定で2つ以上の行に読まれていたら（語の間を広げた行は、欄の並びに見えることがある）、1行に戻す
+    const rows = keys.map((k) => lines.map((l, i) => (within(l, k) ? i : -1)).filter((i) => i >= 0));
+    if (rows.some((r) => r.length > 1)) {
+      inferred = joinLines(inferred, this.text.chars, rows.filter((r) => r.length > 1));
+      lines = build(inferred);
+    }
+    const read = regroup(inferred, lines, reading.pins);
     this.layout = read.layout;
     this.lines = read.lines;
     let at = 0;
     this.paragraphs = this.layout.paragraphs.map((p) => p.lines.map(() => at++));
+    // 覚えた組みの形：行が、覚えたときのまま（同じ数・同じ場所）の段落にだけ当てる
+    for (const c of reading.composed) {
+      const head = c.lines[0] ? findLine(this.lines, c.lines[0]) : -1;
+      const p = head < 0 ? -1 : this.paragraphOf(head);
+      const own = this.paragraphs[p];
+      if (own && own[0] === head && own.length === c.lines.length && own.every((l, i) => matches(this.lines[l]!, c.lines[i]!))) this.compositions.set(p, c);
+    }
+  }
+
+  /** 段落を前に組み直したときの形（覚えていなければ null） */
+  composition(paragraph: number): Composition | null {
+    return this.compositions.get(paragraph) ?? null;
   }
 
   /** 行のある段落の番号 */
@@ -561,7 +620,11 @@ export class PageEditor {
 
     const written = this.write(plan.patches);
     if (!written) return unwritten();
-    editor.commit(written.changes);
+    // 1行だけを伸び縮みさせた行は、組み直したときの形ではない：覚えた組みの形を忘れる（次は、行から読む）
+    const current = editor.reading(this.index);
+    const composed = current.composed.filter((c) => !c.lines.some((k) => matches(line, k)));
+    if (composed.length < current.composed.length) editor.commit(written.changes, { page: this.index, pins: current.pins, composed });
+    else editor.commit(written.changes);
     // 行の終わりに残った隙間は、書き戻した行の最後の字につけて覚える
     const last = plan.last && written.placedAt.get(plan.patches.get(plan.last.run)![plan.last.index]!);
     if (last !== null && last !== undefined) editor.hold(this.index, last, plan.trailing);
@@ -575,15 +638,18 @@ export class PageEditor {
    * 段落として組み直せない（行ごとに切り抜いて描いた文書など）ときは、1行の中の編集なら replace と同じに直し、
    * 行をまたぐ編集・改行は、何も変えずに refused を返す。書き戻した後、この PageEditor は古い。
    */
-  edit(from: Position, to: Position, text: string, options: { supplement?: boolean } = {}): EditResult {
+  edit(from: Position, to: Position, text: string, options: { supplement?: boolean; erase?: -1 | 1 } = {}): EditResult {
     const { editor } = this;
     const origin = this.lines[from.line];
     if (!origin || !this.lines[to.line]) throw new EditError("no such line");
-    const plan = planParagraphEdit(this, from, to, text, editor.encoders);
+    const plan = planParagraphEdit(this, from, to, text, editor.encoders, options.erase ?? 0);
     const here = PageEditor.point(origin, origin.stops[Math.min(from.index, origin.stops.length - 1)] ?? 0, origin.baseline);
     if (plan.problem) {
-      if (from.line === to.line && !/[\r\n]/.test(text)) {
-        const r = this.replace(from.line, { from: Math.min(from.index, to.index), to: Math.max(from.index, to.index), text }, options);
+      // 段落として組み直せない：1行の中の編集なら、行を伸び縮みさせて直す
+      let [a, b] = [Math.min(from.index, to.index), Math.max(from.index, to.index)];
+      if (options.erase && from.line === to.line && a === b) [a, b] = [Math.max(0, a + Math.min(0, options.erase)), Math.min(origin.elements.length, b + Math.max(0, options.erase))];
+      if (from.line === to.line && !/[\r\n]/.test(text) && (!options.erase || a < b)) {
+        const r = this.replace(from.line, { from: a, to: b, text }, options.supplement === undefined ? {} : { supplement: options.supplement });
         return { ...r, position: { line: from.line, index: r.index } };
       }
       return { changed: false, rejected: [], caret: here, index: from.index, position: from, refused: plan.problem };
@@ -611,19 +677,16 @@ export class PageEditor {
       const wanted = [...plan.missing.keys()].filter((f) => f.trueType || f.cff).map((f) => familyOf(f.name));
       return { changed: false, rejected: plan.rejected, caret: here, index: from.index, position: from, ...(wanted.length > 0 ? { wantedFonts: [...new Set(wanted)] } : {}) };
     }
-    // 覚える読み方：組んだ行は、段落ごとに続き。段落の間と、範囲の前後の行との間は、切れ目
-    const before = editor.reading(this.index);
-    const pins = this.pinsFor(plan.lines, from.line, to.line);
+    // 覚える読み方：組んだ行は、段落ごとに続き。段落の間と、範囲の前後の行との間は、切れ目。組んだ段落の形も覚える
+    const reading = { page: this.index, ...this.readingFor(plan, from.line, to.line) };
     const written = plan.patches.size > 0 ? this.write(plan.patches) : null;
     // 文書が変わらないなら、今の読み方が変わるときだけ覚える（今と同じ読み方を覚えても、取り消しの単位が増えるだけ）
-    const same = samePins(before, pins) || (!written && regroup(this.layout, [...this.lines], pins).layout === this.layout);
-    const reading = same ? undefined : { page: this.index, pins };
-    if (!written && !reading) {
+    if (!written && regroup(this.layout, [...this.lines], reading.pins).layout === this.layout) {
       // 文書も読み方も変わらない：変わるのは、行の終わりの（文書に書けない）隙間だけ
       if (plan.last?.char !== undefined) editor.hold(this.index, plan.last.char, plan.trailing);
       else if (editor.held(this.index)) editor.hold(this.index, null, []);
       const page = editor.page(this.index);
-      return { changed: false, rejected: [], caret: plan.caret, index: from.index, position: plan.open > 0 ? null : page.locate(plan.caret, Infinity), added: 0, overlap: false, open: plan.open, anchor: page.locate(plan.anchor, Infinity) };
+      return { changed: false, rejected: [], caret: plan.caret, index: from.index, position: plan.open > 0 ? null : page.caretOf(plan), added: 0, overlap: false, open: plan.open, anchor: page.locate(plan.anchor, Infinity) };
     }
     editor.commit(written?.changes ?? [], reading);
     if (plan.last) {
@@ -632,8 +695,43 @@ export class PageEditor {
       if (last !== undefined) editor.hold(this.index, last, plan.trailing);
     }
     const page = editor.page(this.index);
-    const position = plan.open > 0 ? null : page.locate(plan.caret, Infinity);
+    const position = plan.open > 0 ? null : page.caretOf(plan);
     return { changed: true, rejected: [], caret: plan.caret, index: position?.index ?? 0, position, added: plan.added, overlap: plan.overlap, open: plan.open, anchor: page.locate(plan.anchor, Infinity) };
+  }
+
+  /**
+   * 組み直した結果のキャレットの、このページ（書き戻した後に読み直したもの）での位置。キャレットの点に最も近い
+   * 境目。同じ所に境目が重なっていれば、組んだ行の中の番号に近いもの
+   */
+  caretOf(plan: ParagraphPlan): Position | null {
+    const row = plan.lines[plan.caretAt.line];
+    const found = row && !row.empty ? findLine(this.lines, { direction: row.direction, baseline: row.baseline, start: row.start, end: row.end }) : -1;
+    const position = found >= 0 ? { line: found, index: this.nearestStop(found, plan.caret) } : this.locate(plan.caret, Infinity);
+    if (!position) return null;
+    const line = this.lines[position.line]!;
+    const at = line.stops[position.index]!;
+    const tolerance = 1e-6 * Math.max(1, line.line.size);
+    let best = position.index;
+    line.stops.forEach((s, i) => {
+      if (Math.abs(s - at) <= tolerance && Math.abs(i - plan.caretAt.index) < Math.abs(best - plan.caretAt.index)) best = i;
+    });
+    return { line: position.line, index: best };
+  }
+
+  /**
+   * 位置 at から、文の1つ分を消す：前（direction が -1。後退）か、後ろ（+1。削除）。行の中では隣の字・隙間。行の端
+   * では、行の切れ目（空白の代わりなら、それを消して語をつなぐ。空白のすぐ後ろで折り返しただけなら、その先の字。
+   * 選んだ切れ目なら、ふつうの切れ目に替える）。段落の端では、隣の段落（読む順）とつなぐ。ページの端では何もしない
+   */
+  erase(at: Position, direction: -1 | 1, options: { supplement?: boolean } = {}): EditResult {
+    const line = this.lines[at.line];
+    if (!line) throw new EditError("no such line");
+    const p = this.paragraphs[this.paragraphOf(at.line)]!;
+    const other = direction < 0 ? (at.index === 0 && at.line === p[0] ? at.line - 1 : null) : at.index === line.elements.length && at.line === p[p.length - 1] ? at.line + 1 : null;
+    if (other === null) return this.edit(at, at, "", { ...options, erase: direction });
+    const neighbour = this.lines[other];
+    if (!neighbour) return { changed: false, rejected: [], caret: PageEditor.point(line, line.stops[at.index] ?? 0, line.baseline), index: at.index, position: at };
+    return direction < 0 ? this.edit({ line: other, index: neighbour.elements.length }, at, "", options) : this.edit(at, { line: other, index: 0 }, "", options);
   }
 
   /**
@@ -644,17 +742,23 @@ export class PageEditor {
     const [a, b] = [this.lines[after], this.lines[before]];
     if (!a || !b || a === b) throw new EditError("no such line");
     const current = this.editor.reading(this.index);
-    const pins = [...current.filter((p) => !(matches(a, p.a) && matches(b, p.b))), { a: keyOf(a), b: keyOf(b), split }];
+    const pins = [...current.pins.filter((p) => !(matches(a, p.a) && matches(b, p.b))), { a: keyOf(a), b: keyOf(b), split }];
     const next = regroup(this.layout, [...this.lines], [pins[pins.length - 1]!]);
     if (next.layout === this.layout) return false;
-    this.editor.commit([], { page: this.index, pins });
+    // 読み替えた2行の段落の形は、行の組が変わるので、忘れる（次の編集で、行から読む）
+    const composed = current.composed.filter((c) => !c.lines.some((k) => matches(a, k) || matches(b, k)));
+    this.editor.commit([], { page: this.index, pins, composed });
     return true;
   }
 
-  /** 組んだ行（編集した範囲の段落）から、覚える読み方を作る。今までに覚えたものは、同じ行の間のものだけ替える */
-  private pinsFor(composed: readonly ComposedLine[], first: number, last: number): readonly Pin[] {
-    const inked = composed.filter((l) => !l.empty);
+  /**
+   * 組み直した結果（編集した範囲の段落）から、覚える読み方を作る。今までに覚えたものは、範囲の行に当たるものだけ
+   * 替える（行の場所が変わっていれば、もう当たらないので、除く）
+   */
+  private readingFor(plan: ParagraphPlan, first: number, last: number): Reading {
+    const inked = plan.lines.filter((l) => !l.empty);
     const key = (l: ComposedLine): LineKey => ({ direction: l.direction, baseline: l.baseline, start: l.start, end: l.end });
+    const current = this.editor.reading(this.index);
     const fresh: Pin[] = [];
     // 範囲の前後の行（読む順の隣）との間は、今のまま（別の段落）
     const pa = this.paragraphs[this.paragraphOf(first)]!;
@@ -663,12 +767,19 @@ export class PageEditor {
     if (above && inked[0]) fresh.push({ a: keyOf(above), b: key(inked[0]), split: true });
     for (let i = 1; i < inked.length; i++) fresh.push({ a: key(inked[i - 1]!), b: key(inked[i]!), split: inked[i - 1]!.paragraph !== inked[i]!.paragraph });
     if (below && inked.length > 0) fresh.push({ a: key(inked[inked.length - 1]!), b: keyOf(below), split: true });
-    const kept = this.editor.reading(this.index).filter((p) => !fresh.some((q) => sameKey(p.a, q.a) && sameKey(p.b, q.b)));
-    // 範囲の行に当たる古い読み方は、新しいものに替わる（行の場所が変わっていれば、もう当たらないので、除く）
-    const touched = new Set<EditableLine>();
-    for (let i = pa[0]!; i <= pb[pb.length - 1]!; i++) touched.add(this.lines[i]!);
-    const stale = (k: LineKey) => [...touched].some((l) => matches(l, k));
-    return [...kept.filter((p) => !(stale(p.a) && stale(p.b))), ...fresh];
+    const kept = current.pins.filter((p) => !fresh.some((q) => sameKey(p.a, q.a) && sameKey(p.b, q.b)));
+    const touched: EditableLine[] = [];
+    for (let i = pa[0]!; i <= pb[pb.length - 1]!; i++) touched.push(this.lines[i]!);
+    const stale = (k: LineKey) => touched.some((l) => matches(l, k));
+    const composed: Composed[] = [];
+    plan.shapes.forEach((shape, q) => {
+      const rows = inked.filter((l) => l.paragraph === q);
+      if (rows.length > 0) composed.push({ lines: rows.map(key), shape, chosen: rows.map((l) => l.chosen) });
+    });
+    return {
+      pins: [...kept.filter((p) => !(stale(p.a) && stale(p.b))), ...fresh],
+      composed: [...current.composed.filter((c) => !c.lines.some(stale)), ...composed],
+    };
   }
 
   /**
@@ -817,12 +928,62 @@ function matches(l: EditableLine, k: LineKey): boolean {
   return shorter > 0 ? overlap >= 0.5 * shorter : Math.abs(a0 - k.start) <= 0.25 * l.line.size;
 }
 
+/**
+ * 行が、覚えた行の中にあるか：向きとベースラインが同じで、字の範囲が、覚えた範囲に収まる。whole なら、覚えた行
+ * そのもの（字の範囲の両端が、覚えた範囲の両端）か
+ */
+function within(l: EditableLine, k: LineKey, whole = false): boolean {
+  if (l.direction[0] * k.direction[0] + l.direction[1] * k.direction[1] < 0.9999) return false;
+  const slack = 0.25 * l.line.size;
+  if (Math.abs(l.baseline - k.baseline) > slack) return false;
+  // 字の範囲は、終わりの空白を除く（覚えた範囲は、字の終わりまで）
+  let last = l.elements.length - 1;
+  while (last >= 0 && (l.elements[last]!.kind === "gap" || (l.elements[last] as { text: string }).text.trim() === "")) last--;
+  if (last < 0) return false;
+  const [a0, a1] = [l.stops[0] ?? 0, l.stops[last + 1] ?? 0];
+  if (whole) return Math.abs(a0 - k.start) <= slack && Math.abs(a1 - k.end) <= slack;
+  return a0 >= k.start - slack && a1 <= k.end + slack;
+}
+
+/**
+ * 行が、覚えた行より外まで続いているとき、分ける所（行の字の添字。その字の前で分ける）。覚えた行の範囲に字があり、
+ * その手前・先にも字のある行だけ。終わりの空白は、覚えた行の側（覚えた範囲は字の終わりまでで、空白はその先にある）
+ */
+function beyond(l: EditableLine, k: LineKey): number[] {
+  if (l.line.rtl || l.direction[0] * k.direction[0] + l.direction[1] * k.direction[1] < 0.9999) return [];
+  const slack = 0.25 * l.line.size;
+  if (Math.abs(l.baseline - k.baseline) > slack) return [];
+  const ink = (j: number) => {
+    const e = l.elements[j];
+    return !!e && e.kind === "cell" && e.text.trim() !== "";
+  };
+  const inside = l.elements.map((_, j) => ink(j) && l.stops[j]! >= k.start - slack && l.stops[j + 1]! <= k.end + slack);
+  const [first, last] = [inside.indexOf(true), inside.lastIndexOf(true)];
+  if (first < 0) return [];
+  const head = (j: number) => {
+    const e = l.elements[j];
+    return e?.kind === "cell" ? e.chars[0] : undefined;
+  };
+  const out: (number | undefined)[] = [];
+  if (l.elements.some((_, j) => j < first && ink(j))) out.push(head(first));
+  out.push(head(l.elements.findIndex((_, j) => j > last && ink(j))));
+  return out.filter((c): c is number => c !== undefined);
+}
+
 function sameKey(a: LineKey, b: LineKey): boolean {
   return a.direction[0] === b.direction[0] && a.direction[1] === b.direction[1] && a.baseline === b.baseline && a.start === b.start && a.end === b.end;
 }
 
-function samePins(a: readonly Pin[], b: readonly Pin[]): boolean {
-  return a.length === b.length && a.every((p, i) => p.split === b[i]!.split && sameKey(p.a, b[i]!.a) && sameKey(p.b, b[i]!.b));
+/** 覚えた場所に当たる行。当たる行が2つあれば（重ねて描かれた行）、両端の近いほう。なければ -1 */
+function findLine(lines: readonly EditableLine[], k: LineKey): number {
+  let best = -1;
+  let off = Infinity;
+  lines.forEach((l, i) => {
+    if (!matches(l, k)) return;
+    const d = Math.abs((l.stops[0] ?? 0) - k.start) + Math.abs((l.stops[l.stops.length - 1] ?? 0) - k.end) + Math.abs(l.baseline - k.baseline);
+    if (d < off) [best, off] = [i, d];
+  });
+  return best;
 }
 
 /**
@@ -835,17 +996,7 @@ function regroup(layout: TextLayout, lines: EditableLine[], pins: readonly Pin[]
   if (pins.length === 0) return { layout, lines };
   let at = 0;
   let paragraphs = layout.paragraphs.map((p) => p.lines.map(() => at++));
-  const find = (k: LineKey): number => {
-    // 当たる行が2つあれば（重ねて描かれた行）、両端の近いほう
-    let best = -1;
-    let off = Infinity;
-    lines.forEach((l, i) => {
-      if (!matches(l, k)) return;
-      const d = Math.abs((l.stops[0] ?? 0) - k.start) + Math.abs((l.stops[l.stops.length - 1] ?? 0) - k.end) + Math.abs(l.baseline - k.baseline);
-      if (d < off) [best, off] = [i, d];
-    });
-    return best;
-  };
+  const find = (k: LineKey): number => findLine(lines, k);
   let changed = false;
   for (const pin of pins) {
     const [a, b] = [find(pin.a), find(pin.b)];
