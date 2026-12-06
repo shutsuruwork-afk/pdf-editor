@@ -17,6 +17,11 @@ export interface Color {
 /** 初期の色（§8.4.1 の表）：DeviceGray の黒 */
 export const BLACK: Color = { space: "DeviceGray", resource: null, values: [0] };
 
+/** 同じ色か（色空間・資源の名前・成分・パターンの名前） */
+export function sameColor(a: Color, b: Color): boolean {
+  return a === b || (a.space === b.space && a.resource === b.resource && a.pattern === b.pattern && a.values.length === b.values.length && a.values.every((v, i) => v === b.values[i]));
+}
+
 /** g・rg・k（と G・RG・K）：その装置の色空間を選び、色を決める */
 export function deviceColor(operator: string, operands: readonly PdfObject[]): Color {
   const op = operator.toLowerCase();

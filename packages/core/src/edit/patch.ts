@@ -9,6 +9,13 @@
 //     同じグラフィックス状態・同じ描画順・同じ印の中に描かれる。
 // ペンの送りは、抽出（src/text/extract.ts）と同じ式で計算する。書き直す前と同じ計算になる字は、位置が1ビットも
 // 変わらない。
+//
+// 段落の組み直し（Phase 4）では、字が別の行・別の書体の命令へ移る。字は「元と同じ状態」で描かなければならないので、
+// 書き換える命令の場所に、状態を設定する命令と、それを元に戻す命令も書く（PlacedGlyph.style）：
+//   - 設定して戻せる状態（書体と大きさ Tf・横の倍率 Tz・立ち上がり Ts・描画モード Tr・色・行の行列 Tm）は、
+//     その字の前で設定し、置き換えた範囲の終わりまでに、必ず元の値に戻す。範囲の後ろの命令は、前と同じ状態で動く。
+//   - 戻せない状態（切り抜き・ExtGState・線の属性など。TextRun.context）が違う命令には、描かない（hostProblem）。
+//   - 行の行列を戻すと、ペンは行の始まりに戻る。区間の残りの字は、そこからの TJ の数で元の位置に置く。
 
 import type { ContentOp } from "../content/parse";
 import { PdfError } from "../errors";
@@ -16,7 +23,8 @@ import type { FontGlyph } from "../font/font";
 import { isDelimiter, isWhitespace } from "../lexer";
 import { PdfString, type PdfObject } from "../objects";
 import { adjustAdvance, glyphAdvance, type TextChar, type TextRun } from "../text/extract";
-import { formatNumber, formatString } from "../writer";
+import { sameColor, type Color } from "../text/color";
+import { formatName, formatNumber, formatString } from "../writer";
 import { codeBytes } from "./encode";
 
 /** 編集できない・書き戻せないときの例外 */
@@ -29,13 +37,22 @@ export interface PlacedGlyph {
   /** 文字列に書くバイト列（1つのコード） */
   readonly bytes: Uint8Array;
   readonly glyph: FontGlyph;
-  /** 描く前のペンの座標（run.matrix の空間） */
+  /**
+   * 描く前のペンの座標（置く命令の run.matrix の空間）。命令のベースラインの上になくてもよい（別の行に置く字）：
+   * そのときは、行の行列を置いて描き、後で戻す
+   */
   readonly pen: readonly [number, number];
   /**
    * 編集した行の字か。編集した行の字の間の数は、小数4桁（字の大きさの 1000 万分の 1）に丸める。
    * 変えない字（同じ命令にいる、ほかの行の字）は、元の位置を丸めずに再現する。
    */
   readonly edited: boolean;
+  /**
+   * 別の実行（同じコンテンツの実行の、別の命令）の状態で描く字：その実行の書体・大きさ・横の倍率・立ち上がり・
+   * 描画モード・色・字の向きと拡大（行の行列 × CTM の、移動を除いた部分）で描く。なければ、置く命令の状態。
+   * 字間・語間は、置く命令のもののまま（字の位置は pen で決まる）。
+   */
+  readonly style?: TextRun;
 }
 
 /** 命令の実行ごとの、新しい字の並び（描く順） */
@@ -93,14 +110,15 @@ export function patchContent(
         pen = run.end;
         continue;
       }
-      const { items, end } = place(run, patch ?? originalGlyphs(run, chars), pen);
-      if (verbatim && sameItems(items, originalItems(op))) {
+      const { pieces, end } = place(run, patch ?? originalGlyphs(run, chars), pen);
+      const only = pieces.length === 0 ? [] : pieces.length === 1 && "show" in pieces[0]! ? pieces[0].show : null;
+      if (verbatim && only && sameItems(only, originalItems(op))) {
         // 元の命令と同じ字・同じ数になった：元のバイトのまま残す。ペンは、元の命令が送った分（終わりの数も含む）だけ進む
         pen = pen[0] === run.start[0] && pen[1] === run.start[1] ? run.end : [pen[0] + (run.end[0] - run.start[0]), pen[1] + (run.end[1] - run.start[1])];
         continue;
       }
       pen = end;
-      replacements.push({ start: op.start, end: op.end, bytes: write(op, items) });
+      replacements.push({ start: op.start, end: op.end, bytes: write(op, pieces) });
     }
   }
   return splice(data, replacements);
@@ -108,38 +126,173 @@ export function patchContent(
 
 const SHOW = new Set(["Tj", "TJ", "'", '"']);
 
-/** 字を、与えたペンの位置に置く TJ の要素の並び（文字列と数）と、終わりのペン */
-function place(run: TextRun, glyphs: readonly PlacedGlyph[], start: readonly [number, number]): { items: Item[]; end: [number, number] } {
-  const vertical = run.font.vertical;
-  const axis: 0 | 1 = vertical ? 1 : 0;
-  // TJ の数 1000 あたりのペンの送り（符号は逆）
-  const unit = vertical ? run.fontSize : run.fontSize * run.hScale;
-  // 大きさ 0 の字：TJ の数でペンを送れず、こちらの計算では数に意味がない（表示するソフトが別の大きさで描くなら、
-  // 数を落とすと位置が変わる）。書き直さない
-  if (!(Math.abs(unit) > 0) || !Number.isFinite(unit)) throw new EditError("text of zero size cannot be rewritten");
+/** 書き換えた命令の場所に書くもの：字を描く命令（TJ の要素の並び）か、状態を設定する命令 */
+type Piece = { readonly show: Item[] } | { readonly raw: string };
+
+type Linear = readonly [number, number, number, number];
+const linearOf = (m: readonly number[]): Linear => [m[0]!, m[1]!, m[2]!, m[3]!];
+const sameLinear = (a: Linear, b: Linear) => a[0] === b[0] && a[1] === b[1] && a[2] === b[2] && a[3] === b[3];
+
+/** 命令で設定して戻せる状態が同じか（書体・大きさ・横の倍率・立ち上がり・描画モード・色） */
+function sameStyle(a: TextRun, b: TextRun): boolean {
+  return a === b || (a.font === b.font && a.fontSize === b.fontSize && a.scaling === b.scaling && a.rise === b.rise && a.renderMode === b.renderMode && sameColor(a.fill, b.fill) && sameColor(a.stroke, b.stroke));
+}
+
+/** 色を設定する命令。設定し直せない色（呼んだ側から受け継いだ、資源の名前で決まる色）なら例外 */
+function colorOps(c: Color, local: boolean, stroke: boolean): string {
+  if (!local) throw new EditError("a color inherited from the caller cannot be set again");
+  const values = c.values.map(formatNumber).join(" ");
+  if (c.resource === null && c.pattern === undefined) {
+    const op = c.space === "DeviceGray" ? "g" : c.space === "DeviceRGB" ? "rg" : c.space === "DeviceCMYK" ? "k" : null;
+    if (op !== null) return `${values} ${stroke ? op.toUpperCase() : op}`;
+  }
+  const select = `${formatName(c.resource ?? c.space)} ${stroke ? "CS" : "cs"}`;
+  if (c.values.length === 0 && c.pattern === undefined) return select;
+  return `${select} ${values}${values && c.pattern !== undefined ? " " : ""}${c.pattern !== undefined ? formatName(c.pattern) : ""} ${stroke ? "SCN" : "scn"}`;
+}
+
+/** 状態を from から to に変える命令の並び。変えられなければ例外 */
+function styleOps(from: TextRun, to: TextRun): string[] {
+  const out: string[] = [];
+  if (from.font !== to.font || from.fontSize !== to.fontSize) {
+    if (to.fontName === null) throw new EditError("a font that is not set by a Tf operator of the same content cannot be set again");
+    out.push(`${formatName(to.fontName)} ${formatNumber(to.fontSize)} Tf`);
+  }
+  if (from.scaling !== to.scaling) out.push(`${formatNumber(to.scaling)} Tz`);
+  if (from.rise !== to.rise) out.push(`${formatNumber(to.rise)} Ts`);
+  if (from.renderMode !== to.renderMode) {
+    // 描画モード 4〜7 は、字の形を切り抜きに加える（§9.4.3）：設定して戻しても、切り抜きが変わる
+    if (![0, 1, 2, 3].includes(from.renderMode) || ![0, 1, 2, 3].includes(to.renderMode)) throw new EditError("text that adds to the clipping path cannot be moved");
+    out.push(`${formatNumber(to.renderMode)} Tr`);
+  }
+  if (!sameColor(from.fill, to.fill)) out.push(colorOps(to.fill, to.fillLocal, false));
+  if (!sameColor(from.stroke, to.stroke)) out.push(colorOps(to.stroke, to.strokeLocal, true));
+  return out;
+}
+
+/**
+ * 実行 host の命令の場所に、実行 style の状態の字を描けない理由。描けるなら null。
+ * 描けるのは：同じコンテンツの同じ実行で、戻せない状態（文脈）が同じで、状態を設定する命令と戻す命令が書けるとき。
+ */
+export function hostProblem(host: TextRun, style: TextRun): string | null {
+  if (host === style) return null;
+  if (host.execution !== style.execution) return "the glyphs are drawn by different content streams";
+  if (host.context !== style.context) return "the glyphs are drawn under different clipping or graphics state parameters";
+  if (host.fillAlpha !== style.fillAlpha || host.strokeAlpha !== style.strokeAlpha) return "the glyphs are drawn with different opacity";
+  const c = host.ctm;
+  if (!sameLinear(linearOf(host.matrix), linearOf(style.matrix)) && !(Math.abs(c[0] * c[3] - c[1] * c[2]) > 0)) return "the coordinate system cannot be inverted";
+  try {
+    styleOps(host, style);
+    styleOps(style, host);
+  } catch (e) {
+    if (e instanceof EditError) return e.message;
+    throw e;
+  }
+  return null;
+}
+
+/**
+ * 字を、与えたペンの位置に置く：書くものの並び（字を描く命令と、状態・行の行列を設定して戻す命令）と、終わりのペン。
+ * 置く命令のベースラインの上の、置く命令の状態の字だけなら、字を描く命令が1つ。
+ */
+function place(run: TextRun, glyphs: readonly PlacedGlyph[], start: readonly [number, number]): { pieces: Piece[]; end: [number, number] } {
+  const H = run.line;
+  const pieces: Piece[] = [];
+  let items: Item[] = [];
+  const flush = () => {
+    if (items.length > 0) pieces.push({ show: items });
+    items = [];
+  };
+  /** 今の状態（どの実行のものか）と、今の行の行列（置く命令のものでなければ、その向きと拡大・原点） */
+  let style = run;
+  let block: { linear: Linear; origin: readonly [number, number]; same: boolean } | null = null;
+  /** 今の行の行列の空間でのペン */
   const pen: [number, number] = [start[0], start[1]];
-  const items: Item[] = [];
+  const hostLinear = linearOf(H);
+  /** 置く命令の空間の点を、今の行の行列（block）の空間へ */
+  const local = (p: readonly [number, number]): [number, number] => {
+    const b = block!;
+    const dx = p[0] - b.origin[0];
+    const dy = p[1] - b.origin[1];
+    if (b.same) return [dx, dy];
+    // テキスト空間のベクトルにして、block の向きと拡大で戻す
+    const vx = dx * H[0] + dy * H[2];
+    const vy = dx * H[1] + dy * H[3];
+    const [a, bb, c, d] = b.linear;
+    const det = a * d - bb * c;
+    return [(vx * d - vy * c) / det, (vy * a - vx * bb) / det];
+  };
+  const restoreLine = () => {
+    flush();
+    pieces.push({ raw: `${H.map(formatNumber).join(" ")} Tm` });
+    block = null;
+    pen[0] = pen[1] = 0;
+  };
   for (const g of glyphs) {
+    const s = g.style ?? run;
+    const vertical = s.font.vertical;
+    const axis: 0 | 1 = vertical ? 1 : 0;
     const other = vertical ? 0 : 1;
-    const target = g.pen[axis];
+    // TJ の数 1000 あたりのペンの送り（符号は逆）
+    const unit = vertical ? s.fontSize : s.fontSize * s.hScale;
+    // 大きさ 0 の字：TJ の数でペンを送れず、こちらの計算では数に意味がない（表示するソフトが別の大きさで描くなら、
+    // 数を落とすと位置が変わる）。書き直さない
+    if (!(Math.abs(unit) > 0) || !Number.isFinite(unit)) throw new EditError("text of zero size cannot be rewritten");
+    // 置く命令の行の上に、同じ向きと拡大で置く字か
+    const plain = sameLinear(linearOf(s.matrix), linearOf(run.matrix));
+    const tolerance = 1e-9 * Math.max(1, Math.abs(g.pen[other]));
+    // 置く命令の行（行の行列を戻した後は、ペンは行の始まり）のベースラインの上か
+    if (plain && Math.abs(g.pen[other] - (block ? 0 : pen[other])) <= tolerance) {
+      if (block) restoreLine();
+    } else {
+      if (s === run && !g.edited) throw new EditError("a glyph cannot be moved off its baseline within a text-showing operator");
+      // 字の向きと拡大（テキスト空間）：CTM が同じ向きと拡大なら、その実行の行の行列のもの。違えば、CTM の分を戻す
+      let linear = linearOf(s.line);
+      if (!plain && !sameLinear(linearOf(s.ctm), linearOf(run.ctm))) {
+        const m = s.matrix;
+        const c = run.ctm;
+        const det = c[0] * c[3] - c[1] * c[2];
+        if (!(Math.abs(det) > 0) || !Number.isFinite(det)) throw new EditError("the coordinate system cannot be inverted");
+        linear = [(m[0] * c[3] - m[1] * c[2]) / det, (m[1] * c[0] - m[0] * c[1]) / det, (m[2] * c[3] - m[3] * c[2]) / det, (m[3] * c[0] - m[2] * c[1]) / det];
+      } else if (plain) linear = hostLinear;
+      const current: typeof block = block;
+      if (!current || !sameLinear(current.linear, linear) || !(Math.abs(local(g.pen)[other]) <= tolerance)) {
+        // 行の行列を置く：原点は、置く命令の空間の点 g.pen（テキスト空間では g.pen × H）
+        flush();
+        const origin: [number, number] = [g.pen[0] * H[0] + g.pen[1] * H[2] + H[4], g.pen[0] * H[1] + g.pen[1] * H[3] + H[5]];
+        if (!linear.every(Number.isFinite) || !origin.every(Number.isFinite)) throw new EditError("the position of a glyph cannot be written");
+        pieces.push({ raw: `${[...linear, ...origin].map(formatNumber).join(" ")} Tm` });
+        block = { linear, origin: g.pen, same: sameLinear(linear, hostLinear) };
+        pen[0] = pen[1] = 0;
+      }
+    }
+    if (!sameStyle(style, s)) {
+      flush();
+      pieces.push({ raw: styleOps(style, s).join(" ") });
+      style = s;
+    }
+    const target = block ? local(g.pen)[axis] : g.pen[axis];
     const along = target - pen[axis];
-    const cross = Math.abs(g.pen[other] - pen[other]);
-    if (!(cross <= 1e-9 * Math.max(1, Math.abs(g.pen[other])))) throw new EditError("a glyph cannot be moved off its baseline within a text-showing operator");
-    const n = adjustment(along, target, pen[axis], unit, g.edited, (v) => adjustAdvance(v, vertical, run.fontSize, run.hScale)[axis]);
+    const n = adjustment(along, target, pen[axis], unit, g.edited, (v) => adjustAdvance(v, vertical, s.fontSize, s.hScale)[axis]);
     if (n !== 0) {
       items.push(n);
-      const [tx, ty] = adjustAdvance(n, vertical, run.fontSize, run.hScale);
+      const [tx, ty] = adjustAdvance(n, vertical, s.fontSize, s.hScale);
       pen[0] += tx;
       pen[1] += ty;
     }
     const last = items[items.length - 1];
     if (last instanceof Uint8Array) items[items.length - 1] = concat(last, g.bytes);
     else items.push(g.bytes);
-    const [tx, ty] = glyphAdvance(g.glyph, run.font, run.fontSize, run.charSpacing, run.wordSpacing, run.hScale);
+    // 字間・語間は、置く命令のもののまま
+    const [tx, ty] = glyphAdvance(g.glyph, s.font, s.fontSize, run.charSpacing, run.wordSpacing, s.hScale);
     pen[0] += tx;
     pen[1] += ty;
   }
-  return { items, end: pen };
+  flush();
+  // 範囲の終わりまでに、状態と行の行列を元に戻す
+  if (!sameStyle(style, run)) pieces.push({ raw: styleOps(style, run).join(" ") });
+  if (block) restoreLine();
+  return { pieces, end: pen };
 }
 
 /** ペンを along だけ送って target に置くための TJ の数。要らなければ 0 */
@@ -201,7 +354,7 @@ function sameItems(a: readonly Item[], b: readonly Item[] | null): boolean {
 }
 
 /** 命令を書く。' と " は、行を送る部分（T*。" は語間・字間も）を先に書く */
-function write(op: ContentOp, items: readonly Item[]): Uint8Array {
+function write(op: ContentOp, pieces: readonly Piece[]): Uint8Array {
   const hex = firstString(op)?.hex ?? false;
   let text = "";
   if (op.operator === "'") text = "T*";
@@ -213,17 +366,28 @@ function write(op: ContentOp, items: readonly Item[]): Uint8Array {
   }
   const parts: Uint8Array[] = [];
   const put = (s: string) => parts.push(Uint8Array.from(s, (c) => c.charCodeAt(0)));
-  if (text) put(items.length > 0 ? `${text} ` : text);
-  if (items.length === 1 && items[0] instanceof Uint8Array) {
-    parts.push(formatString(items[0], hex));
-    put(" Tj");
-  } else if (items.length > 0) {
-    put("[");
-    for (const item of items) {
-      if (typeof item === "number") put(formatNumber(item));
-      else parts.push(formatString(item, hex));
+  if (text) put(text);
+  for (const piece of pieces) {
+    if ("raw" in piece) {
+      if (piece.raw === "") continue;
+      if (parts.length > 0) put(" ");
+      put(piece.raw);
+      continue;
     }
-    put("] TJ");
+    const items = piece.show;
+    if (items.length === 0) continue;
+    if (parts.length > 0) put(" ");
+    if (items.length === 1 && items[0] instanceof Uint8Array) {
+      parts.push(formatString(items[0], hex));
+      put(" Tj");
+    } else {
+      put("[");
+      for (const item of items) {
+        if (typeof item === "number") put(formatNumber(item));
+        else parts.push(formatString(item, hex));
+      }
+      put("] TJ");
+    }
   }
   let length = 0;
   for (const p of parts) length += p.length;

@@ -91,6 +91,28 @@ export interface TextRun {
   readonly strokeAlpha: number;
   /** 行の行列 × CTM。ペンの座標（テキスト空間）をユーザー空間へ移す */
   readonly matrix: Matrix;
+  /** 行の行列（Tlm。テキスト空間。Tm・Td の数のまま）と、その時点の CTM。matrix は、この2つの積 */
+  readonly line: Matrix;
+  readonly ctm: Matrix;
+  /** Tz の値（命令に書かれた数のまま。hScale はこれ ÷ 100） */
+  readonly scaling: number;
+  /**
+   * 書体の資源の名前：このコンテンツの Tf が設定したもの。呼んだ側から受け継いだ書体・ExtGState が設定した書体は null
+   * （このコンテンツの命令では、同じ書体に設定し直せない）
+   */
+  readonly fontName: string | null;
+  /**
+   * 塗り・線の色を、このコンテンツの命令で設定し直せるか：このコンテンツの命令が設定した色か、資源の名前を
+   * 使わない色（装置の色空間。ページの初期の黒も）。呼んだ側から受け継いだ色は、名前がこのコンテンツの資源を指さない
+   */
+  readonly fillLocal: boolean;
+  readonly strokeLocal: boolean;
+  /**
+   * 文脈の印：命令で設定して元に戻すことのできない状態（切り抜き・ExtGState・線の属性・レンダリングの意図・平滑度）
+   * が同じ値で積み重なっていれば、同じ数。同じ実行の中で比べる。座標系（CTM）と、設定して戻せる状態（書体・大きさ・
+   * 字間・語間・横の倍率・立ち上がり・描画モード・色・行の行列）は入らない。
+   */
+  readonly context: number;
   /** 実行の始まりと終わりのペンの座標（行の行列からの変位。横書きは x、縦書きは y に進む） */
   readonly start: readonly [number, number];
   readonly end: readonly [number, number];
@@ -236,6 +258,15 @@ interface State {
   wordSpacing: number;
   /** Tz / 100 */
   hScale: number;
+  /** Tz の値そのもの */
+  scaling: number;
+  /** 書体の資源の名前（TextRun.fontName） */
+  fontName: string | null;
+  /** 色を、このコンテンツの命令で設定し直せるか（TextRun.fillLocal） */
+  fillLocal: boolean;
+  strokeLocal: boolean;
+  /** 文脈の印（TextRun.context） */
+  context: number;
   leading: number;
   rise: number;
   renderMode: number;
@@ -257,7 +288,7 @@ interface State {
 
 /** 初期のグラフィックス状態（§8.4.1）のうち、文字に関わるもの */
 function initialState(ctm: Matrix): State {
-  return { ctm, font: null, fontSize: 0, charSpacing: 0, wordSpacing: 0, hScale: 1, leading: 0, rise: 0, renderMode: 0, fill: BLACK, stroke: BLACK, fillAlpha: 1, strokeAlpha: 1, opacity: 1, lineWidth: 1, dashed: false, clip: null, textClip: false };
+  return { ctm, font: null, fontSize: 0, charSpacing: 0, wordSpacing: 0, hScale: 1, scaling: 100, fontName: null, fillLocal: true, strokeLocal: true, context: 0, leading: 0, rise: 0, renderMode: 0, fill: BLACK, stroke: BLACK, fillAlpha: 1, strokeAlpha: 1, opacity: 1, lineWidth: 1, dashed: false, clip: null, textClip: false };
 }
 
 /** 1ページで実行する命令の上限の既定値（入れ子のフォームで指数的に増える入力を止める） */
@@ -392,6 +423,14 @@ class Run {
   stopped = false;
   private ops = 0;
   private segments = 0;
+  /** 文脈の印：これまでの印と、状態を変えた命令 → 番号。同じ命令を同じ順に重ねた状態は、同じ番号 */
+  private readonly contexts = new Map<string, number>();
+  private context(from: number, change: string): number {
+    const key = `${from} ${change}`;
+    let id = this.contexts.get(key);
+    if (id === undefined) this.contexts.set(key, (id = this.contexts.size + 1));
+    return id;
+  }
   /** 表示されない任意コンテンツの印 */
   private readonly concealed = new WeakSet<MarkedContent>();
   /** 実行中のフォーム（"番号 世代"）→ その実行の番号 */
@@ -421,6 +460,13 @@ class Run {
     let marks = outer;
     let hidden = outer.some((m) => this.concealed.has(m));
     let s: State = { ...initial };
+    if (caller !== null || this.inAnnotation) {
+      // 呼んだ側から受け継いだ状態のうち、資源の名前で決まるもの（書体・装置の色空間でない色・パターン）は、
+      // このコンテンツの命令では同じ値に設定し直せない
+      s.fontName = null;
+      s.fillLocal = nameless(s.fill);
+      s.strokeLocal = nameless(s.stroke);
+    }
     const execution = this.executions.length;
     this.executions.push({ caller, form, stream, resources, fromAnnotation: this.inAnnotation, guessed });
     // 行の行列（Tlm）と、そこからのペンの変位。文字の行列 Tm は、変位 × 行の行列（§9.4.2）
@@ -437,7 +483,7 @@ class Run {
 
     // 作っている経路（§8.5.2）。グラフィックス状態には入らない（q・Q で変わらない）。点は、作った時点の CTM で
     // ページのユーザー空間へ移して持つ。closing は、閉じずに終わった部分を閉じる辺（塗るときだけ使う）
-    let path = { lines: [] as number[], closing: [] as number[], curves: 0, box: [Infinity, Infinity, -Infinity, -Infinity], sx: 0, sy: 0, x: 0, y: 0, started: false, open: false, clip: false };
+    let path = { lines: [] as number[], closing: [] as number[], curves: 0, box: [Infinity, Infinity, -Infinity, -Infinity], sx: 0, sy: 0, x: 0, y: 0, started: false, open: false, clip: false, evenOdd: false, hash: newHash() };
     // 今のテキストオブジェクトで、切り抜きに加わる字（描画モード 4〜7）を描いた
     let clipping = false;
     const grow = (x: number, y: number) => {
@@ -464,9 +510,11 @@ class Run {
       endSubpath();
       [path.sx, path.sy] = [path.x, path.y] = p;
       path.started = true;
+      mix(path.hash, 1, p[0], p[1]);
     };
     const lineTo = (p: readonly [number, number]) => {
       if (!path.started) return;
+      mix(path.hash, 2, p[0], p[1]);
       if (this.edges < MAX_EDGES) {
         path.lines.push(path.x, path.y, p[0], p[1]);
         this.edges++;
@@ -482,6 +530,7 @@ class Run {
     const curveTo = (...points: (readonly [number, number] | null)[]) => {
       const end = points[points.length - 1];
       if (!path.started || !end || points.some((p) => !p)) return;
+      for (const p of points) mix(path.hash, 3, p![0], p![1]);
       path.curves++;
       grow(path.x, path.y);
       for (const p of points) grow(p![0], p![1]);
@@ -489,6 +538,7 @@ class Run {
       path.open = true;
     };
     const closePath = () => {
+      mix(path.hash, 4, 0, 0);
       if (!path.open) return;
       if (path.x !== path.sx || path.y !== path.sy) lineTo([path.sx, path.sy]);
       path.open = false;
@@ -519,7 +569,8 @@ class Run {
       }
       // W・W*（§8.5.4）：切り抜きは、この経路を描いた後から効く
       if (path.clip && box[0] <= box[2]) s.clip = intersect(s.clip, box);
-      path = { lines: [], closing: [], curves: 0, box: [Infinity, Infinity, -Infinity, -Infinity], sx: 0, sy: 0, x: 0, y: 0, started: false, open: false, clip: false };
+      if (path.clip) s.context = this.context(s.context, `${path.evenOdd ? "W*" : "W"} ${path.hash[0]} ${path.hash[1]} ${box.join(" ")}`);
+      path = { lines: [], closing: [], curves: 0, box: [Infinity, Infinity, -Infinity, -Infinity], sx: 0, sy: 0, x: 0, y: 0, started: false, open: false, clip: false, evenOdd: false, hash: newHash() };
     };
 
     /** 文字を描く命令の1回の実行。items は文字列（element は TJ の配列の中の番号）と、TJ の数 */
@@ -549,6 +600,13 @@ class Run {
         fillAlpha: s.opacity * s.fillAlpha,
         strokeAlpha: s.opacity * s.strokeAlpha,
         matrix: base,
+        line: tlm,
+        ctm: s.ctm,
+        scaling: s.scaling,
+        fontName: s.fontName,
+        fillLocal: s.fillLocal,
+        strokeLocal: s.strokeLocal,
+        context: s.context,
         start: [px, py] as const,
         end: [px, py] as readonly [number, number],
         first,
@@ -620,9 +678,19 @@ class Run {
         }
         case "w":
           s.lineWidth = Math.abs(number(a[0], s.lineWidth));
+          s.context = this.context(s.context, `w ${operandKey(a)}`);
           break;
         case "d":
           s.dashed = dashed(this.doc, a[0]);
+          s.context = this.context(s.context, `d ${operandKey(a)}`);
+          break;
+        // 線の端・角・角の限り、レンダリングの意図、平滑度（§8.4.4）：描画には使わないが、設定して戻せない状態
+        case "J":
+        case "j":
+        case "M":
+        case "ri":
+        case "i":
+          s.context = this.context(s.context, `${operator} ${operandKey(a)}`);
           break;
         case "m": {
           const p = point(a, 0);
@@ -660,6 +728,7 @@ class Run {
         case "W":
         case "W*":
           path.clip = true;
+          path.evenOdd = operator === "W*";
           break;
         case "n":
           paint(i, null, false);
@@ -698,18 +767,25 @@ class Run {
           break;
         case "ET":
           // 描画モード 4〜7 の字の形は、テキストオブジェクトの終わりで切り抜きに加わる（§9.4.3）
-          if (clipping) s.textClip = true;
+          if (clipping) {
+            s.textClip = true;
+            s.context = this.context(s.context, `text clip ${this.chars.length} ${i}`);
+          }
           clipping = false;
           break;
         case "Tc": s.charSpacing = number(a[0], s.charSpacing); break;
         case "Tw": s.wordSpacing = number(a[0], s.wordSpacing); break;
-        case "Tz": s.hScale = number(a[0], s.hScale * 100) / 100; break;
+        case "Tz":
+          s.scaling = number(a[0], s.scaling);
+          s.hScale = s.scaling / 100;
+          break;
         case "TL": s.leading = number(a[0], s.leading); break;
         case "Ts": s.rise = number(a[0], s.rise); break;
         case "Tr": s.renderMode = number(a[0], s.renderMode); break;
         case "Tf": {
           const fontName = a[0] instanceof PdfName ? a[0].name : null;
           s.fontSize = number(a[1], s.fontSize);
+          s.fontName = fontName;
           const entry = fontName !== null ? fonts?.get(fontName) : undefined;
           s.font = entry !== undefined ? this.extractor.fonts.load(entry) : this.missingFont(`font ${fontName ?? "(no name)"} is not in the resources`);
           break;
@@ -754,11 +830,15 @@ class Run {
           break;
         }
         case "gs": {
-          const gs = asDict(this.doc.resolve(asDict(this.doc.resolve(resources?.get("ExtGState")))?.get(nameOf(a[0]) ?? "")));
+          const named = asDict(this.doc.resolve(resources?.get("ExtGState")))?.get(nameOf(a[0]) ?? "");
+          const gs = asDict(this.doc.resolve(named));
+          // どの辞書か（参照なら、その番号。その場の辞書なら、この実行の中の名前）
+          s.context = this.context(s.context, named instanceof PdfRef ? `gs ${named.num} ${named.gen}` : `gs ${execution} ${nameOf(a[0]) ?? ""}`);
           const f = gs ? this.doc.resolve(gs.get("Font")) : null;
           if (Array.isArray(f) && f.length >= 2) {
             s.font = this.extractor.fonts.load(f[0]!);
             s.fontSize = number(this.doc.resolve(f[1]!), s.fontSize);
+            s.fontName = null;
           }
           if (gs) {
             const alpha = (v: PdfObject | undefined, current: number) => {
@@ -805,11 +885,13 @@ class Run {
         case "rg":
         case "k":
           s.fill = deviceColor(operator, a);
+          s.fillLocal = true;
           break;
         case "G":
         case "RG":
         case "K":
           s.stroke = deviceColor(operator, a);
+          s.strokeLocal = true;
           break;
         case "cs":
         case "CS": {
@@ -818,8 +900,13 @@ class Run {
           if (!color) {
             const problem = `color space ${name ?? "(no name)"} is not in the resources`;
             if (!this.problems.includes(problem)) this.problems.push(problem);
-          } else if (operator === "cs") s.fill = color;
-          else s.stroke = color;
+          } else if (operator === "cs") {
+            s.fill = color;
+            s.fillLocal = true;
+          } else {
+            s.stroke = color;
+            s.strokeLocal = true;
+          }
           break;
         }
         case "sc":
@@ -905,6 +992,33 @@ class Run {
   private missingFont(problem: string): PdfFont {
     if (!this.problems.includes(problem)) this.problems.push(problem);
     return fallbackFont(problem);
+  }
+}
+
+/** 資源の名前を使わない色（装置の色空間）か */
+function nameless(c: Color): boolean {
+  return c.resource === null && c.pattern === undefined && (c.space === "DeviceGray" || c.space === "DeviceRGB" || c.space === "DeviceCMYK");
+}
+
+/** 命令の被演算子を、比べるための文字列にする（数・名前・配列） */
+function operandKey(operands: readonly PdfObject[]): string {
+  const one = (o: PdfObject): string => (typeof o === "number" ? String(o) : o instanceof PdfName ? `/${o.name}` : Array.isArray(o) ? `[${o.map(one).join(" ")}]` : "?");
+  return operands.map(one).join(" ");
+}
+
+const HASH_BITS = new Float64Array(1);
+const HASH_WORDS = new Uint32Array(HASH_BITS.buffer);
+/** 経路の形の要約（2つの 32 ビットの値） */
+function newHash(): [number, number] {
+  return [0x811c9dc5, 0x01000193];
+}
+/** 経路の1点（種類と座標）を、要約に混ぜる */
+function mix(h: [number, number], kind: number, x: number, y: number): void {
+  for (const v of [kind, x, y]) {
+    HASH_BITS[0] = v;
+    h[0] = Math.imul(h[0] ^ HASH_WORDS[0]!, 0x01000193) >>> 0;
+    h[0] = Math.imul(h[0] ^ HASH_WORDS[1]!, 0x01000193) >>> 0;
+    h[1] = (Math.imul(h[1] + HASH_WORDS[1]!, 0x9e3779b1) ^ (HASH_WORDS[0]! >>> 3)) >>> 0;
   }
 }
 

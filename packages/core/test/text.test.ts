@@ -180,6 +180,65 @@ describe("text extraction", () => {
     expect(t.chars[0]!.fontSize).toBe(20);
   });
 
+  it("keeps, for each text-showing operation, what is needed to set the same state again", () => {
+    const t = pageText("BT /F1 10 Tf 2 0 0 2 100 700 Tm (a) Tj 5 -10 Td 95 Tz (b) Tj ET q 3 0 0 3 10 20 cm BT /F2 8 Tf 1 2 Td (c) Tj ET Q", { 11: COURIER }, "<< /Font << /F1 10 0 R /F2 11 0 R >> >>");
+    const [a, b, c] = t.runs;
+    // 行の行列（Tm・Td の数のまま）と CTM。matrix はその積
+    expect(a!.line).toEqual([2, 0, 0, 2, 100, 700]);
+    expect(b!.line).toEqual([2, 0, 0, 2, 110, 680]);
+    expect(c!.line).toEqual([1, 0, 0, 1, 1, 2]);
+    expect(c!.ctm).toEqual([3, 0, 0, 3, 10, 20]);
+    expect(c!.matrix).toEqual([3, 0, 0, 3, 13, 26]);
+    // Tz は書かれた数のまま、書体は資源の名前
+    expect([a!.scaling, b!.scaling, b!.hScale]).toEqual([100, 95, 0.95]);
+    expect([a!.fontName, c!.fontName]).toEqual(["F1", "F2"]);
+  });
+
+  it("tells whether the font and the colors can be set again by operators of the same content", () => {
+    const t = pageText("BT /F1 12 Tf (a) Tj ET /Cs1 cs 0.5 sc /X Do /G1 gs BT (e) Tj ET", {
+      11: ["/Type /XObject /Subtype /Form /BBox [0 0 100 100]", "BT (b) Tj 0 0 1 RG (c) Tj /F1 9 Tf 1 0 0 rg (d) Tj ET"],
+      12: "<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 0.2 1 0] /N 1 >>",
+      13: "<< /Type /ExtGState /Font [10 0 R 20] >>",
+    }, "<< /Font << /F1 10 0 R >> /XObject << /X 11 0 R >> /ColorSpace << /Cs1 [/Separation /Gold /DeviceCMYK 12 0 R] >> /ExtGState << /G1 13 0 R >> >>");
+    const run = (text: string) => t.chars.find((c) => c.text === text)!.run;
+    // ページの初期の黒は、名前の要らない色
+    expect([run("a").fontName, run("a").fillLocal, run("a").strokeLocal]).toEqual(["F1", true, true]);
+    // フォームが受け継いだ書体と、資源の名前で決まる色は、フォームの命令では設定し直せない
+    expect([run("b").fontName, run("b").fillLocal, run("b").strokeLocal]).toEqual([null, false, true]);
+    expect([run("c").fillLocal, run("c").strokeLocal]).toEqual([false, true]);
+    expect([run("d").fontName, run("d").fillLocal]).toEqual(["F1", true]);
+    // ExtGState が設定した書体には、資源の名前がない
+    expect([run("e").fontName, run("e").fontSize, run("e").fillLocal]).toEqual([null, 20, true]);
+  });
+
+  it("gives the same context to operations under the same clip, ExtGState and line attributes", () => {
+    const line = (y: number, text: string) => `q 0 ${y} 500 20 re W n /G1 gs BT /F1 10 Tf 10 ${y} Td (${text}) Tj ET Q`;
+    const t = pageText(
+      `BT /F1 10 Tf (a) Tj 1 0 0 rg 3 Tr /F1 12 Tf (b) Tj ET 2 w BT (c) Tj ET q 0 0 10 10 re W n BT (d) Tj ET Q BT (e) Tj ET ${line(100, "f")} ${line(100, "g")} ${line(200, "h")} q 1 0 0 1 5 5 cm BT (i) Tj ET Q`,
+      { 11: "<< /Type /ExtGState /CA 0.5 >>" },
+      "<< /Font << /F1 10 0 R >> /ExtGState << /G1 11 0 R >> >>",
+    );
+    const context = (text: string) => t.chars.find((c) => c.text === text)!.run.context;
+    // 書体・色・描画モードは、設定して戻せる：文脈は変わらない
+    expect(context("b")).toBe(context("a"));
+    // 線の太さ・切り抜き・ExtGState は戻せない
+    expect(context("c")).not.toBe(context("a"));
+    expect(context("d")).not.toBe(context("c"));
+    // Q で戻れば、前と同じ
+    expect(context("e")).toBe(context("c"));
+    // 同じ命令を同じ順に重ねた状態は、同じ文脈（行ごとに q … Q で囲む文書）。切り抜く形が違えば別
+    expect(context("g")).toBe(context("f"));
+    expect(context("h")).not.toBe(context("f"));
+    // 座標系は入らない
+    expect(context("i")).toBe(context("c"));
+  });
+
+  it("gives a new context after glyphs have been added to the clip", () => {
+    const t = pageText("BT /F1 10 Tf (a) Tj ET BT 7 Tr (b) Tj 0 Tr ET BT (c) Tj ET");
+    expect(t.runs[1]!.context).toBe(t.runs[0]!.context);
+    expect(t.runs[2]!.context).not.toBe(t.runs[0]!.context);
+  });
+
   it("reads on when a font is missing, and says so", () => {
     const t = pageText("BT (x) Tj /F9 10 Tf (y) Tj ET");
     expect(text(t)).toBe("");

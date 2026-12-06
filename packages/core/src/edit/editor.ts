@@ -22,6 +22,7 @@ import { SimilarFont, type SimilarSignature } from "../font/similar";
 import { PdfDict, PdfName, PdfStream, type PdfObject, type PdfRef } from "../objects";
 import { TextExtractor, inherited, type PageText, type TextExecution, type TextRun } from "../text/extract";
 import { formatName } from "../writer";
+import { sameColor, type Color } from "../text/color";
 import { layoutText, type TextLayout, type Vector } from "../text/layout";
 import { FontEncoders } from "./encode";
 import { GlyphSources, familyOf } from "./sources";
@@ -514,9 +515,9 @@ export class PageEditor {
     const changes: Change[] = [{ ref: pageRef, before: doc.getObject(pageRef.num, pageRef.gen), after: page }];
 
     editor.apply(changes);
-    const written = new Map<TextRun, TextRun>();
+    const placedAt = new Map<PlacedGlyph, number>();
     try {
-      const problem = verify(text, editor.page(this.index).text, plan.patches, written);
+      const problem = verifyWritten(text, editor.page(this.index).text, plan.patches, placedAt);
       if (problem) throw new EditError(`the edit was not written back as planned: ${problem}`);
     } catch (e) {
       editor.revert(changes);
@@ -525,8 +526,8 @@ export class PageEditor {
     }
     editor.commit(changes);
     // 行の終わりに残った隙間は、書き戻した行の最後の字につけて覚える
-    const last = plan.last && written.get(plan.last.run);
-    if (plan.last && last) editor.hold(this.index, last.first + plan.last.index, plan.trailing);
+    const last = plan.last && placedAt.get(plan.patches.get(plan.last.run)![plan.last.index]!);
+    if (last !== null && last !== undefined) editor.hold(this.index, last, plan.trailing);
     return { changed: true, rejected: plan.rejected, caret, index };
   }
 
@@ -581,15 +582,6 @@ function relink(
   return { resources: out, content: rewritten };
 }
 
-const sameState = (a: TextRun, b: TextRun) =>
-  (a.font === b.font || (isFallbackFont(a.font) && isFallbackFont(b.font))) &&
-  a.fontSize === b.fontSize &&
-  a.charSpacing === b.charSpacing &&
-  a.wordSpacing === b.wordSpacing &&
-  a.hScale === b.hScale &&
-  a.rise === b.rise &&
-  a.renderMode === b.renderMode;
-
 /** 書き換えたコンテンツのストリーム。辞書は元のものから、符号化に関わる項目を除いて Flate にする */
 function contentStream(dict: PdfDict, data: Uint8Array): PdfStream {
   const map = new Map(dict.map);
@@ -613,36 +605,76 @@ function pageBounds(doc: PdfDocument, page: PdfDict): [number, number, number, n
 }
 
 /**
- * 書き戻した後のページ（after）が、決めたとおりか。字のある実行を順に突き合わせる：
- * 書き換えた実行は patches の字が決めたペンの位置に、ほかの実行（同じフォームのほかの描画も）は元の字が
- * 元の位置に、同じ状態であること。
- * 合わなければ、その説明を返す。written には、元の実行 → 書き戻した後の実行 を入れる。
+ * 書き戻した後のページ（after）が、決めたとおりか。字を、描く順に1つずつ突き合わせる：
+ * 書き換えた実行の字は patches の字が、決めた状態（PlacedGlyph.style。なければ置いた実行の状態）で決めた位置に、
+ * ほかの字（同じフォームのほかの描画も）は元の字が元の状態・元の位置にあること。設定して戻した状態が後ろに
+ * 残っていないことは、後ろの字の状態と、図形（色・切り抜き）が元のままであることで確かめる。
+ * 合わなければ、その説明を返す。placedAt には、patches の字 → 書き戻した後の字の番号 を入れる。
  */
-function verify(before: PageText, after: PageText, patches: ReadonlyMap<TextRun, readonly PlacedGlyph[]>, written: Map<TextRun, TextRun>): string | null {
+export function verifyWritten(before: PageText, after: PageText, patches: ReadonlyMap<TextRun, readonly PlacedGlyph[]>, placedAt: Map<PlacedGlyph, number>): string | null {
   if (!after.complete) return "the page is not read to the end";
-  const expected: { run: TextRun; glyphs: readonly PlacedGlyph[] }[] = [];
-  for (const run of before.runs) {
+  let at = 0;
+  for (let r = 0; r < before.runs.length; r++) {
+    const run = before.runs[r]!;
     const glyphs = patches.get(run) ?? originalGlyphs(run, before.chars);
-    if (glyphs.length > 0) expected.push({ run, glyphs });
-  }
-  const actual = after.runs.filter((r) => r.count > 0);
-  if (actual.length !== expected.length) return `${actual.length} text-showing operations with glyphs, expected ${expected.length}`;
-  for (let i = 0; i < expected.length; i++) {
-    const { run, glyphs } = expected[i]!;
-    const got = actual[i]!;
-    written.set(run, got);
-    if (!sameState(run, got) || !run.matrix.every((v, k) => v === got.matrix[k])) return `operation ${i}: the text state changed`;
-    if (got.count !== glyphs.length) return `operation ${i}: ${got.count} glyphs, expected ${glyphs.length}`;
-    const unit = Math.abs(run.font.vertical ? run.fontSize : run.fontSize * run.hScale);
-    for (let k = 0; k < glyphs.length; k++) {
+    const hidden = run.count > 0 ? before.chars[run.first]!.hidden : null;
+    const scale = Math.max(Math.abs(run.matrix[0]) + Math.abs(run.matrix[2]), Math.abs(run.matrix[1]) + Math.abs(run.matrix[3]));
+    for (let k = 0; k < glyphs.length; k++, at++) {
       const want = glyphs[k]!;
-      const c = after.chars[got.first + k]!;
-      if (c.glyph.code !== want.glyph.code || c.glyph.length !== want.glyph.length) return `operation ${i}, glyph ${k}: another character code`;
-      for (const axis of [0, 1] as const) {
-        const tolerance = want.edited ? 1e-7 * unit + 1e-9 : 1e-9 * Math.max(1, Math.abs(want.pen[axis]));
-        if (!(Math.abs(c.pen[axis] - want.pen[axis]) <= tolerance)) return `operation ${i}, glyph ${k}: at ${c.pen[axis]}, expected ${want.pen[axis]}`;
+      const c = after.chars[at];
+      const where = `operation ${r}, glyph ${k}`;
+      if (!c) return `${where}: missing (${after.chars.length} glyphs on the page)`;
+      placedAt.set(want, at);
+      const style = want.style ?? run;
+      const got = c.run;
+      if (c.glyph.code !== want.glyph.code || c.glyph.length !== want.glyph.length) return `${where}: another character code`;
+      // 状態：書体・大きさ・横の倍率・立ち上がり・描画モード・色は style のもの。字間・語間と、戻せない状態は置いた実行のもの
+      const sameFont = got.font === style.font || (isFallbackFont(got.font) && isFallbackFont(style.font));
+      if (
+        !sameFont || got.fontSize !== style.fontSize || got.scaling !== style.scaling || got.rise !== style.rise || got.renderMode !== style.renderMode ||
+        !sameColor(got.fill, style.fill) || !sameColor(got.stroke, style.stroke) || got.fillAlpha !== style.fillAlpha || got.strokeAlpha !== style.strokeAlpha ||
+        got.charSpacing !== run.charSpacing || got.wordSpacing !== run.wordSpacing || got.context !== run.context || got.execution !== run.execution ||
+        (hidden !== null && c.hidden !== hidden)
+      )
+        return `${where}: the text state changed`;
+      const unit = Math.abs(style.font.vertical ? style.fontSize : style.fontSize * style.hScale);
+      if (style === run && got.matrix.every((v, i) => v === run.matrix[i])) {
+        // 置いた実行の行の上：ペンの位置で比べる
+        for (const axis of [0, 1] as const) {
+          const tolerance = want.edited ? 1e-7 * unit + 1e-9 : 1e-9 * Math.max(1, Math.abs(want.pen[axis]));
+          if (!(Math.abs(c.pen[axis] - want.pen[axis]) <= tolerance)) return `${where}: at ${c.pen[axis]}, expected ${want.pen[axis]}`;
+        }
+        continue;
+      }
+      // 別の行・別の状態で描いた字：ユーザー空間の字の行列で比べる。行の行列 × CTM の向きと拡大は style のもの、
+      // 原点は want.pen を置いた実行の空間から移した点（立ち上がりの分だけ、字の縦の向きにずれる）
+      if (!want.edited) return `${where}: a glyph that was not edited is drawn elsewhere`;
+      const m = style.matrix;
+      const h = run.matrix;
+      const size = style.fontSize;
+      const expected = [
+        size * style.hScale * m[0], size * style.hScale * m[1], size * m[2], size * m[3],
+        want.pen[0] * h[0] + want.pen[1] * h[2] + h[4] + style.rise * m[2],
+        want.pen[0] * h[1] + want.pen[1] * h[3] + h[5] + style.rise * m[3],
+      ];
+      const linear = 1e-9 * Math.max(...expected.slice(0, 4).map(Math.abs));
+      const position = (1e-7 * unit + 1e-9 * Math.max(1, Math.abs(want.pen[0]), Math.abs(want.pen[1]))) * Math.max(scale, 1e-300);
+      for (let i = 0; i < 6; i++) {
+        if (!(Math.abs(c.matrix[i]! - expected[i]!) <= (i < 4 ? linear : position))) return `${where}: matrix ${c.matrix.join(" ")}, expected ${expected.join(" ")}`;
       }
     }
+  }
+  if (at !== after.chars.length) return `${after.chars.length} glyphs on the page, expected ${at}`;
+  // 図形：数・色・不透明度・範囲・切り抜きが元のまま
+  if (after.shapes.length !== before.shapes.length) return `${after.shapes.length} shapes, expected ${before.shapes.length}`;
+  for (let i = 0; i < before.shapes.length; i++) {
+    const a = before.shapes[i]!;
+    const b = after.shapes[i]!;
+    const paint = (x: { color: Color; alpha: number } | null, y: { color: Color; alpha: number } | null) => (x === null || y === null ? x === y : sameColor(x.color, y.color) && x.alpha === y.alpha);
+    const box = (x: readonly number[] | null, y: readonly number[] | null) => (x === null || y === null ? x === y : x.every((v, k) => v === y[k]));
+    // （命令の番号は、状態を設定する命令を足すとずれるので比べない）
+    if (a.execution !== b.execution || !paint(a.fill, b.fill) || !paint(a.stroke, b.stroke) || !box(a.box, b.box) || !box(a.clip, b.clip) || a.lines.length !== b.lines.length || a.throughText !== b.throughText || a.hidden !== b.hidden)
+      return `shape ${i} changed`;
   }
   return null;
 }
