@@ -16,3 +16,6 @@ export * from "./cff-write";
 export * from "./outline";
 export * from "./variation";
 export * from "./similar";
+export * from "./type1-charstring";
+export * from "./type1-write";
+export * from "./viewers";

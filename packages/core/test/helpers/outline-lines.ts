@@ -1,5 +1,5 @@
 // 字形の輪郭を、fontTools（test/tools/font_dump.py の --outlines・--tt-outlines）と同じ形の行にする（gate の突き合わせ用）。
-import { PdfError, runType2, trueTypeRawPath, type Cff, type Sfnt } from "../../src";
+import { PdfError, runType1, runType2, trueTypeRawPath, type Cff, type Sfnt, type Type1Program } from "../../src";
 
 /** 1000 倍して、ちょうど半分なら偶数へ丸めた整数（Python の round と同じ。同じ double から同じ値になる） */
 const num = (v: number) => {
@@ -44,4 +44,18 @@ export function trueTypeLines(sfnt: Sfnt): string[] {
     }
   }
   return lines;
+}
+
+/** Type 1：グリフ名の順に「名前:幅:輪郭」（fontTools と同じ形。読めない字は「名前:error」） */
+export function type1Lines(program: Type1Program): string[] {
+  return [...program.charStrings.keys()].sort().map((name) => {
+    try {
+      const g = runType1(program, name);
+      const ops = g.path.map((s) => (s.op === "move" ? `M ${num(s.x)} ${num(s.y)}` : s.op === "line" ? `L ${num(s.x)} ${num(s.y)}` : `C ${[s.x1, s.y1, s.x2, s.y2, s.x, s.y].map(num).join(" ")}`));
+      return `${name}:${num(g.width)}:${ops.join(" ")}`;
+    } catch (e) {
+      if (!(e instanceof PdfError)) throw e;
+      return `${name}:error`;
+    }
+  });
 }

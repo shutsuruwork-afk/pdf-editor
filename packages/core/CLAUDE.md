@@ -30,6 +30,9 @@
   フォントを含む文書は編集させない。字の取り寄せ先には「制限なし」「編集可」のものだけを使う（docs/plan.md）。
 - CFF の字形は `src/font/type2.ts` で実行する（輪郭・送り幅・サブルーチンの展開）。gate がコーパスの全グリフを
   fontTools と比べる。CFF への書き足しは `src/font/cff-write.ts`（前からのものはバイト列のまま、位置の数だけ書き直す）。
+  Type 1 は `src/font/type1-charstring.ts` で実行し（gate が fontTools と比べる）、`src/font/type1-write.ts` で書き足す
+  （暗号を解いた CharStrings に足して、元の書き方で暗号化し直す。平文・終わりの部分・前からの charstring はそのまま）。
+  足す字形の単位は FontMatrix の縦の倍率から決める（`designEm`）：傾き・横の倍率は書体の行列がほかの字と同じにかける。
 - 似た書体（`src/font/similar.ts`）は、元の書体の字を手本に、形の違いを測って選び・合わせる（名前で決めない）。
   可変フォントは `src/font/variation.ts`（gate が fontTools と比べる）。同梱の書体は `scripts/fonts.mts`（OFL のみ）。
 - 形式の違う書体からの字形は `src/font/outline.ts` の GlyphOutline（描かれる位置の輪郭・送り幅・em・向き）を介して写す。
@@ -37,6 +40,9 @@
   で扱う：glyf の座標のままの輪郭（trueTypeRawPath）は fontTools との突き合わせにだけ使う。
 - 書体に字形を足す（`src/edit/supplement.ts`）ときは、文書で描かれているコードの意味を1つも変えない。書いたら読み直して
   確かめ、合わなければ書かない。足した字形は、独立した実装（poppler の描画・fontTools）で取り寄せ元と同じことを確かめる。
+  TrueType のコードからグリフへの引き方は表示するソフトごとに違うので、poppler と pdf.js の規則（`src/font/viewers.ts`。
+  それぞれのソースから写したもの）でも、前からのコードのグリフが変わらず、足したコードが足したグリフに着くことを確かめる。
+  cmap の表は増やさない（表が増えると、ソフトが前からの字まで別の表で引く）。
 - フォントで読めなかったこと・推測したことは例外にせず `problems` に残す（コーパスの基準に書体ごとの数が残る）。
 - 埋め込みフォントのプログラム（`src/font/{sfnt,cff,type1}.ts`）は、宣言（FontFile の鍵・/Subtype）より中身で形式を
   見分ける。gate がコーパスの全プログラムの読み取りを fontTools（`test/tools/font_dump.py`）と比べ、食い違えば失敗。

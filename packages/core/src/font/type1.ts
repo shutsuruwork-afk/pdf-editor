@@ -12,6 +12,8 @@ export interface Type1Program {
   readonly charStrings: ReadonlyMap<string, Uint8Array>;
   /** charstring の先頭の乱数のバイト数（§7.2 の lenIV。既定 4。-1 は暗号化なし） */
   readonly lenIV: number;
+  /** Private の /Subrs（暗号を解く前のバイト列。番号の順。ない番号は空） */
+  readonly subrs: readonly Uint8Array[];
   readonly fontMatrix: readonly number[] | null;
   /** ライセンスの印（FontInfo の /FSType。OpenType の fsType を写したもの。src/font/license.ts）。なければ null */
   readonly fsType: number | null;
@@ -52,7 +54,8 @@ export function parseType1(input: Uint8Array): Type1Program {
   const lenIVMatch = /\/lenIV\s+(-?\d+)/.exec(privatePart);
   const lenIV = lenIVMatch ? Number(lenIVMatch[1]) : 4;
   const charStrings = readCharStrings(privatePart, problems);
-  return { name, encoding, charStrings, lenIV, fontMatrix, fsType, problems };
+  const subrs = readSubrs(privatePart);
+  return { name, encoding, charStrings, lenIV, subrs, fontMatrix, fsType, problems };
 }
 
 /** /Encoding StandardEncoding def、または 256 array … dup <コード> /<名前> put … def。最後の定義 */
@@ -104,7 +107,8 @@ function readCharStrings(text: string, problems: string[]): Map<string, Uint8Arr
     if (text) problems.push("no /CharStrings");
     return out;
   }
-  const entry = /\/([^\s/[\]{}()<>%]+)\s+(\d+)\s+(\S+) /y;
+  // 名前は空でもよい（"/" だけ。PostScript の名前として正しく、コーパスにある）
+  const entry = /\/([^\s/[\]{}()<>%]*)\s+(\d+)\s+(\S+) /y;
   let at = start.index + start[0].length;
   while (at < text.length) {
     entry.lastIndex = at;
@@ -124,6 +128,35 @@ function readCharStrings(text: string, problems: string[]): Map<string, Uint8Arr
     at = next;
   }
   if (out.size === 0) problems.push("no glyphs in /CharStrings");
+  return out;
+}
+
+/** /Subrs n array  dup <番号> <長さ> RD <バイト列> NP … */
+function readSubrs(text: string): Uint8Array[] {
+  const start = /\/Subrs\s+(\d+)\s+array\b/.exec(text);
+  if (!start) return [];
+  const count = Math.min(Number(start[1]), 65536);
+  const out: Uint8Array[] = Array.from({ length: count }, () => new Uint8Array(0));
+  const entry = /dup\s+(\d+)\s+(\d+)\s+(\S+) /y;
+  let at = start.index + start[0].length;
+  for (;;) {
+    const next = text.indexOf("dup", at);
+    if (next < 0) break;
+    // 間に /CharStrings などが来たら終わり
+    if (/\/CharStrings\b|\bend\b|\bdef\b|\breadonly\b/.test(text.slice(at, next)) && out.some((s) => s.length > 0)) break;
+    entry.lastIndex = next;
+    const m = entry.exec(text);
+    if (!m) {
+      at = next + 3;
+      continue;
+    }
+    const index = Number(m[1]);
+    const length = Number(m[2]);
+    const from = next + m[0].length;
+    if (from + length > text.length) break;
+    if (index < count) out[index] = Uint8Array.from(text.slice(from, from + length), (ch) => ch.charCodeAt(0));
+    at = from + length;
+  }
   return out;
 }
 
@@ -148,9 +181,15 @@ function isHex(data: Uint8Array, at: number): boolean {
 }
 
 function fromHex(data: Uint8Array, at: number): Uint8Array {
+  return hexSpan(data, at).bytes;
+}
+
+/** 16進で書いた部分のバイト列と、その終わり（16進の数字でも空白でもない最初の位置） */
+function hexSpan(data: Uint8Array, at: number): { bytes: Uint8Array; end: number } {
   const out: number[] = [];
   let high = -1;
-  for (let i = at; i < data.length; i++) {
+  let i = at;
+  for (; i < data.length; i++) {
     const c = data[i]!;
     if (c === 0x20 || c === 0x0d || c === 0x0a || c === 0x09) continue;
     if (!HEX(c)) break;
@@ -161,7 +200,40 @@ function fromHex(data: Uint8Array, at: number): Uint8Array {
       high = -1;
     }
   }
-  return Uint8Array.from(out);
+  return { bytes: Uint8Array.from(out), end: i };
+}
+
+/**
+ * プログラムを、平文の部分（eexec と続く空白まで）・暗号化した部分（2進。16進なら直したもの）・終わりの部分（0 の並びと
+ * cleartomark）に分ける（字形を書き足すため：type1-write.ts）。lengths はストリームの /Length1・/Length2：平文の部分の
+ * 長さが eexec の位置と合えば、暗号化した部分の終わりをそれで決める。合わなければ、終わりの 0 の並びを探す
+ */
+export function type1Sections(input: Uint8Array, lengths?: { readonly length1?: number; readonly length2?: number }): { clear: Uint8Array; encrypted: Uint8Array; trailer: Uint8Array; hex: boolean } {
+  const pfb = input[0] === 0x80 && input[1] === 0x01;
+  const data = pfb ? fromPfb(input) : input;
+  const text = latin1(data);
+  const eexec = /\beexec\b/.exec(text);
+  if (!eexec) throw new FontFormatError("Type 1: no eexec section");
+  let at = eexec.index + 5;
+  while (at < data.length && (data[at] === 0x20 || data[at] === 0x0d || data[at] === 0x0a || data[at] === 0x09)) at++;
+  // 終わりの部分：最後の cleartomark の前の、0 と空白の並び（16進の部分は、0 の並びを数字と読まないよう、その前まで）
+  const mark = text.lastIndexOf("cleartomark");
+  let trailerStart = data.length;
+  if (mark > at) {
+    trailerStart = mark;
+    while (trailerStart > at && "0\r\n\t ".includes(text[trailerStart - 1]!)) trailerStart--;
+  }
+  if (isHex(data, at)) {
+    const { bytes, end } = hexSpan(data.subarray(0, trailerStart), at);
+    return { clear: data.subarray(0, at), encrypted: bytes, trailer: data.subarray(end), hex: true };
+  }
+  // 暗号化した部分の始まりは、読むとき（parseType1）と同じ：eexec と続く空白のあと。終わりは /Length1 + /Length2
+  // （平文の部分の長さが eexec の位置と合うとき）
+  const { length1, length2 } = lengths ?? {};
+  if (!pfb && length1 !== undefined && length2 !== undefined && length1 >= eexec.index + 5 && length1 <= at && length2 > 0 && length1 + length2 > at && length1 + length2 <= data.length) {
+    return { clear: data.subarray(0, at), encrypted: data.subarray(at, length1 + length2), trailer: data.subarray(length1 + length2), hex: false };
+  }
+  return { clear: data.subarray(0, at), encrypted: data.subarray(at, trailerStart), trailer: data.subarray(trailerStart), hex: false };
 }
 
 /** PFB（区切りの見出しつき）を、見出しを除いてつなぐ */

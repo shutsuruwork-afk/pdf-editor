@@ -116,6 +116,22 @@ describe("appending glyphs to a TrueType program", () => {
     ]);
   });
 
+  it("keeps an old cmap subtable and every byte after it, for readers that read past its length", () => {
+    // 形式 6 で、数（256）が長さ（2 字分）より多い表：pdf.js・poppler は続くバイト列まで読む
+    const six = [0, 6, 0, 14, 0, 0, 0, 0, 1, 0, 0, 1, 0, 2];
+    const old = [0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 12, ...six];
+    const f = font({ glyphs: [empty, simple([square(0, 0, 9, 9)]), simple([square(0, 0, 8, 8)])], advances: [500, 600, 600], extra: { cmap: old } });
+    const r = appendTrueTypeGlyphs(f, [{ source: source(), gid: 1, codes: [{ platform: 3, encoding: 1, code: 0x41 }] }]);
+    const cmap = parseSfnt(r.data).table("cmap")!;
+    // 元の表は、新しい cmap の終わりに、そのままの並びで
+    expect([...cmap.subarray(cmap.length - six.length)]).toEqual(six);
+    const after = parseSfnt(r.data);
+    expect(after.cmaps.map((c) => [c.platform, c.encoding, c.format, [...c.entries()]])).toEqual([
+      [1, 0, 6, [[0, 1], [1, 2]]],
+      [3, 1, 0, [[0x41, 3]]],
+    ]);
+  });
+
   it("drops the per-glyph tables it does not extend, and keeps the rest byte for byte", () => {
     const withExtra = font({ glyphs: [empty, simple([square(0, 0, 9, 9)])], advances: [500, 600], extra: { hdmx: [0, 0, 0, 1], "cvt ": [0, 5, 0, 6], fpgm: [0xb0, 1], name: [1, 2, 3, 4] } });
     const after = parseSfnt(appendTrueTypeGlyphs(withExtra, [{ source: source(), gid: 1 }]).data);

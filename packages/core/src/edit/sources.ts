@@ -27,7 +27,9 @@ import type { FontGlyph, FontLoader, PdfFont } from "../font/font";
 import { glyphNameOf } from "../font/glyphs";
 import { programPermission } from "../font/license";
 import { cffGlyphOutline, outlineDistance, trueTypeGlyphOutline, type GlyphOutline } from "../font/outline";
-import { cffPresence, glyfPresence } from "../font/presence";
+import { cffPresence, glyfPresence, type1Presence } from "../font/presence";
+import type { Type1Program } from "../font/type1";
+import { type1GlyphOutline } from "../font/type1-charstring";
 import { SIMILAR_CANDIDATES, matchSimilar, rankSimilar, similarGlyph, similarSamples, similarSignature, type SimilarFont, type SimilarMatch, type SimilarSamples, type SimilarSignature } from "../font/similar";
 import { parseSfnt, sfntFontCount, sfntNames, type Sfnt } from "../font/sfnt";
 import { trueTypeOutline } from "../font/truetype-write";
@@ -48,14 +50,18 @@ const ACROSS_ADVANCE = 0.6 / 1000;
 /** 形式の違う書体どうしで、形を比べる字の数の上限 */
 const ACROSS_COMPARED = 64;
 
-/** 字形を取れるプログラム（TrueType か CFF）と、字を描くグリフ番号（なければ・描かなければ 0） */
+/**
+ * 字形を取れるプログラム（TrueType・CFF・Type 1）と、字を描くグリフ番号（なければ・描かなければ 0）。Type 1 の番号は、
+ * CharStrings の並びでの番号 + 1（0 を「ない」にするため）
+ */
 interface Face {
   /** 同じプログラムかを見分ける */
-  readonly program: Sfnt | Cff;
-  readonly format: "TrueType" | "CFF";
+  readonly program: Sfnt | Cff | Type1Program;
+  readonly format: "TrueType" | "CFF" | "Type1";
   /** TrueType のプログラム、または OpenType の CFF を包むもの（head・cmap・name）。文書の CFF では null */
   readonly sfnt: Sfnt | null;
   readonly cff: Cff | null;
+  readonly type1: { readonly program: Type1Program; readonly names: readonly string[] } | null;
   glyph(ch: string): number;
 }
 
@@ -81,15 +87,27 @@ const nameKey = (name: string) => name.toLowerCase().replace(/[^a-z0-9]/g, "");
 
 const asDict = (o: PdfObject | undefined | null): PdfDict | null => (o instanceof PdfDict ? o : null);
 
-const present = (face: Face, gid: number): boolean =>
-  gid > 0 && (face.format === "TrueType" ? glyfPresence(face.sfnt!)?.(gid) === "present" : cffPresence(face.cff!)(gid) === "present");
+const present = (face: Face, gid: number): boolean => {
+  if (gid <= 0) return false;
+  if (face.format === "TrueType") return glyfPresence(face.sfnt!)?.(gid) === "present";
+  if (face.format === "CFF") return cffPresence(face.cff!)(gid) === "present";
+  const t = face.type1!;
+  return type1Presence(t.program)(t.names[gid - 1] ?? "") === "present";
+};
 
 const sourceOf = (face: Face, gid: number, kind: "document" | "installed", own = false): GlyphSource => {
-  const glyph: SourceGlyph = face.format === "TrueType" ? { format: "TrueType", sfnt: face.sfnt!, gid, ...(own ? { own } : {}) } : { format: "CFF", cff: face.cff!, gid, ...(own ? { own } : {}) };
+  const mine = own ? { own } : {};
+  const glyph: SourceGlyph =
+    face.format === "TrueType"
+      ? { format: "TrueType", sfnt: face.sfnt!, gid, ...mine }
+      : face.format === "CFF"
+        ? { format: "CFF", cff: face.cff!, gid, ...mine }
+        : { format: "Type1", program: face.type1!.program, gid: gid - 1, name: face.type1!.names[gid - 1]!, ...mine };
   return { ...glyph, kind };
 };
 
-const outlineOf = (face: Face, gid: number): GlyphOutline => (face.format === "TrueType" ? trueTypeGlyphOutline(face.sfnt!, gid) : cffGlyphOutline(face.cff!, gid));
+const outlineOf = (face: Face, gid: number): GlyphOutline =>
+  face.format === "TrueType" ? trueTypeGlyphOutline(face.sfnt!, gid) : face.format === "CFF" ? cffGlyphOutline(face.cff!, gid) : type1GlyphOutline(face.type1!.program, face.type1!.names[gid - 1] ?? "");
 
 export class GlyphSources {
   private refs: PdfRef[] | null = null;
@@ -97,7 +115,7 @@ export class GlyphSources {
   private readonly similarFonts = new Map<string, SimilarFont>();
   private readonly samples = new WeakMap<PdfFont, SimilarSamples | null>();
   private readonly matches = new WeakMap<PdfFont, { readonly key: string; readonly match: SimilarMatch | null }>();
-  private readonly verdicts = new Map<Sfnt | Cff, Map<Sfnt | Cff, boolean>>();
+  private readonly verdicts = new Map<Sfnt | Cff | Type1Program, Map<Sfnt | Cff | Type1Program, boolean>>();
   private readonly faces = new WeakMap<PdfFont, Face | null>();
   private readonly externals: External[] = [];
 
@@ -130,8 +148,8 @@ export class GlyphSources {
         const permission = programPermission({ format: "TrueType", sfnt, cff });
         if (permission && ((permission.usage !== "installable" && permission.usage !== "editable") || permission.noSubsetting || permission.bitmapOnly)) continue;
         const face: Face = cff
-          ? { program: cff, format: "CFF", sfnt, cff, glyph: (ch) => (present(face, unicodeGlyph(sfnt, ch)) ? unicodeGlyph(sfnt, ch) : 0) }
-          : { program: sfnt, format: "TrueType", sfnt, cff: null, glyph: (ch) => (present(face, unicodeGlyph(sfnt, ch)) ? unicodeGlyph(sfnt, ch) : 0) };
+          ? { program: cff, format: "CFF", sfnt, cff, type1: null, glyph: (ch) => (present(face, unicodeGlyph(sfnt, ch)) ? unicodeGlyph(sfnt, ch) : 0) }
+          : { program: sfnt, format: "TrueType", sfnt, cff: null, type1: null, glyph: (ch) => (present(face, unicodeGlyph(sfnt, ch)) ? unicodeGlyph(sfnt, ch) : 0) };
         const n = sfntNames(sfnt);
         const names = new Set([n.postScript, n.family, n.full, cff?.name].filter((x): x is string => !!x).map(nameKey));
         this.externals.push({ face, kind, names });
@@ -151,7 +169,12 @@ export class GlyphSources {
     // 自分のプログラムにある字形（辞書が字幅・コードを持たないだけ）：TrueType は Unicode の cmap か post の名前、
     // 名前で引く CFF は文字集合のグリフ名で
     const name = glyphNameOf(ch);
-    const self = face.format === "TrueType" ? unicodeGlyph(face.sfnt!, ch) || Math.max(0, face.sfnt!.glyphNames?.indexOf(name) ?? 0) : Math.max(0, face.cff!.glyphNames?.indexOf(name) ?? 0);
+    const self =
+      face.format === "TrueType"
+        ? unicodeGlyph(face.sfnt!, ch) || Math.max(0, face.sfnt!.glyphNames?.indexOf(name) ?? 0)
+        : face.format === "CFF"
+          ? Math.max(0, face.cff!.glyphNames?.indexOf(name) ?? 0)
+          : face.type1!.names.indexOf(name) + 1;
     if (present(face, self)) return sourceOf(face, self, "document", true);
     const family = familyOf(target.name);
     const characters = () => this.encoders.of(target).characters();
@@ -257,8 +280,14 @@ export class GlyphSources {
       const gid = encoded ? of(encoded.glyph) : 0;
       return present(face!, gid) ? gid : 0;
     };
-    if (tt) face = { program: tt.sfnt, format: "TrueType", sfnt: tt.sfnt, cff: null, glyph: glyph((g) => tt.glyph(g)) };
-    else if (cff) face = { program: cff.cff, format: "CFF", sfnt: null, cff: cff.cff, glyph: glyph((g) => cff.glyph(g)) };
+    const t1 = font.type1;
+    if (tt) face = { program: tt.sfnt, format: "TrueType", sfnt: tt.sfnt, cff: null, type1: null, glyph: glyph((g) => tt.glyph(g)) };
+    else if (cff) face = { program: cff.cff, format: "CFF", sfnt: null, cff: cff.cff, type1: null, glyph: glyph((g) => cff.glyph(g)) };
+    else if (t1) {
+      const names = [...t1.program.charStrings.keys()];
+      const index = new Map(names.map((n, i) => [n, i + 1] as const));
+      face = { program: t1.program, format: "Type1", sfnt: null, cff: null, type1: { program: t1.program, names }, glyph: glyph((g) => index.get(t1.glyph(g) ?? "") ?? 0) };
+    }
     this.faces.set(font, face);
     return face;
   }
@@ -274,7 +303,9 @@ export class GlyphSources {
           ? sameTrueType(a, b, characters)
           : a.format === "CFF" && b.format === "CFF"
             ? sameCff(a, b, characters)
-            : sameAcross(a, b, characters);
+            : a.format === "Type1" && b.format === "Type1"
+              ? sameType1(a, b, characters)
+              : sameAcross(a, b, characters);
     } catch (e) {
       if (!(e instanceof PdfError)) throw e;
       verdict = false;
@@ -331,6 +362,20 @@ function sameCff(a: Face, b: Face, characters: Iterable<string>): boolean {
   }
   // どちらにもある字がなければ、版の手がかり（Top DICT の数・Private DICT のヒントの値）が同じなら同じ版
   return common > 0 || (ca.fingerprint !== null && ca.fingerprint === cb.fingerprint);
+}
+
+/** Type 1 どうし：どちらにもある字が1つ以上あり、そのすべてで輪郭と送り幅が同じ（Type 1 には版の印がない） */
+function sameType1(a: Face, b: Face, characters: Iterable<string>): boolean {
+  let common = 0;
+  for (const ch of characters) {
+    const ga = a.glyph(ch);
+    const gb = b.glyph(ch);
+    if (ga <= 0 || gb <= 0) continue;
+    const [x, y] = [outlineOf(a, ga), outlineOf(b, gb)];
+    if (x.em !== y.em || x.advance !== y.advance || JSON.stringify(x.path) !== JSON.stringify(y.path)) return false;
+    common++;
+  }
+  return common > 0;
 }
 
 /** 形式が違う：どちらにもある字が1つ以上あり、そのすべてで形と送り幅の違いが許容の内 */

@@ -21,6 +21,16 @@ bug1308536.pdf	1 0	TrueType → CFF	not extended: CFF DICT: DICT: reserved byte 
 issue5377.pdf	7 0	TrueType → CFF	not extended: CFF: too many glyphs
 issue9278.pdf	11 0	TrueType → CFF	not extended: CFF: too many glyphs
 issue9278.pdf	12 0	TrueType → CFF	not extended: CFF: too many glyphs
+bug1539074.1.pdf	14 0	TrueType → Type 1	not extended: the font matrix rotates or mirrors the glyphs
 PDFJS-7562-reduced.pdf	16 0	CFF → TrueType	fontTools reads the original program differently too
-issue10402.pdf	8 0	CFF → TrueType	fontTools reads the original program differently too
-issue11768_reduced.pdf	1 0	CFF → TrueType	fontTools reads the original program differently too
+issue10402.pdf	8 0	CFF → TrueType	fontTools cannot read the original program either
+issue11768_reduced.pdf	1 0	CFF → TrueType	fontTools cannot read the original program either
+bug1157493.pdf	6 0	TrueType → Type 1	fontTools cannot read the original program either
+bug1252420.pdf	5 0	TrueType → Type 1	fontTools cannot read the original program either
+bug859204.pdf	6 0	TrueType → Type 1	fontTools cannot read the original program either
+issue11740_reduced.pdf	3 0	TrueType → Type 1	fontTools cannot read the original program either
+issue14462_reduced.pdf	31 0	TrueType → Type 1	fontTools cannot read the original program either
+issue18548_reduced.pdf	6 0	TrueType → Type 1	fontTools cannot read the original program either
+issue20504.pdf	29 0	TrueType → Type 1	fontTools cannot read the original program either
+issue7769.pdf	17 0	TrueType → Type 1	fontTools cannot read the original program either
+issue7769.pdf	20 0	TrueType → Type 1	fontTools cannot read the original program either

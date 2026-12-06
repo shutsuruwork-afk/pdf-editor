@@ -1,7 +1,7 @@
 // フォントに字を足す（src/edit/supplement.ts）：TrueType の書体の辞書とプログラムを、前からのコードを変えずに広げる。
 // 描画の確かめ（poppler が足した字を取り寄せ元と同じに描く）は、コーパスの gate にある。
 import { describe, expect, it } from "vitest";
-import { EditError, FontLoader, PdfDict, PdfDocument, PdfName, PdfRef, PdfStream, extendFont, parseSfnt, trueTypeOutline, type PdfObject } from "../src";
+import { EditError, FontLoader, PdfDict, PdfDocument, PdfName, PdfRef, PdfStream, extendFont, parseSfnt, pdfjsGlyphs, popplerGlyphs, trueTypeOutline, type PdfObject } from "../src";
 import { PdfBuilder, enc } from "./helpers/build";
 import { empty, font, simple, square } from "./helpers/truetype";
 
@@ -101,6 +101,53 @@ describe("extending a simple TrueType font", () => {
     expect(newProgram(doc).cmaps.find((c) => c.platform === 3 && c.encoding === 0)!.glyph(0xf000 + code)).toBe(3);
     expect(read(doc, Uint8Array.of(code))).toEqual([{ unicode: "Ç", width: 611, presence: "present", declared: true }]);
     expect(read(doc, Uint8Array.of(65, 66))).toEqual(before);
+  });
+
+  it("adds no cmap subtable to a font that has some, because viewers would then look every code up in it", () => {
+    // 記号の書体に /Encoding（/Differences）がある：poppler は (3,1) があれば、どのコードも (3,1) で引く。pdf.js は (3,0)
+    const dict = "<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+Test /FirstChar 65 /LastChar 66 /Widths [667 667] /Encoding << /BaseEncoding /WinAnsiEncoding /Differences [65 /g1 /g2] >> /FontDescriptor 11 0 R >>";
+    const fonts = (cmaps: [number, number, Record<number, number>][]) => ({ sfnt: parseSfnt(program(cmaps)), flags: 4, baseEncoding: "WinAnsiEncoding", differences: new Map([[65, "g1"], [66, "g2"]]), toUnicode: null });
+    const withUnicode = fonts([[1, 0, { 65: 1, 66: 2 }], [3, 0, { 65: 1, 66: 2 }], [3, 1, { 0xc7: 3 }]]);
+    expect([popplerGlyphs(withUnicode)[65], pdfjsGlyphs(withUnicode)[65]]).toEqual([0, 1]);
+    const doc = pdf(dict, program([[1, 0, { 65: 1, 66: 2 }], [3, 0, { 65: 1, 66: 2 }]]), "/Flags 4");
+    const r = extendFont(doc, ref, [{ text: "Ç", glyph: { format: "TrueType", sfnt: source, gid: 1 } }], new Set([65, 66]));
+    const code = r.codes.get("Ç")![0]!;
+    apply(doc, r.changes);
+    const after = newProgram(doc);
+    expect(after.cmaps.map((c) => [c.platform, c.encoding])).toEqual([[1, 0], [3, 0]]);
+    const viewer = { ...fonts([]), sfnt: after, differences: new Map([[65, "g1"], [66, "g2"], [code, "Ccedilla"]]) };
+    for (const glyphs of [popplerGlyphs(viewer), pdfjsGlyphs(viewer)]) expect([glyphs[65], glyphs[66], glyphs[code]]).toEqual([1, 2, 3]);
+  });
+
+  it("names the new glyph apart from a post name it would share, and uses the code that names it", () => {
+    // 部分集合の空のグリフ（3）が post に Ccedilla の名前を持つ：pdf.js は名前で引き直すと、最初の Ccedilla を取る
+    const prog = font({ glyphs: [empty, simple([square(10, 0, 600, 700)]), simple([square(20, 0, 560, 700)]), empty], advances: [500, 667, 667, 0], cmap: [[0, 3, { 65: 1, 66: 2, 0xc7: 3 }]], post: [".notdef", "A", "B", "Ccedilla"] });
+    const doc = pdf(winAnsi, prog);
+    const r = extendFont(doc, ref, [{ text: "Ç", glyph: { format: "TrueType", sfnt: source, gid: 1 } }], new Set([65, 66]));
+    expect([...r.codes]).toEqual([["Ç", Uint8Array.of(0xc7)]]);
+    apply(doc, r.changes);
+    const after = newProgram(doc);
+    expect(after.glyphNames![4]).toBe("Ccedilla.1");
+    const encoding = (doc.resolve(ref) as PdfDict).get("Encoding") as PdfDict;
+    expect(encoding.get("Differences")).toEqual([0xc7, new PdfName("Ccedilla.1")]);
+    const viewer = { sfnt: after, flags: 32, baseEncoding: "WinAnsiEncoding", differences: new Map([[0xc7, "Ccedilla.1"]]), toUnicode: () => "Ç" };
+    for (const glyphs of [popplerGlyphs(viewer), pdfjsGlyphs(viewer)]) expect([glyphs[65], glyphs[66], glyphs[0xc7]]).toEqual([1, 2, 4]);
+    expect(read(doc, Uint8Array.of(0xc7))).toEqual([{ unicode: "Ç", width: 611, presence: "present", declared: true }]);
+  });
+
+  it("writes the real advance of a glyph that the widened /Widths newly covers", () => {
+    // @（4）と C（3）は字形があるが /Widths（A・B）の外で描かれていない：どのコードを選んでも、広げた /Widths が
+    // どちらかを覆う。Ç を 0xC7 に足すと、間の C にも本当の幅が書かれる
+    const square4 = simple([square(30, 0, 500, 700)]);
+    const prog = font({ glyphs: [empty, simple([square(10, 0, 600, 700)]), simple([square(20, 0, 560, 700)]), square4, square4], advances: [500, 667, 667, 590, 800], cmap: [[3, 1, { 64: 4, 65: 1, 66: 2, 67: 3 }]], post: [".notdef", "A", "B", "C", "at"] });
+    const doc = pdf(winAnsi, prog);
+    const r = extendFont(doc, ref, [{ text: "Ç", glyph: { format: "TrueType", sfnt: source, gid: 1 } }], new Set([65, 66]));
+    expect([...r.codes]).toEqual([["Ç", Uint8Array.of(0xc7)]]);
+    apply(doc, r.changes);
+    expect(read(doc, Uint8Array.of(67, 0xc7))).toEqual([
+      { unicode: "C", width: 590, presence: "present", declared: true },
+      { unicode: "Ç", width: 611, presence: "present", declared: true },
+    ]);
   });
 
   it("adds to an existing /ToUnicode, after what it already maps", () => {

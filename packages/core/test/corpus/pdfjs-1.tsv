@@ -60,7 +60,7 @@ bug1811668_reduced.pdf	ok	1	false	8	0	8	-	0/1	-	0/0/0/1	0/0/1
 bug1825002.pdf	ok	1	false	29	0	20	0/1	0/2	0/0	0/0/0/1	0/0/1
 bug1863910.pdf	ok	1	false	28	0	19	0/1	0/2	0/0	0/0/0/1	0/0/1
 bug1871353.pdf	ok	1	false	18	0	9	0/1	0/1	0/0	0/0/0/1	1/0/1
-bug1885505.pdf	ok	1	false	112	0	104	0/1	0/14	0/0	0/1/0/1	0/0/1
+bug1885505.pdf	ok	1	false	112	0	104	0/1	0/14	0/12	0/1/0/1	0/0/1
 bug1907000_reduced.pdf	ok	2	false	31	0	24	0/2	0/2	0/1	0/0/0/2	0/0/2
 bug1934157.pdf	ok	1	false	29	0	20	0/1	0/3	0/0	0/0/0/1	0/0/1
 bug1942064.pdf	ok	1	false	12	1	11	0/1	0/0	0/0	0/0/0/1	0/0/1
@@ -80,7 +80,7 @@ canvas.pdf	ok	2	false	45	3	43	0/2	0/3	0/3	0/0/0/2	0/0/2
 checkbox_no_appearance.pdf	ok	1	false	5	0	5	0/1	0/0	0/0	0/0/0/1	0/0/1
 clippath.pdf	ok	1	false	4	0	4	0/1	0/0	0/0	0/0/0/1	0/0/1
 colors.pdf	ok	2	false	14	0	12	0/2	0/0	0/0	0/0/0/2	0/0/2
-comments.pdf	ok	14	false	740	1	703	0/14	3/24	0/9	0/4/0/14	0/3/14
+comments.pdf	ok	14	false	740	1	703	0/14	3/24	0/24	0/4/0/14	0/3/14
 crypt_filters.pdf	ok	1	false	17	0	17	0/1	0/1	0/0	0/0/0/1	1/0/1
 devicen-none-zero-domain.pdf	ok	1	false	5	0	5	0/1	0/0	0/0	0/0/0/1	0/0/1
 doc_3_3_pages.pdf	ok	3	false	80	0	55	0/3	0/9	0/4	0/0/0/3	0/0/3
@@ -133,7 +133,7 @@ issue15815.pdf	ok	1	false	32	0	23	0/1	0/3	0/0	0/0/0/1	0/0/1
 issue15977_reduced.pdf	ok	1	false	7	0	7	0/1	1/1	0/0	0/1/0/1	0/1/1
 issue16067.pdf	ok	1	false	21	0	19	0/1	0/2	0/0	0/0/0/1	0/0/1
 issue16224.pdf	ok	1	false	19	0	12	0/1	0/1	0/1	0/0/0/1	0/0/1
-issue16316.pdf	ok	1	false	72	0	68	0/1	0/14	0/0	0/0/1/1	0/0/1
+issue16316.pdf	ok	1	false	72	0	68	0/1	0/14	0/12	0/0/1/1	0/0/1
 issue16553.pdf	ok	1	false	35	0	30	0/1	0/2	0/2	0/0/0/1	0/0/1
 issue16752_reduced.pdf	ok	1	false	5	0	5	0/1	0/1	0/0	0/0/0/1	0/0/1
 issue17064_readonly.pdf	ok	1	false	20	0	17	0/1	0/2	0/0	0/0/0/1	0/0/1
@@ -270,7 +270,7 @@ text_field_own_canvas_calc.pdf	ok	3	false	12	0	12	0/3	0/1	0/0	0/0/0/3	0/0/3
 three_pages_with_number.pdf	ok	3	false	25	0	23	0/3	0/1	0/1	0/0/0/3	0/0/3
 tiling-pattern-tiny-steps-large.pdf	ok	1	false	5	0	5	0/1	0/0	0/0	0/0/0/1	0/0/1
 tiling_shading_ctm.pdf	ok	1	false	9	0	9	0/1	0/0	0/0	0/0/0/1	0/0/1
-tracemonkey_freetext.pdf	ok	14	false	999	0	651	0/14	3/25	0/9	0/4/0/14	0/3/14
+tracemonkey_freetext.pdf	ok	14	false	999	0	651	0/14	3/25	0/24	0/4/0/14	0/3/14
 transparency_group.pdf	ok	1	false	42	0	42	0/1	0/0	0/0	0/0/0/1	0/0/1
 type3_advance.pdf	ok	1	false	7	0	7	0/1	0/2	0/0	0/0/0/1	0/0/1
 type4psfunc.pdf	ok	1	false	190	0	184	0/1	0/0	0/0	0/0/0/1	0/0/1

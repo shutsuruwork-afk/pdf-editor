@@ -10,7 +10,7 @@
 import { Bytes, FontFormatError } from "./binary";
 import { STANDARD_STRINGS } from "./data/cff";
 import { parseCff, type Cff } from "./cff";
-import { reversePath, scaleOutline, toCubic, type2Charstring, type GlyphOutline } from "./outline";
+import { designEm, reversePath, scaleOutline, toCubic, type2Charstring, type GlyphOutline } from "./outline";
 import { runType2 } from "./type2";
 
 const STANDARD = STANDARD_STRINGS.trim().split(/\s+/);
@@ -233,10 +233,7 @@ export function appendCffGlyphs(data: Uint8Array, glyphs: readonly CffGlyphToAdd
       advance = run.width;
       body = run.flat;
     } else {
-      if (!(matrix[0]! > 0 && matrix[1] === 0 && matrix[2] === 0 && matrix[4] === 0 && matrix[5] === 0 && Math.abs(matrix[0]! - matrix[3]!) <= 1e-12 * matrix[0]!)) {
-        throw new FontFormatError("CFF: the font matrix is not a plain scale");
-      }
-      const scaled = scaleOutline(g.outline, 1 / matrix[0]!);
+      const scaled = scaleOutline(g.outline, designEm(matrix));
       advance = Math.round(scaled.advance);
       if (!(advance >= 0 && advance <= 32767)) throw new FontFormatError("CFF: the advance is out of range");
       body = type2Charstring(toCubic(scaled.clockwise ? reversePath(scaled.path) : scaled.path));

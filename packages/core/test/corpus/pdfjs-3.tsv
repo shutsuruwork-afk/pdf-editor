@@ -101,7 +101,7 @@ issue10572.pdf	ok	1	false	20	0	12	0/1	0/0	0/0	0/0/0/1	0/0/1
 issue11016_reduced.pdf	ok	1	false	8	0	8	0/1	0/1	0/1	0/0/0/1	0/0/1
 issue11144_reduced.pdf	ok	1	false	34	0	31	0/1	0/3	0/1	0/0/0/1	1/0/1
 issue11362.pdf	ok	1	false	12	0	12	0/1	0/1	0/0	0/0/0/1	0/0/1
-issue11477_reduced.pdf	ok	1	false	9	0	9	0/1	0/1	0/0	0/0/0/1	0/0/1
+issue11477_reduced.pdf	ok	1	false	9	0	9	0/1	0/1	0/1	0/0/0/1	0/0/1
 issue11578_reduced.pdf	ok	1	false	7	0	7	0/1	1/1	0/0	0/1/0/1	0/1/1
 issue1171.pdf	ok	1	false	9	0	9	0/1	1/1	0/1	0/1/0/1	0/1/1
 issue11768_reduced.pdf	ok	1	false	12	0	12	0/1	0/1	0/1	0/1/0/1	0/0/1
@@ -150,7 +150,7 @@ issue18768_text_matrix_spacing.pdf	ok	1	false	5	0	5	0/1	0/1	0/0	0/0/0/1	0/0/1
 issue18816.pdf	ok	1	false	13	0	13	0/1	0/0	0/0	0/0/0/1	0/0/1
 issue18956.pdf	ok	1	false	27	1	19	0/1	0/0	0/0	0/0/0/1	0/0/1
 issue19120.pdf	ok	1	false	14	0	14	0/1	0/1	0/0	0/0/0/1	0/0/1
-issue19239.pdf	ok	14	false	1000	1	652	0/14	3/24	0/9	0/4/0/14	0/3/14
+issue19239.pdf	ok	14	false	1000	1	652	0/14	3/24	0/24	0/4/0/14	0/3/14
 issue19389.pdf	ok	1	false	25	0	20	0/1	0/1	0/0	0/0/0/1	0/0/1
 issue19484_2.pdf	ok	0	true	21	0	3	-	0/0	-	-	0/0/0
 issue19550.pdf	ok	1	false	9	0	9	0/1	1/1	0/0	0/1/0/1	0/1/1
@@ -269,8 +269,8 @@ tensor-allflags-withfunction.pdf	ok	1	false	16	0	15	0/1	0/0	0/0	0/0/0/1	0/0/1
 text_rise_eol_bug.pdf	ok	1	false	5	0	5	0/1	0/1	0/0	0/0/0/1	0/0/1
 tiling-pattern-fold-order.pdf	ok	1	false	5	0	5	0/1	0/0	0/0	0/0/0/1	0/0/1
 tiling_pattern_cell_state.pdf	ok	1	false	5	0	5	0/1	0/0	0/0	0/0/0/1	0/0/1
-tracemonkey_a11y.pdf	ok	1	false	72	0	71	0/1	0/13	0/0	0/1/0/1	0/0/1
-tracemonkey_with_editable_annotations.pdf	ok	14	false	686	1	679	0/14	3/27	0/9	0/4/0/14	0/3/14
+tracemonkey_a11y.pdf	ok	1	false	72	0	71	0/1	0/13	0/12	0/1/0/1	0/0/1
+tracemonkey_with_editable_annotations.pdf	ok	14	false	686	1	679	0/14	3/27	0/24	0/4/0/14	0/3/14
 two_pages.pdf	ok	2	false	41	2	33	0/2	0/1	0/1	0/0/0/2	0/0/2
 type3_glyph_error.pdf	ok	1	false	7	0	7	0/1	0/1	0/0	0/0/0/1	0/0/1
 vertical.pdf	ok	3	false	25	0	24	0/3	0/1	0/1	0/0/0/3	0/0/3

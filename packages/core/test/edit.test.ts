@@ -1,8 +1,9 @@
 // その場での書き換え（Phase 2）：行の文字を書き換え、文字を描く命令だけを書き直す。
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { DocumentEditor, EditError, PdfDict, PdfDocument, PdfRef, TextExtractor, cffGlyphOutline, lineText, loadPredefined, outlineDistance, trueTypeGlyphOutline, type GlyphOutline } from "../src";
+import { DocumentEditor, EditError, PdfDict, PdfDocument, PdfRef, PdfStream, TextExtractor, cffGlyphOutline, lineText, loadPredefined, outlineDistance, trueTypeGlyphOutline, type1GlyphOutline, type GlyphOutline } from "../src";
 import { cffFont, rect, type CffStep } from "./helpers/cff";
+import { type1Font } from "./helpers/type1";
 import { PdfBuilder, enc } from "./helpers/build";
 import { empty, font as trueTypeFont, simple, square } from "./helpers/truetype";
 import { HELVETICA, build, contentOf, edit, lineOf, lines, open, placed, streamText } from "./helpers/edit";
@@ -993,6 +994,66 @@ describe("taking a missing glyph from the same typeface in another format (TrueT
     expect(e.addFontSource(trueType(["A", "B", "C"], { name: "Test" }))).toBe(1);
     expect(e.page(0).replace(0, { from: 2, to: 2, text: "Ç" })).toMatchObject({ changed: true, supplied: ["Ç"] });
     expect(lines(e)).toEqual(["ABÇ"]);
+  });
+});
+
+describe("typing a character a Type 1 font lacks", () => {
+  const str = (b: Uint8Array) => String.fromCharCode(...b);
+  const shapes = { A: rect(10, 0, 600, 700), B: rect(20, 0, 560, 700), Ccedilla: rect(10, -200, 530, 720) };
+  const widths = { A: 667, B: 667, Ccedilla: 611 };
+  type Name = keyof typeof shapes;
+  /** Type 1 のプログラムと、ストリームの /Length1・/Length2・/Length3 */
+  const program = (names: Name[], shape: Partial<Record<Name, CffStep[]>> = {}): [string, string] => {
+    const data = type1Font({ glyphs: [{ name: ".notdef", width: 500 }, ...names.map((n) => ({ name: n, width: widths[n], path: shape[n] ?? shapes[n] }))] });
+    const text = str(data);
+    const length1 = text.indexOf("eexec") + 6;
+    const length2 = text.indexOf("\n0000") - length1;
+    return [`/Length1 ${length1} /Length2 ${length2} /Length3 ${data.length - length1 - length2}`, text];
+  };
+  const fontObjects = (num: number, tag: string, names: Name[], shape: Partial<Record<Name, CffStep[]>> = {}) => {
+    const last = names.includes("Ccedilla") ? 0xc7 : 66;
+    const w = Array.from({ length: last - 64 }, (_, i) => (i === 0 ? widths.A : i === 1 && names.includes("B") ? widths.B : 65 + i === 0xc7 ? widths.Ccedilla : 0));
+    return {
+      [num]: `<< /Type /Font /Subtype /Type1 /BaseFont /${tag}+Test /FirstChar 65 /LastChar ${last} /Widths [${w.join(" ")}] /Encoding /WinAnsiEncoding /FontDescriptor ${num + 2} 0 R >>`,
+      [num + 2]: `<< /Type /FontDescriptor /FontName /${tag}+Test /Flags 32 /FontBBox [0 -200 700 900] /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 /CharSet (${names.map((n) => `/${n}`).join("")}) /FontFile ${num + 4} 0 R >>`,
+      [num + 4]: program(names, shape),
+    };
+  };
+  const content = "BT /F1 12 Tf 100 700 Td (AB) Tj ET BT /F2 12 Tf 100 600 Td (A\\307) Tj ET";
+  const resources = "<< /Font << /F1 10 0 R /F2 11 0 R >> >>";
+  const type = (e: DocumentEditor) => e.page(0).replace(lineOf(e.page(0), "AB"), { from: 2, to: 2, text: "Ç" });
+
+  it("adds the glyph from another Type 1 embedding of the same typeface, with the lengths of the new program", () => {
+    const e = open(content, { ...fontObjects(10, "ABCDEF", ["A", "B"]), ...fontObjects(11, "GHIJKL", ["A", "Ccedilla"]) }, resources);
+    expect(lines(e)).toEqual(["AB", "AÇ"]);
+    expect(type(e)).toMatchObject({ changed: true, rejected: [], supplied: ["Ç"] });
+    expect(lines(e)).toEqual(["ABÇ", "AÇ"]);
+    const added = e.page(0).text.chars.find((c) => c.text === "Ç" && c.font.name === "ABCDEF+Test")!;
+    expect([added.glyph.code, added.font.presence(added.glyph), Math.round(added.glyph.width)]).toEqual([0xc7, "present", 611]);
+    const outline = type1GlyphOutline(added.font.type1!.program, added.font.type1!.glyph(added.glyph)!);
+    expect(outlineDistance(outline, { path: [{ op: "move", x: 10, y: -200 }, { op: "line", x: 530, y: -200 }, { op: "line", x: 530, y: 720 }, { op: "line", x: 10, y: 720 }], advance: 611, em: 1000, clockwise: false })).toBeLessThan(1e-9);
+    // 記述子：CharSet に名前を足し、新しいプログラムのストリームの長さ
+    const font = e.doc.resolve(new PdfRef(10, 0)) as PdfDict;
+    const descriptor = e.doc.resolve(font.get("FontDescriptor")) as PdfDict;
+    expect(String.fromCharCode(...(e.doc.resolve(descriptor.get("CharSet")) as { bytes: Uint8Array }).bytes)).toBe("/A/B/Ccedilla");
+    const stream = e.doc.resolve(descriptor.get("FontFile")) as PdfStream;
+    const n = (k: string) => e.doc.resolve(stream.dict.get(k)) as number;
+    expect(n("Length1") + n("Length2") + n("Length3")).toBe(e.doc.decodeStream(stream).length);
+    expect(e.undo()).toBe(true);
+    expect(lines(e)).toEqual(["AB", "AÇ"]);
+  });
+
+  it("adds the glyph from a TrueType embedding of the same typeface, and refuses a Type 1 sibling whose common glyph differs", () => {
+    const tt = { A: simple([square(10, 0, 600, 700)]), C: simple([square(10, -200, 530, 720)]) };
+    const trueType = {
+      11: "<< /Type /Font /Subtype /TrueType /BaseFont /GHIJKL+Test /FirstChar 65 /LastChar 199 /Widths [667" + " 0".repeat(133) + " 611] /Encoding /WinAnsiEncoding /FontDescriptor 13 0 R >>",
+      13: "<< /Type /FontDescriptor /FontName /GHIJKL+Test /Flags 32 /FontBBox [0 -200 700 900] /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 /FontFile2 15 0 R >>",
+      15: ["", str(trueTypeFont({ glyphs: [empty, tt.A, tt.C], advances: [500, 667, 611], cmap: [[3, 1, { 65: 1, 0xc7: 2 }]], post: [".notdef", "A", "Ccedilla"] }))] as [string, string],
+    };
+    const e = open(content, { ...fontObjects(10, "ABCDEF", ["A", "B"]), ...trueType }, resources);
+    expect(type(e)).toMatchObject({ changed: true, supplied: ["Ç"] });
+    const other = open(content, { ...fontObjects(10, "ABCDEF", ["A", "B"]), ...fontObjects(11, "GHIJKL", ["A", "Ccedilla"], { A: rect(10, 0, 601, 700) }) }, resources);
+    expect(type(other)).toMatchObject({ changed: false, rejected: ["Ç"] });
   });
 });
 

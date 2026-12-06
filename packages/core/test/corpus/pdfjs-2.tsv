@@ -65,7 +65,7 @@ bug1918115.pdf	ok	1	false	53	0	44	0/1	0/5	0/1	0/0/0/1	0/0/1
 bug1937438_af_from_latex.pdf	ok	1	false	86	0	86	0/1	0/4	0/4	0/0/0/1	0/0/1
 bug1947248_forms.pdf	ok	1	false	33	0	24	0/1	0/3	0/1	0/0/0/1	0/0/1
 bug1974436.pdf	ok	1	false	31	0	22	0/1	0/1	0/1	0/0/0/1	0/0/1
-bug1992868.pdf	ok	14	false	1001	0	653	0/14	3/25	0/9	0/4/0/14	0/3/14
+bug1992868.pdf	ok	14	false	1001	0	653	0/14	3/25	0/24	0/4/0/14	0/3/14
 bug2013793.pdf	ok	1	false	43	0	42	0/1	0/4	0/2	0/0/0/1	0/0/1
 bug2026037.pdf	ok	1	false	25	0	16	0/1	0/2	0/0	0/0/0/1	0/0/1
 bug2065923.pdf	ok	1	false	10	0	10	0/1	0/1	0/0	0/0/0/1	0/0/1
@@ -107,7 +107,7 @@ issue11697_reduced.pdf	ok	1	false	9	0	9	0/1	0/1	0/1	0/0/0/1	0/0/1
 issue11740_reduced.pdf	ok	1	false	9	0	9	0/1	0/1	0/0	0/0/0/1	0/0/1
 issue11915.pdf	ok	1	false	41	0	41	0/1	5/5	0/0	0/0/0/1	0/0/1
 issue12010_reduced.pdf	ok	1	false	6	0	6	0/1	0/0	0/0	0/0/0/1	0/0/1
-issue12337.pdf	ok	14	false	998	0	650	0/14	3/24	0/9	0/4/0/14	0/3/14
+issue12337.pdf	ok	14	false	998	0	650	0/14	3/24	0/24	0/4/0/14	0/3/14
 issue12504.pdf	ok	1	false	39	0	22	0/1	0/5	0/3	0/0/0/1	0/0/1
 issue12798_page1_reduced.pdf	ok	1	false	74	4	67	0/1	0/1	0/1	0/0/0/1	0/0/1
 issue1293r.pdf	ok	1	false	5	0	5	0/1	0/1	0/0	0/0/0/1	0/0/1
@@ -123,7 +123,7 @@ issue14497.pdf	ok	1	false	46	0	33	0/1	0/3	0/1	0/0/0/1	0/0/1
 issue14618.pdf	ok	1	false	9	0	9	0/1	0/1	0/1	0/0/0/1	0/0/1
 issue14802.pdf	ok	1	false	6	0	6	0/1	0/1	0/0	0/0/0/1	0/0/1
 issue14862.pdf	ok	1	false	41	0	32	0/1	0/4	0/1	0/0/0/1	0/0/1
-issue15012.pdf	ok	1	false	65	0	65	0/1	0/12	0/0	0/1/0/1	0/0/1
+issue15012.pdf	ok	1	false	65	0	65	0/1	0/12	0/12	0/1/0/1	0/0/1
 issue1512r.pdf	ok	1	false	8	0	8	0/1	0/1	0/1	0/0/0/1	0/0/1
 issue15367.pdf	ok	3	false	46	0	43	0/3	0/3	0/1	0/0/0/3	0/0/3
 issue15516_reduced.pdf	ok	1	false	8	0	8	0/1	0/1	0/1	0/0/0/1	0/0/1
@@ -148,7 +148,7 @@ issue18536.pdf	ok	1	false	40	0	31	0/1	0/2	0/0	0/0/0/1	0/0/1
 issue18693.pdf	ok	1	false	28	0	20	0/1	0/2	0/1	0/0/0/1	0/0/1
 issue18768_stateful_spacing.pdf	ok	1	false	6	0	6	0/1	0/1	0/0	0/0/0/1	0/0/1
 issue18768_word_spaces.pdf	ok	7	false	27	0	27	0/7	0/2	0/0	0/0/0/7	0/0/7
-issue18911.pdf	ok	14	false	998	0	650	0/14	3/24	0/9	0/4/0/14	0/3/14
+issue18911.pdf	ok	14	false	998	0	650	0/14	3/24	0/24	0/4/0/14	0/3/14
 issue19083.pdf	ok	1	false	25	0	16	0/1	0/2	0/0	0/0/0/1	0/0/1
 issue19207.pdf	ok	1	false	19	0	14	0/1	0/1	0/1	0/0/0/1	0/0/1
 issue1936_reduced.pdf	ok	1	false	5	0	5	0/1	0/1	0/0	0/0/0/1	0/0/1
@@ -269,8 +269,8 @@ tagged_stamp.pdf	ok	1	false	45	1	37	0/1	0/0	0/0	0/0/0/1	0/0/1
 text_layer_kerning.pdf	ok	1	false	5	0	5	0/1	0/1	0/0	0/0/0/1	0/0/1
 tiling-pattern-box.pdf	ok	1	false	195	0	195	0/1	0/0	0/0	0/0/0/1	0/0/1
 tiling-pattern-tiny-steps.pdf	ok	1	false	5	0	5	0/1	0/0	0/0	0/0/0/1	0/0/1
-tracemonkey.pdf	ok	14	false	996	0	648	0/14	3/24	0/9	0/4/0/14	0/3/14
-tracemonkey_with_annotations.pdf	ok	14	false	1008	0	660	0/14	3/25	0/9	0/4/0/14	0/3/14
+tracemonkey.pdf	ok	14	false	996	0	648	0/14	3/24	0/24	0/4/0/14	0/3/14
+tracemonkey_with_annotations.pdf	ok	14	false	1008	0	660	0/14	3/25	0/24	0/4/0/14	0/3/14
 transparent.pdf	ok	1	false	23	0	23	0/1	0/0	0/0	0/0/0/1	0/0/1
 type3_d0_alpha.pdf	ok	1	false	6	0	6	0/1	0/1	0/0	0/0/0/1	0/0/1
 vertical-text-selection.pdf	ok	1	false	12	0	12	0/1	0/3	0/1	0/0/0/1	0/0/1

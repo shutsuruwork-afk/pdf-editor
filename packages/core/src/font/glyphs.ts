@@ -32,6 +32,12 @@ export function glyphUnicode(name: string, zapfDingbats = false): string {
   return out;
 }
 
+/** 名前を Adobe Glyph List の表だけで引いた Unicode（"." や "_" で区切らず、"uniXXXX" も読まない）。なければ "" */
+export function aglUnicode(name: string): string {
+  agl ??= table(AGL);
+  return agl.get(name) ?? "";
+}
+
 function componentUnicode(part: string, zapfDingbats: boolean): string {
   if (part === "") return "";
   if (zapfDingbats) {

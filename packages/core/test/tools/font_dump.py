@@ -16,7 +16,7 @@ and "errors": {part: message} for the parts fontTools cannot read.
 With --raw, each input line names a font file (CFF or sfnt) instead of a PDF.
 With --outlines, cff also has "outlines": {"count", "hash"} of the lines "gid:width:path" (the path as fontTools'
 T2CharString draws it: M x y, L x y, C x1 y1 x2 y2 x y, numbers as round(v * 1000); closePath left out;
-"gid:error" when it cannot draw the glyph).
+"gid:error" when it cannot draw the glyph), and type1 the lines "name:width:path" in name order.
 The cmap hash is sha1 of the "code:gid" lines (gid 0 left out) in code order; the advances hash, of the advances
 in glyph order joined by ",". With --detail, the full maps are written instead of the hashes.
 
@@ -273,10 +273,60 @@ def type1(data):
             enc = "Standard" if enc == StandardEncoding else names
         info = font.get("FontInfo")
         fs = info.get("FSType") if isinstance(info, dict) else None
-        return {"name": font.get("FontName"), "encoding": enc, "glyphs": sorted(font["CharStrings"].keys()), "fsType": fs if isinstance(fs, int) else None}
+        result = {"name": font.get("FontName"), "encoding": enc, "glyphs": sorted(font["CharStrings"].keys()), "fsType": fs if isinstance(fs, int) else None}
+        if OUTLINES:
+            result["outlines"] = type1_outlines(font)
+        return result
 
     part(out, "font", read)
     return out
+
+
+def type1_outlines(font):
+    """--outlines for Type 1: the lines "name:width:path" in name order (the path as fontTools' T1CharString draws it,
+    seac composites decomposed; numbers as round(v * 1000); "name:error" when it cannot draw the glyph).
+    The charstrings and Subrs are decrypted as fontTools' t1Lib does (key 4330, lenIV bytes dropped)."""
+    from fontTools.misc import eexec
+    from fontTools.misc.psCharStrings import T1CharString
+    from fontTools.pens.basePen import BasePen
+
+    private = font.get("Private", {})
+    lenIV = private.get("lenIV", 4)
+    raw_subrs = private.get("Subrs", [])
+    plain = (lambda b: b) if lenIV < 0 else (lambda b: eexec.decrypt(b, 4330)[0][lenIV:])
+    subrs = []
+    for b in raw_subrs:
+        subrs.append(T1CharString(plain(b), subrs=subrs))
+    charstrings = {name: T1CharString(plain(b), subrs=subrs) for name, b in font["CharStrings"].items()}
+
+    def num(v):
+        return str(round(v * 1000))
+
+    class Segments(BasePen):
+        def __init__(self):
+            super().__init__(charstrings)
+            self.ops = []
+
+        def _moveTo(self, p):
+            self.ops.append(f"M {num(p[0])} {num(p[1])}")
+
+        def _lineTo(self, p):
+            self.ops.append(f"L {num(p[0])} {num(p[1])}")
+
+        def _curveToOne(self, p1, p2, p3):
+            self.ops.append("C " + " ".join(num(v) for p in (p1, p2, p3) for v in p))
+
+    lines = []
+    for name in sorted(charstrings.keys()):
+        pen = Segments()
+        try:
+            cs = charstrings[name]
+            cs.draw(pen)
+        except Exception:  # noqa: BLE001
+            lines.append(f"{name}:error")
+            continue
+        lines.append(f"{name}:{num(cs.width)}:{' '.join(pen.ops)}")
+    return digest(lines)
 
 
 def kind(data):
@@ -291,7 +341,8 @@ def fonts(pdf):
     seen = set()
     out = []
     for obj in pdf.objects:
-        if not isinstance(obj, pikepdf.Dictionary) or obj.get("/Type") != "/FontDescriptor":
+        # /Type は書かれていないこともある（古い pdfTeX など）：フォントのプログラムを指す辞書をすべて見る
+        if not isinstance(obj, pikepdf.Dictionary) or obj.get("/Type") not in (None, "/FontDescriptor"):
             continue
         for key in ("/FontFile", "/FontFile2", "/FontFile3"):
             stream = obj.get(key)

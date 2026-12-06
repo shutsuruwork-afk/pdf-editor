@@ -1,5 +1,5 @@
 // 似た書体で字を作る（src/font/similar.ts）を、実在のPDFのコーパスで確かめる。gate でだけ走る。
-// 同梱の書体（scripts/fonts.mts）を候補にし、コーパスの埋め込みフォント（TrueType・CFF。英字と数字が 12 字以上）の
+// 同梱の書体（scripts/fonts.mts）を候補にし、コーパスの埋め込みフォント（TrueType・CFF・Type 1。英字と数字が 12 字以上）の
 // それぞれで、字を1つずつ（2字）隠して、残りの字を手本に似た書体から作り、本物の字形との形の違い（em あたりの
 // 輪郭の平均のずれ）を測る。字ごとの結果（選んだ書体・違い・合わせたときの手本との違い）を基準
 // test/corpus/similar.tsv と比べる。変わったら、理由を確かめてから基準を更新する：
@@ -30,6 +30,7 @@ import {
   similarSamples,
   similarSignature,
   trueTypeGlyphOutline,
+  type1GlyphOutline,
   type GlyphOutline,
 } from "../src";
 import { fontsDir, passwords, pdfDir, pdfjs, sources } from "./helpers/corpus";
@@ -50,6 +51,9 @@ function sampleGlyphs(font: ReturnType<FontLoader["load"]>, encoders: FontEncode
       } else if (font.cff) {
         const gid = font.cff.glyph(encoded.glyph);
         if (gid > 0 && cffPresence(font.cff.cff)(gid) === "present") out.set(ch, cffGlyphOutline(font.cff.cff, gid));
+      } else if (font.type1) {
+        const name = font.type1.glyph(encoded.glyph);
+        if (name !== null && name !== ".notdef" && font.type1.program.charStrings.has(name)) out.set(ch, type1GlyphOutline(font.type1.program, name));
       }
     } catch (e) {
       if (!(e instanceof PdfError)) throw e;
@@ -97,7 +101,7 @@ describe("similar typefaces for the fonts of the pdf.js corpus", () => {
           if (e instanceof PdfError) continue;
           throw e;
         }
-        const program = font.trueType?.sfnt ?? font.cff?.cff;
+        const program = font.trueType?.sfnt ?? font.cff?.cff ?? font.type1?.program;
         if (!program || programs.has(program)) continue;
         programs.add(program);
         // 区切りの極端に多い字形（画像をなぞった字など）は手本にも隠す字にもしない（similarSamples と同じ）

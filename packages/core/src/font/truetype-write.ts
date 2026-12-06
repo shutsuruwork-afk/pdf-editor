@@ -6,7 +6,8 @@
 // 書き足す字形からは、字形を整える命令（ヒンティング）を除く：命令は取り寄せ元のフォントの関数表（fpgm）・値の表（cvt）を
 // 前提にしているため。PDF の表示（pdf.js・poppler）はヒンティングを使わないので、描画は変わらない。
 // 字形ごとの表のうち、書き足さないもの（hdmx・LTSH）と、中身を変えると無効になる署名（DSIG）は除く（どれも任意の表で、
-// 表示には使われない）。cmap は、対応を足す表だけを書き直し（引ける対応は前と同じ）、ほかの表はバイト列のまま残す。
+// 表示には使われない）。cmap は、対応を足す表だけを書き直し（引ける対応は前と同じ）、ほかの表はバイト列のまま残す
+// （後ろに続くバイト列ごと）。
 
 import { Bytes, FontFormatError } from "./binary";
 import { MAC_GLYPH_NAMES } from "./data/truetype";
@@ -597,6 +598,7 @@ function extendCmap(
     }
   }
   const groups = new Map<string, { platform: number; encoding: number; code: number; gid: number }[]>();
+  const rewritten = new Set<Record>();
   for (const a of additions) {
     const key = `${a.platform},${a.encoding}`;
     (groups.get(key) ?? groups.set(key, []).get(key)!).push(a);
@@ -611,27 +613,43 @@ function extendCmap(
     const data = encodeCmap([...entries].sort((x, y) => x[0] - y[0]), language);
     // 同じ場所を指していた表（中身が同じ）は、どれも新しい中身にする
     if (record) {
-      for (const r of records) if (r.offset === record.offset) r.data = data;
-    } else records.push({ platform, encoding, offset: -1, data });
+      for (const r of records) {
+        if (r.offset !== record.offset) continue;
+        r.data = data;
+        rewritten.add(r);
+      }
+    } else {
+      const r = { platform, encoding, offset: -1, data };
+      records.push(r);
+      rewritten.add(r);
+    }
   }
   records.sort((x, y) => x.platform - y.platform || x.encoding - y.encoding);
+  // 書き直さない表は、元の最初の表から cmap の終わりまでのバイト列ごと、そのまま後ろに置く：長さの欄を越えて読む
+  // 実装（形式 6 の数が長さより多いとき、pdf.js・poppler は続くバイト列まで読む）にも、前と同じに読めるように。
+  // 新しい表・書き直した表はその前に
+  const kept = records.filter((r) => !rewritten.has(r));
+  const start = kept.length > 0 ? Math.min(...kept.map((r) => r.offset)) : -1;
+  const region = cmap && start >= 0 ? cmap.subarray(start) : new Uint8Array(0);
   const w = new Writer();
   w.u16(0);
   w.u16(records.length);
   let offset = 4 + records.length * 8;
   const placed = new Map<Uint8Array, number>();
   for (const r of records) {
-    let at = placed.get(r.data);
-    if (at === undefined) {
-      at = offset;
-      placed.set(r.data, at);
+    if (kept.includes(r)) continue;
+    if (!placed.has(r.data)) {
+      placed.set(r.data, offset);
       offset += r.data.length;
     }
+  }
+  for (const r of records) {
     w.u16(r.platform);
     w.u16(r.encoding);
-    w.u32(at);
+    w.u32(kept.includes(r) ? offset + (r.offset - start) : placed.get(r.data)!);
   }
   for (const [data] of [...placed].sort((x, y) => x[1] - y[1])) w.data(data);
+  w.data(region);
   return w.done();
 }
 

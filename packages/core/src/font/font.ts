@@ -11,6 +11,7 @@ import { encodingTable, namedEncoding, standard14, type Standard14 } from "./enc
 import { glyphUnicode } from "./glyphs";
 import { collectionUnicode, predefinedCMap, predefinedCMapCollection, systemInfo } from "./predefined";
 import { cffPresence, glyfPresence, type1Presence, type GlyphPresence } from "./presence";
+import type { Type1Program } from "./type1";
 import { FontProgramCache, cffEncodingNames, sfntUnicodes, symbolicTrueTypeGlyph, trueTypeGlyphOfName, type FontProgram } from "./program";
 import type { Sfnt } from "./sfnt";
 import type { Cff } from "./cff";
@@ -70,6 +71,8 @@ export interface PdfFont {
   readonly trueType: { readonly sfnt: Sfnt; glyph(glyph: FontGlyph): number } | null;
   /** CFF のプログラム（FontFile3 の Type1C・CIDFontType0C）を埋め込んだフォントなら、そのプログラムとコードのグリフ番号 */
   readonly cff: { readonly cff: Cff; glyph(glyph: FontGlyph): number } | null;
+  /** Type 1 のプログラム（FontFile）を埋め込んだ単純フォントなら、そのプログラムとコードのグリフ名（名前がなければ null） */
+  readonly type1: { readonly program: Type1Program; glyph(glyph: FontGlyph): string | null } | null;
 }
 
 const DEFAULT_MATRIX = [0.001, 0, 0, 0.001, 0, 0] as const;
@@ -243,6 +246,7 @@ function simpleFont(doc: PdfDocument, dict: PdfDict, subtype: string | null, pro
     widthDeclared: (g) => declared(g.code),
     trueType: sfnt && program?.format === "TrueType" && glyfPresence(sfnt) ? { sfnt, glyph: trueTypeGid } : null,
     cff: program?.format === "CFF" && cffGids ? { cff: program.cff, glyph: (g: FontGlyph) => cffGids.get(names[g.code] ?? "") ?? 0 } : null,
+    type1: program?.format === "Type1" ? { program: program.type1, glyph: (g: FontGlyph) => names[g.code] || null } : null,
   };
 }
 
@@ -443,6 +447,7 @@ function compositeFont(doc: PdfDocument, dict: PdfDict, programs: FontProgramCac
     trueType:
       sfnt && program?.format === "TrueType" && gidOf && glyfPresence(sfnt) ? { sfnt, glyph: (g: FontGlyph) => (g.cid === undefined ? 0 : gidOf(g.cid)) } : null,
     cff: program?.format === "CFF" && program.cff.cids && gidOf ? { cff: program.cff, glyph: (g: FontGlyph) => (g.cid === undefined ? 0 : gidOf(g.cid)) } : null,
+    type1: null,
   };
 }
 
@@ -592,6 +597,12 @@ interface ToUnicode {
 /** ToUnicode の usecmap で使われる、文字集合の CID → Unicode の CMap（Adobe-Japan1-UCS2 など） */
 const TO_UNICODE_PARENT = /^(Adobe-(?:GB1|CNS1|Japan1|Korea1))-UCS2$/;
 
+/** フォントの辞書の /ToUnicode（なければ・読めなければ null） */
+export function readToUnicode(doc: PdfDocument, dict: PdfDict): ((code: number) => string | undefined) | null {
+  const t = loadToUnicode(doc, dict, []);
+  return t ? (code) => t.get(code) : null;
+}
+
 function loadToUnicode(doc: PdfDocument, dict: PdfDict, problems: string[]): ToUnicode | null {
   const value = doc.resolve(dict.get("ToUnicode"));
   if (value instanceof PdfStream) {
@@ -665,6 +676,7 @@ function makeFallback(problem: string): PdfFont {
     widthDeclared: () => false,
     trueType: null,
     cff: null,
+    type1: null,
   };
 }
 

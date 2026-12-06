@@ -93,7 +93,7 @@ franz.pdf	ok	1	false	8	0	8	0/1	0/1	0/0	0/0/0/1	0/0/1
 freetexts.pdf	ok	1	false	51	0	47	0/1	0/8	0/2	0/0/0/1	0/0/1
 german-umlaut-r.pdf	ok	1	false	8	0	8	0/1	0/1	0/1	0/0/0/1	0/0/1
 helloworld-bad.pdf	ok	1	true	5	0	5	0/1	0/1	0/0	0/0/0/1	0/0/1
-highlights.pdf	ok	14	false	675	0	665	0/14	3/24	0/9	0/4/0/14	0/3/14
+highlights.pdf	ok	14	false	675	0	665	0/14	3/24	0/24	0/4/0/14	0/3/14
 inks.pdf	ok	1	false	103	0	96	0/1	0/5	0/3	0/0/0/1	0/0/1
 issue10175.pdf	ok	1	false	57	0	50	0/1	0/15	0/0	0/0/0/1	0/0/1
 issue10402.pdf	ok	1	false	10	0	10	0/1	0/1	0/1	0/0/0/1	0/0/1
@@ -119,7 +119,7 @@ issue13520.pdf	ok	1	false	210	0	118	0/1	0/4	0/4	0/0/0/1	0/0/1
 issue14023.pdf	ok	5	false	69	0	57	0/5	0/2	0/0	0/0/0/5	0/0/5
 issue14130.pdf	ok	1	false	42	0	33	0/1	0/3	0/1	0/0/0/1	0/0/1
 issue14267.pdf	ok	1	false	12	0	8	0/1	0/0	0/0	0/0/0/1	0/0/1
-issue14438.pdf	ok	1	false	137	0	137	0/1	0/15	0/0	0/1/0/1	0/0/1
+issue14438.pdf	ok	1	false	137	0	137	0/1	0/15	0/12	0/1/0/1	0/0/1
 issue1453.pdf	ok	1	false	34	0	22	0/1	0/3	0/1	0/0/0/1	0/0/1
 issue14705.pdf	ok	1	false	31	0	22	0/1	0/2	0/0	0/0/0/1	0/0/1
 issue14821.pdf	ok	1	false	123	1	80	0/1	0/7	0/4	0/0/0/1	0/0/1
@@ -203,7 +203,7 @@ issue6652.pdf	ok	1	false	6	0	6	0/1	0/0	0/0	0/0/0/1	0/0/1
 issue6782.pdf	ok	1	false	23	0	17	0/1	1/1	0/1	0/0/0/1	0/0/1
 issue6931_reduced.pdf	ok	1	false	21	0	20	0/1	0/1	0/0	0/0/0/1	0/0/1
 issue7020.pdf	ok	1	false	8	0	8	0/1	0/1	0/1	0/0/0/1	0/0/1
-issue7180.pdf	ok	1	false	9	0	9	0/1	0/1	0/0	0/0/0/1	0/0/1
+issue7180.pdf	ok	1	false	9	0	9	0/1	0/1	0/1	0/0/0/1	0/0/1
 issue7403.pdf	ok	2	false	46	0	46	0/2	0/0	0/10	0/0/0/2	0/0/2
 issue7446.pdf	ok	1	false	6	0	6	0/1	0/1	0/0	0/0/0/1	0/0/1
 issue7544.pdf	ok	1	false	15	0	11	0/1	0/1	0/1	0/0/0/1	0/0/1
@@ -270,7 +270,7 @@ text_clip_cff_cid.pdf	ok	1	false	10	0	10	0/1	0/1	0/1	0/0/0/1	0/0/1
 textfields.pdf	ok	1	false	41	0	32	0/1	0/2	0/0	0/0/0/1	0/0/1
 tiling-pattern-large-steps.pdf	ok	1	false	8	0	8	0/1	0/0	0/0	0/0/0/1	0/0/1
 tiling_patterns_variations.pdf	ok	1	false	9	0	9	0/1	0/0	0/0	0/0/0/1	0/0/1
-tracemonkey_annotation_on_page_8.pdf	ok	14	false	1000	1	652	0/14	3/24	0/9	0/4/0/14	0/3/14
+tracemonkey_annotation_on_page_8.pdf	ok	14	false	1000	1	652	0/14	3/24	0/24	0/4/0/14	0/3/14
 transfer_maps.pdf	ok	1	false	22	0	22	0/1	0/0	0/0	0/0/0/1	0/0/1
 two_paragraphs.pdf	ok	1	false	35	0	27	0/1	0/2	0/2	0/0/0/1	0/0/1
 type3_space_gap.pdf	ok	10	false	25	0	25	0/10	0/1	0/0	0/0/0/10	0/0/10

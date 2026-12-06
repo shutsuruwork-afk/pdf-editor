@@ -53,18 +53,26 @@ export function trueTypeGlyphOutline(sfnt: Sfnt, gid: number, location?: Readonl
   return { path: shiftPath(path, drawShift(sfnt, gid) - d1), advance: advance + (hvar ?? d2 - d1), em: sfnt.unitsPerEm, clockwise: true };
 }
 
-/** CFF のグリフを、形式によらない字形に。単位（FontMatrix）が拡大・縮小だけでないもの、ほかの字を重ねる字形（seac）は読まない */
+/** CFF のグリフを、形式によらない字形に（設計の単位：designEm）。字形を回す単位・ほかの字を重ねる字形（seac）は読まない */
 export function cffGlyphOutline(cff: Cff, gid: number): GlyphOutline {
-  const m = cff.fontMatrices[cff.fdOf(gid)] ?? cff.fontMatrix;
-  if (!(m[0]! > 0 && m[1] === 0 && m[2] === 0 && m[4] === 0 && m[5] === 0 && Math.abs(m[0]! - m[3]!) <= 1e-12 * m[0]!)) {
-    throw new FontFormatError("CFF: the font matrix is not a plain scale");
-  }
+  const em = designEm(cff.fontMatrices[cff.fdOf(gid)] ?? cff.fontMatrix);
   const cs = cff.charStrings[gid];
   if (!cs) throw new FontFormatError(`CFF: no glyph ${gid}`);
   const p = cff.privates[cff.fdOf(gid)] ?? { localSubrs: [], defaultWidthX: 0, nominalWidthX: 0 };
   const run = runType2(cs, { localSubrs: p.localSubrs, globalSubrs: cff.globalSubrs, nominalWidthX: p.nominalWidthX, defaultWidthX: p.defaultWidthX });
   if (run.seac) throw new FontFormatError("CFF: the glyph is made of two other glyphs (seac)");
-  return { path: run.path, advance: run.width, em: 1 / m[0]!, clockwise: false };
+  return { path: run.path, advance: run.width, em, clockwise: false };
+}
+
+/**
+ * フォントの単位（FontMatrix）から、字形の設計の単位での 1 em の大きさ（縦の倍率から）。横の倍率・傾き・ずれは、その
+ * フォントのどの字形にも同じにかかる（細めた書体・傾けて作った斜体）ので、書き足す字形にも同じにかかるよう、写すときに
+ * 戻さない（PDF の字幅は横の倍率で決める）。回すもの・裏返すもの（b ≠ 0、倍率が正でない）は扱わない
+ */
+export function designEm(matrix: readonly number[]): number {
+  const [a, b, , d] = matrix;
+  if (!(a! > 0 && d! > 0 && b === 0)) throw new FontFormatError("the font matrix rotates or mirrors the glyphs");
+  return 1 / d!;
 }
 
 /** 字形を、em を単位 em の大きさに拡大・縮小する（送り幅も） */

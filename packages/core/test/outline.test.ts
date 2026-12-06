@@ -198,11 +198,16 @@ describe("adding a glyph of another format", () => {
     }
   });
 
-  it("refuses a CFF font whose units are not a plain scale", () => {
-    const glyph: GlyphOutline = { path: [], advance: 500, em: 1000, clockwise: true };
+  it("writes into the design units of a CFF font: the slant and the width scale of its matrix apply to the new glyph too", () => {
+    const glyph: GlyphOutline = { path: [{ op: "move", x: 0, y: 0 }, { op: "line", x: 100, y: 0 }, { op: "line", x: 100, y: 500 }], advance: 500, em: 1000, clockwise: false };
+    // 傾けて作った斜体（どの字形も、FontMatrix で同じに傾く）：字形は戻さずに書く
     const skewed = cffFont({ glyphs: [{ name: ".notdef", width: 0, path: [] }], fontMatrix: ["0.001", "0", "0.0002", "0.001", "0", "0"] });
     expect(parseCff(skewed).fontMatrices).toEqual([[0.001, 0, 0.0002, 0.001, 0, 0]]);
-    expect(() => appendCffGlyphs(skewed, [{ outline: glyph, name: "x" }])).toThrow(/not a plain scale/);
+    const r = appendCffGlyphs(skewed, [{ outline: glyph, name: "x" }]);
+    expect(cffGlyphOutline(parseCff(r.data), 1).path).toEqual(glyph.path);
+    // 字形を回す単位は扱わない
+    const turned = cffFont({ glyphs: [{ name: ".notdef", width: 0, path: [] }], fontMatrix: ["0", "0.001", "-0.001", "0", "0", "0"] });
+    expect(() => appendCffGlyphs(turned, [{ outline: glyph, name: "x" }])).toThrow(/rotates or mirrors/);
     const half = cffFont({ glyphs: [{ name: ".notdef", width: 0, path: [] }], fontMatrix: ["0.0005", "0", "0", "0.0005", "0", "0"] });
     // 2000 単位の CFF には、2倍にして書く
     expect(appendCffGlyphs(half, [{ outline: { ...glyph, advance: 500 }, name: "x" }]).advances).toEqual([1000]);

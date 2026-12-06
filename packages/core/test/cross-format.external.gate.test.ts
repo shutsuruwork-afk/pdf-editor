@@ -1,14 +1,16 @@
-// 形式をまたいだ字形の書き足し（src/font/outline.ts・truetype-write.ts・cff-write.ts）を、コーパスの実在のフォントで
+// 形式をまたいだ字形の書き足し（src/font/outline.ts・truetype-write.ts・cff-write.ts・type1-write.ts）を、コーパスの実在のフォントで
 // 確かめる。gate でだけ走る。fontTools（PDF_EDITOR_PYTHON）と poppler-utils（pdftoppm）が要る。
 //
 // コーパスの TrueType のプログラム（FontFile2）それぞれに CFF のプログラム（FontFile3 の Type1C・CIDFontType0C）の
-// グリフ（曲線の多いもの）を、CFF のプログラムそれぞれに TrueType のグリフ（左の余白と左端の違う合成グリフを先に）を
-// 書き足して：
+// グリフ（曲線の多いもの）を、CFF と Type 1（FontFile）のプログラムそれぞれに TrueType のグリフ（左の余白と左端の違う
+// 合成グリフを先に）を書き足して：
 // 1. 前からのグリフは1つも変わらない（こちらの読み取り）。
-// 2. fontTools が新しいプログラムを読めて、すべてのグリフの輪郭がこちらの読み取りと同じ。
-// 3. 足したグリフの形は写した字形と許容の内（TrueType：近似の 1/2000 em と座標の丸め。CFF：座標の丸め）、送り幅は
-//    丸めの内。
-// 4. poppler が新しいプログラムで描く字（大きく）のインクは、写した字形を塗ったものと、上下左右の端が1画素以内で同じ。
+// 2. fontTools が新しいプログラムを読めて、すべてのグリフの輪郭がこちらの読み取りと同じ（元のプログラムを fontTools が
+//    読めない・読み方が違うときは、そう分けて残す）。
+// 3. 足したグリフの形は写した字形と許容の内（TrueType：近似の 1/2000 em と座標の丸め。CFF・Type 1：座標の丸め）、
+//    送り幅は丸めの内。
+// 4. poppler が新しいプログラムで描く字（大きく）のインクは、写した字形を塗ったものと、上下左右の端が1画素以内で同じ
+//    （Type 1 の傾いた・横に縮めた FontMatrix は、ほかの字と同じに新しい字にもかかる：塗る見本にも同じ傾き・倍率を）。
 // 書き足せない・食い違うものは、理由を確かめてから基準 test/corpus/cross-format.tsv に残す：
 //   UPDATE_CORPUS_BASELINE=1 GATE=1 pnpm --filter @pdf-editor/core test cross-format
 import { spawnSync } from "node:child_process";
@@ -36,6 +38,10 @@ import {
   trueTypeGlyphOutline,
   trueTypeOutline,
   trueTypeRawPath,
+  appendType1Glyphs,
+  parseType1,
+  type1GlyphOutline,
+  type Type1Program,
   type Cff,
   type GlyphOutline,
   type Sfnt,
@@ -43,7 +49,7 @@ import {
 import { PdfBuilder, enc } from "./helpers/build";
 import { passwords, pdfDir, pdfjs, sources } from "./helpers/corpus";
 import { fontToolsDump } from "./helpers/font-compare";
-import { outlineLines, trueTypeLines } from "./helpers/outline-lines";
+import { outlineLines, trueTypeLines, type1Lines } from "./helpers/outline-lines";
 
 const baselinePath = fileURLToPath(new URL("corpus/cross-format.tsv", import.meta.url));
 const digest = (lines: string[]) => ({ count: lines.length, hash: createHash("sha1").update(lines.join("\n")).digest("hex") });
@@ -51,14 +57,17 @@ const digest = (lines: string[]) => ({ count: lines.length, hash: createHash("sh
 interface Program {
   readonly where: string;
   readonly data: Uint8Array;
+  /** Type 1：ストリームの /Length1・/Length2 */
+  readonly lengths?: { readonly length1?: number; readonly length2?: number };
 }
 
 /** コーパスのフォントのプログラム（同じバイト列は1つ） */
-function programs(): { trueType: Program[]; cff: Program[] } {
+function programs(): { trueType: Program[]; cff: Program[]; type1: Program[] } {
   const pw = passwords();
   const seen = new Set<string>();
   const trueType: Program[] = [];
   const cff: Program[] = [];
+  const type1: Program[] = [];
   for (const file of readdirSync(pdfDir).filter((f) => f.endsWith(".pdf")).sort()) {
     let doc: PdfDocument;
     try {
@@ -70,6 +79,22 @@ function programs(): { trueType: Program[]; cff: Program[] } {
     for (const [num, gen] of doc.reachableObjects()) {
       const d = doc.getObject(num, gen);
       if (!(d instanceof PdfDict)) continue;
+      const ff1 = doc.resolve(d.get("FontFile"));
+      if (ff1 instanceof PdfStream) {
+        try {
+          const data = doc.decodeStream(ff1);
+          const key = createHash("sha1").update(data).digest("hex");
+          const n = (k: string) => {
+            const v = doc.resolve(ff1.dict.get(k));
+            return typeof v === "number" ? v : undefined;
+          };
+          if (!seen.has(key)) type1.push({ where: `${file}\t${num} ${gen}`, data, lengths: { length1: n("Length1"), length2: n("Length2") } });
+          seen.add(key);
+        } catch (e) {
+          if (!(e instanceof PdfError)) throw e;
+        }
+        continue;
+      }
       const ff2 = doc.resolve(d.get("FontFile2"));
       const ff3 = doc.resolve(d.get("FontFile3"));
       const stream = ff2 instanceof PdfStream ? ff2 : ff3 instanceof PdfStream ? ff3 : null;
@@ -89,7 +114,7 @@ function programs(): { trueType: Program[]; cff: Program[] } {
       (stream === ff2 ? trueType : cff).push({ where: `${file}\t${num} ${gen}`, data });
     }
   }
-  return { trueType, cff };
+  return { trueType, cff, type1 };
 }
 
 /** CFF の写すグリフ：はじめの 200 のうち、曲線の最も多いもの */
@@ -174,10 +199,10 @@ describe("glyphs copied between TrueType and CFF programs of the pdf.js corpus",
   it("keep the old glyphs, are read by fontTools, keep their shape and are drawn where their outline is", () => {
     expect(existsSync(join(pdfjs, ".commit")), "コーパスがない：bash scripts/corpus.sh").toBe(true);
     expect(readFileSync(join(pdfjs, ".commit"), "utf8").split(" ")[0]!.trim()).toBe(sources.pdfjs.commit);
-    const { trueType, cff } = programs();
+    const { trueType, cff, type1 } = programs();
     const rows: string[] = [];
     const tmp = mkdtempSync(join(tmpdir(), "pdf-editor-cross-"));
-    const written: { path: string; original: string; where: string; format: "TrueType" | "CFF"; lines: string[]; old: string[] }[] = [];
+    const written: { path: string; original: string; where: string; format: "TrueType" | "CFF" | "Type1"; lines: string[]; old: string[] }[] = [];
     let drawn = 0;
     try {
       const size = 200;
@@ -308,16 +333,84 @@ describe("glyphs copied between TrueType and CFF programs of the pdf.js corpus",
         }, cid === undefined ? "(A)" : `<${cid.toString(16).padStart(4, "0")}>`);
       });
 
+      // TrueType の字形を Type 1 のプログラムに
+      type1.forEach((target, i) => {
+        let from: Sfnt | null = null;
+        try {
+          from = trueType.length ? parseSfnt(trueType[(i * 7) % trueType.length]!.data) : null;
+        } catch (e) {
+          if (!(e instanceof PdfError)) throw e;
+        }
+        const source = from ? trueTypeSource(from) : null;
+        let before: Type1Program;
+        try {
+          before = parseType1(target.data);
+        } catch (e) {
+          if (!(e instanceof PdfError)) throw e;
+          return;
+        }
+        if (!source || before.charStrings.size === 0) return;
+        const where = `${target.where}\tTrueType → Type 1`;
+        let r: ReturnType<typeof appendType1Glyphs>;
+        try {
+          r = appendType1Glyphs(target.data, [{ name: "zzCross", outline: source.glyph }], target.lengths);
+        } catch (e) {
+          if (!(e instanceof PdfError)) throw e;
+          rows.push(`${where}\tnot extended: ${e.message}`);
+          return;
+        }
+        const after = parseType1(r.data);
+        const old = type1Lines(before);
+        const lines = type1Lines(after);
+        // 前からの字形：charstring のバイト列も輪郭も同じ。足した字の行はグリフ名の順のどこかに入る
+        if ([...before.charStrings].some(([name, cs]) => after.charStrings.get(name)?.join() !== cs.join()) || lines.filter((l) => !l.startsWith("zzCross:")).join("\n") !== old.join("\n")) rows.push(`${where}\tthe old glyphs changed`);
+        const back = type1GlyphOutline(after, "zzCross");
+        const d = outlineDistance(source.glyph, back, 0.01);
+        if (!(d <= (Math.SQRT1_2 / back.em) * (1 + 1e-9))) rows.push(`${where}\tthe shape moved by ${d} em`);
+        if (Math.abs(back.advance / back.em - source.glyph.advance / source.glyph.em) > 0.5 / back.em + 1e-9) rows.push(`${where}\tthe advance moved`);
+        const path = join(tmp, `${written.length}.pfa`);
+        const original = join(tmp, `${written.length}-original.pfa`);
+        writeFileSync(path, r.data);
+        writeFileSync(original, target.data);
+        written.push({ path, original, where, format: "Type1", lines, old });
+        // 字形は設計の単位で書き、傾き・横の倍率は FontMatrix がかける：見本の輪郭にも同じ変換を（縦の倍率で割って）
+        const [a, , c, dd, e, f] = after.fontMatrix ?? [0.001, 0, 0, 0.001, 0, 0];
+        const em = source.glyph.em;
+        const at = (x: number, y: number) => ({ x: (a! / dd!) * x + (c! / dd!) * y + e! * em, y: y + f! * em });
+        const seen = {
+          ...source.glyph,
+          path: source.glyph.path.map((s) => {
+            const p = at(s.x, s.y);
+            if (s.op === "curve") return { ...s, ...p, x1: at(s.x1, s.y1).x, y1: at(s.x1, s.y1).y, x2: at(s.x2, s.y2).x, y2: at(s.x2, s.y2).y };
+            if (s.op === "quad") return { ...s, ...p, x1: at(s.x1, s.y1).x, y1: at(s.x1, s.y1).y };
+            return { ...s, ...p };
+          }),
+        };
+        const width = Math.round(back.advance * a! * 1000);
+        draw(where, seen, (b) => {
+          b.obj(7, `<< /Type /Font /Subtype /Type1 /BaseFont /X /FirstChar 65 /LastChar 65 /Widths [${width}] /Encoding << /Differences [65 /zzCross] >> /FontDescriptor 9 0 R >>`);
+          b.obj(9, "<< /Type /FontDescriptor /FontName /X /Flags 32 /FontBBox [0 0 1000 1000] /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 /FontFile 10 0 R >>");
+          b.stream(10, `/Length1 ${r.length1} /Length2 ${r.length2} /Length3 ${r.length3}`, r.data);
+          return "<< /Size 11 /Root 1 0 R >>";
+        }, "(A)");
+      });
+
       // fontTools の読み取り：足したあとのプログラムと、元のプログラム（元から読み方の違うものを分ける）
       const theirs = fontToolsDump(written.flatMap((w) => [w.path, w.original]), () => "", ["--raw", "--outlines", "--tt-outlines"]);
-      const agrees = (path: string, format: "TrueType" | "CFF", lines: string[]) => {
+      const agrees = (path: string, format: "TrueType" | "CFF" | "Type1", lines: string[]) => {
         const font = theirs.get(path)?.[0];
         const t = format === "TrueType" ? font?.ttOutlines : font?.outlines;
         const ours = digest(lines);
         return !!t && t.count === ours.count && t.hash === ours.hash;
       };
+      const readable = (path: string, format: "TrueType" | "CFF" | "Type1") => {
+        const font = theirs.get(path)?.[0];
+        return !!(format === "TrueType" ? font?.ttOutlines : font?.outlines);
+      };
       for (const w of written) {
-        if (!agrees(w.path, w.format, w.lines)) rows.push(`${w.where}\t${agrees(w.original, w.format, w.old) ? "fontTools reads the extended program differently" : "fontTools reads the original program differently too"}`);
+        if (agrees(w.path, w.format, w.lines)) continue;
+        const why = agrees(w.original, w.format, w.old) ? "fontTools reads the extended program differently" : readable(w.original, w.format) ? "fontTools reads the original program differently too" : "fontTools cannot read the original program either";
+        rows.push(`${w.where}\t${why}`);
       }
     } finally {
       rmSync(tmp, { recursive: true, force: true });
