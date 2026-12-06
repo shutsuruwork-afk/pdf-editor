@@ -49,7 +49,7 @@ export interface ComposedLine {
   readonly end: number;
   /** 組み直した後の段落の番号（編集した範囲の中で、0 から） */
   readonly paragraph: number;
-  /** 元の行の場所でない（足した行） */
+  /** 文書の元の行の場所でない（この編集か、前の編集で、段落の下に足した行） */
   readonly added: boolean;
   /** 字がない（空の段落） */
   readonly empty: boolean;
@@ -84,14 +84,16 @@ export interface ParagraphShape {
 }
 
 /**
- * 組み直した段落の、覚えておく形：組みの形と、行ごとの「後ろの切れ目は選んだもの」・語の間の広げ方（行の数だけ）。
- * 広げ方は、描かれた行から読み直すと、組んだときの値に戻らない（行の語の間の中央値から求めるので、行にどの語が
- * あるかで変わる）：覚えた値を使えば、語の間の広げる前の幅が、次の編集でも同じになる
+ * 組み直した段落の、覚えておく形：組みの形と、行ごとの「後ろの切れ目は選んだもの」・語の間の広げ方・「足した行」
+ * （行の数だけ）。広げ方は、描かれた行から読み直すと、組んだときの値に戻らない（行の語の間の中央値から求める
+ * ので、行にどの語があるかで変わる）：覚えた値を使えば、語の間の広げる前の幅が、次の編集でも同じになる。
+ * 足した行（文書の元の行の場所でない行）は、覚えておいて、編集のたびに、ほかのものに重なっていないかを見る
  */
 export interface Composition {
   readonly shape: ParagraphShape;
   readonly chosen: readonly boolean[];
   readonly stretch: readonly number[];
+  readonly added: readonly boolean[];
 }
 
 /** 組み直しに使う、ページの読み取り（PageEditor が持つもの） */
@@ -134,7 +136,7 @@ export interface ParagraphPlan {
   readonly open: number;
   /** 空の段落の手前の、最後の字の終わり（ユーザー空間の点） */
   readonly anchor: Vector;
-  /** 足した行の数（元の行の場所でない行）と、それが、ほかの字や図形に重なるか */
+  /** この編集で足した行の数と、足した行（前の編集で足したものも）が、ほかの字や図形に重なるか */
   readonly added: number;
   readonly overlap: boolean;
   /** キャレットのある行の終わりに残る、文書に書けない隙間の幅と、その行の最後の字（PlannedEdit と同じ意味） */
@@ -245,8 +247,10 @@ type Shape = { -readonly [K in keyof ParagraphShape]: ParagraphShape[K] };
 /** 行を置く場所 */
 interface Slot {
   readonly baseline: number;
-  /** 元の行（group の添字）。足した場所は null */
+  /** 元の行（group の添字）。この編集で足す場所は null */
   readonly own: number | null;
+  /** 文書の元の行の場所でない（この編集で足す場所か、前の編集で足した行の場所） */
+  readonly added: boolean;
   /** 元の行の、字の始まりと終わり（足した場所は、上の行から受け継ぐ） */
   readonly start: number;
   readonly end: number;
@@ -396,7 +400,8 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
   const ownSlot = (gi: number): Slot => {
     const g = group[gi]!;
     const shape = shapes[g.para]!;
-    return { baseline: g.line.baseline, own: gi, start: g.line.stops[0] ?? 0, end: inkEnd(g.line), wasFirst: g.first, indent: shape.indent, pitch: shape.pitch, ascent: g.line.ascent, descent: g.line.descent };
+    const added = memos[g.para]?.added[gi - group.findIndex((o) => o.para === g.para)] === true;
+    return { baseline: g.line.baseline, own: gi, added, start: g.line.stops[0] ?? 0, end: inkEnd(g.line), wasFirst: g.first, indent: shape.indent, pitch: shape.pitch, ascent: g.line.ascent, descent: g.line.descent };
   };
   /** 行の始まり（始まりぞろえ・両端ぞろえ）。元の行と同じ役（最初の行か）なら、元の行の始まりそのもの */
   const startOf = (slot: Slot, first: boolean, shape: Shape) => (slot.wasFirst === first && slot.indent === shape.indent ? slot.start : bodyStart(slot) + (first ? shape.indent : 0));
@@ -655,7 +660,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
         // すぐ下に、違う間隔で続く段落：同じ行送りに組み直す（その段落の行の場所は使わない）
         pending = pending.filter((x) => group[x]!.para !== g.para);
       }
-      slots.push({ ...last, baseline: last.baseline + last.pitch, own: null, start: bodyStart(last), wasFirst: false });
+      slots.push({ ...last, baseline: last.baseline + last.pitch, own: null, added: true, start: bodyStart(last), wasFirst: false });
     }
     return slots[k]!;
   };
@@ -900,7 +905,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     start: r.start,
     end: r.end,
     paragraph: r.paragraph,
-    added: r.slot.own === null,
+    added: r.slot.added,
     empty: !r.items.some(isInk),
     chosen: r.chosen,
     stretch: r.stretch,
@@ -915,8 +920,8 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
   const lastInk = rows[rows.length - 1 - open]!;
   const anchor = point(Math.max(lastInk.end, lastInk.start), lastInk.slot.baseline);
 
-  // 足した行が、ほかの字・図形に重なるか
-  const addedRows = rows.filter((r) => r.slot.own === null && r.items.some(isInk));
+  // 足した行（前の編集で足した行も）が、ほかの字・図形に重なるか
+  const addedRows = rows.filter((r) => r.slot.added && r.items.some(isInk));
   const overlap = addedRows.some((r) => overlaps(page, r, d, n, new Set(group.map((g) => g.index))));
 
   // キャレットのある行の終わりの、文書に書けない隙間

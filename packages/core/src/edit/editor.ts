@@ -71,7 +71,10 @@ export interface EditResult {
    * 呼ぶ側が、この編集を取り消して、消した範囲を置き換えて入れる（手本になる字が、文書に残っていない）
    */
   readonly emptied?: boolean;
-  /** 段落として組み直したとき：足した行の数（元の行の場所でない行）と、それが、ほかの字や図形に重なるか */
+  /**
+   * 段落として組み直したとき：この編集で足した行の数と、足した行（文書の元の行の場所でない行。前の編集で足した
+   * ものも）が、ほかの字や図形に重なっているか（重なりがなくなるまで、編集のたびに true）
+   */
   readonly added?: number;
   readonly overlap?: boolean;
   /**
@@ -855,7 +858,7 @@ export class PageEditor {
       if (own.length === 0) return;
       const chars = new Set(own.flatMap((x) => x.chars));
       const gaps = held.filter((g) => g.side === "before" && chars.has(g.char)).map((g) => ({ char: g.char, widths: g.widths }));
-      fresh.push({ rows: own.map((x) => x.chars), shape, chosen: own.map((x) => x.l.chosen), stretch: own.map((x) => x.l.stretch), baselines: own.map((x) => x.l.baseline), gaps, follows: fresh.length > 0 });
+      fresh.push({ rows: own.map((x) => x.chars), shape, chosen: own.map((x) => x.l.chosen), stretch: own.map((x) => x.l.stretch), added: own.map((x) => x.l.added), baselines: own.map((x) => x.l.baseline), gaps, follows: fresh.length > 0 });
     });
     // 編集した範囲の最初の段落の前・最後の段落の後ろに続いていた、覚えた段落（編集していないもの）
     const gone = (c: Composed) => c.rows.some((row) => row.some((i) => edited.has(i)));

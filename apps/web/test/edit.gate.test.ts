@@ -830,7 +830,15 @@ describe("editing text in place in a real browser", () => {
     const s = await openEditor({ init: NO_PICKER });
     await s.page.mouse.click(...(await at(s.page, 1, 60, 154)));
     await press(s.page, 1, "Enter");
-    await notice(s.page).filter({ hasText: "行が増えて、下にある文字や図に重なりました" }).waitFor();
+    const overlapping = notice(s.page).filter({ hasText: "行が増えて、下にある文字や図に重なりました" });
+    await overlapping.waitFor();
+    // 足した行に打ち続けても、重なっている間は知らせる。段落をつなぎ直して、足した行がなくなれば、知らせない
+    await type(s.page, 1, "x");
+    expect(await overlapping.count()).toBe(1);
+    await press(s.page, 1, "Backspace");
+    expect(await overlapping.count()).toBe(1);
+    await press(s.page, 1, "Backspace");
+    expect(await overlapping.count()).toBe(0);
     expect(s.problems).toEqual([]);
     await s.context.close();
 

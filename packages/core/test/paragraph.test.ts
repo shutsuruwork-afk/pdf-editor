@@ -130,6 +130,13 @@ describe("editing a paragraph: rewrapping", () => {
       expect(where(editor, "tttt")).toEqual([100, 652]);
       // 後ろに続くものは、動かさない
       if (rest) expect(where(editor, "Next")).toEqual([100, 652]);
+      // 足した行は覚えている：行を足さない次の編集でも、重なっている間は知らせる
+      expect(replace(editor, "aaaa", "aaa")).toMatchObject({ changed: true, added: 0, overlap });
+      expect(type(editor, "bbbb", "b")).toEqual({ line: 0, index: 5 });
+      // 足した行がなくなれば、知らせない
+      const page = editor.page(0);
+      expect(page.edit(find(page, " rrrr"), find(page, "uuuu", 4), "")).toMatchObject({ changed: true, added: 0, overlap: false });
+      expect(read(editor)[0]).toEqual(["aaa bbbbb cccc dddd eeee", ...RAGGED.slice(1)]);
     }
   });
 
