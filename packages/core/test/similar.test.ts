@@ -1,0 +1,118 @@
+// 似た書体で字を補う（src/font/similar.ts と、編集での使い方）。
+import { describe, expect, it } from "vitest";
+import { SimilarFont, matchSimilar, outlineDistance, parseSfnt, rankSimilar, similarGlyph, similarSamples, similarSignature, trueTypeGlyphOutline, type GlyphOutline } from "../src";
+import { lineOf, lines, open } from "./helpers/edit";
+import { empty, font, simple, type P } from "./helpers/truetype";
+
+/** 字の形（左端 10・下端 0 の、いくつかの長方形。字ごとに比率を変える） */
+const SHAPES: Record<string, [number, number][]> = {
+  A: [[600, 700]],
+  B: [[450, 700]],
+  C: [[500, 520]],
+  D: [[300, 700], [520, 400]],
+  E: [[560, 300]],
+  F: [[200, 720]],
+  G: [[480, 600], [380, 200]],
+  H: [[620, 690]],
+  Z: [[520, 700], [300, 350]],
+};
+
+/** 字の形を、x を sx 倍・y を sy 倍し、x に k·y を足して写したフォント（送り幅も sx 倍）。shape は字の形の取り替え */
+function shapes(chars: string, sx = 1, sy = 1, k = 0, shape = (ch: string) => ch): Uint8Array {
+  const list = [...chars];
+  const glyph = (ch: string) =>
+    simple(
+      SHAPES[shape(ch)]!.map(([w, h], i): P[] => {
+        const pts: [number, number][] = [[10, i * 20], [10, h], [w, h], [w, i * 20]];
+        return pts.map(([x, y]) => [Math.round(10 + (x - 10) * sx + k * y * sy), Math.round(y * sy), true]);
+      }),
+    );
+  return font({
+    glyphs: [empty, ...list.map(glyph)],
+    advances: [500, ...list.map((ch) => Math.round((SHAPES[shape(ch)]![0]![0] + 60) * sx))],
+    cmap: [[3, 1, Object.fromEntries(list.map((ch, i) => [ch.charCodeAt(0), i + 1]))]],
+  });
+}
+
+const outlines = (data: Uint8Array, chars: string): Map<string, GlyphOutline> => {
+  const sfnt = parseSfnt(data);
+  return new Map([...chars].map((ch, i) => [ch, trueTypeGlyphOutline(sfnt, i + 1)]));
+};
+
+describe("matching a similar typeface", () => {
+  it("finds the scales and the slant that turn a candidate into the document's typeface, and draws a missing character with them", () => {
+    const own = outlines(shapes("ABCDEFGH"), "ABCDEFGH");
+    // 候補：横に 1.25 倍・縦に 0.8 倍・傾き 0.2（候補の単位で）の、同じ骨組みの書体（Z もある）
+    const candidate = new SimilarFont("wide", "Wide", parseSfnt(shapes("ABCDEFGHZ", 1.25, 0.8, 0.2)));
+    const samples = similarSamples(own)!;
+    const match = matchSimilar(samples, [candidate])!;
+    expect(match.sx).toBeCloseTo(0.8, 2);
+    expect(match.sy).toBeCloseTo(1.25, 2);
+    // 戻す傾きは、元の書体の単位で -0.2 × 0.8 × 0.8（傾きの刻みは 0.015）
+    expect(Math.abs(match.shear - -0.128)).toBeLessThan(0.008);
+    expect(match.difference).toBeLessThan(0.004);
+    // 作った Z は、元の書体の比率で描いた Z に近い（丸めと傾きの刻みの分だけ違う）
+    const z = similarGlyph(match, "Z")!;
+    const truth = outlines(shapes("Z"), "Z").get("Z")!;
+    expect(outlineDistance(z, truth, 0.05)).toBeLessThan(0.01);
+    expect(z.advance / z.em).toBeCloseTo(truth.advance / truth.em, 2);
+  });
+
+  it("narrows the candidates by their proportions alone, from a small index", () => {
+    const own = outlines(shapes("ABCDEFGH"), "ABCDEFGH");
+    const same = new SimilarFont("same", "Same", parseSfnt(shapes("ABCDEFGHZ", 1.1, 1.1)));
+    // 骨組みの違う書体：字の形を入れ替えたもの
+    const swap: Record<string, string> = { A: "F", B: "E", C: "H", D: "G", E: "B", F: "A", G: "D", H: "C", Z: "Z" };
+    const other = new SimilarFont("other", "Other", parseSfnt(shapes("ABCDEFGHZ", 1, 1, 0, (ch) => swap[ch]!)));
+    const ranked = rankSimilar(similarSamples(own)!, [similarSignature(other), similarSignature(same)], 1);
+    expect(ranked).toEqual(["same"]);
+    // 目録は小さい（字ごとに2つの数）
+    expect(JSON.stringify(similarSignature(same)).length).toBeLessThan(400);
+  });
+
+  it("needs at least four sample characters", () => {
+    expect(similarSamples(outlines(shapes("ABC"), "ABC"))).toBeNull();
+  });
+});
+
+describe("typing a character the typeface lacks, with similar typefaces allowed", () => {
+  const str = (b: Uint8Array) => String.fromCharCode(...b);
+  const objects = {
+    10: "<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+Test /FirstChar 65 /LastChar 72 /Widths [660 510 560 360 620 260 540 680] /Encoding /WinAnsiEncoding /FontDescriptor 12 0 R >>",
+    12: "<< /Type /FontDescriptor /FontName /ABCDEF+Test /Flags 32 /FontBBox [0 -200 700 900] /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 /FontFile2 14 0 R >>",
+    14: ["", str(shapes("ABCDEFGH"))] as [string, string],
+  };
+  const content = "BT /F1 12 Tf 100 700 Td (ABCDEFGH) Tj ET";
+  const resources = "<< /Font << /F1 10 0 R >> >>";
+  const similar = shapes("ABCDEFGHZ", 1.25, 0.8);
+
+  it("takes the glyph from a similar typeface only when asked, after asking for the typeface it needs", () => {
+    const e = open(content, objects, resources);
+    const at = (s: string) => lineOf(e.page(0), s);
+    // 頼まなければ似た書体は使わない（同じ書体がパソコンにあれば、そちらが先）
+    expect(e.page(0).replace(at("ABCDEFGH"), { from: 8, to: 8, text: "Z" })).toMatchObject({ changed: false, rejected: ["Z"] });
+    // 目録だけがあり、書体はまだ：その書体を頼む
+    e.setSimilarIndex([similarSignature(new SimilarFont("similar.ttf", "Similar", parseSfnt(similar)))]);
+    expect(e.page(0).replace(at("ABCDEFGH"), { from: 8, to: 8, text: "Z" }, { similar: true })).toMatchObject({ changed: false, rejected: ["Z"], wantedSimilar: ["similar.ttf"] });
+    expect(e.canUndo).toBe(false);
+    // 書体を渡すと、形を合わせて足し、似た書体で作ったことを返す
+    expect(e.addSimilarFont("similar.ttf", "Similar", similar)).toBe(true);
+    const r = e.page(0).replace(at("ABCDEFGH"), { from: 8, to: 8, text: "Z" }, { similar: true });
+    expect(r).toMatchObject({ changed: true, rejected: [], supplied: ["Z"], similar: [{ char: "Z", typeface: "Similar" }] });
+    expect(r.similar![0]!.difference).toBeLessThan(0.004);
+    expect(lines(e)).toEqual(["ABCDEFGHZ"]);
+    // 足した字の幅は、元の書体の比率（Z の幅 520 + 60）
+    const z = e.page(0).text.chars.find((c) => c.text === "Z")!;
+    expect(Math.round(z.glyph.width)).toBe(580);
+    // 取り消すと、フォントも内容も元に戻る
+    expect(e.undo()).toBe(true);
+    expect(lines(e)).toEqual(["ABCDEFGH"]);
+    // 足したあとも、似た書体と目録は覚えている
+    expect(e.page(0).replace(at("ABCDEFGH"), { from: 8, to: 8, text: "Z" }, { similar: true })).toMatchObject({ changed: true, similar: [{ char: "Z" }] });
+  });
+
+  it("does not take a glyph from a typeface that is not a TrueType font", () => {
+    const e = open(content, objects, resources);
+    expect(e.addSimilarFont("x", "X", Uint8Array.of(1, 2, 3))).toBe(false);
+  });
+});

@@ -18,6 +18,7 @@
 // 字形は、表示するソフトがその字のコードで描くグリフ（PdfFont.trueType・PdfFont.cff）から取る：cmap の Unicode や
 // グリフ名を持たない部分集合（記号のフォント・CID のフォント）でも同じに引ける。形式の違う字形は、足すときに輪郭を
 // 写しかえる（font/outline.ts）。
+// 同じ書体がどこにもなければ、同梱の似た書体から、書体の字を手本に形を合わせて作れる（findSimilar。font/similar.ts）。
 
 import type { PdfDocument } from "../document";
 import { PdfError } from "../errors";
@@ -27,6 +28,7 @@ import { glyphNameOf } from "../font/glyphs";
 import { programPermission } from "../font/license";
 import { cffGlyphOutline, outlineDistance, trueTypeGlyphOutline, type GlyphOutline } from "../font/outline";
 import { cffPresence, glyfPresence } from "../font/presence";
+import { SIMILAR_CANDIDATES, matchSimilar, rankSimilar, similarGlyph, similarSamples, similarSignature, type SimilarFont, type SimilarMatch, type SimilarSamples, type SimilarSignature } from "../font/similar";
 import { parseSfnt, sfntFontCount, sfntNames, type Sfnt } from "../font/sfnt";
 import { trueTypeOutline } from "../font/truetype-write";
 import { runType2 } from "../font/type2";
@@ -34,8 +36,11 @@ import { PdfDict, PdfName, PdfRef, type PdfObject } from "../objects";
 import type { FontEncoders } from "./encode";
 import type { SourceGlyph } from "./supplement";
 
-/** 字形の取り寄せ元：グリフ（TrueType か CFF）と、どこから取ったか（同じ文書の同じ書体・パソコンに入っている同じ書体） */
-export type GlyphSource = SourceGlyph & { readonly kind: "document" | "installed" };
+/**
+ * 字形の取り寄せ元：グリフ（TrueType か CFF、または形を合わせた字形）と、どこから取ったか（同じ文書の同じ書体・
+ * パソコンに入っている同じ書体・同梱の似た書体）。似た書体なら、その名前と、手本の字との形の違い（em）
+ */
+export type GlyphSource = SourceGlyph & { readonly kind: "document" | "installed" | "similar"; readonly typeface?: string; readonly difference?: number };
 
 /** 形式の違う書体どうしの、形の違い・送り幅の違いの許容（1 em あたり） */
 const ACROSS_SHAPE = 8 / 1000;
@@ -88,6 +93,10 @@ const outlineOf = (face: Face, gid: number): GlyphOutline => (face.format === "T
 
 export class GlyphSources {
   private refs: PdfRef[] | null = null;
+  private similarIndex: SimilarSignature[] = [];
+  private readonly similarFonts = new Map<string, SimilarFont>();
+  private readonly samples = new WeakMap<PdfFont, SimilarSamples | null>();
+  private readonly matches = new WeakMap<PdfFont, { readonly key: string; readonly match: SimilarMatch | null }>();
   private readonly verdicts = new Map<Sfnt | Cff, Map<Sfnt | Cff, boolean>>();
   private readonly faces = new WeakMap<PdfFont, Face | null>();
   private readonly externals: External[] = [];
@@ -172,6 +181,68 @@ export class GlyphSources {
       return sourceOf(e.face, gid, e.kind);
     }
     return null;
+  }
+
+  /** 似た書体の目録（同梱の書体の、絞るための値。書体のファイルを読まずに候補を絞る） */
+  setSimilarIndex(index: readonly SimilarSignature[]): void {
+    this.similarIndex = [...index];
+  }
+
+  /** 似た書体を加える（目録になければ、目録にも） */
+  addSimilarFont(font: SimilarFont): void {
+    this.similarFonts.set(font.id, font);
+    if (!this.similarIndex.some((s) => s.id === font.id)) this.similarIndex.push(similarSignature(font));
+  }
+
+  /** フォント fontRef に似た書体の候補（絞ったもの）のうち、まだ加えられていないものの id。手本の字が足りなければ空 */
+  similarWanted(fontRef: PdfRef): string[] {
+    const samples = this.samplesOf(this.loader.load(fontRef));
+    return samples ? rankSimilar(samples, this.similarIndex, SIMILAR_CANDIDATES).filter((id) => !this.similarFonts.has(id)) : [];
+  }
+
+  /**
+   * フォント fontRef の字 ch の字形を、似た書体から作る（書体の英字・数字を手本に、最も近い同梱の書体を選び、太さ・幅・
+   * 縦横の倍率・傾きを合わせる：font/similar.ts）。手本の字が足りない・候補がまだ加えられていない・その字がなければ null
+   */
+  findSimilar(fontRef: PdfRef, ch: string): GlyphSource | null {
+    const target = this.loader.load(fontRef);
+    const samples = this.samplesOf(target);
+    if (!samples) return null;
+    const ids = rankSimilar(samples, this.similarIndex, SIMILAR_CANDIDATES);
+    if (ids.length === 0 || ids.some((id) => !this.similarFonts.has(id))) return null;
+    const key = ids.join("\n");
+    let known = this.matches.get(target);
+    if (!known || known.key !== key) {
+      known = { key, match: matchSimilar(samples, ids.map((id) => this.similarFonts.get(id)!)) };
+      this.matches.set(target, known);
+    }
+    const match = known.match;
+    const outline = match ? similarGlyph(match, ch) : null;
+    if (!match || !outline) return null;
+    return { format: "outline", outline, kind: "similar", typeface: match.font.name, difference: match.difference };
+  }
+
+  /** 書体の英字・数字の字形（似た書体の手本） */
+  private samplesOf(font: PdfFont): SimilarSamples | null {
+    const known = this.samples.get(font);
+    if (known !== undefined) return known;
+    const face = this.faceOf(font);
+    const glyphs = new Map<string, GlyphOutline>();
+    if (face) {
+      for (const ch of this.encoders.of(font).characters()) {
+        if (!/^[A-Za-z0-9]$/.test(ch)) continue;
+        const gid = face.glyph(ch);
+        if (gid <= 0) continue;
+        try {
+          glyphs.set(ch, outlineOf(face, gid));
+        } catch (e) {
+          if (!(e instanceof PdfError)) throw e;
+        }
+      }
+    }
+    const samples = similarSamples(glyphs);
+    this.samples.set(font, samples);
+    return samples;
   }
 
   /** 文書のフォントの、字形を取れるプログラム（TrueType か CFF を埋め込んだもの）。なければ null */

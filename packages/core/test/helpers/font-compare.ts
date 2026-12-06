@@ -32,6 +32,8 @@ export interface DumpFont {
   outlines?: Digest;
   /** TrueType の輪郭の要約（--tt-outlines のとき） */
   ttOutlines?: Digest;
+  /** 可変フォントの、軸の位置での「gid:送り幅:輪郭」の行（--raw --var= のとき。はじめの 600 字形） */
+  varOutlines?: string[];
   cff?: DumpCff;
   // cff
   name?: string | null;

@@ -17,6 +17,8 @@ import { PdfError } from "../errors";
 import { deflate } from "../filters";
 import { isFallbackFont } from "../font/font";
 import { forbiddingFont, type ForbiddingFont } from "../font/license";
+import { parseSfnt } from "../font/sfnt";
+import { SimilarFont, type SimilarSignature } from "../font/similar";
 import { PdfDict, PdfName, PdfStream, type PdfObject, type PdfRef } from "../objects";
 import { TextExtractor, inherited, type PageText, type TextExecution, type TextRun } from "../text/extract";
 import { formatName } from "../writer";
@@ -46,13 +48,26 @@ export interface EditResult {
   readonly caret: Vector;
   /** 編集後の行の要素での、キャレットの境目の番号（行が、決めた並びのとおりに読み直されたときに合う） */
   readonly index: number;
-  /** 書体に字形を足して入れた字（同じ文書の同じ書体か、パソコンの同じ書体から取った） */
+  /** 書体に字形を足して入れた字（同じ文書の同じ書体か、パソコンの同じ書体か、似た書体から取った） */
   readonly supplied?: readonly string[];
+  /** そのうち、似た書体から形を合わせて作った字（画面は小さく知らせる）。difference は手本の字との形の違い（em） */
+  readonly similar?: readonly SimilarUse[];
+  /** 似た書体で補えたが、その書体がまだ渡されていない：画面は、この id の同梱の書体を addSimilarFont で渡し、やり直せる */
+  readonly wantedSimilar?: readonly string[];
   /**
    * 入れられなかった字の書体のうち、字形を足せる（TrueType か CFF の輪郭を埋め込んだ）ものの名前（部分集合の印を除く）。
    * 画面は、この名前のフォントをパソコンから読んで addFontSource で渡し、編集をやり直せる
    */
   readonly wantedFonts?: readonly string[];
+}
+
+/** 似た書体から作った字 */
+export interface SimilarUse {
+  readonly char: string;
+  /** 似た書体の名前 */
+  readonly typeface: string;
+  /** 元の書体の字（手本）との形の違い（em あたりの輪郭の平均のずれ） */
+  readonly difference: number;
 }
 
 /** 文書を編集する。ページごとの PageEditor を作り、取り消しの履歴を持つ */
@@ -65,6 +80,15 @@ export class DocumentEditor {
   supplementProblem: string | null = null;
   /** 外から渡されたフォント（取り寄せ元を作り直すときに渡し直す） */
   private readonly external: Uint8Array[] = [];
+  /** 似た書体の目録と、渡された同梱の書体（取り寄せ元を作り直すときに渡し直す） */
+  private similarIndex: readonly SimilarSignature[] = [];
+  private readonly similarFonts: SimilarFont[] = [];
+  /** 直前に似た書体で補おうとして、まだ渡されていなかった書体の id */
+  private wantedSimilar: string[] = [];
+
+  get wantedSimilarFonts(): readonly string[] {
+    return this.wantedSimilar;
+  }
   /** 版ごとの、フォントで描かれているコード */
   private used: { revision: number; byFont: Map<PdfFont, Set<number>> } | null = null;
   /** 版：文書が変わる（編集・取り消し・やり直し）たびに増える */
@@ -155,8 +179,10 @@ export class DocumentEditor {
    * 書体に足りない字の字形を、取り寄せ元から書体に足し、取り消せる編集として履歴に入れる（続く書き換えと joinLast で
    * まとめる）。どれか1字でも取り寄せられなければ、何も変えずに null。
    */
-  supplement(missing: ReadonlyMap<PdfFont, readonly string[]>): string[] | null {
+  supplement(missing: ReadonlyMap<PdfFont, readonly string[]>, options: { similar?: boolean } = {}): { supplied: string[]; similar: SimilarUse[] } | null {
     const plans: { ref: PdfRef; font: PdfFont; additions: FontAddition[] }[] = [];
+    const similar: SimilarUse[] = [];
+    this.wantedSimilar = [];
     const give = (why: string) => {
       this.supplementProblem = why;
       return null;
@@ -166,9 +192,21 @@ export class DocumentEditor {
       if (!ref) return give("the font is not an indirect object");
       const additions: FontAddition[] = [];
       for (const ch of chars) {
-        const source = this.sources.find(ref, ch);
+        // 同じ書体（文書の中・パソコン）を先に。なければ、頼まれたときだけ似た書体から
+        let source = this.sources.find(ref, ch);
+        if (!source && options.similar) {
+          source = this.sources.findSimilar(ref, ch);
+          if (!source) {
+            const wanted = this.sources.similarWanted(ref);
+            if (wanted.length > 0) {
+              this.wantedSimilar = wanted;
+              return give("the similar typefaces are not given yet");
+            }
+          }
+        }
         if (!source) return give(`no source for ${JSON.stringify(ch)}`);
         additions.push({ text: ch, glyph: source });
+        if (source.kind === "similar") similar.push({ char: ch, typeface: source.typeface ?? "", difference: source.difference ?? 0 });
       }
       plans.push({ ref, font, additions });
     }
@@ -189,7 +227,34 @@ export class DocumentEditor {
     this.apply(changes);
     this.pending = pending;
     this.commit(changes);
-    return plans.flatMap((p) => p.additions.map((a) => a.text));
+    return { supplied: plans.flatMap((p) => p.additions.map((a) => a.text)), similar };
+  }
+
+  /**
+   * 似た書体の目録（同梱の書体ごとの、絞るための値：font/similar.ts の similarSignature）。目録があれば、書体の
+   * ファイルを読まずに候補を絞り、要る書体だけを wantedSimilar で頼む
+   */
+  setSimilarIndex(index: readonly SimilarSignature[]): void {
+    this.similarIndex = index;
+    this.sources.setSimilarIndex(index);
+    for (const f of this.similarFonts) this.sources.addSimilarFont(f);
+  }
+
+  /**
+   * 同梱の似た書体のファイル（TrueType の輪郭のもの。可変フォントも）を渡す。id は目録の id、name は知らせに出す名前。
+   * 読めなければ false
+   */
+  addSimilarFont(id: string, name: string, data: Uint8Array): boolean {
+    let font: SimilarFont;
+    try {
+      font = new SimilarFont(id, name, parseSfnt(data));
+    } catch (e) {
+      if (e instanceof PdfError) return false;
+      throw e;
+    }
+    this.similarFonts.push(font);
+    this.sources.addSimilarFont(font);
+    return true;
   }
 
   /**
@@ -252,6 +317,8 @@ export class DocumentEditor {
       this.encoders = new FontEncoders();
       this.sources = new GlyphSources(this.doc, this.extractor.fonts, this.encoders);
       for (const data of this.external) this.sources.addFont(data, "installed");
+      this.sources.setSimilarIndex(this.similarIndex);
+      for (const f of this.similarFonts) this.sources.addSimilarFont(f);
     }
     this.revision++;
     this.pages = this.doc.getPages();
@@ -359,7 +426,7 @@ export class PageEditor {
    * 行の要素の範囲を文字列で置き換え、文書に書き戻す。書き戻した後、この PageEditor は古い：
    * DocumentEditor.page() で取り直すこと。
    */
-  replace(lineIndex: number, change: LineChange, options: { anchor?: Anchor; supplement?: boolean } = {}): EditResult {
+  replace(lineIndex: number, change: LineChange, options: { anchor?: Anchor; supplement?: boolean; similar?: boolean } = {}): EditResult {
     const line = this.lines[lineIndex];
     if (!line) throw new EditError("no such line");
     const { editor, text } = this;
@@ -368,7 +435,7 @@ export class PageEditor {
     const plan = planLineEdit(text.chars, line, change, editor.encoders, anchor);
     // 書体にない字：同じ書体の別の埋め込みから字形を足し、足したフォントで書き換え直す（1つの取り消しの単位に）
     if (plan.rejected.length > 0 && plan.missing.size > 0 && options.supplement !== false) {
-      const supplied = editor.supplement(plan.missing);
+      const supplied = editor.supplement(plan.missing, { similar: options.similar === true });
       if (supplied) {
         let result: EditResult;
         try {
@@ -382,7 +449,10 @@ export class PageEditor {
           return { ...result, rejected: plan.rejected };
         }
         editor.joinLast();
-        return { ...result, supplied };
+        return { ...result, supplied: supplied.supplied, ...(supplied.similar.length > 0 ? { similar: supplied.similar } : {}) };
+      }
+      if (editor.wantedSimilarFonts.length > 0) {
+        return { changed: false, rejected: plan.rejected, caret: PageEditor.point(line, plan.caret.position, line.baseline), index: plan.caret.index, wantedSimilar: editor.wantedSimilarFonts };
       }
     }
     if (plan.rejected.length > 0) {

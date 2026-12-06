@@ -1,6 +1,7 @@
 // 編集の状態：どの行のどこにキャレット（選択）があるか、取り消しの履歴、利用者への知らせ。
 // 文字の書き換えそのもの（どの命令をどう書き直すか）は core の DocumentEditor が行う。ここは操作を編集に結ぶだけ。
 import { DocumentEditor, EditError, PageEditor, PdfError, elementText, type EditableLine, type LineLock, type PdfDocument, type Vector } from "@pdf-editor/core";
+import similarFonts from "./similar-fonts.json";
 
 /** 行の中の選択。anchor・focus は要素の境目の番号（同じならキャレット） */
 export interface Selection {
@@ -22,6 +23,8 @@ export interface Notice {
   readonly text: string;
   /** 同じ文面でも、出すたびに変わる番号 */
   readonly id: number;
+  /** 小さく知らせるもの（できたことの説明。できなかったことの知らせは undefined） */
+  readonly tone?: "info";
 }
 
 export interface Snapshot {
@@ -70,6 +73,13 @@ export class EditSession {
   /** パソコンのフォントを探した書体の名前（同じ名前で何度も探さない） */
   private readonly asked = new Set<string>();
   /**
+   * 書体にない字を、同梱の似た書体から形を合わせて補うか（ユーザーが切れる。既定は補う）。補ったら小さく知らせる。
+   * 同じ書体（文書の中・パソコン）があれば、そちらが先
+   */
+  similar = true;
+  /** 読み込んだ同梱の書体の id */
+  private readonly loaded = new Set<string>();
+  /**
    * 続けて打っている・消している途中：次の同じ操作が、この選択（前の操作の結果そのもの）から始まるなら、
    * 取り消しの同じ単位にまとめる。語の区切り（空白のあとの字）で改める。
    */
@@ -77,6 +87,7 @@ export class EditSession {
 
   constructor(readonly doc: PdfDocument) {
     this.editor = new DocumentEditor(doc);
+    this.editor.setSimilarIndex(similarFonts.fonts);
     // 変更を禁じた文書は、開いたときに知らせる（字を押してから知るのでなく）
     const font = this.editor.license;
     const notice = !doc.mayModify
@@ -99,8 +110,8 @@ export class EditSession {
     for (const l of this.listeners) l();
   }
 
-  private say(text: string): Notice {
-    return { text, id: ++this.notices };
+  private say(text: string, tone?: "info"): Notice {
+    return { text, id: ++this.notices, ...(tone ? { tone } : {}) };
   }
 
   /** ページの字と行。読めないページは null */
@@ -250,34 +261,54 @@ export class EditSession {
     if (from !== to) this.replace(sel, from, to, "", caret && unit === "element" ? "erase" : null);
   }
 
-  /** kind：1字ずつ打った（type）・1字ずつ消した（erase）なら、続きを取り消しの1つの単位にまとめる */
-  private replace(sel: Selection, from: number, to: number, text: string, kind: "type" | "erase" | null): void {
+  /**
+   * kind：1字ずつ打った（type）・1字ずつ消した（erase）なら、続きを取り消しの1つの単位にまとめる。
+   * similar：書体にない字を、似た書体から補ってよいか（同じ書体を探したあとに、もう一度呼ぶ）
+   */
+  private replace(sel: Selection, from: number, to: number, text: string, kind: "type" | "erase" | null, similar = false): void {
     const page = this.page(sel.page);
     const line = page?.lines[sel.line];
     if (!page || !line) return;
     let result;
     try {
-      result = page.replace(sel.line, { from, to, text });
+      result = page.replace(sel.line, { from, to, text }, similar ? { similar: true } : {});
     } catch (e) {
       if (!(e instanceof EditError)) throw e;
       return this.set({ notice: this.say(line.locked ? LOCKED[line.locked] : "この箇所は、ほかを変えずに書き換えることができないため、編集しませんでした。") });
     }
     if (result.rejected.length > 0) {
-      // 書体に字形を足せる書体なら、パソコンに入っている同じ書体を探し、見つかればもう一度
-      const names = (result.wantedFonts ?? []).filter((n) => !this.asked.has(n));
-      if (names.length > 0 && hasLocalFonts()) {
-        for (const n of names) this.asked.add(n);
-        const revision = this.editor.revision;
-        void this.addLocalFonts(names).then(
-          (added) => {
-            if (added > 0 && this.editor.revision === revision && this.snapshot.selection === sel) this.replace(sel, from, to, text, kind);
-            else if (this.snapshot.selection === sel) this.set({ notice: this.say(missing(result.rejected)) });
-          },
-          () => this.set({ notice: this.say(missing(result.rejected)) }),
+      const revision = this.editor.revision;
+      const again = (allowSimilar: boolean) => {
+        if (this.editor.revision === revision && this.snapshot.selection === sel) this.replace(sel, from, to, text, kind, allowSimilar);
+      };
+      const give = () => {
+        if (this.snapshot.selection === sel) this.set({ notice: this.say(missing(result.rejected, this.similar)) });
+      };
+      if (!similar) {
+        // 書体に字形を足せる書体なら、まずパソコンに入っている同じ書体を探し、見つかればもう一度
+        const names = (result.wantedFonts ?? []).filter((n) => !this.asked.has(n));
+        if (names.length > 0 && hasLocalFonts()) {
+          for (const n of names) this.asked.add(n);
+          void this.addLocalFonts(names).then(
+            (added) => (added > 0 ? again(false) : this.similar ? again(true) : give()),
+            () => (this.similar ? again(true) : give()),
+          );
+          return;
+        }
+        // なければ、似た書体から
+        if (this.similar && result.wantedFonts) return this.replace(sel, from, to, text, kind, true);
+        return give();
+      }
+      // 似た書体：候補の書体をまだ読んでいなければ、読んでからもう一度
+      const ids = (result.wantedSimilar ?? []).filter((id) => !this.loaded.has(id));
+      if (ids.length > 0) {
+        void this.loadSimilar(ids).then(
+          (ok) => (ok ? again(true) : give()),
+          () => give(),
         );
         return;
       }
-      return this.set({ notice: this.say(missing(result.rejected)) });
+      return give();
     }
     if (!result.changed) {
       // 文書は変わらない：同じ字への置き換えか、行の終わりの（あとに字がなく、文書に書けない）空白。
@@ -302,7 +333,10 @@ export class EditSession {
     this.done.push({ before: previous ? previous.before : sel, after: selection, ghost });
     this.undone.length = 0;
     this.run = kind !== null && selection ? { kind, at: selection, space } : null;
-    this.set({ selection, ghost, notice: null, dirty: true });
+    // 似た書体で補った字は、小さく知らせる
+    const used = result.similar ?? [];
+    const notice = used.length > 0 ? this.say(similarNotice(used), "info") : null;
+    this.set({ selection, ghost, notice, dirty: true });
   }
 
   /** 字をすべて消した行に、打ち直す：消したことを取り消して、行の全体を置き換える */
@@ -322,7 +356,7 @@ export class EditSession {
     if (!result || result.rejected.length > 0) {
       // 入れられなかった：消したままに戻す
       this.editor.redo();
-      return this.set({ notice: this.say(result ? missing(result.rejected) : "この箇所は、ほかを変えずに書き換えることができないため、編集しませんでした。") });
+      return this.set({ notice: this.say(result ? missing(result.rejected, this.similar) : "この箇所は、ほかを変えずに書き換えることができないため、編集しませんでした。") });
     }
     this.done.pop();
     const end = line!.elements.length;
@@ -378,6 +412,26 @@ export class EditSession {
     return added;
   }
 
+  /** 同梱の似た書体を読み、編集器に渡す（src/edit/similar-fonts.json の id。配信先の fonts/ 以下）。どれか読めれば true */
+  private async loadSimilar(ids: readonly string[]): Promise<boolean> {
+    let ok = false;
+    await Promise.all(
+      ids.map(async (id) => {
+        const entry = similarFonts.fonts.find((f) => f.id === id);
+        if (!entry) return;
+        // 名前の "," は書いたまま（"%2C" にすると、配信元によってはファイルに着かず、ページが返る）
+        const url = `${import.meta.env.BASE_URL}fonts/${encodeURI(id)}`;
+        const res = await fetch(url);
+        if (!res.ok) return;
+        if (this.editor.addSimilarFont(id, entry.name, new Uint8Array(await res.arrayBuffer()))) {
+          this.loaded.add(id);
+          ok = true;
+        }
+      }),
+    );
+    return ok;
+  }
+
   private valid(sel: Selection | null): Selection | null {
     const line = sel && this.line(sel);
     if (!sel || !line || line.locked) return null;
@@ -398,7 +452,19 @@ const hasLocalFonts = () => typeof (globalThis as { queryLocalFonts?: unknown })
 /** 名前の比べ方：英数字だけ、小文字で */
 const normalize = (name: string) => name.replace(/[^A-Za-z0-9]/g, "").toLowerCase();
 
-function missing(chars: readonly string[]): string {
+/**
+ * 似た書体で補った知らせ。手本の字との形の違いが大きいとき（16/1000 em 以上：コーパスで本物との違いが平均 25/1000 em）は、
+ * 形が違って見えうることも書く
+ */
+function similarNotice(used: readonly { readonly char: string; readonly typeface: string; readonly difference: number }[]): string {
+  const chars = used.map((u) => `「${u.char}」`).join("");
+  const typefaces = [...new Set(used.map((u) => u.typeface))].join("・");
+  const rough = used.some((u) => u.difference >= 0.016);
+  return `${chars}は、この書体に字形がないため、似た書体（${typefaces}）の形を合わせて補いました。${rough ? "形が少し違って見えることがあります。" : ""}`;
+}
+
+function missing(chars: readonly string[], similar: boolean): string {
   const shown = chars.slice(0, 8).map((c) => `「${c}」`).join("");
-  return `この行の書体には${shown}${chars.length > 8 ? "など" : ""}の字形がないため、入力できません（同じ書体のフォントが、文書の中にもこのパソコンにも見つかりませんでした）。`;
+  const why = similar ? "同じ書体のフォントが文書の中にもこのパソコンにも見つからず、似た書体にもその字がありませんでした" : "同じ書体のフォントが、文書の中にもこのパソコンにも見つかりませんでした";
+  return `この行の書体には${shown}${chars.length > 8 ? "など" : ""}の字形がないため、入力できません（${why}）。`;
 }

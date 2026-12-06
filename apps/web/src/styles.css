@@ -103,6 +103,24 @@ body {
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
 }
 
+/* 小さな知らせ（できたことの説明）：目立たせない */
+.toolbar .notice.info {
+  left: auto;
+  max-width: 32em;
+  font-size: 0.85em;
+  background: #eef3fb;
+  border-color: #b9cbe6;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.1);
+}
+
+.toolbar .option {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.85em;
+  color: #555;
+}
+
 /* ページの上の編集の層 */
 .line-hover {
   fill: rgba(26, 102, 217, 0.06);

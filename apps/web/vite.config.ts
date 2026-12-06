@@ -1,4 +1,5 @@
-import { readFileSync, readdirSync, statSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { defineConfig, type Plugin } from "vite";
@@ -39,5 +40,34 @@ function pdfjsAssets(): Plugin {
   };
 }
 
+// 似た書体で字を補うための同梱の書体（scripts/fonts.mts が固定した版から取る）と、そのライセンス（OFL.txt）。
+// 配信先の fonts/<書体>/ 以下に置く。画面は、要る書体だけをあとから読む（src/edit/similar.ts）。
+const repo = join(dirname(new URL(import.meta.url).pathname), "..", "..");
+const fontsDir = join(process.env.PDF_CORPUS_DIR ?? join(repo, ".corpus"), "fonts");
+
+function bundledFonts(): Plugin {
+  const files = () => {
+    if (!existsSync(fontsDir)) execFileSync(process.execPath, [join(repo, "scripts", "fonts.mts"), "fetch"], { stdio: "inherit" });
+    return readdirSync(fontsDir).flatMap((d) => readdirSync(join(fontsDir, d)).filter((f) => f.endsWith(".ttf") || f === "OFL.txt").map((f) => `${d}/${f}`));
+  };
+  return {
+    name: "bundled-fonts",
+    configureServer(server) {
+      const known = new Set(files());
+      server.middlewares.use((req, res, next) => {
+        const prefix = `${server.config.base}fonts/`;
+        const path = decodeURIComponent((req.url ?? "").split("?")[0]!);
+        const rel = path.startsWith(prefix) ? path.slice(prefix.length) : null;
+        if (rel === null || !known.has(rel)) return next();
+        res.setHeader("Content-Type", rel.endsWith(".ttf") ? "font/ttf" : "text/plain; charset=utf-8");
+        res.end(readFileSync(join(fontsDir, rel)));
+      });
+    },
+    generateBundle() {
+      for (const rel of files()) this.emitFile({ type: "asset", fileName: `fonts/${rel}`, source: readFileSync(join(fontsDir, rel)) });
+    },
+  };
+}
+
 // GitHub Pages では /pdf-editor/ 配下に置かれるため、配信先のパスを外から渡す。
-export default defineConfig({ base: process.env.BASE_PATH ?? "/", plugins: [react(), pdfjsAssets()] });
+export default defineConfig({ base: process.env.BASE_PATH ?? "/", plugins: [react(), pdfjsAssets(), bundledFonts()] });

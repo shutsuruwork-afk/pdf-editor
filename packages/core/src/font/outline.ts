@@ -10,6 +10,7 @@ import type { Cff } from "./cff";
 import type { Sfnt } from "./sfnt";
 import { trueTypeOutline } from "./truetype-write";
 import { runType2, type PathSegment } from "./type2";
+import { advanceDelta, glyphDeltas, normalizeLocation } from "./variation";
 
 /** 輪郭の区切り（絶対座標）。quad は2次、curve は3次 */
 export type OutlineSegment =
@@ -35,11 +36,21 @@ export interface GlyphOutline {
  */
 export const QUADRATIC_TOLERANCE = 1 / 2000;
 
-/** TrueType のグリフを、形式によらない字形に（描かれる位置：左の余白の分ずらした輪郭） */
-export function trueTypeGlyphOutline(sfnt: Sfnt, gid: number): GlyphOutline {
+/**
+ * TrueType のグリフを、形式によらない字形に（描かれる位置：左の余白の分ずらした輪郭）。可変フォントは、軸の位置
+ * location（ユーザーの値。書かない軸は既定）の字形と送り幅（位相点のずれ。variation.ts）
+ */
+export function trueTypeGlyphOutline(sfnt: Sfnt, gid: number, location?: Readonly<Record<string, number>>): GlyphOutline {
   const advance = sfnt.advance(gid);
   if (advance === null) throw new FontFormatError(`TrueType: glyph ${gid} has no advance`);
-  return { path: trueTypePath(sfnt, gid), advance, em: sfnt.unitsPerEm, clockwise: true };
+  const coords = location ? normalizeLocation(sfnt, location) : [];
+  if (coords.every((c) => c === 0)) return { path: trueTypePath(sfnt, gid), advance, em: sfnt.unitsPerEm, clockwise: true };
+  const { path, phantom } = trueTypeGlyphPoints(sfnt, gid, 0, coords);
+  // 原点（位相点 1）と送り幅（位相点 2）のずれ
+  const [d1, d2] = phantom ? [phantom[0]![0], phantom[1]![0]] : [0, 0];
+  // 送り幅のずれは、HVAR があればそれ（OpenType・FreeType と同じ）、なければ位相点から
+  const hvar = advanceDelta(sfnt, gid, coords);
+  return { path: shiftPath(path, drawShift(sfnt, gid) - d1), advance: advance + (hvar ?? d2 - d1), em: sfnt.unitsPerEm, clockwise: true };
 }
 
 /** CFF のグリフを、形式によらない字形に。単位（FontMatrix）が拡大・縮小だけでないもの、ほかの字を重ねる字形（seac）は読まない */
@@ -119,8 +130,11 @@ export function leftSideBearing(sfnt: Sfnt, gid: number): number | null {
  * 横にずらす（head の flags によらない）ので、その分ずらす（足す先が CFF など、余白を持たない形式のときに要る）。
  */
 export function trueTypePath(sfnt: Sfnt, gid: number): OutlineSegment[] {
-  const path = trueTypeGlyphPath(sfnt, gid, 0);
-  // ずらす量：左の余白 - 左端。合成グリフに USE_MY_METRICS（0x0200）の部品があれば、寸法はその部品のもの
+  return shiftPath(trueTypeGlyphPath(sfnt, gid, 0), drawShift(sfnt, gid));
+}
+
+/** 描くときに横にずらす量：左の余白 - 左端。合成グリフに USE_MY_METRICS（0x0200）の部品があれば、寸法はその部品のもの */
+function drawShift(sfnt: Sfnt, gid: number): number {
   let o = trueTypeOutline(sfnt, gid);
   let metricsOf = gid;
   for (let depth = 0; o.kind === "composite" && depth < 16; depth++) {
@@ -130,7 +144,10 @@ export function trueTypePath(sfnt: Sfnt, gid: number): OutlineSegment[] {
     o = trueTypeOutline(sfnt, own.glyph);
   }
   const lsb = leftSideBearing(sfnt, metricsOf);
-  const shift = o.kind !== "empty" && lsb !== null ? lsb - o.bbox[0]! : 0;
+  return o.kind !== "empty" && lsb !== null ? lsb - o.bbox[0]! : 0;
+}
+
+function shiftPath(path: OutlineSegment[], shift: number): OutlineSegment[] {
   if (shift === 0) return path;
   return path.map((s) => (s.op === "curve" ? { ...s, x1: s.x1 + shift, x2: s.x2 + shift, x: s.x + shift } : s.op === "quad" ? { ...s, x1: s.x1 + shift, x: s.x + shift } : { ...s, x: s.x + shift }));
 }
@@ -141,19 +158,33 @@ export function trueTypeRawPath(sfnt: Sfnt, gid: number): OutlineSegment[] {
 }
 
 function trueTypeGlyphPath(sfnt: Sfnt, gid: number, depth: number): OutlineSegment[] {
+  return trueTypeGlyphPoints(sfnt, gid, depth, []).path;
+}
+
+/**
+ * 字形の輪郭（glyf の座標。合成グリフは部品を変換して重ねる）。coords（正規化した軸の座標）があれば、点と部品のずれに
+ * 可変フォントのずれを足す。phantom は、この字形の位相点（4つ）のずれ（なければ null）
+ */
+function trueTypeGlyphPoints(sfnt: Sfnt, gid: number, depth: number, coords: readonly number[]): { path: OutlineSegment[]; phantom: [number, number][] | null } {
   if (depth > 16) throw new FontFormatError("TrueType: components nested too deeply");
   const o = trueTypeOutline(sfnt, gid);
-  if (o.kind === "empty") return [];
+  const varied = coords.some((c) => c !== 0);
+  if (o.kind === "empty") {
+    const d = varied ? glyphDeltas(sfnt, gid, coords, 0, null, null) : null;
+    return { path: [], phantom: d };
+  }
   if (o.kind === "composite") {
+    const d = varied ? glyphDeltas(sfnt, gid, coords, o.components.length, null, null) : null;
     const out: OutlineSegment[] = [];
-    for (const c of o.components) {
+    o.components.forEach((c, k) => {
       if (!(c.flags & 0x0002)) throw new FontFormatError("TrueType: components placed by matching points are not converted");
       const t = c.transform.map(F2DOT14);
-      const [a, b, cc, d] = t.length === 1 ? [t[0]!, 0, 0, t[0]!] : t.length === 2 ? [t[0]!, 0, 0, t[1]!] : t.length === 4 ? (t as [number, number, number, number]) : [1, 0, 0, 1];
+      const [a, b, cc, dd] = t.length === 1 ? [t[0]!, 0, 0, t[0]!] : t.length === 2 ? [t[0]!, 0, 0, t[1]!] : t.length === 4 ? (t as [number, number, number, number]) : [1, 0, 0, 1];
+      const [arg1, arg2] = d ? [c.arg1 + d[k]![0], c.arg2 + d[k]![1]] : [c.arg1, c.arg2];
       // ずれは変換しない（SCALED_COMPONENT_OFFSET 0x0800 があれば、ずれも変換する）
-      const [ox, oy] = c.flags & 0x0800 ? [a * c.arg1 + cc * c.arg2, b * c.arg1 + d * c.arg2] : [c.arg1, c.arg2];
-      const map = (x: number, y: number): Pt => [a * x + cc * y + ox, b * x + d * y + oy];
-      for (const s of trueTypeGlyphPath(sfnt, c.glyph, depth + 1)) {
+      const [ox, oy] = c.flags & 0x0800 ? [a * arg1 + cc * arg2, b * arg1 + dd * arg2] : [arg1, arg2];
+      const map = (x: number, y: number): Pt => [a * x + cc * y + ox, b * x + dd * y + oy];
+      for (const s of trueTypeGlyphPoints(sfnt, c.glyph, depth + 1, coords).path) {
         if (s.op === "curve") {
           const [x1, y1] = map(s.x1, s.y1);
           const [x2, y2] = map(s.x2, s.y2);
@@ -168,11 +199,25 @@ function trueTypeGlyphPath(sfnt: Sfnt, gid: number, depth: number): OutlineSegme
           out.push({ op: s.op, x, y });
         }
       }
+    });
+    return { path: out, phantom: d ? d.slice(o.components.length) : null };
+  }
+  let contours = o.contours;
+  let phantom: [number, number][] | null = null;
+  if (varied) {
+    const points = contours.flat();
+    const ends: number[] = [];
+    let end = -1;
+    for (const c of contours) ends.push((end += c.length));
+    const d = glyphDeltas(sfnt, gid, coords, points.length, ends, points.map((p) => [p.x, p.y] as const));
+    if (d) {
+      let k = 0;
+      contours = contours.map((c) => c.map((p) => ({ x: p.x + d[k]![0], y: p.y + d[k++]![1], on: p.on })));
+      phantom = d.slice(points.length);
     }
-    return out;
   }
   const out: OutlineSegment[] = [];
-  for (const contour of o.contours) {
+  for (const contour of contours) {
     const n = contour.length;
     if (n === 0) continue;
     // 始まり：最初の on-curve の点。すべて off-curve なら、最後と最初の点の中点
@@ -194,7 +239,7 @@ function trueTypeGlyphPath(sfnt: Sfnt, gid: number, depth: number): OutlineSegme
     // 始まりに戻る曲線（線なら、輪郭は閉じているので書かない）
     if (control) out.push({ op: "quad", x1: control[0], y1: control[1], x: first[0], y: first[1] });
   }
-  return out;
+  return { path: out, phantom };
 }
 
 /** 2次を3次に（同じ曲線） */

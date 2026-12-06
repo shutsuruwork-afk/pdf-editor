@@ -430,6 +430,51 @@ describe("editing text in place in a real browser", () => {
     }
   }, 120_000);
 
+  it("makes a character the typeface lacks from a similar bundled typeface, says so quietly, and can be turned off", async () => {
+    // 文書の書体は部分集合（A〜H の 8 字。字ごとに比率の違う長方形）で、Z がない。パソコンのフォントは探せない
+    const shapes: Record<string, [number, number][]> = { A: [[600, 700]], B: [[450, 700]], C: [[500, 520]], D: [[300, 700], [520, 400]], E: [[560, 300]], F: [[200, 720]], G: [[480, 600], [380, 200]], H: [[620, 690]] };
+    const chars = Object.keys(shapes);
+    const subset = trueTypeFont({
+      glyphs: [empty, ...chars.map((ch) => simple(shapes[ch]!.map(([w, h], i) => square(10, i * 20, w, h))))],
+      advances: [500, ...chars.map((ch) => shapes[ch]![0]![0] + 60)],
+      cmap: [[3, 1, Object.fromEntries(chars.map((ch, i) => [ch.charCodeAt(0), i + 1]))]],
+    });
+    const latin1 = (b: Uint8Array) => String.fromCharCode(...b);
+    const pdf = makePdf([
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+      { dict: "", stream: "BT /F1 18 Tf 20 100 Td (ABCDEFGH) Tj ET" },
+      `<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+Test /FirstChar 65 /LastChar 72 /Widths [${chars.map((ch) => shapes[ch]![0]![0] + 60).join(" ")}] /Encoding /WinAnsiEncoding /FontDescriptor 6 0 R >>`,
+      "<< /Type /FontDescriptor /FontName /ABCDEF+Test /Flags 32 /FontBBox [0 -200 700 900] /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 /FontFile2 7 0 R >>",
+      { dict: "", stream: latin1(subset) },
+    ]);
+    for (const similar of [true, false]) {
+      const s = await openApp(app, { width: 900, height: 1000, init: `${NO_PICKER}${similar ? "" : 'localStorage.setItem("pdf-editor.similar", "off");'}` });
+      const { page } = s;
+      await upload(page, "similar.pdf", pdf);
+      await waitRendered(page, 1);
+      expect(await page.getByRole("checkbox", { name: "書体にない字を似た書体で補う" }).isChecked()).toBe(similar);
+      await page.mouse.click(...(await at(page, 1, 30, 106)));
+      await page.keyboard.press("End");
+      await page.keyboard.insertText("Z");
+      if (similar) {
+        // 要る同梱の書体だけを読み（目録で絞った8つまで）、形を合わせて足し、小さく知らせる
+        await page.locator(".notice.info").filter({ hasText: "「Z」は、この書体に字形がないため、似た書体" }).waitFor();
+        await settled(page, 1, 2);
+        const fetched = await page.evaluate(() => performance.getEntriesByType("resource").filter((e) => e.name.includes("/fonts/")).length);
+        expect(fetched).toBeGreaterThan(0);
+        expect(fetched).toBeLessThanOrEqual(8);
+        expect(await linesOf((await download(page)).data)).toEqual([["ABCDEFGHZ"]]);
+      } else {
+        await notice(page).filter({ hasText: "「Z」の字形がないため、入力できません" }).waitFor();
+        expect(await revision(page)).toBe(0);
+      }
+      expect(s.problems).toEqual([]);
+      await s.context.close();
+    }
+  }, 120_000);
+
   it("types spaces in a font that has no space glyph, one key at a time", async () => {
     // 字は A〜z だけ（幅 500）で、空白の字のない書体。語の間は位置で空けてある（TeX の組版など）
     const widths = Array(58).fill(500).join(" ");

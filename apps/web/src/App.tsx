@@ -140,6 +140,8 @@ export function App() {
   );
 }
 
+const SIMILAR_KEY = "pdf-editor.similar";
+
 const IDLE: Snapshot = { revision: 0, selection: null, ghost: null, notice: null, canUndo: false, canRedo: false, dirty: false };
 const noSubscription = () => () => {};
 const idle = () => IDLE;
@@ -161,6 +163,12 @@ function render(doc: PdfDocument, revision: number): View {
 function Workspace({ doc, password, name, source, onDirty }: { doc: PdfDocument; password: string; name: string; source: Source; onDirty: (dirty: boolean) => void }) {
   // 編集は、字を読むための表（CJK の CMap など）を読み込んでから始める。表示は待たない
   const [session, setSession] = useState<EditSession | null>(null);
+  // 書体にない字を似た書体で補うか（既定は補う。ブラウザに覚える）
+  const [similar, setSimilar] = useState(() => localStorage.getItem(SIMILAR_KEY) !== "off");
+  useEffect(() => {
+    if (session) session.similar = similar;
+    localStorage.setItem(SIMILAR_KEY, similar ? "on" : "off");
+  }, [session, similar]);
   const [unavailable, setUnavailable] = useState<string | null>(null);
   useEffect(() => {
     let cancelled = false;
@@ -270,7 +278,7 @@ function Workspace({ doc, password, name, source, onDirty }: { doc: PdfDocument;
     const timer = setTimeout(() => setDismissed(id), 8000);
     return () => clearTimeout(timer);
   }, [snap.notice]);
-  const notice = snap.notice && snap.notice.id !== dismissed ? snap.notice.text : null;
+  const notice = snap.notice && snap.notice.id !== dismissed ? snap.notice : null;
 
   const overlay = useCallback((page: number, geometry: PageGeometry) => (session ? <PageOverlay session={session} page={page} geometry={geometry} /> : null), [session]);
   // 道具を押しても、入力のフォーカス（キャレット）を奪わない
@@ -312,9 +320,13 @@ function Workspace({ doc, password, name, source, onDirty }: { doc: PdfDocument;
                     ? "保存していない変更があります"
                     : "文字をクリックすると、その行を書き換えられます"}
             </span>
+            <label className="option" onMouseDown={keepFocus}>
+              <input type="checkbox" checked={similar} onChange={(e) => setSimilar(e.target.checked)} />
+              書体にない字を似た書体で補う
+            </label>
             {notice && (
-              <p className="notice" role="status">
-                {notice}
+              <p className={notice.tone === "info" ? "notice info" : "notice"} role="status">
+                {notice.text}
               </p>
             )}
           </div>

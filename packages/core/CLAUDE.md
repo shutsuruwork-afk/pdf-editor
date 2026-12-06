@@ -30,6 +30,8 @@
   フォントを含む文書は編集させない。字の取り寄せ先には「制限なし」「編集可」のものだけを使う（docs/plan.md）。
 - CFF の字形は `src/font/type2.ts` で実行する（輪郭・送り幅・サブルーチンの展開）。gate がコーパスの全グリフを
   fontTools と比べる。CFF への書き足しは `src/font/cff-write.ts`（前からのものはバイト列のまま、位置の数だけ書き直す）。
+- 似た書体（`src/font/similar.ts`）は、元の書体の字を手本に、形の違いを測って選び・合わせる（名前で決めない）。
+  可変フォントは `src/font/variation.ts`（gate が fontTools と比べる）。同梱の書体は `scripts/fonts.mts`（OFL のみ）。
 - 形式の違う書体からの字形は `src/font/outline.ts` の GlyphOutline（描かれる位置の輪郭・送り幅・em・向き）を介して写す。
   3次 → 2次の誤差は式で決まる（標本で測らない）。TrueType の字形は描かれる位置（左の余白に左端を合わせる。FreeType と同じ）
   で扱う：glyf の座標のままの輪郭（trueTypeRawPath）は fontTools との突き合わせにだけ使う。

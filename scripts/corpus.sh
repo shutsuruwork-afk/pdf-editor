@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 検証用の実在のPDF（pdf.js のテスト用PDF）と、突き合わせに使う pdf.js の表（エンコーディング・グリフ名・標準14書体の字幅・
-# CFF の表・TrueType の Mac のグリフ名）を、
+# CFF の表・TrueType の Mac のグリフ名）と、同梱する書体（scripts/fonts.mts）を、
 # 決まったコミットで取ってくる。フォントの表の元データ（packages/core/scripts/font-data.ts）、CJK の CMap・CID → Unicode の
 # 元データ（packages/core/scripts/cmap-data.ts）、双方向の文字の表の元データと適合テスト（packages/core/scripts/bidi-data.ts）
 # も取る。gate の前に呼ぶ。
@@ -17,6 +17,7 @@ want="$commit ${paths[*]}"
 node "$root/packages/core/scripts/font-data.ts" fetch
 node "$root/packages/core/scripts/cmap-data.ts" fetch
 node "$root/packages/core/scripts/bidi-data.ts" fetch
+node "$root/scripts/fonts.mts" fetch
 if [ -f "$dest/.commit" ] && [ "$(cat "$dest/.commit")" = "$want" ]; then exit 0; fi
 rm -rf "$dest"
 mkdir -p "$dest"

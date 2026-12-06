@@ -20,6 +20,10 @@ T2CharString draws it: M x y, L x y, C x1 y1 x2 y2 x y, numbers as round(v * 100
 The cmap hash is sha1 of the "code:gid" lines (gid 0 left out) in code order; the advances hash, of the advances
 in glyph order joined by ",". With --detail, the full maps are written instead of the hashes.
 
+With --raw --var=TAG=VALUE,..., an sfnt with an fvar table also has "varOutlines": the lines
+"gid:advance:path" of its first 600 glyphs at that location (fontTools' glyph set with the gvar and HVAR variations,
+in the position renderers draw them, composites decomposed by fontTools), numbers as round(v * 1000).
+
 The font programs are the decoded streams of /FontFile, /FontFile2 and /FontFile3 of every font descriptor.
 """
 import hashlib, io, json, logging, re, sys
@@ -32,6 +36,7 @@ from fontTools.misc import psLib
 DETAIL = "--detail" in sys.argv
 OUTLINES = "--outlines" in sys.argv
 TT_OUTLINES = "--tt-outlines" in sys.argv
+VAR = next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--var=")), None)
 logging.disable(logging.WARNING)  # fontTools warns about odd fonts on stderr; what it cannot read is in "errors"
 
 
@@ -91,6 +96,8 @@ def sfnt(data):
     part(out, "OS/2", lambda: {"fsType": font["OS/2"].fsType if "OS/2" in font else None})
     if TT_OUTLINES and "glyf" in font:
         part(out, "glyf-outlines", lambda: {"ttOutlines": tt_outlines(font)})
+    if VAR and "fvar" in font:
+        part(out, "var-outlines", lambda: {"varOutlines": var_outlines(font, VAR)})
     if "CFF " in font:
         part(out, "CFF", lambda: {"cff": cff_info(font["CFF "].cff)})
     return out
@@ -208,6 +215,45 @@ def tt_outlines(font):
             continue
         lines.append(f"{gid}:{' '.join(pen.ops)}")
     return digest(lines)
+
+
+def var_outlines(font, spec):
+    """--var: the outlines and advances at a location of a variable font (see the docstring)."""
+    from fontTools.pens.basePen import BasePen
+
+    location = {k: float(v) for k, v in (p.split("=") for p in spec.split(","))}
+    glyphset = font.getGlyphSet(location=location, normalized=False)
+
+    class Segments(BasePen):
+        def __init__(self):
+            super().__init__(glyphset)
+            self.ops = []
+
+        def num(self, v):
+            return str(round(v * 1000))
+
+        def _moveTo(self, p):
+            self.ops.append(f"M {self.num(p[0])} {self.num(p[1])}")
+
+        def _lineTo(self, p):
+            self.ops.append(f"L {self.num(p[0])} {self.num(p[1])}")
+
+        def _qCurveToOne(self, p1, p2):
+            self.ops.append("Q " + " ".join(self.num(v) for p in (p1, p2) for v in p))
+
+        def _curveToOne(self, p1, p2, p3):
+            self.ops.append("C " + " ".join(self.num(v) for p in (p1, p2, p3) for v in p))
+
+    lines = []
+    for gid, name in enumerate(font.getGlyphOrder()[:600]):
+        pen = Segments()
+        try:
+            glyphset[name].draw(pen)
+        except Exception:  # noqa: BLE001
+            lines.append(f"{gid}:error")
+            continue
+        lines.append(f"{gid}:{round(glyphset[name].width * 1000)}:{' '.join(pen.ops)}")
+    return lines
 
 
 def cff(data):

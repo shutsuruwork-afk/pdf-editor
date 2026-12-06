@@ -22,7 +22,7 @@ import { parseCMap } from "../font/cmap";
 import { parseSfnt, type Sfnt } from "../font/sfnt";
 import { appendTrueTypeGlyphs, type GlyphToAdd } from "../font/truetype-write";
 import { appendCffGlyphs, type CffGlyphToAdd } from "../font/cff-write";
-import { cffGlyphOutline, trueTypeGlyphOutline } from "../font/outline";
+import { cffGlyphOutline, trueTypeGlyphOutline, type GlyphOutline } from "../font/outline";
 import { parseCff, type Cff } from "../font/cff";
 import { cffEncodingNames, trueTypeGlyphOfName } from "../font/program";
 import { runType2 } from "../font/type2";
@@ -30,10 +30,14 @@ import { PdfDict, PdfName, PdfRef, PdfStream, PdfString, type PdfObject } from "
 import type { Change } from "./editor";
 import { EditError } from "./patch";
 
-/** 字形の取り寄せ元のグリフ：TrueType の輪郭（glyf）を持つフォントか、CFF のフォントの、グリフ番号 */
+/**
+ * 字形の取り寄せ元のグリフ：TrueType の輪郭（glyf）を持つフォントか、CFF のフォントの、グリフ番号。または、形を
+ * 合わせた字形そのもの（似た書体から作ったもの：similar.ts）
+ */
 export type SourceGlyph =
   | { readonly format: "TrueType"; readonly sfnt: Sfnt; readonly gid: number; readonly own?: boolean }
-  | { readonly format: "CFF"; readonly cff: Cff; readonly gid: number; readonly own?: boolean };
+  | { readonly format: "CFF"; readonly cff: Cff; readonly gid: number; readonly own?: boolean }
+  | { readonly format: "outline"; readonly outline: GlyphOutline; readonly own?: undefined };
 // own：字形は足す先のフォント自身のプログラムにある（ほかのフォントの辞書と共有しているプログラム）。字形は書き足さず、
 // コード・字幅・Unicode だけを足す
 
@@ -221,7 +225,7 @@ function appendGlyphs(prog: Program, additions: readonly { readonly glyph: Sourc
   try {
     if (prog.kind === "TrueType") {
       const glyphs: GlyphToAdd[] = additions.map((a) => ({
-        ...(a.glyph.format === "TrueType" ? { source: a.glyph.sfnt, gid: a.glyph.gid } : { outline: cffGlyphOutline(a.glyph.cff, a.glyph.gid) }),
+        ...(a.glyph.format === "TrueType" ? { source: a.glyph.sfnt, gid: a.glyph.gid } : { outline: a.glyph.format === "CFF" ? cffGlyphOutline(a.glyph.cff, a.glyph.gid) : a.glyph.outline }),
         name: a.name,
         ...(a.codes ? { codes: a.codes } : {}),
       }));
@@ -229,7 +233,7 @@ function appendGlyphs(prog: Program, additions: readonly { readonly glyph: Sourc
       return { data: r.data, gids: r.gids, widths: r.advances.map((w) => Math.round(((w * 1000) / r.unitsPerEm) * 1000) / 1000) };
     }
     const glyphs: CffGlyphToAdd[] = additions.map((a) => ({
-      ...(a.glyph.format === "CFF" ? { source: a.glyph.cff, gid: a.glyph.gid } : { outline: trueTypeGlyphOutline(a.glyph.sfnt, a.glyph.gid) }),
+      ...(a.glyph.format === "CFF" ? { source: a.glyph.cff, gid: a.glyph.gid } : { outline: a.glyph.format === "TrueType" ? trueTypeGlyphOutline(a.glyph.sfnt, a.glyph.gid) : a.glyph.outline }),
       ...(prog.cff.ros ? { cid: a.cid! } : { name: a.name }),
     }));
     const r = appendCffGlyphs(prog.data, glyphs);
@@ -336,11 +340,12 @@ function extendSimple(doc: PdfDocument, fontRef: PdfRef, dict: PdfDict, addition
   const plan = additions.map((a) => {
     // 自分のプログラムにある字形：その字形に着く名前（CFF は文字集合の名前、TrueType は字の名前か post の名前）
     let name: string;
+    const ownGid = a.glyph.own ? a.glyph.gid : -1;
     if (a.glyph.own) {
-      if (prog.kind === "CFF") name = prog.cff.glyphNames?.[a.glyph.gid] ?? "";
+      if (prog.kind === "CFF") name = prog.cff.glyphNames?.[ownGid] ?? "";
       else {
-        const candidates = [glyphNameOf(a.text), prog.sfnt.glyphNames?.[a.glyph.gid] ?? ""];
-        name = candidates.find((n) => n && trueTypeGlyphOfName(prog.sfnt, n) === a.glyph.gid) ?? "";
+        const candidates = [glyphNameOf(a.text), prog.sfnt.glyphNames?.[ownGid] ?? ""];
+        name = candidates.find((n) => n && trueTypeGlyphOfName(prog.sfnt, n) === ownGid) ?? "";
       }
       if (!name || byCode) throw new EditError("the font's own glyph cannot be reached by a name");
     } else {
@@ -360,7 +365,7 @@ function extendSimple(doc: PdfDocument, fontRef: PdfRef, dict: PdfDict, addition
       const program = font.trueType ?? font.cff;
       return program ? program.glyph(g) : 0;
     };
-    const mapped = a.glyph.own ? [...Array(256).keys()].find((c) => c >= 33 && !used.has(c) && !taken.has(c) && !font.widthDeclared(font.decode(Uint8Array.of(c))[0]!) && reach(c) === a.glyph.gid) : undefined;
+    const mapped = a.glyph.own ? [...Array(256).keys()].find((c) => c >= 33 && !used.has(c) && !taken.has(c) && !font.widthDeclared(font.decode(Uint8Array.of(c))[0]!) && reach(c) === ownGid) : undefined;
     if (mapped !== undefined) name = names[mapped] || name;
     const code =
       mapped ??

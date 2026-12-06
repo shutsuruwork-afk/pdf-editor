@@ -58,6 +58,8 @@ export const sources = JSON.parse(readFileSync(new URL("../corpus/sources.json",
 const corpusRoot = process.env.PDF_CORPUS_DIR ?? fileURLToPath(new URL("../../../../.corpus", import.meta.url));
 export const pdfjs = join(corpusRoot, "pdfjs");
 export const pdfDir = join(pdfjs, "test", "pdfs");
+/** 同梱する書体（scripts/fonts.mts で取得） */
+export const fontsDir = join(corpusRoot, "fonts");
 
 /** qpdf --check の終了コードの悪さ（0 = 問題なし、3 = 警告、2 = 誤り） */
 const qpdfBadness = (status: number | null) => (status === 0 ? 0 : status === 3 ? 1 : 2);

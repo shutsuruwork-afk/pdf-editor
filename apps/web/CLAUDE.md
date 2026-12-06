@@ -23,6 +23,11 @@
   Local Font Access（`queryLocalFonts`。許可はブラウザが求めるだけで、画面からは改めて確かめない）で探し、名前の合う
   ものを `addFontSource` で渡してやり直す。同じ名前では1度だけ探す。同じ書体か（版）を確かめるのは core。
   フォントのデータは画面の中だけで使い、外に送らない。検査は `queryLocalFonts` を差し込んで行う。
+- 同じ書体が見つからなければ、似た書体で補う（`replace(..., { similar: true })`。切り替えは道具の行、既定は補う、
+  ブラウザに覚える）。core が `wantedSimilar` を返したら、その id の同梱の書体を配信先の `fonts/` から読んで
+  `addSimilarFont` で渡し、やり直す。補ったら小さく知らせる（`Notice.tone = "info"`）。同梱の書体の目録は
+  `src/edit/similar-fonts.json`（gate の `similar-fonts` が書体から作ったものと同じか確かめる）。書体のファイルは
+  `vite.config.ts` が `scripts/fonts.mts` の置き場所から配信先に置く（ライセンスの OFL.txt も）。
 
 ## 検査
 - 画面の検査は `test/*.gate.test.ts`（gate だけ。表示は `view`、編集は `edit`。共通の道具は `test/helpers/app.ts`）。本番と同じ `/pdf-editor/` 配下にビルドし、Chromium（Playwright）で開いて
