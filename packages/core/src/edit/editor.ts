@@ -185,6 +185,12 @@ export class DocumentEditor {
   private pages: PageEntry[];
   private readonly editors = new Map<number, PageEditor>();
   /**
+   * ページの字と、推定した行（覚えた読み方を当てる前）。文書の内容だけで決まる：読み方・覚えた隙間だけが変わった
+   * ときは、読み直さない（1つの編集で、ページの編集器は3回作り直す：書き戻しの確かめ・読み方を覚えた後・隙間を
+   * 覚えた後。内容の解析と字の抽出が、その時間の大半）
+   */
+  private readonly extracted = new Map<number, { readonly text: PageText; readonly layout: TextLayout }>();
+  /**
    * 行の終わりの、まだ文書に書けていない隙間（空白の字のない書体で、行の終わりに打った空白など）。
    * char はその行の最後の字（ページの chars の添字）。文書が次に変わるまで覚えていて、その行の要素として見せる。
    */
@@ -212,6 +218,18 @@ export class DocumentEditor {
       if (!entry) throw new EditError(`page ${index + 1} does not exist`);
       e = new PageEditor(this, index, entry);
       this.editors.set(index, e);
+    }
+    return e;
+  }
+
+  /** ページ（0 から）の字と、推定した行・段落。文書が変わるまで同じものを返す */
+  read(index: number, page: PdfDict, bounds: readonly [number, number, number, number]): { readonly text: PageText; readonly layout: TextLayout } {
+    let e = this.extracted.get(index);
+    if (!e) {
+      const text = this.extractor.page(page);
+      for (const c of text.chars) this.encoders.of(c.font).observe(c.glyph);
+      e = { text, layout: layoutText(text.chars, { bounds, shapes: text.shapes }) };
+      this.extracted.set(index, e);
     }
     return e;
   }
@@ -437,6 +455,7 @@ export class DocumentEditor {
     this.revision++;
     this.pages = this.doc.getPages();
     this.editors.clear();
+    this.extracted.clear();
     this.pending = null;
   }
 }
@@ -464,14 +483,14 @@ export class PageEditor {
     private readonly entry: PageEntry,
   ) {
     const doc = editor.doc;
-    this.text = editor.extractor.page(entry.dict);
-    for (const c of this.text.chars) editor.encoders.of(c.font).observe(c.glyph);
     this.bounds = pageBounds(doc, entry.dict);
+    const read = editor.read(index, entry.dict, this.bounds);
+    this.text = read.text;
     const reading = editor.reading(index);
     // 組み直した行は、どの字がどの行かを覚えている：推定が別の読み方をしていても（語の間を広げた行を欄の並びに・
     // 行の終わりの空白の先の隣の字や、重ねて描かれた行の字と1行に）、覚えた行のとおりに読む
     const known = relineText(
-      layoutText(this.text.chars, { bounds: this.bounds, shapes: this.text.shapes }),
+      read.layout,
       this.text.chars,
       reading.composed.map((c) => c.rows),
       reading.composed.map((c) => c.follows),
@@ -488,9 +507,9 @@ export class PageEditor {
       const own = line.elements.flatMap((e) => (e.kind === "cell" ? e.chars.flatMap((c) => held.get(c) ?? []) : []));
       return own.length > 0 ? withHeld(line, own) : line;
     });
-    const read = regroup(inferred, lines, reading.pins);
-    this.layout = read.layout;
-    const placed = [...read.lines];
+    const grouped = regroup(inferred, lines, reading.pins);
+    this.layout = grouped.layout;
+    const placed = [...grouped.lines];
     let at = 0;
     this.paragraphs = this.layout.paragraphs.map((p) => p.lines.map(() => at++));
     // 覚えた組みの形：段落が、覚えた行のとおり（同じ行が、同じ順）のときにだけ当てる
@@ -741,7 +760,8 @@ export class PageEditor {
       return { changed: false, rejected: [], caret: plan.caret, index: from.index, position: plan.open > 0 ? null : page.caretOf(plan, rows), added: 0, overlap: false, open: plan.open, anchor: page.locate(plan.anchor, Infinity) };
     }
     // 覚える読み方：組んだ行と段落・その形
-    editor.commit(written?.changes ?? [], { page: this.index, ...this.readingFor(plan, rows, moved, from.line, to.line, gaps) });
+    const prefer = plan.prefer.map((refs) => refs.map(charOf).filter((i) => i >= 0));
+    editor.commit(written?.changes ?? [], { page: this.index, ...this.readingFor(plan, rows, prefer, moved, from.line, to.line, gaps) });
     editor.hold(this.index, gaps);
     const page = editor.page(this.index);
     const position = plan.open > 0 ? null : page.caretOf(plan, rows);
@@ -845,7 +865,7 @@ export class PageEditor {
    * いた段落（前に分けた段落の残り）とも続ける。ユーザーの読み替え（pins）は、両側とも編集した段落の行のものを除く
    * （行の場所が変わるので、もう当たらない。段落の分かれ方は、覚えた組みが決める）
    */
-  private readingFor(plan: ParagraphPlan, rows: readonly (readonly number[])[], moved: Int32Array | null, first: number, last: number, held: readonly HeldGap[]): Reading {
+  private readingFor(plan: ParagraphPlan, rows: readonly (readonly number[])[], prefer: readonly (readonly number[])[], moved: Int32Array | null, first: number, last: number, held: readonly HeldGap[]): Reading {
     const current = this.editor.reading(this.index);
     const [pa, pb] = [this.paragraphOf(first), this.paragraphOf(last)];
     const touched: EditableLine[] = [];
@@ -858,7 +878,7 @@ export class PageEditor {
       if (own.length === 0) return;
       const chars = new Set(own.flatMap((x) => x.chars));
       const gaps = held.filter((g) => g.side === "before" && chars.has(g.char)).map((g) => ({ char: g.char, widths: g.widths }));
-      fresh.push({ rows: own.map((x) => x.chars), shape, chosen: own.map((x) => x.l.chosen), stretch: own.map((x) => x.l.stretch), added: own.map((x) => x.l.added), baselines: own.map((x) => x.l.baseline), gaps, follows: fresh.length > 0 });
+      fresh.push({ rows: own.map((x) => x.chars), shape, chosen: own.map((x) => x.l.chosen), stretch: own.map((x) => x.l.stretch), added: own.map((x) => x.l.added), prefer: prefer[q] ?? [], baselines: own.map((x) => x.l.baseline), gaps, follows: fresh.length > 0 });
     });
     // 編集した範囲の最初の段落の前・最後の段落の後ろに続いていた、覚えた段落（編集していないもの）
     const gone = (c: Composed) => c.rows.some((row) => row.some((i) => edited.has(i)));
@@ -1059,7 +1079,8 @@ function carried(composed: readonly (Composed | null)[], edited: ReadonlySet<num
     const rows = moved ? c.rows.map((row) => row.map((i) => moved[i] ?? -1)) : c.rows;
     if (rows.some((row) => row.some((i) => i < 0))) continue;
     const gaps = moved ? c.gaps.map((g) => ({ ...g, char: moved[g.char] ?? -1 })).filter((g) => g.char >= 0) : c.gaps;
-    out.push({ ...c, rows, gaps, follows });
+    const prefer = moved ? c.prefer.map((i) => moved[i] ?? -1).filter((i) => i >= 0) : c.prefer;
+    out.push({ ...c, rows, gaps, prefer, follows });
     cut = false;
   }
   return out;

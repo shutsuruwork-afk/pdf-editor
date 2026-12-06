@@ -387,6 +387,71 @@ describe("editing a paragraph: the shape it was composed with", () => {
     expect([where(indented, "Aaaa"), where(indented, "eeee")]).toEqual([[124, 700], [100, 688]]);
   });
 
+  // 語の間を詰めたり広げたりして組んだ、両端ぞろえの段落（どの行も 244 まで）。1行目は詰めてある（0.75 倍）。
+  // 2〜3行目の終わりは、次の語（kk・pp）が、同じだけ詰めれば入るのに折ってある：組みが、行の見た目で選んだ切れ目
+  const SET = ["aaaa bbbb cccc dddd eeeee", "fffff ggggg hhhh iiii", "kk llll mmmm nnnn oooo", "pp qqqq rrrr ssss tttt", "uuuu. vvvv"];
+  const set = `BT /F2 10 Tf 100 700 Td -1.5 Tw (${SET[0]}) Tj 0 -12 Td 6 Tw (${SET[1]}) Tj 0 -12 Td 3 Tw (${SET[2]}) Tj 0 -12 Td (${SET[3]}) Tj 0 -12 Td 0 Tw (${SET[4]}) Tj ET`;
+  const trimmed = (editor: DocumentEditor) => read(editor).map((p) => p.map((l) => l.trimEnd()));
+
+  it("keeps the breaks a justified composition chose while the rows they end stay within its spacing", () => {
+    const editor = open(set);
+    expect(read(editor)).toEqual([SET]);
+    // 行が詰まる・少し広がる（段落でいちばん広げた行＝2行目の 2 倍までに収まる）：切れ目は、どれもそのまま
+    replace(editor, "ggggg", "gggggg");
+    expect(editor.page(0).composition(0)?.shape).toMatchObject({ align: "justify", shrink: 0.75, loose: 2 });
+    replace(editor, "llll", "lll");
+    expect(trimmed(editor)).toEqual([[SET[0], "fffff gggggg hhhh iiii", "kk lll mmmm nnnn oooo", SET[3], SET[4]]]);
+    expect(contentOf(editor)).toContain(`(${SET[3]}) Tj 0 -12 Td 0 Tw (${SET[4]}) Tj ET`);
+    expect(editor.page(0).composition(0)?.prefer).toEqual([]);
+  });
+
+  it("fills on past a break the composition chose, where the row it would end is set too loose", () => {
+    // 2行目があふれて、iiii が3行目へ行く。3行目も入り切らず、oooo が残る：元の切れ目（oooo の後ろ）で折ると、
+    // 1語だけの行になる。そこでは折らずに、後ろの語を引き上げる
+    const once = open(set);
+    insert(once, "hhhh", "XXXX ");
+    const pushed = [SET[0], "fffff ggggg XXXX hhhh", "iiii kk llll mmmm nnnn", "oooo pp qqqq rrrr ssss", "tttt uuuu. vvvv"];
+    expect(trimmed(once)).toEqual([pushed]);
+    // 4行目：18 字と 4 つの語の間で 144pt → 語の間は 9pt
+    expect(["oooo", "pp", "qqqq", "rrrr", "ssss"].map((w) => where(once, w))).toEqual([[100, 664], [133, 664], [154, 664], [187, 664], [220, 664]]);
+    // 行の中に溶けた切れ目（iiii・oooo の後ろ）は、すぐ前の字（置いた空白）で覚えている
+    const page = once.page(0);
+    const marks = page.composition(0)!.prefer.map((i) => page.text.chars[i]!);
+    expect(marks.map((c) => c.text)).toEqual([" ", " "]);
+    expect(marks.map((c) => round(c.matrix[4]))).toEqual([where(once, "iiii")[0] + 24, where(once, "oooo")[0] + 24]);
+    // 1字ずつ打っても、同じ組み
+    const stepwise = open(set);
+    const at = type(stepwise, "hhhh", "XXXX ");
+    expect(ink(stepwise)).toEqual(ink(once));
+    // 打った字を消すと、覚えていた切れ目で折り直して、元の行に戻る（1つずつ消しても、まとめて消しても）
+    let caret = at;
+    for (let k = 0; k < 5; k++) caret = stepwise.page(0).erase(caret, -1).position!;
+    expect(trimmed(stepwise)).toEqual([SET]);
+    expect(ink(stepwise)).toEqual(ink(open(set)));
+    replace(once, "XXXX ", "");
+    expect(trimmed(once)).toEqual([SET]);
+    expect(ink(once)).toEqual(ink(open(set)));
+    expect(once.page(0).composition(0)?.prefer).toEqual([]);
+    // 取り消すと、覚えも戻る
+    expect(once.undo()).toBe(true);
+    expect(trimmed(once)).toEqual([pushed]);
+    expect(once.page(0).composition(0)?.prefer.length).toBe(2);
+  });
+
+  it("pulls words up past a break the composition chose, once the row is set looser than any row was", () => {
+    // 2行目の語を消す：語の間が、段落でいちばん広げた行より広くなる。次の語が入るなら、引き上げる
+    const editor = open(set);
+    replace(editor, "ggggg ", "");
+    expect(trimmed(editor)).toEqual([[SET[0], "fffff hhhh iiii kk llll", "mmmm nnnn oooo pp qqqq", "rrrr ssss tttt uuuu. vvvv"]]);
+    // 最後の行は、ちょうど入るまで詰める（21 字と 4 つの語の間で 144pt → 語の間は 4.5pt）
+    expect(["rrrr", "ssss", "vvvv"].map((w) => where(editor, w))).toEqual([[100, 664], [128.5, 664], [220, 664]]);
+    // 組みが選んだ切れ目は、文の中では、ふつうの行の切れ目：行の頭で後退すると、語の間の空白が消える
+    const fresh = open(set);
+    const r = fresh.page(0).erase({ line: 2, index: 0 }, -1);
+    expect(r).toMatchObject({ changed: true, position: { line: 1, index: 21 } });
+    expect(trimmed(fresh)).toEqual([[SET[0], "fffff ggggg hhhh iiiikk", "llll mmmm nnnn oooo pp", "qqqq rrrr ssss tttt uuuu.", "vvvv"]]);
+  });
+
   it("keeps a chosen line break through a line that fills up", () => {
     const lines = ["aaaa bbbb cccc dddd eeee", "ffff gggg", "kkkk llll mmmm nnnn oo", "pppppp qqqq."];
     const editor = open(stack(100, 700, lines));
