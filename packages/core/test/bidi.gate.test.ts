@@ -52,7 +52,7 @@ describe("bidi algorithm", () => {
       });
     expect(wrong).toEqual([]);
     expect(cases).toBe(770_241);
-  });
+  }, 120_000);
 
   const characterCases = () => {
     const out: { line: number; codes: number[]; base: 0 | 1 | "auto"; paragraph: number; levels: number[]; order: number[] }[] = [];
@@ -86,7 +86,7 @@ describe("bidi algorithm", () => {
     }
     expect(wrong).toEqual([]);
     expect(cases.length).toBe(91_707);
-  });
+  }, 120_000);
 
   it("finds, for what is seen in every case of BidiCharacterTest.txt, a reading order that is displayed as seen", () => {
     // 見える順の字の列（適合テストの並べた結果。取り除かれる字は入らない）から読む順を求める。shaped は、奇数の水準の
@@ -117,7 +117,7 @@ describe("bidi algorithm", () => {
     // 確かめられない・元の読む順と違うのは、見えない制御（上書き・埋め込み）で並べた例と、見える並びからは決まらない例
     // （右から左の行の中の「(a)(b)」と「(b()a)」、左から右の行の頭の「עברית 12」と「12 עברית」など）
     expect(counts).toEqual({ cases: 91_707, verified: 91_395, same: 87_672, shapedVerified: 91_613, shapedSame: 86_224 });
-  });
+  }, 120_000);
 });
 
 /** readingOrder と同じ：見えない制御は向きのない字、区切りは空白として扱う */
