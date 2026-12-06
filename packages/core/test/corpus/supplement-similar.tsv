@@ -145,7 +145,6 @@ issue2931.pdf	1	MBFYMM+TimesNewRoman	TrueType	R	rejected:only fonts with the Ide
 issue2948.pdf	1	TWPWAV+Verdana	TrueType	V	added	Roboto[wdth,wght]	10.8
 issue3061.pdf	1	VHWPKL+ACaslonPro-Italic-Identity-H	CFF	5	added	EBGaramond-Italic[wght]	19.2
 issue3205r.pdf	1	SEZODE+TimesNewRomanPS-ItalicMT	TrueType	9	added	Tinos-Italic	17.3
-issue3323.pdf	1	VASKKK+ArialMT	TrueType	z	rejected:only fonts with the Identity encodings are extended
 issue3566.pdf	1	VAPDOY+CMR9	CFF	Y	added	EBGaramond[wght]	16.6
 issue3694_reduced.pdf	1	AUQMOX+RosewoodStd-Regular	CFF	b	added	CourierPrime-Regular	40.7
 issue3928.pdf	1	MZBJZT+NimbusRomNo9L-Medi	Type1	z	added	Tinos-Bold	12.1
