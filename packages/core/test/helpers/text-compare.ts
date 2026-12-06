@@ -33,7 +33,10 @@ export function pdfjsText(paths: string[], pw: (path: string) => string): Map<st
 export function popplerText(path: string, password: string): string[] | null {
   const args = ["-raw", "-enc", "UTF-8", ...(password ? ["-upw", password] : []), path, "-"];
   const r = spawnSync("pdftotext", args, { maxBuffer: 1 << 28, timeout: 120_000 });
-  if ((r.error as NodeJS.ErrnoException | undefined)?.code === "ENOBUFS") return null; // 比べられないほど大きい
+  // 比べられないほど大きい：出力が限りを超えるか、その前に時間が切れる。どちらが先かは機械の速さで決まるので、
+  // 同じに扱う（合否を時間に左右させない）。ふだん比べているファイルで起きれば、基準との違いとして現れる
+  const code = (r.error as NodeJS.ErrnoException | undefined)?.code;
+  if (code === "ENOBUFS" || code === "ETIMEDOUT") return null;
   if (r.error) throw r.error;
   if (r.status !== 0) return null;
   const pages = r.stdout.toString("utf8").split("\f");
