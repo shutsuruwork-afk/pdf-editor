@@ -6,7 +6,8 @@
 // 別の所でよい）を横切る画素の1行を続ける（切れ目をまたぐ辺・地の色は、行送りの向きに変わらない：その1行を続けた
 // 画が、伸ばした後の画）。縮めたときは、跡の全体を、かたまりの先にあった色にする。
 // 字と一緒に動いた飾り（下線・取り消し線・地の色。Echo.marks）は、その編集の所で、ページの画にある前の範囲を、
-// すぐ外の色で埋め、終わりに、今の範囲を飾りの色で塗る（字形は、その上）。
+// 周りの色（core が「字のインクも、ほかのものもない」と返した所の画素の色）で埋め、終わりに、今の範囲を飾りの色で
+// 塗る（字の下の飾りは、ページの画の写しに。字の上の飾りは、字形の上に）。
 // 確かに描けないとき（字形の分からない書体・塗り以外の描き方・背景が一色でない・傾いたかたまり・色の分からない
 // 飾り）は何も描かず、描き直しを待つ。
 import { PLAIN_MARGIN, textSpacePath, type PageEditor, type Vector } from "@pdf-editor/core";
@@ -47,8 +48,20 @@ export interface EchoDrawing {
   readonly area: readonly [number, number, number, number];
   /** 字形（SVG の path の d）を、塗りの色ごとに */
   readonly glyphs: readonly { readonly d: string; readonly fill: string }[];
-  /** 字と一緒に動いた飾りの、今の範囲（表示の座標の矩形）：操作をすべて当てた後に、飾りの色（fill）で塗る */
-  readonly paint: readonly { readonly x: number; readonly y: number; readonly width: number; readonly height: number; readonly fill: string }[];
+  /**
+   * 字と一緒に動いた飾りの、今の範囲（表示の座標の矩形）：操作をすべて当てた後に、飾りの色（fill）で塗る。字の下の
+   * 飾り（paint）は、ページの画の写しに、字の上の飾り（over）は、字形の上に
+   */
+  readonly paint: readonly EchoRect[];
+  readonly over: readonly EchoRect[];
+}
+
+export interface EchoRect {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+  readonly fill: string;
 }
 
 /** 背景とみなす色が、隠す枠の画素のうちこれだけを占めていなければ、背景が一色でないとして描かない */
@@ -102,37 +115,50 @@ export function drawEcho(editor: PageEditor, echo: Echo, geometry: PageGeometry)
 
   // 字と一緒に動いた飾り：編集の順に見て、ページの画にある範囲（消す）と、今の範囲（塗る）を決める。前の編集で
   // 塗るはずだった範囲は、画にはない：塗るのをやめるだけ
+  type Rect = [number, number, number, number];
   /** 四角（ユーザー空間）を囲む、表示の座標の矩形 [x0, y0, x1, y1]。辺が縦横に沿っていなければ null */
-  const upright = (quad: readonly Vector[]): [number, number, number, number] | null => {
+  const upright = (quad: readonly Vector[]): Rect | null => {
     const q = quad.map(toView);
     const [x0, y0] = [Math.min(...q.map((p) => p[0])), Math.min(...q.map((p) => p[1]))];
     const [x1, y1] = [Math.max(...q.map((p) => p[0])), Math.max(...q.map((p) => p[1]))];
     return q.every((p) => Math.min(Math.abs(p[0] - x0), Math.abs(p[0] - x1)) < 0.05 && Math.min(Math.abs(p[1] - y0), Math.abs(p[1] - y1)) < 0.05) ? [x0, y0, x1, y1] : null;
   };
+  const boxOf = (points: readonly Vector[]): Rect => [Math.min(...points.map((p) => p[0])), Math.min(...points.map((p) => p[1])), Math.max(...points.map((p) => p[0])), Math.max(...points.map((p) => p[1]))];
+  const meet = (p: Rect, q: Rect) => p[0] < q[2] && p[2] > q[0] && p[1] < q[3] && p[3] > q[1];
   const quadKey = (q: readonly Vector[]) => q.map((p) => `${p[0].toFixed(4)},${p[1].toFixed(4)}`).join(" ");
   const middle = (q: readonly Vector[]): Vector => [q.reduce((sum, p) => sum + p[0], 0) / q.length, q.reduce((sum, p) => sum + p[1], 0) / q.length];
-  const within = (quad: readonly Vector[], by: Vector, p: Vector) => inside(quad, [p[0] - by[0], p[1] - by[1]]);
-  const wipes: { rect: [number, number, number, number]; fill: string }[] = [];
-  const paints = new Map<string, { revision: number; quad: readonly Vector[]; rect: [number, number, number, number]; fill: string; over: boolean; line: boolean }>();
+  // 画素の勘定（pdf.js の描き方を測って決めた。docs/decisions.md）：
+  // - ページの画の画素の数は、整数に丸めてある：座標から決めた画素は、ページの端のほうで、最大 0.5 画素ずれる
+  // - 面の縁は、掛かった画素の中だけに、ぼける。線は、画素1つより細くは描かれない：名目の縁から、さらに最大 0.5 画素
+  // だから、埋める矩形は、面なら 0.5 画素、線なら 1 画素、外へ広げてから、画素の外側の境目へ丸める（reach）。
+  // すぐ外のもの（PLAIN_MARGIN より近くにはない）の縁のぼかしに掛からないのは、PLAIN_MARGIN が画素 3 つ以上のとき：
+  // それより狭い表示では、描き直しを待つ
+  if (marking.length > 0 && PLAIN_MARGIN * Math.sqrt(Math.abs(a * d - b * c)) < 3 * pixel) return null;
+  const reach = (v: number, side: -1 | 1, line: boolean) => (side < 0 ? Math.floor(v / pixel - (line ? 1 : 0.5)) : Math.ceil(v / pixel + (line ? 1 : 0.5))) * pixel;
+  const wipes: { revision: number; rect: Rect; fill: string }[] = [];
+  const paints = new Map<string, { revision: number; quad: readonly Vector[]; rect: Rect; fill: string; over: boolean; line: boolean }>();
   for (const mark of marking) {
     const fill = exactColor(mark.color);
     if (fill === null) return null;
-    for (const quad of mark.from) {
+    for (const [i, quad] of mark.from.entries()) {
       if (paints.delete(quadKey(quad))) continue;
-      // ページの画にある範囲。前の編集で、かたまりごと送られた所なら、画の中の場所が違う：描き直しを待つ
-      if (moving.some((m) => m.revision < mark.revision && within(m.quad, m.by, middle(quad)))) return null;
-      const rect = upright(quad);
-      if (!rect) return null;
-      // 画素の外側へ丸める。埋める色は、すぐ外（下。一色でなければ、上）の画から：core が、周りに、ほかの見えるものの
-      // 境目がないと確かめている（PLAIN_MARGIN）。字の一部が掛かっていてもよい（多い方の色）
-      const [x0, y0, x1, y1] = [outward(rect[0], -1), outward(rect[1], -1), outward(rect[2], 1), outward(rect[3], 1)];
-      const edge = Math.max(pixel, Math.min(3, PLAIN_MARGIN * Math.sqrt(Math.abs(a * d - b * c)) - pixel));
-      const around = sampleColors(canvas, [[[x0, y1], [x1, y1 + edge]], [[x0, y0 - edge], [x1, y0]]], rendered);
-      const paper = around?.[0] ?? around?.[1];
-      if (!paper) return null;
-      wipes.push({ rect: [x0, y0, x1, y1], fill: paper.background });
-      stepOf(mark.revision).wipe.push({ x: x0, y: y0, width: x1 - x0, height: y1 - y0, fill: paper.background });
-      grow(x0, y0 - edge, x1, y1 + edge);
+      // ページの画にある範囲を、周りの色で埋める。色は、core が返した所（mark.paper：字のインクも、ほかの見える
+      // ものの境目もない）の画素から。画素の外側へ丸めた矩形を埋める
+      const [rect, beside] = [upright(quad), mark.paper[i] ? upright(mark.paper[i]!) : null];
+      if (!rect || !beside) return null;
+      const wipe: Rect = [reach(rect[0], -1, mark.line), reach(rect[1], -1, mark.line), reach(rect[2], 1, mark.line), reach(rect[3], 1, mark.line)];
+      // 前の編集（まだ画に届いていない）が、消した行・送ったかたまり・埋めた範囲に掛かるなら、ページの画は、core の
+      // 見た配置（この編集の前）と違う：描き直しを待つ
+      const stale = (r: Rect) =>
+        pending.some((cover, k) => cover.revision < mark.revision && meet(boxOf(covers[k]!), r)) ||
+        moving.some((m) => m.revision < mark.revision && (meet(boxOf(m.quad.map(toView)), r) || meet(boxOf(m.quad.map((p) => toView([p[0] + m.by[0], p[1] + m.by[1]]))), r))) ||
+        wipes.some((w) => w.revision < mark.revision && meet(w.rect, r));
+      if (stale(wipe) || stale(beside)) return null;
+      const paper = paperColor(canvas, beside, rendered);
+      if (paper === null) return null;
+      wipes.push({ revision: mark.revision, rect: wipe, fill: paper });
+      stepOf(mark.revision).wipe.push({ x: wipe[0], y: wipe[1], width: wipe[2] - wipe[0], height: wipe[3] - wipe[1], fill: paper });
+      grow(...wipe);
     }
     for (const quad of mark.to) {
       const rect = upright(quad);
@@ -140,16 +166,20 @@ export function drawEcho(editor: PageEditor, echo: Echo, geometry: PageGeometry)
       paints.set(quadKey(quad), { revision: mark.revision, quad, rect, fill, over: mark.over, line: mark.line });
     }
   }
+  const painting = [...paints.values()];
   // 塗る範囲が、後の編集で、かたまりごと送られた：今の場所が違う
-  for (const p of paints.values()) if (moving.some((m) => m.revision > p.revision && inside(m.quad, middle(p.quad)))) return null;
-  const paint = [...paints.values()].map((p) => {
+  if (painting.some((p) => moving.some((m) => m.revision > p.revision && inside(m.quad, middle(p.quad))))) return null;
+  // 別々の編集で塗る範囲が重なる：どちらが上かは、ここでは分からない（同じ編集の中は、描いた順に並んでいる）
+  if (painting.some((p, i) => painting.some((q, j) => j > i && q.revision !== p.revision && meet(p.rect, q.rect)))) return null;
+  const [paint, over]: [EchoRect[], EchoRect[]] = [[], []];
+  for (const p of painting) {
     let [x0, y0, x1, y1] = p.rect;
     // 線は、画素1つの幅より細くは描かれない（pdf.js）
     if (p.line && y1 - y0 < pixel && x1 - x0 >= y1 - y0) [y0, y1] = [(y0 + y1) / 2 - pixel / 2, (y0 + y1) / 2 + pixel / 2];
     else if (p.line && x1 - x0 < pixel) [x0, x1] = [(x0 + x1) / 2 - pixel / 2, (x0 + x1) / 2 + pixel / 2];
     grow(x0 - pixel, y0 - pixel, x1 + pixel, y1 + pixel);
-    return { x: x0, y: y0, width: x1 - x0, height: y1 - y0, fill: p.fill, over: p.over };
-  });
+    (p.over ? over : paint).push({ x: x0, y: y0, width: x1 - x0, height: y1 - y0, fill: p.fill });
+  }
 
   pending.forEach((cover, k) => {
     const quad = covers[k]!;
@@ -236,7 +266,6 @@ export function drawEcho(editor: PageEditor, echo: Echo, geometry: PageGeometry)
 
   // 形の変わった行の字形（塗りの色ごと。色は文書の色、分からなければページの画から拾ったインクの色）
   const byColor = new Map<string, string>();
-  const above = paint.filter((p) => p.over);
   for (const element of changed.flatMap((l) => l.elements)) {
     if (element.kind !== "cell") continue;
     for (const i of element.chars) {
@@ -262,17 +291,6 @@ export function drawEcho(editor: PageEditor, echo: Echo, geometry: PageGeometry)
       }
       const color = cssColor(ch.fill) ?? "";
       byColor.set(color, (byColor.get(color) ?? "") + d);
-      // 字の上に描かれる飾り（字より後の下線など）は、ここでは字形の下に塗る：色の違う字に重なるなら、見え方が違う
-      if (above.length > 0) {
-        const box = [Infinity, Infinity, -Infinity, -Infinity];
-        for (const s of path) {
-          for (const [x, y] of s.op === "curve" ? [[s.x1, s.y1], [s.x2, s.y2], [s.x, s.y]] : [[s.x, s.y]]) {
-            const v = toView([ma * x! + mc * y! + me, mb * x! + md * y! + mf]);
-            [box[0], box[1], box[2], box[3]] = [Math.min(box[0]!, v[0]), Math.min(box[1]!, v[1]), Math.max(box[2]!, v[0]), Math.max(box[3]!, v[1])];
-          }
-        }
-        if (above.some((p) => p.fill !== color && p.x < box[2]! && p.x + p.width > box[0]! && p.y < box[3]! && p.y + p.height > box[1]!)) return null;
-      }
     }
   }
 
@@ -287,7 +305,8 @@ export function drawEcho(editor: PageEditor, echo: Echo, geometry: PageGeometry)
     steps: [...steps].sort(([p], [q]) => p - q).map(([, step]) => ({ erase: list(step.erase), cover: list(step.cover), moves: step.moves, wipe: step.wipe })),
     area,
     glyphs: [...byColor].map(([fill, d]) => ({ d, fill: fill || ink! })),
-    paint: paint.map(({ x, y, width, height, fill }) => ({ x, y, width, height, fill })),
+    paint,
+    over,
   };
 }
 
@@ -388,7 +407,7 @@ export function paintEcho(target: HTMLCanvasElement, source: HTMLCanvasElement, 
     context.imageSmoothingEnabled = true;
     for (const r of rects) if (r.w > 0 && r.h > 0) context.drawImage(copy, r.sx, r.sy, r.w, r.h, r.sx + r.dx, r.sy + r.dy, r.w, r.h);
   }
-  // 飾りの今の範囲を塗る（表示の座標のまま：縁のぼかしは、pdf.js が同じ矩形を塗ったときと同じ）
+  // 字の下の飾りの、今の範囲を塗る（表示の座標のまま：縁のぼかしは、pdf.js が同じ矩形を塗ったときと同じ）
   context.setTransform(ratio, 0, 0, ratio, -x0, -y0);
   for (const p of drawing.paint) {
     context.fillStyle = p.fill;
@@ -397,6 +416,46 @@ export function paintEcho(target: HTMLCanvasElement, source: HTMLCanvasElement, 
   context.setTransform(1, 0, 0, 1, 0, 0);
   return { left: x0 / ratio, top: y0 / ratio, width: (x1 - x0) / ratio, height: (y1 - y0) / ratio };
 }
+
+/** 読んだ紙の色：同じページの画（同じ版）の同じ範囲なら、読み直さない */
+let paperBefore: { canvas: HTMLCanvasElement; rendered: number; colors: Map<string, string | null> } | null = null;
+
+/**
+ * 範囲 rect（表示の座標の矩形。core が、周りの色だけが見えると返した所）の、ページの画の色。範囲の縁から
+ * PAPER_INSET の内側の画素が、どれも同じ色のときだけ返す：画素が1つも取れない（表示が小さい）・色がそろわない
+ * （core の見た配置と、画が違う）なら null
+ */
+function paperColor(canvas: HTMLCanvasElement | null, rect: readonly [number, number, number, number], rendered: number): string | null {
+  if (!canvas) return null;
+  if (!paperBefore || paperBefore.canvas !== canvas || paperBefore.rendered !== rendered) paperBefore = { canvas, rendered, colors: new Map() };
+  const css = canvas.getBoundingClientRect();
+  if (!(css.width > 0 && css.height > 0)) return null;
+  const [sx, sy] = [canvas.width / css.width, canvas.height / css.height];
+  const [x0, y0] = [Math.max(0, Math.ceil(rect[0] * sx + PAPER_INSET)), Math.max(0, Math.ceil(rect[1] * sy + PAPER_INSET))];
+  const [x1, y1] = [Math.min(canvas.width, Math.floor(rect[2] * sx - PAPER_INSET)), Math.min(canvas.height, Math.floor(rect[3] * sy - PAPER_INSET))];
+  if (x1 <= x0 || y1 <= y0) return null;
+  const key = `${x0},${y0},${x1},${y1}`;
+  const known = paperBefore.colors.get(key);
+  if (known !== undefined) return known;
+  const data = canvas.getContext("2d")?.getImageData(x0, y0, x1 - x0, y1 - y0).data;
+  let color: string | null = null;
+  if (data && data.length >= 4) {
+    const same = (i: number) => Math.abs(data[i]! - data[0]!) <= PAPER_SAME && Math.abs(data[i + 1]! - data[1]!) <= PAPER_SAME && Math.abs(data[i + 2]! - data[2]!) <= PAPER_SAME && data[i + 3] === 255;
+    let uniform = true;
+    for (let i = 0; i < data.length && uniform; i += 4) uniform = same(i);
+    if (uniform) color = `rgb(${data[0]},${data[1]},${data[2]})`;
+  }
+  paperBefore.colors.set(key, color);
+  return color;
+}
+
+/** 紙の色の画素を「同じ色」とみなす、成分ごとの差 */
+const PAPER_SAME = 2;
+/**
+ * 色を読む所の縁から、内側へ空ける画素：すぐ外のもの（飾りそのもの・字・ほかの線）の縁が掛かりうるのは、線の太りの
+ * 0.5 画素と、画素の位置のずれの 0.5 画素まで（その先の、画素の境目までを、読まない）
+ */
+const PAPER_INSET = 1;
 
 type Colors = { background: string; ink: string };
 

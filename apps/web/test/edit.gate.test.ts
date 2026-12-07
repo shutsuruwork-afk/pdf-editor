@@ -1118,6 +1118,11 @@ describe("editing text in place in a real browser", () => {
      * 画素の濃さが、ブラウザの丸めの分（測ると 3）だけ違う。場所・色・太さが違えば、差は 100 を越える
      */
     const NEAR = 8;
+    /**
+     * 字の上に重ねる層（SVG）に描くもの（字形・字の上の線）の所の、差の限り：層とページの画では、縁の画素の濃さが
+     * もう少し違う（測ると 21。字形だけの所でも同じ）。字の下に塗る・塗らない・画素1つずれるなら、差は 100 を越える
+     */
+    const NEAR_ABOVE = 40;
     /** ページの、PDF の座標の矩形（x0〜x1、y0〜y1：y0 が上） */
     const clipOf = async (page: Page, x0: number, y0: number, x1: number, y1: number) => {
       const box = (await slot(page, 1).boundingBox())!;
@@ -1163,6 +1168,34 @@ describe("editing text in place in a real browser", () => {
       await g.context.close();
     }
 
+    // 取り消し線（字の後に描いた、字と違う色の線。2つ目と3つ目の語：36.34〜66.02）：語と一緒に動く。映しは、線を
+    // 字の上に塗る（字の中を横切る所も、描き直しと同じ画）。前の所を埋める色は、語の間（字のインクのない所）から読む
+    {
+      const k = await openEditor({ init: NO_PICKER }, decorated(`${text} 1 0 0 RG 1 w 36.34 173.5 m 66.02 173.5 l S`), 1);
+      const shown = await typeBefore(k.page, [await clipOf(k.page, 30, 175.5, 42, 171.5), await clipOf(k.page, 44.2, 175.5, 76, 171.5)]);
+      expect(shown.echoed, "the strike-through: the typed character is shown before the page is drawn again").toBe(true);
+      expect(shown.apart, "the echo shows the strike-through over the characters, where the page drawn again has it").toBeLessThanOrEqual(NEAR_ABOVE);
+      expect(shapesOf((await download(k.page)).data)).toEqual([[43, 174, 73, 174]]);
+      expect(k.problems).toEqual([]);
+      await k.context.close();
+    }
+
+    // すぐ下に、別の行（字の上の端が、下線から 0.35）：下線の前の所を埋める矩形（画素の外側へ広げる）が、その行の字に
+    // 掛かる。その行も描き直すので、欠けない（下の行の字の上の端まで、描き直しと同じ画）。埋める色は、下の行の語の間
+    // から読む
+    {
+      const tight = "BT /F1 10 Tf 20 170 Td (ab ba ab) Tj ET BT /F1 10 Tf 30 160.5 Td (ba ab ba ab ba) Tj ET 0.5 w 36.34 168.1 m 49.68 168.1 l S";
+      const t = await openEditor({ init: NO_PICKER }, decorated(tight), 1);
+      const shown = await typeBefore(t.page, [await clipOf(t.page, 30, 169.4, 42, 163), await clipOf(t.page, 44.2, 169.4, 62, 163)]);
+      expect(shown.echoed, "an underline close above the next line: the typed character is shown before the page is drawn again").toBe(true);
+      expect(shown.apart, "the echo does not damage the characters of the line below").toBeLessThanOrEqual(NEAR_ABOVE);
+      const saved = (await download(t.page)).data;
+      expect(shapesOf(saved)).toEqual([[43, 168, 56, 168]]);
+      expect((await linesOf(saved))[0]!.map((l) => l.trimEnd())).toEqual(["ab aba ab", "ba ab ba ab ba"]);
+      expect(t.problems).toEqual([]);
+      await t.context.close();
+    }
+
     // すぐそばに、ほかの図形のある下線：確かには描けない。映さずに、描き直しを待つ（描き直した画は、動いている）
     {
       const n = await openEditor({ init: NO_PICKER }, decorated(`${text} 0.5 w 36.34 168.5 m 49.68 168.5 l S 1 0 0 rg 57 167.5 2 2 re f`), 1);
@@ -1205,6 +1238,27 @@ describe("editing text in place in a real browser", () => {
       await l.context.close();
     }
   }, 180_000);
+
+  it("draws the page again at once when the typed character cannot be shown before", async () => {
+    // 埋め込まれていない書体（字形の輪郭が分からない）の行：打った字を、描き直しの前には見せられない。そのときは、
+    // 打つ手が止まるのを待たずに描き直す（映しがあるときの待ちは 0.35 秒：それより早く、描き直した画が出る）
+    const s = await openEditor({ init: NO_PICKER });
+    const { page } = s;
+    await page.mouse.click(...(await at(page, 1, 60, 155)));
+    let best = Infinity;
+    for (let k = 0; k < 3; k++) {
+      const from = await revision(page);
+      const started = Date.now();
+      await page.keyboard.type("x");
+      await page.waitForSelector(`[data-overlay="1"] [data-echo="${from + 1}"], [data-page="1"][data-rendered-revision="${from + 1}"]`, { state: "attached", timeout: 20_000 });
+      expect(await page.locator(`[data-overlay="1"] [data-echo="${from + 1}"]`).count(), "nothing is painted before the page is drawn again").toBe(0);
+      best = Math.min(best, Date.now() - started);
+      await settled(page, 1, from + 1);
+    }
+    expect(best, "the page is drawn again without waiting for the typing to pause").toBeLessThan(300);
+    expect(s.problems).toEqual([]);
+    await s.context.close();
+  });
 
   it("overwrites the file it opened, and saves under another name on request", async () => {
     const s = await openApp(app, { width: 900, height: 1000, init: FAKE_PICKER + FAKE_OPEN });

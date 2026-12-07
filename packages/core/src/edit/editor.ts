@@ -30,7 +30,7 @@ import { GlyphSources, familyOf } from "./sources";
 import { extendFont, type FontAddition } from "./supplement";
 import type { PdfFont } from "../font/font";
 import { editableLine, inferAnchor, lineText, planLineEdit, withGaps, withHeld, type Anchor, type EditableLine, type HeldGap, type LineChange } from "./line";
-import { clipped, flowBelow, flowShifts, graphicMarks, lineMarks, pinnedGraphics, pinnedLines, type FlowOrigin, type FlowStop, type PageMarks } from "./flow";
+import { clipped, flowBelow, flowShifts, glyphBox, graphicMarks, lineMarks, pinnedGraphics, pinnedLines, type FlowOrigin, type FlowStop, type PageMarks } from "./flow";
 import { carrierShift, moveGraphics, readGraphics, redrawPath, stretchPath, type PageGraphics } from "./graphics";
 import { attachedDecor, flowHomeOf, flowMatches, planParagraphEdit, steadied, textBetween, type ComposedLine, type Composition, type DecorMemory, type FlowMemory, type MovedBlock, type ParagraphPlan, type PlannedDecor, type Position, type ReflowProblem } from "./paragraph";
 import { EditError, originalGlyphs, patchContent, type PlacedGlyph } from "./patch";
@@ -139,13 +139,27 @@ export interface DecoratedShape {
    * 前の範囲を周りの色で埋め、後の範囲を color で塗れば、描き直した画と同じになる：不透明な一色（模様でない）を、
    * ふつうの重ね方で、切り抜かれずに、破線でなく描いた図形で、変わる範囲（前にも後にもある四角は除く）の周り
    * （PLAIN_MARGIN の幅）に、ほかの見えるものの境目がない（図形・画像・注釈がないか、範囲ごと覆う、先に描いた
-   * 一色の矩形の中にある）。行の字は見ない：字を描き直さない行に掛かるかは、画面が見る
+   * 一色の矩形の中にある）。同じ編集で動くほかの飾りは、変わる範囲どうしが重ならなければよい（端が続いていても
+   * よい）。行の字は見ない：字を描き直さない行に掛かるかは、画面が見る
    */
   readonly plain: boolean;
+  /**
+   * from の四角ごとの、周りの色（紙か、範囲ごと覆う地の色）だけが見える所（ユーザー空間の四角）。そのまま残る四角・
+   * 見つからない四角は null、plain でなければ空。四角のすぐ外（PAPER_REACH の内）で、字のインク（字形の輪郭を囲む
+   * 矩形。輪郭の分からない字・塗りのほかの描き方の字は、広めの枠）がなく、四角からそこまでの間に、ほかの見える
+   * ものの境目がない。画面は、そこの画素の色で、前の範囲を埋める（どこが空いているかを、画素から決めない）
+   */
+  readonly paper: readonly ((readonly [Vector, Vector, Vector, Vector]) | null)[];
 }
 
-/** DecoratedShape.plain の、周りを見る幅（ユーザー空間） */
-export const PLAIN_MARGIN = 1.5;
+/**
+ * DecoratedShape.plain の、周りを見る幅（ユーザー空間）。画面は、飾りを画素に合わせて消して塗る：消す矩形の丸めと、
+ * すぐ外のものの縁のぼかしが、重ならないだけの幅が要る（画素 3 つ。実寸の表示では 1pt が 1.33 画素）
+ */
+export const PLAIN_MARGIN = 2.5;
+
+/** DecoratedShape.paper を探す幅（四角の縁から。ユーザー空間）：広い方から試す */
+const PAPER_REACH = [4, 3, 2];
 
 /** 行の場所（位置で覚える。字が変わっても、同じ場所の行に当たる） */
 export interface LineKey {
@@ -1050,21 +1064,32 @@ export class PageEditor {
     // 見える飾り：図形と、見える注釈（リンクは、外観がなければ見えない）
     const removed = gone(plan.decor.shapes);
     const moving = new Set(plan.decor.drawn.map((x) => x.shape));
-    const decorated = plan.decor.drawn.map((x): DecoratedShape => {
+    // 書き戻した後の図形の番号：消した飾りの分だけ、前へ詰まる
+    const after = (i: number) => i - removed.filter((g) => g < i).length;
+    const movingAfter = new Set([...moving].filter((i) => !removed.includes(i)).map(after));
+    // 飾りごとの、変わる四角（前・後）と、そのまま残る四角
+    const parts = plan.decor.drawn.map((x) => ({
+      was: x.from.filter((q) => !x.to.some((r) => sameQuad(q, r))),
+      now: x.to.filter((q) => !x.from.some((r) => sameQuad(q, r))),
+      stay: x.from.filter((q) => x.to.some((r) => sameQuad(q, r))),
+    }));
+    let inks: Box[] | null = null;
+    const decorated = plan.decor.drawn.map((x, k): DecoratedShape => {
       const shape = this.text.shapes[x.shape]!;
       const filled = shape.fill !== null && shape.fill.alpha > 0;
       const paint = filled ? shape.fill! : shape.stroke!;
       const dashed = paint === shape.stroke && shape.stroke.dashed;
       // 塗りと線の両方が見える図形は、一色ではない
       const single = !(filled && shape.stroke !== null && shape.stroke.alpha > 0) && paint.alpha === 1 && !dashed && !shape.blended && shape.mask === null && paint.color.space !== "Pattern";
-      const [was, now] = [x.from.filter((q) => !x.to.some((r) => sameQuad(q, r))), x.to.filter((q) => !x.from.some((r) => sameQuad(q, r)))];
-      // 書き戻した後の図形の番号：消した飾りの分だけ、前へ詰まる
-      const after = (i: number) => i - removed.filter((g) => g < i).length;
-      const plain =
-        single &&
-        was.every((q) => plainAround(q, this.text, this.annotations(), x.shape, moving, shape.clip)) &&
-        now.every((q) => plainAround(q, page.text, page.annotations(), after(x.shape), new Set([...moving].filter((i) => !removed.includes(i)).map(after)), shape.clip));
-      return { from: x.from, to: x.to, color: paint.color, alpha: paint.alpha, dashed, line: !filled, over: shape.before > first, annotation: false, plain };
+      const { was, now } = parts[k]!;
+      // 同じ編集で動く、ほかの飾り：そのまま残る四角は、動かないもの。変わる四角は、重ならなければよい
+      const others = parts.filter((_, j) => j !== k);
+      const stay = others.flatMap((o) => o.stay.map(boxOf));
+      const before: Surroundings = { text: this.text, annotations: this.annotations(), own: x.shape, skip: moving, stay, change: others.flatMap((o) => o.was.map(boxOf)) };
+      const behind: Surroundings = { text: page.text, annotations: page.annotations(), own: after(x.shape), skip: movingAfter, stay, change: others.flatMap((o) => o.now.map(boxOf)) };
+      const plain = single && was.every((q) => plainAround(q, before, shape.clip)) && now.every((q) => plainAround(q, behind, shape.clip));
+      const paper = plain ? x.from.map((q) => (was.includes(q) ? paperBeside(q, before, (inks ??= inkBoxes(this.text))) : null)) : [];
+      return { from: x.from, to: x.to, color: paint.color, alpha: paint.alpha, dashed, line: !filled, over: shape.before > first, annotation: false, plain, paper };
     });
     const notes = this.annotations();
     for (const [i, parts] of plan.decor.annotations) {
@@ -1075,7 +1100,7 @@ export class PageEditor {
         const [x0, y0, x1, y1] = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
         return [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
       };
-      decorated.push({ from: (note.quads ?? [[note.box[0], note.box[1], note.box[2], note.box[3]]]).map(ring), to: parts.map(ring), color: BLACK, alpha: 1, dashed: false, line: false, over: true, annotation: true, plain: false });
+      decorated.push({ from: (note.quads ?? [[note.box[0], note.box[1], note.box[2], note.box[3]]]).map(ring), to: parts.map(ring), color: BLACK, alpha: 1, dashed: false, line: false, over: true, annotation: true, plain: false, paper: [] });
     }
     return {
       changed: true, rejected: [], caret: plan.caret, index: position?.index ?? 0, position, emptied, added: plan.added, overlap: plan.overlap, ...(plan.outside ? { outside: true } : {}), sent: plan.sent,
@@ -1699,35 +1724,136 @@ const gone = (plan: ReadonlyMap<number, readonly unknown[]>): number[] => [...pl
 
 const sameQuad = (a: readonly Vector[], b: readonly Vector[]): boolean => a.length === b.length && a.every((p, k) => Math.abs(p[0] - b[k]![0]) <= 1e-9 * Math.max(1, Math.abs(p[0])) && Math.abs(p[1] - b[k]![1]) <= 1e-9 * Math.max(1, Math.abs(p[1])));
 
+/** 四角を囲む矩形 */
+const boxOf = (quad: readonly Vector[]): Box => [Math.min(...quad.map((p) => p[0])), Math.min(...quad.map((p) => p[1])), Math.max(...quad.map((p) => p[0])), Math.max(...quad.map((p) => p[1]))];
+/** 2つの矩形が、重なる（縁が触れるだけは、重ならない） */
+const overlap = (a: Box, b: Box): boolean => a[0] < b[2] && a[2] > b[0] && a[1] < b[3] && a[3] > b[1];
+
 /**
- * 四角 quad（飾りの範囲）の周り（PLAIN_MARGIN の幅）に、ほかの見えるものの境目がない（DecoratedShape.plain）。
- * own は、飾りの図形（text.shapes の番号）、skip は、同じ編集で動く飾り（それぞれ、自分の範囲で見る）、clip は、飾りの
- * 切り抜き
+ * 飾りの周り（DecoratedShape.plain）を見るときの、ページ（編集の前か後）：own は、飾りの図形（text.shapes の番号）、
+ * skip は、同じ編集で動く飾りの図形（四角ごとに、下の stay・change で見る）、stay は、それらの、そのまま残る四角、
+ * change は、変わる四角（このページでの場所）
  */
-function plainAround(quad: readonly Vector[], text: PageText, annotations: readonly PlacedAnnotation[], own: number, skip: ReadonlySet<number>, clip: Box | null): boolean {
-  const [xs, ys] = [quad.map((p) => p[0]), quad.map((p) => p[1])];
-  const area: Box = [Math.min(...xs) - PLAIN_MARGIN, Math.min(...ys) - PLAIN_MARGIN, Math.max(...xs) + PLAIN_MARGIN, Math.max(...ys) + PLAIN_MARGIN];
-  const meets = (b: Box) => b[0] < area[2] && b[2] > area[0] && b[1] < area[3] && b[3] > area[1];
+interface Surroundings {
+  readonly text: PageText;
+  readonly annotations: readonly PlacedAnnotation[];
+  readonly own: number;
+  readonly skip: ReadonlySet<number>;
+  readonly stay: readonly Box[];
+  readonly change: readonly Box[];
+}
+
+/**
+ * 範囲 area に、見えるものの境目がない：図形・画像・注釈が掛からないか、掛かる図形が、範囲ごと覆う、飾りより先に
+ * 描いた、不透明な一色の矩形（ページの地・表の欄の地）。同じ編集で動く飾りの、そのまま残る四角も、掛からない
+ * （変わる四角は、呼ぶ側が見る）
+ */
+function flatIn(area: Box, around: Surroundings): boolean {
+  const meets = (b: Box) => overlap(b, area);
   const holds = (b: Box) => b[0] <= area[0] && b[1] <= area[1] && b[2] >= area[2] && b[3] >= area[3];
-  // 飾りが切り抜かれない
-  if (clip !== null && !holds(clip)) return false;
+  const { text, own } = around;
   // 画像・シェーディング（範囲のないものは、ページの全体）
   for (const image of text.images) if (!image.hidden && image.alpha > 0 && (image.box === null || meets(image.box)) && (image.clip === null || meets(image.clip))) return false;
   // 注釈：外観のない蛍光ペンなども、表示するソフトが描く（外観の図形は、下の図形として見る）
-  for (const note of annotations) if (note.visible && !(note.subtype === "Link" && !note.drawn) && meets(note.box)) return false;
+  for (const note of around.annotations) if (note.visible && !(note.subtype === "Link" && !note.drawn) && meets(note.box)) return false;
+  if (around.stay.some(meets)) return false;
   for (let i = 0; i < text.shapes.length; i++) {
-    if (i === own || skip.has(i)) continue;
+    if (i === own || around.skip.has(i)) continue;
     const x = text.shapes[i]!;
     const [filled, stroked] = [x.fill !== null && x.fill.alpha > 0, x.stroke !== null && x.stroke.alpha > 0];
     if (x.hidden || (!filled && !stroked)) continue;
     const half = stroked ? x.stroke!.width / 2 : 0;
     if (!meets([x.box[0] - half, x.box[1] - half, x.box[2] + half, x.box[3] + half]) || (x.clip !== null && !meets(x.clip))) continue;
-    // 範囲ごと覆う、先に描いた、不透明な一色の矩形（ページの地・表の欄の地）の中なら、周りは一色
+    // 範囲ごと覆う、先に描いた、不透明な一色の矩形の中なら、周りは一色
     const upright = x.curves === 0 && x.lines.length >= 16 && x.lines.length <= 20 && x.lines.every((v, k) => Math.abs(v - x.box[k % 2]!) <= 1e-6 * Math.max(1, Math.abs(v)) || Math.abs(v - x.box[2 + (k % 2)]!) <= 1e-6 * Math.max(1, Math.abs(v)));
     const flat = i < own && filled && x.fill!.alpha === 1 && x.fill!.color.space !== "Pattern" && !x.blended && x.mask === null && !x.throughText && !x.fromAnnotation && upright;
     if (!flat || !holds([x.box[0] + half, x.box[1] + half, x.box[2] - half, x.box[3] - half]) || (x.clip !== null && !holds(x.clip))) return false;
   }
   return true;
+}
+
+/**
+ * 四角 quad（飾りの、変わる範囲）の周り（PLAIN_MARGIN の幅）に、ほかの見えるものの境目がなく、同じ編集で動くほかの
+ * 飾りの変わる四角が、重なっていない（DecoratedShape.plain）。clip は、飾りの切り抜き
+ */
+function plainAround(quad: readonly Vector[], around: Surroundings, clip: Box | null): boolean {
+  const box = boxOf(quad);
+  const area: Box = [box[0] - PLAIN_MARGIN, box[1] - PLAIN_MARGIN, box[2] + PLAIN_MARGIN, box[3] + PLAIN_MARGIN];
+  // 飾りが切り抜かれない
+  if (clip !== null && !(clip[0] <= area[0] && clip[1] <= area[1] && clip[2] >= area[2] && clip[3] >= area[3])) return false;
+  // 一緒に動く飾りと重なると（地の色の上の下線）、前の範囲の周りの色は、紙の色ではない
+  if (around.change.some((b) => overlap(b, box))) return false;
+  return flatIn(area, around);
+}
+
+/**
+ * ページの字のインクを囲む矩形（ユーザー空間）：字形の輪郭を囲む矩形。輪郭の分からない字形・塗りのほかの描き方の字は、
+ * 字の送りの範囲 × 書体の高さを、字の大きさの 0.25〜0.5 倍だけ広げた枠。輪郭に何もない字形（空白）は、ない
+ */
+function inkBoxes(text: PageText): Box[] {
+  const out: Box[] = [];
+  for (const c of text.chars) {
+    const known = glyphBox(c.font, c.glyph);
+    if (known === null) continue;
+    const m = c.matrix;
+    let box = known;
+    if (box === undefined || c.renderMode !== 0) {
+      // 字の送り（文字空間の長さ）：送りのベクトルを、行列の横の軸の長さで割る
+      const unit = Math.hypot(m[0], m[1]) || 1;
+      const advance = Math.hypot(c.advance[0], c.advance[1]) / unit;
+      box = [-0.25, -0.5, Math.max(1, advance) + 0.25, 1.25];
+    }
+    let [x0, y0, x1, y1] = [Infinity, Infinity, -Infinity, -Infinity];
+    for (const [x, y] of [[box[0], box[1]], [box[2], box[1]], [box[0], box[3]], [box[2], box[3]]]) {
+      const [ux, uy] = [m[0] * x! + m[2] * y! + m[4], m[1] * x! + m[3] * y! + m[5]];
+      [x0, y0, x1, y1] = [Math.min(x0, ux), Math.min(y0, uy), Math.max(x1, ux), Math.max(y1, uy)];
+    }
+    if (x0 <= x1 && y0 <= y1) out.push([x0, y0, x1, y1]);
+  }
+  return out;
+}
+
+/**
+ * 四角 quad（飾りの、編集の前の範囲）のすぐ外の、周りの色だけが見える所（DecoratedShape.paper）。四角の辺に沿った
+ * 帯（幅は PAPER_REACH。広い方から）のうち、字のインク inks の掛からない、いちばん長い区間で、四角の周りからそこ
+ * までに、見えるものの境目がなく（flatIn）、一緒に動く飾りの変わる四角が掛からない所。なければ null
+ */
+function paperBeside(quad: readonly Vector[], around: Surroundings, inks: readonly Box[]): readonly [Vector, Vector, Vector, Vector] | null {
+  const box = boxOf(quad);
+  for (const reach of PAPER_REACH) {
+    // 辺ごとの帯：下・上（x に沿う）、左・右（y に沿う）
+    const strips: { strip: Box; along: 0 | 1 }[] = [
+      { strip: [box[0], box[1] - reach, box[2], box[1]], along: 0 },
+      { strip: [box[0], box[3], box[2], box[3] + reach], along: 0 },
+      { strip: [box[0] - reach, box[1], box[0], box[3]], along: 1 },
+      { strip: [box[2], box[1], box[2] + reach, box[3]], along: 1 },
+    ];
+    let best: { piece: Box; length: number } | null = null;
+    for (const { strip, along } of strips) {
+      // 帯に沿った向きの、矩形の始まりと終わり
+      const [lo, hi] = [(b: Box) => (along === 0 ? b[0] : b[1]), (b: Box) => (along === 0 ? b[2] : b[3])];
+      // 帯に掛かるインク・一緒に動く飾りの、帯に沿った区間を除いた、いちばん長い区間
+      const blocked = [...inks, ...around.change].filter((b) => overlap(b, strip)).map((b): [number, number] => [lo(b), hi(b)]).sort((p, q) => p[0] - q[0]);
+      let [from, to] = [lo(strip), lo(strip)];
+      let at = lo(strip);
+      for (const [b0, b1] of [...blocked, [hi(strip), hi(strip)] as [number, number]]) {
+        if (b0 - at > to - from) [from, to] = [at, b0];
+        at = Math.max(at, b1);
+      }
+      to = Math.min(to, hi(strip));
+      // 区間は、帯の幅より長いこと（短い区間は、画面で、画素1つも取れない）
+      if (!(to - from > reach) || (best && to - from <= best.length)) continue;
+      const piece: Box = along === 0 ? [from, strip[1], to, strip[3]] : [strip[0], from, strip[2], to];
+      // 四角の周り（PLAIN_MARGIN）から、そこまでが、一色
+      const hull: Box = [Math.min(box[0] - PLAIN_MARGIN, piece[0]), Math.min(box[1] - PLAIN_MARGIN, piece[1]), Math.max(box[2] + PLAIN_MARGIN, piece[2]), Math.max(box[3] + PLAIN_MARGIN, piece[3])];
+      if (flatIn(hull, around)) best = { piece, length: to - from };
+    }
+    if (best) {
+      const [x0, y0, x1, y1] = best.piece;
+      return [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+    }
+  }
+  return null;
 }
 
 /**

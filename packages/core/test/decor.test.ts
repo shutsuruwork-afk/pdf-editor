@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { DocumentEditor, PdfDict, PdfDocument, lineText, type EditResult, type PageEditor, type PdfObject } from "../src";
 import { PdfBuilder, enc } from "./helpers/build";
 import { COURIER, HELVETICA, contentOf, open, type Objects } from "./helpers/edit";
+import { empty, font as trueTypeFont, simple, square } from "./helpers/truetype";
 import { findDecorations, type DecorCandidate } from "../src/edit/decor";
 
 /** 行を、行送り 12 で積む（1つのテキストオブジェクト。行ごとに Td） */
@@ -226,6 +227,45 @@ describe("decorations attached to characters", () => {
       // 切り抜き：動く前も後も、周りごと中にあれば、切り抜かれない
       expect(plain(`${body} q 150 690 100 20 re W n ${underline} Q`)).toBe(true);
       expect(plain(`${body} q 150 690 47 20 re W n ${underline} Q`)).toBe(false);
+      // 一緒に動く飾り：端の続いた下線（語ごとに描いた下線）は、それぞれ塗れる。重なる飾り（地の色の上の下線）は、
+      // 前の範囲の周りの色が、紙の色ではない
+      const both = (content: string) => push(open(content)).decorated!.map((x) => x.plain);
+      expect(both(`${body} 0.5 w 160 698.5 m 190 698.5 l S 190 698.5 m 214 698.5 l S`)).toEqual([true, true]);
+      expect(both(`1 1 0 rg 160 697 24 11 re f 0 g ${body} ${underline}`)).toEqual([false, false]);
+    });
+
+    it("tells where the colour around a decoration can be read: beside it, clear of the ink of the characters", () => {
+      // 字形の分かる書体（a・b は、ベースラインの上の四角。g は、下へ 2 出る四角。幅 6.67、空白 3）。"ggab" は 116.34〜143.02、
+      // その下線は、g の下の端に掛かる
+      const glyphs = [empty, empty, simple([square(10, 0, 600, 700)]), simple([square(20, 0, 560, 700)]), simple([square(10, -200, 600, 500)])];
+      const program = trueTypeFont({ revision: 0x00050000, glyphs, advances: [500, 300, 667, 667, 667], cmap: [[3, 1, { 32: 1, 97: 2, 98: 3, 103: 4 }]], post: [".notdef", "space", "a", "b", "g"] });
+      const widths = Array.from({ length: 72 }, (_, k) => ([97, 98, 103].includes(k + 32) ? 667 : k === 0 ? 300 : 0)).join(" ");
+      const objects: Objects = {
+        20: `<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+Squares /FirstChar 32 /LastChar 103 /Widths [${widths}] /Encoding /WinAnsiEncoding /FontDescriptor 21 0 R >>`,
+        21: "<< /Type /FontDescriptor /FontName /ABCDEF+Squares /Flags 32 /FontBBox [0 -200 700 900] /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 /FontFile2 22 0 R >>",
+        22: ["", String.fromCharCode(...program)],
+      };
+      const resources = "<< /Font << /F1 10 0 R /F2 11 0 R /F3 20 0 R >> >>";
+      const paper = (content: string, word = "ggab") => {
+        const r = insert(open(content, objects, resources), word, "a");
+        expect(r.decorated, content).toHaveLength(1);
+        expect(r.decorated![0]!.plain, content).toBe(true);
+        return r.decorated![0]!.paper.map((q) => q && [...q[0], ...q[2]].map(round));
+      };
+      const line = "BT /F3 10 Tf 100 700 Td (ab ggab ab) Tj";
+      const underline = "0.5 w 116.34 698.5 m 143.02 698.5 l S";
+      // 下線のすぐ下（幅 4）の、g（123.11〜129.01 まで）を避けた、いちばん長い所：a・b の下
+      expect(paper(`${line} ET ${underline}`)).toEqual([[129.01, 694.25, 143.02, 698.25]]);
+      // 下の行の字（上の端 695）が、幅 4 の帯に掛かる：幅 3 の所
+      expect(paper(`${line} 0 -12 Td (bbbbbbbbbbbb) Tj ET ${underline}`)).toEqual([[129.01, 695.25, 143.02, 698.25]]);
+      // 下へ出る字だけの語：下にも上にも、インクのない所がない
+      expect(paper("BT /F3 10 Tf 100 700 Td (ab gg ab) Tj ET 0.5 w 116.34 698.5 m 129.68 698.5 l S", "gg")).toEqual([null]);
+      // そこまでの間に、ほかの図形の境目がある（下線から 2.75 下の、太さ 0.5 の罫線。周りの幅 2.5 には掛からない）：
+      // 幅 4・3 の帯には罫線が掛かる。幅 2 の帯は取れる
+      expect(paper(`${line} ET ${underline} 100 695.25 m 200 695.25 l S`)).toEqual([[129.01, 696.25, 143.02, 698.25]]);
+      // 輪郭の分からない書体（埋め込まれていない）：インクの場所が分からない
+      const r = push(open(`${body} 0.5 w 160 698.5 m 184 698.5 l S`));
+      expect(r.decorated![0]).toMatchObject({ plain: true, paper: [null] });
     });
 
     it("keeps the ground of a word behind the word", () => {

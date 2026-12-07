@@ -1068,7 +1068,7 @@ interface Span {
  * 置き方の輪郭から。輪郭に何もない字形（空白）は null、輪郭の分からない字形は undefined
  */
 const glyphBoxes = new WeakMap<PdfFont, Map<number, readonly [number, number, number, number] | null | undefined>>();
-function glyphBox(font: PdfFont, glyph: FontGlyph): readonly [number, number, number, number] | null | undefined {
+export function glyphBox(font: PdfFont, glyph: FontGlyph): readonly [number, number, number, number] | null | undefined {
   let boxes = glyphBoxes.get(font);
   if (!boxes) glyphBoxes.set(font, (boxes = new Map()));
   if (boxes.has(glyph.code)) return boxes.get(glyph.code);

@@ -52,6 +52,10 @@ export function PageOverlay({ session, page, geometry }: Props) {
     // geometry は描き直すたびに新しい：中身（a〜f と rendered）で比べる
     [echoEditor, snap.echo, geometry.rendered, a, b, c, d, e, f],
   );
+  // 映しを描けなかった：編集の側に知らせる（映しがなければ、描き直しは、打つ手が止まるのを待たない）
+  useEffect(() => {
+    if (echoEditor && snap.echo && !echo) session.unshown(snap.revision);
+  }, [session, echoEditor, snap.echo, snap.revision, echo]);
   // ページの画が届いた版を、編集の側に知らせる（次の編集の映しは、届いた画を基準に始める）
   useEffect(() => {
     if (geometry.rendered !== null) session.rendered(page, geometry.rendered);
@@ -257,6 +261,9 @@ export function PageOverlay({ session, page, geometry }: Props) {
           <g data-echo={snap.revision}>
             {echo.glyphs.map((g, i) => (
               <path key={i} d={g.d} fill={g.fill} />
+            ))}
+            {echo.over.map((r, i) => (
+              <rect key={`over-${i}`} x={r.x} y={r.y} width={r.width} height={r.height} fill={r.fill} />
             ))}
           </g>
         )}
