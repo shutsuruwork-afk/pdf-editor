@@ -1,17 +1,16 @@
 # apps/web
 
 - PDFのロジックは書かない。`packages/` に置き、ここは表示と操作だけ。
-- ユーザーのファイルはブラウザの中だけで処理し、外部に送らない。
 - 画面の仕様は `docs/product/` に従う。そこにない判断をしたら `docs/decisions.md` に記録する。
 
 ## ページの表示
 - 画面は `doc.rewrite()`（保存と同じ、前の版を残さない書き直し）が返したバイト列を描く（見えているもの＝保存されるもの）。
-- 描画は当面 pdf.js に任せ、`src/view/pdfjs.ts` の中に閉じ込める。pdf.js は描くことだけに使い、文書の読み書きには使わない。
+- pdf.js は描くことだけに使い、文書の読み書きには使わない。
 - ページの並びは core のページ木が正。pdf.js のページとは、ページのオブジェクト（番号）で突き合わせる。
 - pdf.js が読む補助データ（CMap・標準書体・wasm）と使用許諾は、`vite.config.ts` が配信先の `pdfjs/` に置く。
 
 ## 編集
-- 文書を変えるのは core の `DocumentEditor` だけ。画面の側の状態（キャレット・選択・知らせ・保存したか）は
+- 画面の側の状態（キャレット・選択・知らせ・保存したか）は
   `src/edit/session.ts` の `EditSession`（React の外の store）が持つ。
 - キャレット・選択・入力は、ページの上に重ねた層（`src/edit/PageOverlay.tsx`）。ページの画には手を入れない。
   座標は `PageGeometry.toView`（ユーザー空間 → ページの枠の CSS px。ページの回転を含む）で移す。
@@ -72,5 +71,4 @@
 
 ## 検査
 - 画面の検査は `test/*.gate.test.ts`（gate だけ。表示は `view`、編集は `edit`。共通の道具は `test/helpers/app.ts`）。本番と同じ `/pdf-editor/` 配下にビルドし、Chromium（Playwright）で開いて
-  画素まで確かめる。配信元以外への通信・GET 以外の通信・読み込みの失敗・エラーは、それだけで失敗にする。
-- `playwright` の版は、CI と手元のブラウザに合わせて固定している。上げるときは `promote.yml` の導入と合わせて確かめる。
+  画素まで確かめる。
