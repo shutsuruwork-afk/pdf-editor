@@ -1,4 +1,4 @@
-# .github
+# .github：main への反映と gate
 
 ## main への反映
 - main を更新するのは `promote` ワークフローだけ。ほかの作業を取り込むときは merge せず rebase する。

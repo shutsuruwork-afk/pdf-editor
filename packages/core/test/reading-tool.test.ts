@@ -1,4 +1,4 @@
-// 研究用の道具：「見ている人の読み取り」の正解を作る（ふだんは走らない）。手順は test/reading/CLAUDE.md。
+// 研究用の道具：「見ている人の読み取り」の正解を作る（ふだんは走らない）。手順は test/reading/README.md。
 //   READING=render PAGES=<ファイル>:<ページ>,… DIR=<作業フォルダ> npx vitest run reading-tool
 //     読み手に渡す画（DIR/img/<id>.png：ページ全体、<id>-a.png・<id>-b.png：半分ずつの拡大）と、対応表（DIR/pages.json）を作る。
 //     ファイルは、コーパスのファイル名か、fixture:<名前>（test/fixtures/layout。Chromium の組版の正解と比べる）。

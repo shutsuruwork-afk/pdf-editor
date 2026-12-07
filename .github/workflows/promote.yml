@@ -1,5 +1,6 @@
 # main への唯一の入口。promote/** に push されたコミットに全検査（gate）をかけ、
 # 通ったときだけ main をそのコミットへ早送りする。検査したものと main に入るものは同一。
+# 手順と、gate・監査の決まりは .github/README.md。
 # main の保護ルールは、ジョブ名 "gate" の成功を必須にする。
 name: promote
 on:

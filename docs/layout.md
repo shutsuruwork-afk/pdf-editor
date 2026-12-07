@@ -65,7 +65,7 @@
 （flagged-wrong）、印の付いた食い違いだけを切り替えて届く一致（reach）、食い違いをすべて切り替えて届く一致（reach-all）。
 
 ほかに：
-- 食い違いを見る道具：読み取りとは `READING=align` の `report.txt`・`view/`（`test/reading/CLAUDE.md`）、
+- 食い違いを見る道具：読み取りとは `READING=align` の `report.txt`・`view/`（`test/reading/README.md`）、
   構造タグとは `LAYOUT_MISSES=<ファイル,…> PAGES=n OUT=<先> npx vitest run layout-misses`。
 - 編集（Phase 2）は推定の行を使う（`src/edit/line.ts`）。行の組み方を変えると、編集できる行や編集の検査の基準
   （`test/corpus/edit-*.tsv`）も変わる。変わったら、理由を確かめてから基準を作り直す。

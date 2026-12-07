@@ -101,20 +101,20 @@ export const rules = [
     name: "読み手の答え・記録に、読み手のモデルの名前を書かない（a・b と呼ぶ）",
     check() {
       const names = /\b(claude|gpt-?\d|gemini|opus|sonnet|haiku|fable|llama|mistral)\b/i;
-      return [...walk("packages/core/test/corpus/reading", () => true), ...walk("packages/core/test/reading", (p) => !p.endsWith("CLAUDE.md"))].flatMap((f) => {
+      return [...walk("packages/core/test/corpus/reading", () => true), ...walk("packages/core/test/reading", (p) => !p.endsWith("README.md"))].flatMap((f) => {
         const m = read(f).match(names);
         return m ? [`${f}: "${m[0]}"`] : [];
       });
     },
   },
   {
-    name: "CLAUDE.md が指すファイルは存在する（文書が古びたら知らせる）",
+    name: "CLAUDE.md・README.md が指すファイルは存在する（文書が古びたら知らせる）",
     check() {
       const bad = [];
       // 道具が作るもの・ほかのリポジトリのもの
       const elsewhere = new Set(["report.txt", "run.sh"]);
       const names = new Set(walk(".", () => true).map((p) => p.split("/").pop()));
-      for (const md of walk(".", (p) => p.endsWith("CLAUDE.md"))) {
+      for (const md of walk(".", (p) => /(^|\/)(CLAUDE|README)\.md$/.test(p))) {
         const dir = dirname(md);
         for (const [, ref] of read(md).matchAll(/`([\w./-]+\.(?:ts|tsx|mts|mjs|json|md|sh|yml|txt|py))`/g)) {
           if (ref.includes("*") || elsewhere.has(ref)) continue;
