@@ -1,4 +1,5 @@
-# gate の独立した検査が使う、pikepdf（libqpdf 同梱。test/tools/content_ops.py）とその依存、fontTools（test/tools/font_dump.py）。
+# gate の独立した検査が使う、pikepdf（libqpdf 同梱。test/tools/content_ops.py）とその依存、fontTools（test/tools/font_dump.py）、
+# pypdfium2（Chrome の描画 PDFium を同梱した、Python の版によらない wheel。test/tools/pdfium_render.py）。
 # 版とハッシュで固定する。CI のランナーの Python（3.12〜3.14、x86_64 の manylinux）の wheel のハッシュを並べている
 # （fontTools は純 Python の wheel も）。
 pikepdf==10.18.4 \
@@ -20,3 +21,5 @@ fonttools==4.69.1 \
     --hash=sha256:845682da756e7d04f194778a9bdde667f34ab12da9d51068fbc752043d125150 \
     --hash=sha256:b5d90b9fac1989a85661c3e4b2a9d482f98b62b7fdc817178f117a26e7329118 \
     --hash=sha256:b8049f31d648732458a4b1c7b2e68b5ce90c7f033961990bf3dbfecfe688343c
+pypdfium2==5.14.0 \
+    --hash=sha256:11f281613fa22313d9c7ab89947665e84eccf8ebe40e1198a84a88352305648d
