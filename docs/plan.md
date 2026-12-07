@@ -54,10 +54,8 @@
    含む）は、実際の描画とコーパスですべて合った（2026-12-07。`docs/fonts.md`）。gate に入れるのは監査役の承認待ち
    （pypdfium2 を requirements に足す。pdf-editor#7）。字を足すとき・既存の字で打つときの確かめにも PDFium を加えた
    （基準表は変わらない）。Acrobat（Edge の内蔵ビューアも同じエンジン）と Apple（Safari・プレビュー）を
-   CI で確かめる道（2026-12-07 に調べた）：Apple の描画（Quartz・CoreGraphics）は、GitHub の macOS の機械（この
-   リポジトリは公開なので無料）で、Swift の小さな道具で描ける（入れる物はない）。ソースは公開されていないので規則は
-   写せない。実際の描画が、どの規則（こちら・poppler・pdf.js・PDFium）と同じグリフを描くかを、コーパスで調べる形に
-   なる。gate の機械は Linux なので、gate の外の検査（macOS の CI）に置く。Acrobat は、Adobe の PDF Services API
+   CI で確かめる道：Apple の描画（Quartz）は、macOS の CI（gate の外。このリポジトリは公開なので無料）で調べるように
+   した。4 つの規則がそろうコードは Apple も同じに描く（`docs/fonts.md`）。Acrobat は、Adobe の PDF Services API
    （クラウドで PDF を画像に書き出す。無料枠は月 500 件）が候補。Adobe の資格情報（ユーザーのアカウント）が要り、
    PDF を Adobe に送る（コーパスは公開の PDF だけ）。
 4. 対象の文書の検査の集まりを作る：Office から書き出した日本語・英語の書類、公的な書式、論文（今のコーパスは
