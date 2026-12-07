@@ -1,16 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { PdfDocument, PdfError, loadPredefined, predefinedResources } from "@pdf-editor/core";
+import { DocWorker, type SessionClient } from "./edit/client";
 import { PageOverlay } from "./edit/PageOverlay";
-import { EditSession, type Snapshot } from "./edit/session";
+import type { DocInfo } from "./edit/protocol";
+import type { Snapshot } from "./edit/session";
 import { canChooseDestination, canPickFile, pickFile, saveFile, type SaveHandle } from "./save";
 import { PdfView, type PageGeometry } from "./view/PdfView";
-import { timed } from "./perf";
 
-type Loaded = { name: string; size: number } & ({ doc: PdfDocument } | { error: string });
+// 文書は、画面の流れでは持たない：読み込み・解析・編集・書き出しは worker（edit/worker.ts。画面を固まらせない）
+type Loaded = { name: string; size: number } & ({ info: DocInfo; worker: DocWorker } | { error: string });
 /** 読めて、中身まで見られる状態になった文書と、そのとき使ったパスワード。id は開くたびに変わる */
 /** 開いたファイルそのもの（保存で上書きする先）。上書きできる形で開けなかったら null */
 type Source = SaveHandle | null;
-type Opened = { doc: PdfDocument; password: string; id: number; source: Source };
+type Opened = { worker: DocWorker; info: DocInfo; password: string; id: number; source: Source };
 let opens = 0;
 
 export function App() {
@@ -26,6 +27,8 @@ export function App() {
 
   const input = useRef<HTMLInputElement>(null);
   const source = useRef<Source>(null);
+  /** 今の文書の worker（別のファイルを開いたら止める） */
+  const current = useRef<DocWorker | null>(null);
 
   async function load(f: File, handle: Source) {
     if (dirty.current && !window.confirm("保存していない変更があります。変更を捨てて、別のファイルを開きますか？")) return;
@@ -36,13 +39,16 @@ export function App() {
     setPassword("");
     setWrongPassword(false);
     setOpened(null);
+    current.current?.terminate();
+    const worker = new DocWorker();
+    current.current = worker;
     try {
-      const doc = PdfDocument.load(data);
-      setFile({ name: f.name, size: f.size, doc });
-      if (!doc.needsPassword && !doc.securityError) setOpened({ doc, password: "", id: ++opens, source: handle });
+      const info = await worker.load(data);
+      setFile({ name: f.name, size: f.size, info, worker });
+      if (!info.needsPassword && !info.securityError) setOpened({ worker, info, password: "", id: ++opens, source: handle });
     } catch (err) {
-      if (!(err instanceof PdfError)) throw err;
-      setFile({ name: f.name, size: f.size, error: err.message });
+      // 読めない文書（core の PdfError。worker が答えた理由）
+      setFile({ name: f.name, size: f.size, error: err instanceof Error ? err.message : String(err) });
     }
   }
 
@@ -63,12 +69,14 @@ export function App() {
     if (f) void load(f, null);
   }
 
-  function onUnlock(e: React.FormEvent) {
+  async function onUnlock(e: React.FormEvent) {
     e.preventDefault();
-    if (!file || !("doc" in file)) return;
-    const ok = file.doc.unlock(password);
+    if (!file || !("info" in file)) return;
+    const { ok, info } = await file.worker.unlock(password);
     setWrongPassword(!ok);
-    if (ok) setOpened({ doc: file.doc, password, id: ++opens, source: source.current });
+    if (!ok) return;
+    setFile({ ...file, info });
+    setOpened({ worker: file.worker, info, password, id: ++opens, source: source.current });
   }
 
   return (
@@ -93,23 +101,23 @@ export function App() {
             ) : (
               <>
                 <dt>PDF のバージョン</dt>
-                <dd>{file.doc.version ?? "（ヘッダーなし）"}</dd>
+                <dd>{file.info.version ?? "（ヘッダーなし）"}</dd>
                 <dt>ページ数</dt>
-                <dd>{file.doc.getPages().length}</dd>
-                {file.doc.recovered && <dd>※ 目次（xref）が壊れていたため、ファイル全体から組み立て直しました</dd>}
-                {file.doc.isEncrypted && (
+                <dd>{file.info.pages?.length ?? "（読めません）"}</dd>
+                {file.info.recovered && <dd>※ 目次（xref）が壊れていたため、ファイル全体から組み立て直しました</dd>}
+                {file.info.isEncrypted && (
                   <>
                     <dt>暗号化</dt>
                     <dd>
-                      {file.doc.securityError
-                        ? `対応していない方式です（${file.doc.securityError}）`
-                        : file.doc.needsPassword
+                      {file.info.securityError
+                        ? `対応していない方式です（${file.info.securityError}）`
+                        : file.info.needsPassword
                           ? "パスワードが必要です"
-                          : `解除済み（R${file.doc.security?.revisionNumber}${file.doc.security?.isOwner ? "・所有者" : ""}）`}
+                          : `解除済み（R${file.info.security?.revisionNumber}${file.info.security?.isOwner ? "・所有者" : ""}）`}
                     </dd>
-                    {file.doc.needsPassword && (
+                    {file.info.needsPassword && (
                       <dd>
-                        <form onSubmit={onUnlock}>
+                        <form onSubmit={(e) => void onUnlock(e)}>
                           <input
                             type="password"
                             aria-label="パスワード"
@@ -129,7 +137,7 @@ export function App() {
         )}
       </header>
       {opened && file ? (
-        <Workspace key={opened.id} doc={opened.doc} password={opened.password} name={file.name} source={opened.source} onDirty={setDirty} />
+        <Workspace key={opened.id} worker={opened.worker} info={opened.info} password={opened.password} name={file.name} source={opened.source} onDirty={setDirty} />
       ) : (
         <main />
       )}
@@ -152,21 +160,20 @@ const idle = () => IDLE;
 
 type View = { data: Uint8Array; revision: number } | { error: string };
 
-/** 画面に描くバイト列：保存と同じ、前の版を残さない書き直し（見えているもの＝保存されるもの） */
-function render(doc: PdfDocument, revision: number): View {
+/** 画面に描くバイト列：保存と同じ、前の版を残さない書き直し（見えているもの＝保存されるもの）。worker が書き出す */
+async function render(worker: DocWorker): Promise<View> {
   try {
-    return { data: timed("rewrite", () => doc.rewrite()), revision };
+    return await worker.render();
   } catch (err) {
     // 書き出せない文書（カタログがないなど）は、描くものもない
-    if (!(err instanceof PdfError)) throw err;
-    return { error: err.message };
+    return { error: err instanceof Error ? err.message : String(err) };
   }
 }
 
 /** 開いた文書の表示と編集 */
-function Workspace({ doc, password, name, source, onDirty }: { doc: PdfDocument; password: string; name: string; source: Source; onDirty: (dirty: boolean) => void }) {
+function Workspace({ worker, info, password, name, source, onDirty }: { worker: DocWorker; info: DocInfo; password: string; name: string; source: Source; onDirty: (dirty: boolean) => void }) {
   // 編集は、字を読むための表（CJK の CMap など）を読み込んでから始める。表示は待たない
-  const [session, setSession] = useState<EditSession | null>(null);
+  const [session, setSession] = useState<SessionClient | null>(null);
   // 書体にない字を似た書体で補うか（既定は補う。ブラウザに覚える）
   const [similar, setSimilar] = useState(() => localStorage.getItem(SIMILAR_KEY) !== "off");
   useEffect(() => {
@@ -174,48 +181,55 @@ function Workspace({ doc, password, name, source, onDirty }: { doc: PdfDocument;
     localStorage.setItem(SIMILAR_KEY, similar ? "on" : "off");
   }, [session, similar]);
   const [unavailable, setUnavailable] = useState<string | null>(null);
+  const initialSimilar = useRef(similar);
   useEffect(() => {
     let cancelled = false;
-    (async () => {
-      await loadPredefined(predefinedResources(doc));
-      if (!cancelled) setSession(new EditSession(doc));
-    })().catch((err: unknown) => {
-      if (!cancelled) setUnavailable(err instanceof Error ? err.message : String(err));
-    });
+    worker.start(initialSimilar.current).then(
+      (s) => {
+        if (!cancelled) setSession(s);
+      },
+      (err: unknown) => {
+        if (!cancelled) setUnavailable(err instanceof Error ? err.message : String(err));
+      },
+    );
     return () => {
       cancelled = true;
     };
-  }, [doc]);
+  }, [worker]);
 
   const snap = useSyncExternalStore(session?.subscribe ?? noSubscription, session?.getSnapshot ?? idle);
-  const pages = useMemo(() => {
-    try {
-      return doc.getPages().map((p) => ({ ref: p.ref }));
-    } catch (err) {
-      if (!(err instanceof PdfError)) throw err;
-      return [];
-    }
-  }, [doc]);
+  const pages = useMemo(() => info.pages ?? [], [info]);
 
   // 最初の版はすぐに描く。編集のあとは、書き直しにかかる時間だけ打鍵が止まるのを待って描き直す
-  // （小さな文書では毎回すぐ、大きな文書では打ち終えてから）
-  const first = useMemo(() => render(doc, 0), [doc]);
+  // （小さな文書では毎回すぐ、大きな文書では打ち終えてから）。描くのは、届いた中でいちばん新しい版
   const [latest, setLatest] = useState<View | null>(null);
   const cost = useRef(0);
+  const shown = useRef(-1);
+  const show = useCallback((v: View) => {
+    const revision = "error" in v ? 0 : v.revision;
+    if (revision < shown.current) return;
+    shown.current = revision;
+    setLatest(v);
+  }, []);
+  useEffect(() => {
+    void render(worker).then(show);
+  }, [worker, show]);
   useEffect(() => {
     if (snap.revision === 0) return;
     const timer = setTimeout(
       () => {
         const started = performance.now();
-        setLatest(render(doc, snap.revision));
-        cost.current = performance.now() - started;
+        void render(worker).then((v) => {
+          cost.current = performance.now() - started;
+          show(v);
+        });
       },
-      // 打った字をすぐ映しているあいだは、打つ手が止まるまで描き直しを待つ（打つたびに画面を止めない）
+      // 打った字をすぐ映しているあいだは、打つ手が止まるまで描き直しを待つ（打つたびに描き直さない）
       snap.echo ? Math.max(ECHO_WAIT, cost.current) : Math.min(250, cost.current),
     );
     return () => clearTimeout(timer);
-  }, [doc, snap.revision, snap.echo]);
-  const view = latest ?? first;
+  }, [worker, show, snap.revision, snap.echo]);
+  const view = latest;
 
   useEffect(() => {
     onDirty(snap.dirty);
@@ -234,13 +248,13 @@ function Workspace({ doc, password, name, source, onDirty }: { doc: PdfDocument;
   const save = useCallback(
     async (choose = false) => {
       if (!session) return;
-      const revision = session.getSnapshot().revision;
       setSaving(true);
       try {
-        const result = await saveFile(doc.rewrite(), name, handle.current, choose);
+        const written = await worker.render();
+        const result = await saveFile(written.data, name, handle.current, choose);
         if (result.status === "cancelled") return;
         handle.current = result.handle;
-        session.saved(revision);
+        session.saved(written.revision);
         session.notify(result.status === "downloaded" ? `「${name}」としてダウンロードしました。` : `「${result.name}」に保存しました。`);
       } catch (err) {
         session.notify(`保存できませんでした：${err instanceof Error ? err.message : String(err)}`);
@@ -248,7 +262,7 @@ function Workspace({ doc, password, name, source, onDirty }: { doc: PdfDocument;
         setSaving(false);
       }
     },
-    [doc, name, session],
+    [worker, name, session],
   );
 
   // 文書全体のキー：保存、取り消し、やり直し（ほかの入力欄にフォーカスがあるときの取り消しは、その欄のもの）
@@ -297,7 +311,7 @@ function Workspace({ doc, password, name, source, onDirty }: { doc: PdfDocument;
         if (!(e.target as Element).closest("[data-overlay], .toolbar")) session?.clear();
       }}
     >
-      {"error" in view ? (
+      {!view ? null : "error" in view ? (
         <p role="alert">この文書は書き出せないため、表示できません：{view.error}</p>
       ) : (
         <>
@@ -335,7 +349,7 @@ function Workspace({ doc, password, name, source, onDirty }: { doc: PdfDocument;
               </p>
             )}
           </div>
-          <PdfView data={view.data} password={password} pages={pages} source={doc} revision={view.revision} overlay={session ? overlay : undefined} />
+          <PdfView data={view.data} password={password} pages={pages} source={worker} revision={view.revision} overlay={session ? overlay : undefined} />
         </>
       )}
     </main>

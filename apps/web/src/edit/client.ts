@@ -1,0 +1,403 @@
+// 画面の流れの、文書と編集の窓口。文書は worker（worker.ts）が持ち、ここは操作を送り、編集の状態（Snapshot）と
+// ページの写し（PageView）を受け取って、画面に渡す。点から行を探す・選んだ文字列を写すなど、すぐ答えの要るものは、
+// 写しで答える（core の同じ関数。答えは worker と変わらない）。
+import { linePoint, locateLine, nearestStop, neighbourLine, paragraphIndex, textBetween, unpackOutline, type EditableLine, type LineLock, type PageViewData, type PathSegment, type Position, type Vector, type ViewChar } from "@pdf-editor/core";
+import { ordered } from "./lines";
+import { navDrag, navLine, navMove, navParagraph, navPress, navToEdge, type Nav } from "./navigate";
+import type { DocInfo, FromWorker, LocalFontInfo, SessionCall, ToWorker } from "./protocol";
+import type { Snapshot } from "./session";
+
+/** ページの写し：行・段落・字（描くのに要るものだけ） */
+export class PageView {
+  readonly index: number;
+  readonly bounds: readonly [number, number, number, number];
+  readonly lines: readonly EditableLine[];
+  readonly paragraphs: readonly (readonly number[])[];
+  /** 字：映しで描く行の字だけ（ほかは空き。PageViewData.chars） */
+  readonly text: { readonly chars: readonly (ViewChar | undefined)[] };
+
+  constructor(
+    data: PageViewData,
+    private readonly outlines: OutlineStore,
+  ) {
+    this.index = data.index;
+    this.bounds = data.bounds;
+    this.lines = data.lines;
+    this.paragraphs = data.paragraphs;
+    this.text = { chars: data.chars };
+    outlines.add(data.outlines);
+  }
+
+  /** 字（chars の番号）の字形の輪郭（文字空間）。分からなければ null */
+  outline(char: number): PathSegment[] | null {
+    return this.outlines.get(this.text.chars[char]?.outline ?? -1);
+  }
+
+  paragraphOf(line: number): number {
+    return paragraphIndex(this.paragraphs, line);
+  }
+
+  locate(point: Vector, reach = 0): { line: number; index: number } | null {
+    return locateLine(this.lines, point, reach);
+  }
+
+  nearestStop(line: number, point: Vector): number {
+    return nearestStop(this.lines[line]!, point);
+  }
+
+  neighbour(line: number, step: 1 | -1, s: number): { line: number; index: number } | null {
+    return neighbourLine(this.lines, line, step, s);
+  }
+
+  textBetween(from: Position, to: Position): string {
+    return textBetween(this, from, to);
+  }
+
+  static point(line: EditableLine, s: number, t: number): Vector {
+    return linePoint(line, s, t);
+  }
+}
+
+/** 届いた字形の輪郭（worker の OutlineTable の番号で。どの写しでも同じ番号は同じ輪郭） */
+export class OutlineStore {
+  private readonly packed = new Map<number, Float64Array>();
+  private readonly unpacked = new Map<number, PathSegment[]>();
+
+  add(outlines: PageViewData["outlines"]): void {
+    for (const [id, data] of outlines) this.packed.set(id, data);
+  }
+
+  get(id: number): PathSegment[] | null {
+    if (id < 0) return null;
+    let path = this.unpacked.get(id);
+    if (!path) {
+      const data = this.packed.get(id);
+      if (!data) return null;
+      this.unpacked.set(id, (path = unpackOutline(data)));
+    }
+    return path;
+  }
+}
+
+/** 文書を持つ worker との行き来：問いに答えを結ぶ・計測の印を写す・パソコンのフォントの問い合わせに答える */
+export class DocWorker {
+  private readonly worker = new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });
+  private next = 0;
+  private readonly replies = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
+  /** 編集の状態・ページの写しを受け取る（SessionClient） */
+  onSession: ((m: Extract<FromWorker, { type: "snapshot" | "view" | "ack" }>) => void) | null = null;
+  /** パソコンのフォント（問い合わせで見つかったもの。worker が中身を取り寄せる） */
+  private localFonts: { blob(): Promise<Blob> }[] = [];
+
+  constructor() {
+    this.worker.onmessage = (e: MessageEvent<FromWorker>) => this.receive(e.data);
+    // worker の中の思わぬ誤りは、画面の流れの誤りとして見せる（黙って止まらない）
+    this.worker.onerror = (e) => {
+      setTimeout(() => {
+        throw new Error(`worker: ${e.message}`);
+      });
+    };
+  }
+
+  send(message: ToWorker, transfer: Transferable[] = []): void {
+    this.worker.postMessage(message, transfer);
+  }
+
+  /** 答えのある問い */
+  ask<T>(make: (id: number) => ToWorker, transfer: Transferable[] = []): Promise<T> {
+    const id = ++this.next;
+    return new Promise<T>((resolve, reject) => {
+      this.replies.set(id, { resolve: resolve as (v: unknown) => void, reject });
+      this.send(make(id), transfer);
+    });
+  }
+
+  terminate(): void {
+    this.worker.terminate();
+  }
+
+  load(data: Uint8Array): Promise<DocInfo> {
+    const localFonts = typeof (globalThis as { queryLocalFonts?: unknown }).queryLocalFonts === "function";
+    return this.ask((id) => ({ type: "load", id, data, localFonts }), [data.buffer]);
+  }
+
+  unlock(password: string): Promise<{ ok: boolean; info: DocInfo }> {
+    return this.ask((id) => ({ type: "unlock", id, password }));
+  }
+
+  /** 描く・保存するバイト列（前の版を残さない書き直し）と、その版 */
+  render(): Promise<{ data: Uint8Array; revision: number }> {
+    return this.ask((id) => ({ type: "render", id }));
+  }
+
+  /** 編集を始める */
+  async start(similar: boolean): Promise<SessionClient> {
+    const first = await this.ask<Snapshot>((id) => ({ type: "start", id, similar }));
+    return new SessionClient(this, first);
+  }
+
+  private receive(m: FromWorker): void {
+    switch (m.type) {
+      case "reply": {
+        const r = this.replies.get(m.id);
+        this.replies.delete(m.id);
+        if (m.error !== undefined) r?.reject(new Error(m.error));
+        else r?.resolve(m.value);
+        return;
+      }
+      case "snapshot":
+      case "view":
+      case "ack":
+        this.onSession?.(m);
+        return;
+      case "measure":
+        performance.measure(m.name, { start: m.start - performance.timeOrigin, end: m.end - performance.timeOrigin });
+        return;
+      case "localFonts": {
+        const query = (globalThis as { queryLocalFonts?: (o?: { postscriptNames?: string[] }) => Promise<(LocalFontInfo & { blob(): Promise<Blob> })[]> }).queryLocalFonts;
+        if (!query) return this.send({ type: "localFonts", id: m.id, fonts: null });
+        query.call(globalThis, m.postscriptNames ? { postscriptNames: [...m.postscriptNames] } : undefined).then(
+          (fonts) => {
+            const base = this.localFonts.length;
+            this.localFonts.push(...fonts);
+            this.send({ type: "localFonts", id: m.id, fonts: fonts.map((f, i) => ({ postscriptName: f.postscriptName, fullName: f.fullName, family: f.family, index: base + i })) });
+          },
+          () => this.send({ type: "localFonts", id: m.id, fonts: null }),
+        );
+        return;
+      }
+      case "localFontData": {
+        const font = this.localFonts[m.index];
+        if (!font) return this.send({ type: "localFontData", id: m.id, data: null });
+        font
+          .blob()
+          .then((b) => b.arrayBuffer())
+          .then(
+            (data) => this.send({ type: "localFontData", id: m.id, data }, [data]),
+            () => this.send({ type: "localFontData", id: m.id, data: null }),
+          );
+        return;
+      }
+    }
+  }
+}
+
+/**
+ * 編集の窓口（画面の流れ）。EditSession と同じ操作を持ち、worker に送る。編集の状態は、worker から届いたもの。
+ * キャレット・選択を動かす操作（押す・なぞる・矢印など）は、worker が先の操作をすべて行い終えていて、ページの写しが
+ * 今の版なら、worker と同じ計算（navigate.ts）で、ここで先に動かして見せる（待たせない。worker の答えも同じになる）。
+ */
+export class SessionClient {
+  private snapshot: Snapshot;
+  private readonly listeners = new Set<() => void>();
+  /** ページの写し（いちばん新しく届いたもの）と、それが今のものか（worker が古いと知らせたら取り直す） */
+  private readonly views = new Map<number, { view: PageView; current: boolean }>();
+  private readonly outlines = new OutlineStore();
+  /** 写しを頼んで、まだ届いていないページ */
+  private readonly requested = new Set<number>();
+  private similarValue = true;
+  /** 送った操作の番号・worker が行い終えた番号・ここで先に動かした最後の操作・先に動かせなかった最後の操作 */
+  private sent = 0;
+  private done = 0;
+  private predicted = 0;
+  private unpredicted = 0;
+
+  constructor(
+    private readonly link: DocWorker,
+    first: Snapshot,
+  ) {
+    this.snapshot = first;
+    link.onSession = (m) => this.receive(m);
+  }
+
+  readonly subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  };
+
+  readonly getSnapshot = (): Snapshot => this.snapshot;
+
+  get similar(): boolean {
+    return this.similarValue;
+  }
+
+  set similar(value: boolean) {
+    this.similarValue = value;
+    this.link.send({ type: "similar", value });
+  }
+
+  private changed(): void {
+    for (const l of this.listeners) l();
+  }
+
+  private receive(m: Extract<FromWorker, { type: "snapshot" | "view" | "ack" }>): void {
+    if (m.type === "ack") {
+      this.done = m.seq;
+      return;
+    }
+    if (m.type === "snapshot") {
+      this.done = m.seq;
+      for (const index of m.stale) {
+        const known = this.views.get(index);
+        if (known) known.current = false;
+      }
+      for (const v of m.views) this.views.set(v.index, { view: new PageView(v, this.outlines), current: true });
+      // ここで先に動かしたキャレット・選択に、worker がまだ追いついていなければ、それを残す
+      this.snapshot = m.seq >= this.predicted ? m.snapshot : { ...m.snapshot, selection: this.snapshot.selection, ghost: this.snapshot.ghost, notice: this.snapshot.notice };
+    } else {
+      this.requested.delete(m.index);
+      if (m.view) this.views.set(m.index, { view: new PageView(m.view, this.outlines), current: true });
+      // 写しが届いた：画面に描き直させる（編集の状態は同じなので、写しの届いたことを新しい状態として渡す）
+      this.snapshot = { ...this.snapshot };
+    }
+    this.changed();
+  }
+
+  /**
+   * 操作を worker に送る。predict があり、worker が先に動かせなかった操作をすべて行い終えていれば、その答えをここで
+   * 先に置く（predict が undefined を返したら、写しがなく、先には動かせない）
+   */
+  private call(c: SessionCall, predict?: (() => Nav | undefined) | "neutral"): void {
+    const seq = ++this.sent;
+    if (predict === "neutral") {
+      // キャレット・選択を変えない操作：先に動かすのを妨げない
+      this.link.send({ type: "call", seq, ...c } as ToWorker);
+      return;
+    }
+    const nav = predict && this.done >= this.unpredicted ? predict() : undefined;
+    if (nav === undefined) this.unpredicted = seq;
+    else {
+      this.predicted = seq;
+      if (nav) {
+        this.snapshot =
+          nav.kind === "set"
+            ? { ...this.snapshot, selection: nav.selection }
+            : { ...this.snapshot, selection: nav.selection, ghost: null, notice: nav.locked ? this.snapshot.notice : null };
+        this.changed();
+      }
+    }
+    this.link.send({ type: "call", seq, ...c } as ToWorker);
+  }
+
+  /** 今の写し（先に動かすのに使う。なければ undefined：先には動かせない） */
+  private current(index: number | undefined): PageView | null | undefined {
+    if (index === undefined) return null;
+    const known = this.views.get(index);
+    return known?.current ? known.view : undefined;
+  }
+
+  /**
+   * ページの写し。今のものがなければ頼んでおき、届いていればいちばん新しいもの（古くても、編集したページ以外は
+   * 中身が同じ）を返す。まだ何も届いていなければ null
+   */
+  page(index: number): PageView | null {
+    const known = this.views.get(index);
+    if (!known?.current && !this.requested.has(index)) {
+      this.requested.add(index);
+      this.link.send({ type: "page", index });
+    }
+    return known?.view ?? null;
+  }
+
+  /** 点（ユーザー空間）にある行。reach は行の枠からの許す距離 */
+  hit(page: number, point: Vector, reach: number): { line: number; index: number; locked: LineLock | null } | null {
+    const p = this.page(page);
+    const at = p?.locate(point, reach);
+    if (!p || !at) return null;
+    return { ...at, locked: p.lines[at.line]!.locked };
+  }
+
+  /** 押した。このページの行にキャレット（選択）が置かれるか（写しで答える。置くのは worker）を返す */
+  press(page: number, point: Vector, reach: number, mode: "caret" | "extend" | "word" | "paragraph"): boolean {
+    const at = this.hit(page, point, reach);
+    this.call({ method: "press", args: [page, point, reach, mode] }, () => {
+      const p = this.current(page);
+      return p === undefined ? undefined : navPress(p, page, point, reach, mode, this.snapshot.selection);
+    });
+    return !!at && !at.locked;
+  }
+
+  drag(page: number, point: Vector): void {
+    this.call({ method: "drag", args: [page, point] }, () => {
+      const sel = this.snapshot.selection;
+      const p = sel?.page === page ? this.current(page) : null;
+      return p === undefined ? undefined : navDrag(p, page, point, sel);
+    });
+  }
+
+  clear(): void {
+    this.call({ method: "clear", args: [] }, () => {
+      const s = this.snapshot;
+      return s.selection || s.ghost || s.notice ? { kind: "show", selection: null } : null;
+    });
+  }
+
+  notify(text: string): void {
+    this.call({ method: "notify", args: [text] });
+  }
+
+  /** 選択のあるページの写しで、先に動かす */
+  private onSelection(nav: (p: PageView | null, sel: Snapshot["selection"]) => Nav): () => Nav | undefined {
+    return () => {
+      const sel = this.snapshot.selection;
+      const p = this.current(sel?.page);
+      return p === undefined ? undefined : nav(p, sel);
+    };
+  }
+
+  move(step: 1 | -1, extend: boolean, unit: "element" | "word" = "element"): void {
+    this.call({ method: "move", args: [step, extend, unit] }, this.onSelection((p, sel) => navMove(p, sel, step, extend, unit)));
+  }
+
+  moveToEdge(edge: "start" | "end", extend: boolean): void {
+    this.call({ method: "moveToEdge", args: [edge, extend] }, this.onSelection((p, sel) => navToEdge(p, sel, edge, extend)));
+  }
+
+  moveLine(step: 1 | -1, extend = false): void {
+    this.call({ method: "moveLine", args: [step, extend] }, this.onSelection((p, sel) => navLine(p, sel, step, extend)));
+  }
+
+  selectParagraph(): void {
+    this.call({ method: "selectParagraph", args: [] }, this.onSelection((p, sel) => navParagraph(p, sel)));
+  }
+
+  /** 選んでいる文字列（写しで答える。行の切れ目は文のとおりに、段落の切れ目は改行で） */
+  selectedText(): string {
+    const sel = this.snapshot.selection;
+    const page = sel ? this.views.get(sel.page)?.view : undefined;
+    if (!sel || !page) return "";
+    for (const at of [sel.anchor, sel.focus]) {
+      const line = page.lines[at.line];
+      if (!line || line.locked || at.index > line.elements.length) return "";
+    }
+    return page.textBetween(...ordered(sel));
+  }
+
+  insert(text: string): void {
+    this.call({ method: "insert", args: [text] });
+  }
+
+  remove(step: 1 | -1, unit: "element" | "word" = "element"): void {
+    this.call({ method: "remove", args: [step, unit] });
+  }
+
+  undo(): void {
+    this.call({ method: "undo", args: [] });
+  }
+
+  redo(): void {
+    this.call({ method: "redo", args: [] });
+  }
+
+  saved(revision: number): void {
+    this.call({ method: "saved", args: [revision] }, "neutral");
+  }
+
+  rendered(page: number, revision: number): void {
+    this.call({ method: "rendered", args: [page, revision] }, "neutral");
+  }
+
+  unshown(revision: number): void {
+    this.call({ method: "unshown", args: [revision] }, "neutral");
+  }
+}

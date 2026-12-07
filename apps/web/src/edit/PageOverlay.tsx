@@ -3,11 +3,12 @@
 // 編集した行を描いて見せる：echo.ts）。入力は、キャレットの位置に置いた見えない
 // textarea で受ける（IME の候補の窓がキャレットのそばに出る。変換中の文字列は、その textarea を見せて表示する）。
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { PageEditor, type EditableLine, type Vector } from "@pdf-editor/core";
+import type { EditableLine, Vector } from "@pdf-editor/core";
 import type { PageGeometry } from "../view/PdfView";
 import { drawEcho, paintEcho } from "./echo";
 import { timed } from "../perf";
-import { ordered, type EditSession } from "./session";
+import { PageView, type SessionClient } from "./client";
+import { ordered } from "./lines";
 
 /** 行の枠から、これだけ離れたところまでを行の上とみなす（CSS px） */
 const REACH = 5;
@@ -18,7 +19,7 @@ const MULTI_CLICK_DISTANCE = 5;
 const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 
 interface Props {
-  session: EditSession;
+  session: SessionClient;
   page: number;
   geometry: PageGeometry;
 }
@@ -102,22 +103,15 @@ export function PageOverlay({ session, page, geometry }: Props) {
   let caret: { top: Vector; bottom: Vector } | null = null;
   if (selection && line) {
     const s = line.stops[selection.focus.index] ?? line.stops[line.stops.length - 1]!;
-    caret = { top: toView(PageEditor.point(line, s, line.baseline - line.ascent)), bottom: toView(PageEditor.point(line, s, line.baseline + line.descent)) };
+    caret = { top: toView(PageView.point(line, s, line.baseline - line.ascent)), bottom: toView(PageView.point(line, s, line.baseline + line.descent)) };
   } else if (ghost) caret = { top: toView(ghost.top), bottom: toView(ghost.bottom) };
 
-  // 見えているページ（画が描かれたもの）は、手が空いているときに字と行を先に読んでおく（初めてポインターを載せた・
-  // 押したときに、大きな書体の展開などで画面が止まらないように）
+  // 見えているページ（画が描かれたもの）は、字と行を先に読んでおく（worker が読む。初めてポインターを載せた・押した
+  // ときに待たないように）
   const visible = geometry.rendered !== null;
   useEffect(() => {
-    if (!visible) return;
-    const ahead = () => void session.page(page);
-    if (typeof requestIdleCallback === "function") {
-      const id = requestIdleCallback(ahead, { timeout: 2000 });
-      return () => cancelIdleCallback(id);
-    }
-    const id = setTimeout(ahead, 200); // requestIdleCallback のないブラウザ（Safari）
-    return () => clearTimeout(id);
-  }, [session, page, visible]);
+    if (visible) session.page(page);
+  }, [session, page, visible, snap.revision]);
 
   // 入力を受ける textarea に、キャレットがある間はフォーカスを置く
   useEffect(() => {
@@ -139,7 +133,7 @@ export function PageOverlay({ session, page, geometry }: Props) {
   const box = (l: EditableLine, from: number, to: number): string => {
     const top = l.baseline - l.ascent;
     const bottom = l.baseline + l.descent;
-    return [PageEditor.point(l, from, top), PageEditor.point(l, to, top), PageEditor.point(l, to, bottom), PageEditor.point(l, from, bottom)]
+    return [PageView.point(l, from, top), PageView.point(l, to, top), PageView.point(l, to, bottom), PageView.point(l, from, bottom)]
       .map(toView)
       .map((p) => `${p[0].toFixed(2)},${p[1].toFixed(2)}`)
       .join(" ");
@@ -154,8 +148,8 @@ export function PageOverlay({ session, page, geometry }: Props) {
     const again = now - k.time < MULTI_CLICK_MS && Math.hypot(ev.clientX - k.x, ev.clientY - k.y) < MULTI_CLICK_DISTANCE;
     clicks.current = { time: now, x: ev.clientX, y: ev.clientY, count: again ? k.count + 1 : 1 };
     const count = clicks.current.count;
-    session.press(page, pointOf(ev), REACH / unit, ev.shiftKey ? "extend" : count === 2 ? "word" : count >= 3 ? "paragraph" : "caret");
-    if (session.getSnapshot().selection?.page === page) {
+    const selects = session.press(page, pointOf(ev), REACH / unit, ev.shiftKey ? "extend" : count === 2 ? "word" : count >= 3 ? "paragraph" : "caret");
+    if (selects) {
       dragging.current = count === 1;
       root.current!.setPointerCapture(ev.pointerId);
     }

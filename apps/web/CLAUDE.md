@@ -4,21 +4,33 @@
 - ユーザーのファイルはブラウザの中だけで処理し、外部に送らない。
 - 画面の仕様は `docs/product/` に従う。そこにない判断をしたら `docs/decisions.md` に記録する。
 
+## 文書を持つ流れ（worker）
+- 文書（`PdfDocument`・`DocumentEditor`）と編集の状態（`EditSession`）は、文書を持つ worker（`src/edit/worker.ts`）に置く。
+  画面の流れ（main thread）では core の重い処理（読み込み・解析・編集・書き出し）を呼ばない（画面が固まる）。
+- 画面の流れの窓口は `src/edit/client.ts`：`DocWorker`（開く・パスワード・書き出し）と `SessionClient`（`EditSession`
+  と同じ操作を worker に送り、編集の状態 `Snapshot` を受け取る）。やりとりの形は `src/edit/protocol.ts`。
+- 画面が描く・行を探すのに使うのは、ページの写し（`PageView`。core の `pageView`：行・段落・字の位置と色・字形の
+  輪郭）。worker は、写しを作ったページの編集器が作り直されたら（版が変わらないこともある）、古いと知らせる。
+- キャレット・選択の動かし方は `src/edit/navigate.ts`（worker と画面が同じ関数で決める）。worker が先の操作を
+  すべて行い終えていて写しが今のものなら、画面が先に動かして見せ、worker の答えで確かめる（操作に通し番号）。
+- 行と選択の小さな関数（`lineKey` など）は `src/edit/lines.ts`（画面の流れに core の重い部分を引き込まない）。
+
 ## ページの表示
-- 画面は `doc.rewrite()`（保存と同じ、前の版を残さない書き直し）が返したバイト列を描く（見えているもの＝保存されるもの）。
+- 画面は `doc.rewrite()`（保存と同じ、前の版を残さない書き直し。worker が行い、その版と一緒に返す）が返したバイト列を
+  描く（見えているもの＝保存されるもの）。
 - 描画は当面 pdf.js に任せ、`src/view/pdfjs.ts` の中に閉じ込める。pdf.js は描くことだけに使い、文書の読み書きには使わない。
 - ページの並びは core のページ木が正。pdf.js のページとは、ページのオブジェクト（番号）で突き合わせる。
 - pdf.js が読む補助データ（CMap・標準書体・wasm）と使用許諾は、`vite.config.ts` が配信先の `pdfjs/` に置く。
 
 ## 編集
-- 文書を変えるのは core の `DocumentEditor` だけ。画面の側の状態（キャレット・選択・知らせ・保存したか）は
-  `src/edit/session.ts` の `EditSession`（React の外の store）が持つ。
+- 文書を変えるのは core の `DocumentEditor` だけ。編集の側の状態（キャレット・選択・知らせ・保存したか）は
+  `src/edit/session.ts` の `EditSession`（worker の中）が持つ。
 - キャレット・選択・入力は、ページの上に重ねた層（`src/edit/PageOverlay.tsx`）。ページの画には手を入れない。
   座標は `PageGeometry.toView`（ユーザー空間 → ページの枠の CSS px。ページの回転を含む）で移す。
 - 入力は、キャレットの位置に置いた見えない入力欄（`.edit-input`）で受ける。IME の変換中の字は、確定まで文書に入れない。
 - 字の出し入れは、どれも `PageEditor.edit`・`erase`（段落の編集）に渡す。行をまたぐ選択・改行・段落をつなぐのも
   同じ入口。折り返しや行の数を、画面の側で決めない：編集の後のキャレットは、結果の `position` を使う。
-  写す文字列は `PageEditor.textBetween`。
+  写す文字列は `textBetween`（画面ではページの写しで答える）。
 - 行が増えたときの知らせは、結果の `overlap`（下のものに重なった。送れなかった理由 `held` を添える）と `outside`
   （ページの外に出た）のときだけ。`held` だけでは知らせない（後ろを送りきれなくても、空いた所に収まっている）。
   字に付いた飾りを、字と一緒に動かしきれなかったとき（`left`）も知らせる。
@@ -69,8 +81,8 @@
   固まった時間と、その内訳を測り、予算と比べる（CI では作業の要約に表を出す）。行を足して後ろを送る改行も、
   同じに測る（映しが出ること・描き直しと同じに見えること）。目標は、打った字が 0.1 秒以内に見え、画面が
   0.05 秒以上固まらないこと。
-- 重い処理を画面の流れ（main thread）でしない。ページの描画は pdf.js の描画用の worker（`rendererSrc`）。ページの解析は、
-  見えたページを手が空いたときに先に読む（`requestIdleCallback`）。
+- 重い処理を画面の流れ（main thread）でしない。文書の処理は文書を持つ worker、ページの描画は pdf.js の描画用の worker
+  （`rendererSrc`）。見えたページの写しは、画が描かれたら worker に頼んでおく。
 
 ## 検査
 - 画面の検査は `test/*.gate.test.ts`（gate だけ。表示は `view`、編集は `edit`。共通の道具は `test/helpers/app.ts`）。本番と同じ `/pdf-editor/` 配下にビルドし、Chromium（Playwright）で開いて

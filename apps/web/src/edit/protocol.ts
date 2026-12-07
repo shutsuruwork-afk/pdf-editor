@@ -1,0 +1,76 @@
+// 画面の流れ（main thread）と、文書を持つ流れ（worker.ts）の間のやりとり。文書の読み込み・解析・編集・書き出しは
+// すべて worker で行い、画面の流れは、ページの写し（PageViewData）と編集の状態（Snapshot）を受け取って描くだけ
+// （画面を固まらせない：docs/decisions.md 2026-12-07）。
+import type { PageViewData } from "@pdf-editor/core";
+import type { Snapshot } from "./session";
+
+/** 開いた文書のこと（App の見出しに出す） */
+export interface DocInfo {
+  readonly version: string | null;
+  /** ページ（ページのオブジェクトの番号）。ページ木が読めなければ null */
+  readonly pages: readonly { readonly ref: { readonly num: number; readonly gen: number } | null }[] | null;
+  readonly recovered: boolean;
+  readonly isEncrypted: boolean;
+  readonly securityError: string | null;
+  readonly needsPassword: boolean;
+  readonly security: { readonly revisionNumber: number; readonly isOwner: boolean } | null;
+}
+
+/** EditSession の、画面から呼ぶ操作（worker でそのまま呼ぶ） */
+export type SessionCall =
+  | { readonly method: "press"; readonly args: [page: number, point: readonly [number, number], reach: number, mode: "caret" | "extend" | "word" | "paragraph"] }
+  | { readonly method: "drag"; readonly args: [page: number, point: readonly [number, number]] }
+  | { readonly method: "clear"; readonly args: [] }
+  | { readonly method: "notify"; readonly args: [text: string] }
+  | { readonly method: "move"; readonly args: [step: 1 | -1, extend: boolean, unit: "element" | "word"] }
+  | { readonly method: "moveToEdge"; readonly args: [edge: "start" | "end", extend: boolean] }
+  | { readonly method: "moveLine"; readonly args: [step: 1 | -1, extend: boolean] }
+  | { readonly method: "selectParagraph"; readonly args: [] }
+  | { readonly method: "insert"; readonly args: [text: string] }
+  | { readonly method: "remove"; readonly args: [step: 1 | -1, unit: "element" | "word"] }
+  | { readonly method: "undo"; readonly args: [] }
+  | { readonly method: "redo"; readonly args: [] }
+  | { readonly method: "saved"; readonly args: [revision: number] }
+  | { readonly method: "rendered"; readonly args: [page: number, revision: number] }
+  | { readonly method: "unshown"; readonly args: [revision: number] };
+
+/** 画面 → worker。id のあるものには、同じ id で答える */
+export type ToWorker =
+  | { readonly type: "load"; readonly id: number; readonly data: Uint8Array; readonly localFonts: boolean }
+  | { readonly type: "unlock"; readonly id: number; readonly password: string }
+  /** 編集を始める（字を読む表を読み込み、EditSession を作る） */
+  | { readonly type: "start"; readonly id: number; readonly similar: boolean }
+  /** 描く・保存するバイト列（前の版を残さない書き直し） */
+  | { readonly type: "render"; readonly id: number }
+  | { readonly type: "page"; readonly index: number }
+  | { readonly type: "similar"; readonly value: boolean }
+  /** EditSession の操作。seq は送った順の番号（worker は、どこまで行ったかを snapshot・ack で返す） */
+  | ({ readonly type: "call"; readonly seq: number } & SessionCall)
+  /** パソコンのフォントの問い合わせへの答え（localFonts の要求に） */
+  | { readonly type: "localFonts"; readonly id: number; readonly fonts: readonly LocalFontInfo[] | null }
+  | { readonly type: "localFontData"; readonly id: number; readonly data: ArrayBuffer | null };
+
+/** worker → 画面 */
+export type FromWorker =
+  | { readonly type: "reply"; readonly id: number; readonly value: unknown; readonly error?: string }
+  /**
+   * 編集の状態が変わった。views は、画面に要るページ（キャレット・映しのあるページ）の、新しくなった写し。stale は、
+   * 前に送った写しが古くなったページ（文書・読み方・覚えた隙間が変わった）：画面が、要るときに取り直す
+   */
+  | { readonly type: "snapshot"; readonly snapshot: Snapshot; readonly views: readonly PageViewData[]; readonly stale: readonly number[]; readonly seq: number }
+  /** 操作 seq までを行った（編集の状態は変わらなかった） */
+  | { readonly type: "ack"; readonly seq: number }
+  | { readonly type: "view"; readonly view: PageViewData | null; readonly index: number }
+  /** 計測の印（worker の時計の、ページを開いた時刻からの ms） */
+  | { readonly type: "measure"; readonly name: string; readonly start: number; readonly end: number }
+  /** パソコンのフォントを問い合わせる（Local Font Access は画面の流れにしかない） */
+  | { readonly type: "localFonts"; readonly id: number; readonly postscriptNames: readonly string[] | null }
+  | { readonly type: "localFontData"; readonly id: number; readonly index: number };
+
+export interface LocalFontInfo {
+  readonly postscriptName: string;
+  readonly fullName: string;
+  readonly family: string;
+  /** 画面の側で持っているフォントの番号（中身は localFontData で取り寄せる） */
+  readonly index: number;
+}

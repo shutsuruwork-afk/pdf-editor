@@ -34,6 +34,7 @@ import { clipped, flowBelow, flowShifts, glyphBox, graphicMarks, lineMarks, pinn
 import { carrierShift, moveGraphics, readGraphics, redrawPath, stretchPath, type PageGraphics } from "./graphics";
 import { attachedDecor, flowHomeOf, flowMatches, planParagraphEdit, steadied, textBetween, type ComposedLine, type Composition, type DecorMemory, type FlowMemory, type MovedBlock, type ParagraphPlan, type PlannedDecor, type Position, type ReflowProblem } from "./paragraph";
 import { EditError, originalGlyphs, patchContent, type PlacedGlyph } from "./patch";
+import { linePoint, locateLine, nearestStop, neighbourLine, paragraphIndex } from "./view";
 
 /** オブジェクトの置き換え（取り消しの単位） */
 export interface Change {
@@ -320,6 +321,14 @@ export class DocumentEditor {
       this.editors.set(index, e);
     }
     return e;
+  }
+
+  /**
+   * 作ってあるページの編集器（作らない）。読み方・覚えた隙間・文書が変わると、編集器は作り直される：前に受け取った
+   * ものと違えば、行・段落が変わったかもしれない（画面のページの写しを取り直す目印）
+   */
+  peek(index: number): PageEditor | undefined {
+    return this.editors.get(index);
   }
 
   /** ページ（0 から）の字と、推定した行・段落。文書が変わるまで同じものを返す */
@@ -776,7 +785,7 @@ export class PageEditor {
 
   /** 行のある段落の番号 */
   paragraphOf(line: number): number {
-    return this.paragraphs.findIndex((p) => line >= p[0]! && line <= p[p.length - 1]!);
+    return paragraphIndex(this.paragraphs, line);
   }
 
   /** ページにある語（小文字）。行の終わりのハイフンで分けた語が、ほかの所でつながって出てくるかを見る */
@@ -790,36 +799,15 @@ export class PageEditor {
 
   /**
    * 点（ユーザー空間）に最も近い行と、その行でいちばん近い境目。行の枠（字の上端から下端、行の始まりから終わり）
-   * から reach より離れた行は選ばない。
+   * から reach より離れた行は選ばない（view.ts。画面の写しも同じ関数で答える）
    */
   locate(point: Vector, reach = 0): { line: number; index: number } | null {
-    let best: { line: number; distance: number; size: number } | null = null;
-    this.lines.forEach((l, i) => {
-      const s = point[0] * l.direction[0] + point[1] * l.direction[1];
-      const t = point[0] * l.normal[0] + point[1] * l.normal[1];
-      const first = l.stops[0]!;
-      const last = l.stops[l.stops.length - 1]!;
-      const ds = Math.max(0, Math.min(first, last) - s, s - Math.max(first, last));
-      const dt = Math.max(0, l.baseline - l.ascent - t, t - (l.baseline + l.descent));
-      const distance = Math.hypot(ds, dt);
-      if (distance > reach) return;
-      // 同じ近さなら、小さい字の行（大きい字の枠の中に入った添え字など）
-      if (!best || distance < best.distance || (distance === best.distance && l.line.size < best.size)) best = { line: i, distance, size: l.line.size };
-    });
-    if (!best) return null;
-    const found = best as { line: number };
-    return { line: found.line, index: this.nearestStop(found.line, point) };
+    return locateLine(this.lines, point, reach);
   }
 
   /** 行の中で、点にいちばん近い境目 */
   nearestStop(line: number, point: Vector): number {
-    const l = this.lines[line]!;
-    const s = point[0] * l.direction[0] + point[1] * l.direction[1];
-    let index = 0;
-    l.stops.forEach((stop, i) => {
-      if (Math.abs(stop - s) < Math.abs(l.stops[index]! - s)) index = i;
-    });
-    return index;
+    return nearestStop(this.lines[line]!, point);
   }
 
   /**
@@ -827,32 +815,12 @@ export class PageEditor {
    * 同じ向きの行のうち、s の真上・真下にあるものを優先して、いちばん近いもの。なければ null。
    */
   neighbour(line: number, step: 1 | -1, s: number): { line: number; index: number } | null {
-    const from = this.lines[line];
-    if (!from) return null;
-    let best: { line: number; score: number } | null = null;
-    this.lines.forEach((l, i) => {
-      if (i === line || l.direction[0] * from.direction[0] + l.direction[1] * from.direction[1] < 0.99) return;
-      const away = (l.baseline - from.baseline) * step;
-      if (away < 0.25 * Math.min(l.line.size, from.line.size)) return;
-      const first = Math.min(l.stops[0]!, l.stops[l.stops.length - 1]!);
-      const last = Math.max(l.stops[0]!, l.stops[l.stops.length - 1]!);
-      const aside = Math.max(0, first - s, s - last);
-      const score = away + 3 * aside;
-      if (!best || score < best.score) best = { line: i, score };
-    });
-    if (!best) return null;
-    const found = (best as { line: number }).line;
-    const target = this.lines[found]!;
-    let index = 0;
-    target.stops.forEach((stop, i) => {
-      if (Math.abs(stop - s) < Math.abs(target.stops[index]! - s)) index = i;
-    });
-    return { line: found, index };
+    return neighbourLine(this.lines, line, step, s);
   }
 
   /** 行の向きの座標 s・行送りの向きの座標 t の点（ユーザー空間） */
   static point(line: EditableLine, s: number, t: number): Vector {
-    return [s * line.direction[0] + t * line.normal[0], s * line.direction[1] + t * line.normal[1]];
+    return linePoint(line, s, t);
   }
 
   /**

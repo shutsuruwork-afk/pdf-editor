@@ -1669,7 +1669,7 @@ function planDecor(page: ParagraphPage, decorations: readonly Decoration[], foll
  * 文字列にしたもの。行の切れ目は、空白の代わりなら空白1つ、ほかは何もなし（改行のためだけのハイフン U+00AD は
  * 除く）。段落の切れ目は "\n"
  */
-export function textBetween(page: ParagraphPage, from: Position, to: Position): string {
+export function textBetween(page: Pick<ParagraphPage, "lines" | "paragraphs">, from: Position, to: Position): string {
   if (from.line > to.line || (from.line === to.line && from.index > to.index)) [from, to] = [to, from];
   const old = (line: number, k: number): Item | null => {
     const e = page.lines[line]?.elements[k];

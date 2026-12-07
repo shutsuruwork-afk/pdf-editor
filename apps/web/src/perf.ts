@@ -2,13 +2,24 @@
 // 名前：edit（core で1回の編集）・echo（即時の映しの用意と描画）・rewrite（描くバイト列への書き直し）・pdfjs-open（pdf.js で開く）・
 // page-render（1ページを描く）
 
+// 文書を持つ流れ（edit/worker.ts）の印は、画面の流れにも写す（検査は画面の流れの記録を読む）：worker が onMeasure を差し替える
+
+/** 印を残す（worker では、画面の流れにも送る） */
+export let onMeasure = (name: string, start: number, end: number): void => {
+  performance.measure(name, { start, end });
+};
+
+export function setOnMeasure(record: (name: string, start: number, end: number) => void): void {
+  onMeasure = record;
+}
+
 /** fn にかかった時間を name として記録する */
 export function timed<T>(name: string, fn: () => T): T {
   const start = performance.now();
   try {
     return fn();
   } finally {
-    performance.measure(name, { start, end: performance.now() });
+    onMeasure(name, start, performance.now());
   }
 }
 
@@ -18,6 +29,6 @@ export async function timedAsync<T>(name: string, fn: () => Promise<T>): Promise
   try {
     return await fn();
   } finally {
-    performance.measure(name, { start, end: performance.now() });
+    onMeasure(name, start, performance.now());
   }
 }

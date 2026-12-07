@@ -1,6 +1,6 @@
 // 即時の映し：打った字を、pdf.js の描き直しを待たずに見せる。描き直しが届くまで、ページの画の写しに、編集の順に
 // 「前の版の行（段落の組み直しで変わった行も）の字形を背景の色で消す（字形が分からなければ行の枠ごと）・後ろへ
-// 送ったかたまりを、画のまま移す」を当て、その上に、今の版の変わった行の字形（core の輪郭：textSpacePath）を描く。
+// 送ったかたまりを、画のまま移す」を当て、その上に、今の版の変わった行の字形（core の輪郭：ページの写しの outline）を描く。
 // 描き直しが届けば消える。
 // 伸ばした欄・枠（かたまりに stretch の印）は、かたまりが動いた跡に、core が選んだ帯（字のインクのない所。幅ごとに
 // 別の所でよい）を横切る画素の1行を続ける（切れ目をまたぐ辺・地の色は、行送りの向きに変わらない：その1行を続けた
@@ -10,10 +10,12 @@
 // 塗る（字の下の飾りは、ページの画の写しに。字の上の飾りは、字形の上に）。
 // 確かに描けないとき（字形の分からない書体・塗り以外の描き方・背景が一色でない・傾いたかたまり・色の分からない
 // 飾り）は何も描かず、描き直しを待つ。
-import { PLAIN_MARGIN, textSpacePath, type PageEditor, type Vector } from "@pdf-editor/core";
+import { PLAIN_MARGIN, type Vector } from "@pdf-editor/core";
+import type { PageView } from "./client";
 import type { PageGeometry } from "../view/PdfView";
 import { cssColor, exactColor } from "./color";
-import { lineKey, lineQuad, type Echo } from "./session";
+import { lineKey, lineQuad } from "./lines";
+import type { Echo } from "./session";
 
 /** ページの画の写しに当てる操作：1つの編集のぶん。消して、飾りの前の範囲を埋めてから、移す */
 export interface EchoStep {
@@ -69,10 +71,19 @@ const UNIFORM = 0.5;
 /** インクとみなす、背景からの色の隔たり（RGB の差の和） */
 const INK_DISTANCE = 120;
 
-/** 消す字形の path（表示の座標）。打つたびに作り直さない（行の数だけ手間が増える） */
-const erasePaths = new WeakMap<object, { view: string; d: string }>();
+/**
+ * 表示の座標の path（消す前の字形・描く字形）。打つたびに作り直さない（行の数だけ手間が増える）。編集の状態は
+ * worker から届くたびに新しいオブジェクトなので、中身で覚える（表示への写し方 view が変われば忘れる）
+ */
+let madePaths: { view: string; paths: Map<string, string> } = { view: "", paths: new Map() };
+function madePath(view: string, key: string, make: () => string): string {
+  if (madePaths.view !== view || madePaths.paths.size > 50_000) madePaths = { view, paths: new Map() };
+  let d = madePaths.paths.get(key);
+  if (d === undefined) madePaths.paths.set(key, (d = make()));
+  return d;
+}
 
-export function drawEcho(editor: PageEditor, echo: Echo, geometry: PageGeometry): EchoDrawing | null {
+export function drawEcho(editor: PageView, echo: Echo, geometry: PageGeometry): EchoDrawing | null {
   const rendered = geometry.rendered;
   // ページの画が、基準の版より古い（取り消しのあとなど）：画と基準が合わないので、描き直しを待つ
   if (rendered === null || rendered < echo.since) return null;
@@ -193,10 +204,10 @@ export function drawEcho(editor: PageEditor, echo: Echo, geometry: PageGeometry)
       step.cover.set(fill, (step.cover.get(fill) ?? "") + `M${quad.map((p) => `${p[0].toFixed(2)} ${p[1].toFixed(2)}`).join("L")}Z`);
       return;
     }
-    let made = erasePaths.get(cover);
-    if (!made || made.view !== view) {
+    const glyphs = cover.glyphs;
+    const made = madePath(view, `e${cover.born}|${cover.revision}|${cover.quad.join(" ")}`, () => {
       let path = "";
-      for (const contour of cover.glyphs) {
+      for (const contour of glyphs) {
         path += `M${at(contour[0]!, contour[1]!)}`;
         for (let i = 2; i < contour.length; ) {
           if (contour[i] === 1) {
@@ -209,9 +220,9 @@ export function drawEcho(editor: PageEditor, echo: Echo, geometry: PageGeometry)
         }
         path += "Z";
       }
-      erasePaths.set(cover, (made = { view, d: path }));
-    }
-    step.erase.set(fill, (step.erase.get(fill) ?? "") + made.d);
+      return path;
+    });
+    step.erase.set(fill, (step.erase.get(fill) ?? "") + made);
   });
   // 後ろへ送ったかたまり：表示の座標で、辺が縦横に沿った矩形を、縦か横にだけ移すもの（傾いた行の段落は、描き直しを待つ）。
   // かたまりの矩形は、見えるものを囲む（線は、太さの半分まで）。ページの画では、細い線は画素1つの幅で描かれ
@@ -273,22 +284,26 @@ export function drawEcho(editor: PageEditor, echo: Echo, geometry: PageGeometry)
       if (ch.hidden) continue;
       if (ch.renderMode !== 0 || ch.fillAlpha < 1) return null;
       // 画面のページの画は pdf.js が描く：TrueType の字も pdf.js と同じに置く
-      const path = textSpacePath(ch.font, ch.glyph, "glyf");
+      const path = editor.outline(i);
       if (!path) {
         if (ch.text.trim() === "") continue; // 空白：描くものがない
         return null;
       }
-      const [ma, mb, mc, md, me, mf] = ch.matrix;
-      const at = (x: number, y: number) => {
-        const v = toView([ma * x + mc * y + me, mb * x + md * y + mf]);
-        return `${v[0].toFixed(2)} ${v[1].toFixed(2)}`;
-      };
-      let d = "";
-      for (const s of path) {
-        if (s.op === "move") d += `M${at(s.x, s.y)}`;
-        else if (s.op === "line") d += `L${at(s.x, s.y)}`;
-        else d += `C${at(s.x1, s.y1)} ${at(s.x2, s.y2)} ${at(s.x, s.y)}`;
-      }
+      // 同じ字形を同じ所に置く字（続けて打つあいだ、段落の多くの字）は、前に作った path を使う
+      const d = madePath(view, `g${ch.outline}|${ch.matrix.join(" ")}`, () => {
+        const [ma, mb, mc, md, me, mf] = ch.matrix;
+        const at = (x: number, y: number) => {
+          const v = toView([ma * x + mc * y + me, mb * x + md * y + mf]);
+          return `${v[0].toFixed(2)} ${v[1].toFixed(2)}`;
+        };
+        let made = "";
+        for (const s of path) {
+          if (s.op === "move") made += `M${at(s.x, s.y)}`;
+          else if (s.op === "line") made += `L${at(s.x, s.y)}`;
+          else made += `C${at(s.x1, s.y1)} ${at(s.x2, s.y2)} ${at(s.x, s.y)}`;
+        }
+        return made;
+      });
       const color = cssColor(ch.fill) ?? "";
       byColor.set(color, (byColor.get(color) ?? "") + d);
     }
@@ -460,7 +475,7 @@ const PAPER_INSET = 1;
 type Colors = { background: string; ink: string };
 
 /** 拾った色：同じページの画（同じ版）の同じ範囲なら、拾い直さない（画素を読むのは、打つたびにするには重い） */
-let sampledBefore: { canvas: HTMLCanvasElement; rendered: number; colors: Map<string, (Colors | null)[] | null> } | null = null;
+let sampledBefore: { canvas: HTMLCanvasElement; rendered: number; colors: Map<string, Colors | null> } | null = null;
 
 /**
  * 範囲（regions：表示の座標の点の集まり。それぞれを囲む矩形）ごとの、ページの画の背景の色とインクの色。背景が一色で
@@ -471,10 +486,18 @@ function sampleColors(canvas: HTMLCanvasElement | null, regions: readonly Vector
   if (regions.length === 0) return [];
   if (!sampledBefore || sampledBefore.canvas !== canvas || sampledBefore.rendered !== rendered) sampledBefore = { canvas, rendered, colors: new Map() };
   const boxes = regions.map((r) => [Math.min(...r.map((p) => p[0])), Math.min(...r.map((p) => p[1])), Math.max(...r.map((p) => p[0])), Math.max(...r.map((p) => p[1]))] as const);
-  const key = boxes.map((b) => b.map((v) => Math.round(v)).join(",")).join(";");
-  let colors = sampledBefore.colors.get(key);
-  if (colors === undefined) sampledBefore.colors.set(key, (colors = readColors(canvas, boxes)));
-  return colors;
+  // 範囲ごとに覚える（続けて打つあいだ、消す行は1つずつ増える：前の範囲を読み直さない）
+  const keys = boxes.map((b) => b.map((v) => Math.round(v)).join(","));
+  const missing = boxes.filter((_, i) => !sampledBefore!.colors.has(keys[i]!));
+  if (missing.length > 0) {
+    const read = readColors(canvas, missing);
+    if (!read) return null;
+    let k = 0;
+    boxes.forEach((_, i) => {
+      if (!sampledBefore!.colors.has(keys[i]!)) sampledBefore!.colors.set(keys[i]!, read[k++]!);
+    });
+  }
+  return keys.map((k) => sampledBefore!.colors.get(k)!);
 }
 
 function readColors(canvas: HTMLCanvasElement, boxes: readonly (readonly [number, number, number, number])[]): (Colors | null)[] | null {

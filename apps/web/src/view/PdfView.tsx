@@ -3,15 +3,14 @@
 // 離れたページの画素は捨てる（ページ数が多くてもメモリが増え続けないように）。
 // 同じ文書の新しい版（編集のあと）は、裏で読み込んで描き終えてから、ページごとに差し替える（画面を消さない）。
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { PdfRef } from "@pdf-editor/core";
 import type { Opened, PDFDocumentProxy } from "./pdfjs";
 import { timedAsync } from "../perf";
 
 type PdfJs = typeof import("./pdfjs");
 
 export interface ViewPage {
-  /** ページのオブジェクト。pdf.js のページと突き合わせるのに使う。 */
-  ref: PdfRef | null;
+  /** ページのオブジェクト（番号）。pdf.js のページと突き合わせるのに使う。 */
+  readonly ref: { readonly num: number; readonly gen: number } | null;
 }
 
 /** ページの上に重ねるものが使う、座標の対応 */
@@ -47,7 +46,7 @@ type State =
 export interface PdfViewProps {
   data: Uint8Array;
   password: string;
-  pages: ViewPage[];
+  pages: readonly ViewPage[];
   /** どの文書か。同じ source のまま data が変わったら、前の画を残したまま差し替える */
   source?: unknown;
   /** data の版。描き終えたページに data-rendered-revision として残す */
@@ -122,7 +121,7 @@ export function PdfView({ data, password, pages, source, revision = 0, overlay }
 }
 
 /** 文書のページを pdf.js のページと、ページのオブジェクトで突き合わせる（ページの数え方が食い違っても取り違えない）。 */
-async function layout(pdf: PDFDocumentProxy, pages: ViewPage[]): Promise<Slot[]> {
+async function layout(pdf: PDFDocumentProxy, pages: readonly ViewPage[]): Promise<Slot[]> {
   const loaded = await Promise.all(
     Array.from({ length: pdf.numPages }, (_, i) => pdf.getPage(i + 1).catch(() => null)),
   );

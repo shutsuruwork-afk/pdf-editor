@@ -3,6 +3,11 @@
 // ここは操作を編集に結ぶだけ。
 import { DocumentEditor, EditError, PLAIN_MARGIN, PageEditor, PdfError, textSpacePath, type EditResult, type EditableLine, type LineLock, type PageText, type PdfDocument, type Position, type ReflowProblem, type Vector } from "@pdf-editor/core";
 import { exactColor } from "./color";
+import { lineKey, lineQuad, lineString, ordered, samePosition } from "./lines";
+import { navDrag, navLine, navMove, navParagraph, navPress, navToEdge, wordEdge, type Nav } from "./navigate";
+
+// 行の形・選択の小さな関数は lines.ts（画面の流れでも使う）
+export { lineKey, lineQuad, ordered };
 import similarFonts from "./similar-fonts.json";
 import { timed } from "../perf";
 
@@ -175,12 +180,6 @@ const crowded = (result: EditResult): string | null => {
 /** 字に付いた飾りを、字と一緒に動かしきれなかったときの知らせ（EditResult.left） */
 const LEFT = "文字に付いた下線や書き込みのうち、文字と一緒に動かせないものがありました（元の位置に残るか、続いた文字の一部だけに付きます）。";
 
-const lineString = (line: EditableLine) => line.elements.map((e) => (e.kind === "cell" ? e.text : " ")).join("");
-
-/** 行の形（基準線・両端・文字列）。同じ版の同じ行は、同じ形 */
-export function lineKey(line: EditableLine): string {
-  return `${line.baseline}|${line.stops[0]!}|${line.stops[line.stops.length - 1]!}|${lineString(line)}`;
-}
 
 /** 行の中ほどの点（ユーザー空間） */
 function lineCenter(line: EditableLine): Vector {
@@ -234,23 +233,8 @@ export function lineGlyphs(text: PageText, line: EditableLine): number[][] | nul
   return out;
 }
 
-/** 行の枠（ユーザー空間の4点）。字のはみ出し（アクセント・斜体）のぶん、字の大きさの 0.2 倍だけ広げる */
-export function lineQuad(line: EditableLine): Vector[] {
-  const margin = 0.2 * line.line.size;
-  const [from, to] = [line.stops[0]! - margin, line.stops[line.stops.length - 1]! + margin];
-  const [top, bottom] = [line.baseline - line.ascent - margin, line.baseline + line.descent + margin];
-  return [PageEditor.point(line, from, top), PageEditor.point(line, to, top), PageEditor.point(line, to, bottom), PageEditor.point(line, from, bottom)];
-}
 
-const isSpace = (line: EditableLine, i: number) => {
-  const e = line.elements[i];
-  return !e || e.kind === "gap" || /^\s+$/u.test(e.text);
-};
-
-const same = (a: Position, b: Position) => a.line === b.line && a.index === b.index;
-const precedes = (a: Position, b: Position) => a.line < b.line || (a.line === b.line && a.index < b.index);
-/** 選択の、読む順で前の端と後ろの端 */
-export const ordered = (sel: Selection): [Position, Position] => (precedes(sel.focus, sel.anchor) ? [sel.focus, sel.anchor] : [sel.anchor, sel.focus]);
+const same = samePosition;
 const caretAt = (page: number, at: Position): Selection => ({ page, anchor: at, focus: at });
 
 export class EditSession {
@@ -405,40 +389,21 @@ export class EditSession {
     return { ...at, locked: p.lines[at.line]!.locked };
   }
 
+  /** キャレット・選択を動かした結果を置く（navigate.ts。画面の流れも、同じ計算で先に見せる） */
+  private navigate(nav: Nav): void {
+    if (!nav) return;
+    if (nav.kind === "set") return this.set({ selection: nav.selection });
+    this.show(nav.selection, nav.locked ? this.say(LOCKED[nav.locked]) : null);
+  }
+
   /** 押した：キャレットを置く（extend は選択を伸ばす、word は語、paragraph は段落を選ぶ） */
   press(page: number, point: Vector, reach: number, mode: "caret" | "extend" | "word" | "paragraph"): void {
-    const at = this.hit(page, point, reach);
-    if (!at) return this.show(null);
-    if (at.locked) return this.show(null, this.say(LOCKED[at.locked]));
-    const p = this.page(page)!;
-    const line = p.lines[at.line]!;
-    const here: Position = { line: at.line, index: at.index };
-    const current = this.snapshot.selection;
-    let selection = caretAt(page, here);
-    if (mode === "extend" && current && current.page === page) selection = { ...current, focus: here };
-    else if (mode === "paragraph") selection = paragraphOf(p, page, at.line);
-    else if (mode === "word") {
-      // 押した位置の語（空白でない字の続き）。空白の上なら、その空白の続き
-      const n = line.elements.length;
-      const i = Math.min(n - 1, Math.max(0, at.index - (at.index === n || (at.index > 0 && isSpace(line, at.index) && !isSpace(line, at.index - 1)) ? 1 : 0)));
-      const space = isSpace(line, i);
-      let from = i;
-      let to = i + 1;
-      while (from > 0 && isSpace(line, from - 1) === space) from--;
-      while (to < n && isSpace(line, to) === space) to++;
-      selection = { page, anchor: { line: at.line, index: from }, focus: { line: at.line, index: to } };
-    }
-    this.show(selection);
+    this.navigate(navPress(this.page(page), page, point, reach, mode, this.snapshot.selection));
   }
 
   /** 押したまま動かした：選択を、ポインターにいちばん近い行の、いちばん近い境目まで伸ばす */
   drag(page: number, point: Vector): void {
-    const current = this.snapshot.selection;
-    const p = current && current.page === page ? this.page(page) : null;
-    if (!current || !p) return;
-    const focus = p.locate(point, Infinity);
-    if (!focus || p.lines[focus.line]!.locked || same(focus, current.focus)) return;
-    this.set({ selection: { ...current, focus } });
+    this.navigate(navDrag(this.snapshot.selection?.page === page ? this.page(page) : null, page, point, this.snapshot.selection));
   }
 
   clear(): void {
@@ -455,60 +420,25 @@ export class EditSession {
    */
   move(step: 1 | -1, extend: boolean, unit: "element" | "word" = "element"): void {
     const sel = this.snapshot.selection;
-    const page = sel && this.page(sel.page);
-    const line = page?.lines[sel!.focus.line];
-    if (!sel || !page || !line) return;
-    const n = line.elements.length;
-    let focus = sel.focus;
-    if (!extend && !same(sel.anchor, sel.focus)) focus = ordered(sel)[step < 0 ? 0 : 1];
-    else if (step < 0 ? focus.index <= 0 : focus.index >= n) {
-      const next = page.lines[focus.line + step];
-      if (next && !next.locked) focus = { line: focus.line + step, index: step < 0 ? next.elements.length : 0 };
-    } else focus = { line: focus.line, index: unit === "word" ? this.wordEdge(line, focus.index, step) : focus.index + step };
-    this.show({ page: sel.page, focus, anchor: extend ? sel.anchor : focus });
-  }
-
-  private wordEdge(line: EditableLine, from: number, step: 1 | -1): number {
-    const n = line.elements.length;
-    let i = from;
-    if (step > 0) {
-      while (i < n && isSpace(line, i)) i++;
-      while (i < n && !isSpace(line, i)) i++;
-    } else {
-      while (i > 0 && isSpace(line, i - 1)) i--;
-      while (i > 0 && !isSpace(line, i - 1)) i--;
-    }
-    return i;
+    this.navigate(navMove(sel && this.page(sel.page), sel, step, extend, unit));
   }
 
   /** キャレットを、行の始まり・終わりへ */
   moveToEdge(edge: "start" | "end", extend: boolean): void {
     const sel = this.snapshot.selection;
-    const line = sel && this.page(sel.page)?.lines[sel.focus.line];
-    if (!sel || !line) return;
-    const focus = { line: sel.focus.line, index: edge === "start" ? 0 : line.elements.length };
-    this.show({ page: sel.page, focus, anchor: extend ? sel.anchor : focus });
+    this.navigate(navToEdge(sel && this.page(sel.page), sel, edge, extend));
   }
 
   /** キャレットを、隣の行（step が 1 なら次、-1 なら前）へ。選択を伸ばしていて隣の行がなければ、行の端へ */
   moveLine(step: 1 | -1, extend = false): void {
     const sel = this.snapshot.selection;
-    const page = sel && this.page(sel.page);
-    const line = page?.lines[sel!.focus.line];
-    if (!sel || !page || !line) return;
-    const to = page.neighbour(sel.focus.line, step, line.stops[sel.focus.index]!);
-    if (!to || page.lines[to.line]!.locked) {
-      if (extend) this.moveToEdge(step < 0 ? "start" : "end", true);
-      return;
-    }
-    this.show({ page: sel.page, focus: to, anchor: extend ? sel.anchor : to });
+    this.navigate(navLine(sel && this.page(sel.page), sel, step, extend));
   }
 
   /** キャレットのある段落の全体を選ぶ */
   selectParagraph(): void {
     const sel = this.snapshot.selection;
-    const page = sel && this.page(sel.page);
-    if (sel && page?.lines[sel.focus.line]) this.show(paragraphOf(page, sel.page, sel.focus.line));
+    this.navigate(navParagraph(sel && this.page(sel.page), sel));
   }
 
   /** 選んでいる文字列（行の切れ目は文のとおりに、段落の切れ目は改行で） */
@@ -551,7 +481,7 @@ export class EditSession {
     const [from, to] = ordered(sel);
     if (!same(from, to)) return this.apply(sel.page, { from, to, text: "" }, null);
     if (unit === "word") {
-      const edge = this.wordEdge(line, from.index, step);
+      const edge = wordEdge(line, from.index, step);
       // 行の端からの語は、まず行の切れ目（下の、1つ分を消す）
       if (edge !== from.index) return this.apply(sel.page, step < 0 ? { from: { line: from.line, index: edge }, to: from, text: "" } : { from, to: { line: from.line, index: edge }, text: "" }, null);
     }
@@ -842,13 +772,6 @@ export class EditSession {
     }
     return sel;
   }
-}
-
-/** 行 line のある段落の全体の選択 */
-function paragraphOf(page: PageEditor, index: number, line: number): Selection {
-  const lines = page.paragraphs[page.paragraphOf(line)] ?? [line];
-  const last = lines[lines.length - 1]!;
-  return { page: index, anchor: { line: lines[0]!, index: 0 }, focus: { line: last, index: page.lines[last]!.elements.length } };
 }
 
 /** 点 at（ベースラインの上）に立つキャレット。高さと向きは、行 line のもの */

@@ -75,5 +75,6 @@ export default defineConfig(({ command, mode }) => {
   // 組むと "test"）、vite はそれを引き継いで React と JSX を開発用の形で組む（遅く・大きい）。そうして組んだ画面を
   // 測ると、利用者の使う画面と違う速さを測ることになる
   if (command === "build" && mode === "production") process.env.NODE_ENV = "production";
-  return { base: process.env.BASE_PATH ?? "/", plugins: [react(), pdfjsAssets(), bundledFonts()] };
+  // 文書を持つ worker（src/edit/worker.ts）は ES モジュールで組む（字を読む表を、要るときに読み込む：動的 import）
+  return { base: process.env.BASE_PATH ?? "/", plugins: [react(), pdfjsAssets(), bundledFonts()], worker: { format: "es" as const } };
 });

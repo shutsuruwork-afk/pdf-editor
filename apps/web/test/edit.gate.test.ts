@@ -524,7 +524,9 @@ describe("editing text in place in a real browser", () => {
         // 要る同梱の書体だけを読み（目録で絞った8つまで）、形を合わせて足し、小さく知らせる
         await page.locator(".notice.info").filter({ hasText: "「Z」は、この書体に字形がないため、似た書体" }).waitFor();
         await settled(page, 1, 2);
-        const fetched = await page.evaluate(() => performance.getEntriesByType("resource").filter((e) => e.name.includes("/fonts/")).length);
+        // 書体は、文書を持つ worker（edit/worker.ts）が読む：その worker の resource timing で数える
+        const docWorker = page.workers().find((w) => /\/assets\/worker-[^/]*\.js$/.test(w.url()));
+        const fetched = await docWorker!.evaluate(() => performance.getEntriesByType("resource").filter((e) => e.name.includes("/fonts/")).length);
         expect(fetched).toBeGreaterThan(0);
         expect(fetched).toBeLessThanOrEqual(8);
         expect(await linesOf((await download(page)).data)).toEqual([["ABCDEFGHZ"]]);

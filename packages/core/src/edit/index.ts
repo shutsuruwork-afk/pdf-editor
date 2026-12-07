@@ -8,3 +8,4 @@ export * from "./paragraph";
 export * from "./editor";
 export * from "./supplement";
 export * from "./sources";
+export * from "./view";
