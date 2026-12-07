@@ -5,7 +5,7 @@
 // 検査：.github/workflows/apple.yml が macOS の機械で回す（vitest --config vitest.apple.config.ts）。
 //
 // 作りは viewers-pdfium.external.gate.test.ts と同じ：規則が食い違うコードのすべて（48 まで）と、合うコードを 4 つ、
-// 元のフォントの辞書のまま大きく升目に描き、同じページの別の帯に、規則が引くグリフ（違うものごとに1つの帯）の輪郭を
+// 元のフォントの辞書のまま大きく升目に描き、同じページの別の帯に、規則が引くグリフ（.notdef も。違うものごとに）の輪郭を
 // 塗る（左の余白に合わせた位置と、glyf の座標のままの位置）。Apple の描いた字の升目のインクの端が、どのグリフの升目と
 // 1画素以内で同じかで、どの規則と同じに描いたかを決める。
 // 結果は test/apple/viewers-apple.tsv（こちらの読み取りと違うグリフを描くコードの行と、規則ごとの合う数）。変われば
@@ -61,7 +61,7 @@ interface Target {
   codes: number[];
   /** 規則ごとの、コードのグリフ（PDFium が代わりの書体で描くなら、その規則は null） */
   rules: (number[] | null)[];
-  /** コードごとの、規則が引く違うグリフ（0 は除く） */
+  /** コードごとの、規則が引く違うグリフ（0 の .notdef も） */
   candidates: Map<number, number[]>;
 }
 
@@ -96,9 +96,9 @@ function targets(): Target[] {
       const input = simpleTrueTypeInput(doc, dict, font.trueType.sfnt);
       const ours = Array.from({ length: 256 }, (_, c) => font.trueType!.glyph(font.decode(Uint8Array.of(c))[0]!));
       const rules = [ours, popplerGlyphs(input), pdfjsGlyphs(input), pdfiumGlyphs(input)];
-      const glyphsOf = (c: number) => [...new Set(rules.flatMap((r) => (r && r[c]! > 0 ? [r[c]!] : [])))];
+      const glyphsOf = (c: number) => [...new Set(rules.flatMap((r) => (r ? [r[c]!] : [])))];
       const differs = (c: number) => new Set(rules.map((r) => (r ? r[c] : -1))).size > 1;
-      const drawn = (c: number) => glyphsOf(c).length > 0;
+      const drawn = (c: number) => rules.some((r) => r && r[c]! > 0);
       const differing = [...Array(256).keys()].filter((c) => drawn(c) && differs(c)).slice(0, MAX_DIFFERING);
       const agreeing = [...Array(256).keys()].filter((c) => c >= 33 && drawn(c) && !differs(c)).slice(0, AGREEING);
       const codes = [...differing, ...agreeing].sort((a, b) => a - b);
@@ -192,8 +192,10 @@ describe("Apple's drawing of simple TrueType fonts", () => {
           compared++;
           const drawn = cell(0);
           const alike = (e: [number, number, number, number] | null) => (drawn === null || e === null ? drawn === e : drawn.every((v, n) => Math.abs(v - e[n]!) <= 1));
-          // Apple の描いたものと同じ輪郭のグリフ（何も描かなければ 0）
-          const matched = new Set<number>(drawn === null ? [0] : candidates.filter((_, k) => alike(cell(1 + k * 2)) || alike(cell(2 + k * 2))));
+          // Apple の描いたものと同じ輪郭のグリフ（中身の空のグリフは、何も描かないのと同じ）。何も描かなければ、0 の規則も
+          // （着くグリフがないコードは、.notdef を描いても何も描かなくてもよい）
+          const matched = new Set<number>(candidates.filter((_, k) => alike(cell(1 + k * 2)) || alike(cell(2 + k * 2))));
+          if (drawn === null) matched.add(0);
           const like = RULES.filter((_, n) => {
             const g = t.rules[n]?.[code];
             return g !== undefined && matched.has(g);
