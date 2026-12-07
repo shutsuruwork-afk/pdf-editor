@@ -255,6 +255,8 @@ export interface PageShape {
   readonly throughText: boolean;
   /** ソフトマスクを通して描いているなら、それを設定した命令（マスクなしは null） */
   readonly mask: MaskSource | null;
+  /** 下にあるものと色を混ぜる重ね方（ExtGState の /BM が Normal でない。§11.3.5）で描いている */
+  readonly blended: boolean;
   /** 既定の構成で表示されない任意コンテンツの中にある */
   readonly hidden: boolean;
   /** この図形より前に描かれた字の数（PageText.chars の添字。字との前後が分かる） */
@@ -353,6 +355,8 @@ interface State {
   strokeAlpha: number;
   /** 外側の透明グループを描くときの不透明度（の積） */
   opacity: number;
+  /** 色を混ぜる重ね方（ExtGState の /BM が Normal でない）。透明グループの中のものにも、外の重ね方が掛かる */
+  blended: boolean;
   /** 線の太さ（w。その時点の座標系で）と、破線か（d） */
   lineWidth: number;
   dashed: boolean;
@@ -368,7 +372,7 @@ interface State {
 
 /** 初期のグラフィックス状態（§8.4.1）のうち、文字に関わるもの */
 function initialState(ctm: Matrix): State {
-  return { ctm, font: null, fontSize: 0, charSpacing: 0, wordSpacing: 0, hScale: 1, scaling: 100, fontName: null, fillLocal: true, strokeLocal: true, context: 0, leading: 0, rise: 0, renderMode: 0, fill: BLACK, stroke: BLACK, fillAlpha: 1, strokeAlpha: 1, opacity: 1, lineWidth: 1, dashed: false, clip: null, clipExact: true, textClip: false, mask: null };
+  return { ctm, font: null, fontSize: 0, charSpacing: 0, wordSpacing: 0, hScale: 1, scaling: 100, fontName: null, fillLocal: true, strokeLocal: true, context: 0, leading: 0, rise: 0, renderMode: 0, fill: BLACK, stroke: BLACK, fillAlpha: 1, strokeAlpha: 1, blended: false, opacity: 1, lineWidth: 1, dashed: false, clip: null, clipExact: true, textClip: false, mask: null };
 }
 
 /** 1ページで実行する命令の上限の既定値（入れ子のフォームで指数的に増える入力を止める） */
@@ -646,6 +650,7 @@ class Run {
           clip: s.clip,
           throughText: s.textClip,
           mask: s.mask,
+          blended: s.blended,
           hidden,
           before: this.chars.length,
         });
@@ -948,6 +953,10 @@ class Run {
             };
             s.fillAlpha = alpha(gs.get("ca"), s.fillAlpha);
             s.strokeAlpha = alpha(gs.get("CA"), s.strokeAlpha);
+            // 重ね方（§11.3.5）：名前か、名前の配列（最初の、分かる名前を使う。ここでは、最初の名前で見る）
+            const blend = this.doc.resolve(gs.get("BM"));
+            const mode = Array.isArray(blend) ? this.doc.resolve(blend[0]) : blend;
+            if (mode instanceof PdfName) s.blended = mode.name !== "Normal" && mode.name !== "Compatible";
             s.lineWidth = Math.abs(number(this.doc.resolve(gs.get("LW")), s.lineWidth));
             const dash = this.doc.resolve(gs.get("D"));
             if (Array.isArray(dash)) s.dashed = dashed(this.doc, dash[0]);

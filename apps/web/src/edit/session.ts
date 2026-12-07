@@ -2,6 +2,7 @@
 // 文字の書き換えそのもの（どの命令をどう書き直すか・段落をどう組み直すか）は core の DocumentEditor が行う。
 // ここは操作を編集に結ぶだけ。
 import { DocumentEditor, EditError, PageEditor, PdfError, textSpacePath, type EditResult, type EditableLine, type LineLock, type PageText, type PdfDocument, type Position, type ReflowProblem, type Vector } from "@pdf-editor/core";
+import { exactColor } from "./color";
 import similarFonts from "./similar-fonts.json";
 import { timed } from "../perf";
 
@@ -57,6 +58,23 @@ export interface Echo {
    * 4点）の中の画を、by だけ移す。矩形の中に見えるものは、すべて同じだけ動いている
    */
   readonly moves: readonly EchoMove[];
+  /**
+   * 編集で、字と一緒に動いた見える飾り（下線・取り消し線・地の色。EditResult.decorated）と、その編集でなった版：
+   * その編集の前の範囲（from）を周りの色で埋め、後の範囲（to）を飾りの色で塗る。同じ所に残る部分は、入れない
+   */
+  readonly marks: readonly EchoMark[];
+}
+
+export interface EchoMark {
+  readonly revision: number;
+  /** ユーザー空間の四角（4点） */
+  readonly from: readonly (readonly Vector[])[];
+  readonly to: readonly (readonly Vector[])[];
+  readonly color: { readonly space: string; readonly values: readonly number[] };
+  /** 段落の字より後に描かれている（字の上に重なる） */
+  readonly over: boolean;
+  /** 線で描いている（塗りでない） */
+  readonly line: boolean;
 }
 
 export interface EchoCover {
@@ -150,6 +168,9 @@ const crowded = (result: EditResult): string | null => {
   if (result.overlap) return `${OVERLAP}${result.held ? `（${HELD[result.held]}）` : ""}。${result.outside ? "ページの外にはみ出した行もあります。" : ""}`;
   return result.outside ? "行が増えて、ページの外にはみ出しました。" : null;
 };
+
+/** 字に付いた飾りを、字と一緒に動かしきれなかったときの知らせ（EditResult.left） */
+const LEFT = "文字に付いた下線や書き込みのうち、文字と一緒に動かせないものがありました（元の位置に残るか、続いた文字の一部だけに付きます）。";
 
 const lineString = (line: EditableLine) => line.elements.map((e) => (e.kind === "cell" ? e.text : " ")).join("");
 
@@ -313,10 +334,13 @@ export class EditSession {
     return { text, id: ++this.notices, ...(tone ? { tone } : {}) };
   }
 
-  /** 編集の後の知らせ：足した行が収まらなかったこと（重なり・はみ出しと、その理由）と、似た書体で補った字（小さく） */
+  /**
+   * 編集の後の知らせ：足した行が収まらなかったこと（重なり・はみ出しと、その理由）、字に付いた飾りを動かしきれ
+   * なかったことと、似た書体で補った字（小さく）
+   */
   private told(result: EditResult): Notice | null {
     const used = result.similar ?? [];
-    const full = crowded(result);
+    const full = [crowded(result), (result.left ?? 0) > 0 ? LEFT : null].filter((x) => x !== null).join("");
     if (full) return this.say(used.length > 0 ? `${full}${similarNotice(used)}` : full);
     return used.length > 0 ? this.say(similarNotice(used), "info") : null;
   }
@@ -595,7 +619,7 @@ export class EditSession {
     this.undone.length = 0;
     this.run = kind !== null && selection ? { kind, at: selection, space } : null;
     this.pending = next;
-    const echo = timed("echo", () => this.echoed(pageIndex, revisionBefore, shapes, textBefore, after, result.moved ?? []));
+    const echo = timed("echo", () => this.echoed(pageIndex, revisionBefore, shapes, textBefore, after, result.moved ?? [], result.decorated ?? []));
     this.set({ selection, ghost, notice: this.told(result), dirty: true, echo });
   }
 
@@ -614,9 +638,30 @@ export class EditSession {
    *   対になった行は、ページの画の中でそのまま（か、かたまりごと移って）残る。位置は数で比べる（丸めた文字列で
    *   比べると、丸めの境目の行が「変わった」ことになり、移した画の上に字形を重ねて描いてしまう）
    * - 対にならなかった前の行は消し（covers）、後の行は字形を描く（fresh）
+   * - 字と一緒に動いた飾り（decorated）は、前の範囲を消して、後の範囲を塗る（marks）。確かに描けるのは、core が
+   *   「周りに、ほかに見えるものの境目がない、不透明な一色」（plain）と言い、そのまま残る行（画の字を描き直さない）
+   *   に掛からないものだけ：ほかは、映さずに描き直しを待つ
    * - ページの画が届いた版より前の操作は、もう要らない：忘れる
    */
-  private echoed(page: number, before: number, shapes: readonly { key: string; line: EditableLine }[], textBefore: PageText, after: PageEditor | null, moved: NonNullable<EditResult["moved"]>): Echo | null {
+  private echoed(page: number, before: number, shapes: readonly { key: string; line: EditableLine }[], textBefore: PageText, after: PageEditor | null, moved: NonNullable<EditResult["moved"]>, decorated: NonNullable<EditResult["decorated"]>): Echo | null {
+    if (decorated.some((x) => !x.plain || exactColor(x.color) === null)) return null;
+    // 飾りの、変わった部分（同じ所に残る部分は、画のまま）
+    const quadKey = (q: readonly Vector[]) => q.map((p) => `${p[0].toFixed(4)},${p[1].toFixed(4)}`).join(" ");
+    const changes = decorated.map((x) => {
+      const [was, now] = [new Set(x.from.map(quadKey)), new Set(x.to.map(quadKey))];
+      return { from: x.from.filter((q) => !now.has(quadKey(q))), to: x.to.filter((q) => !was.has(quadKey(q))), color: x.color, over: x.over, line: x.line };
+    });
+    /** 行 line の字の枠に、四角 quads のどれかが掛かる */
+    const touches = (line: EditableLine, quads: readonly (readonly Vector[])[]) =>
+      quads.some((q) => {
+        const s = q.map((p) => p[0] * line.direction[0] + p[1] * line.direction[1]);
+        const t = q.map((p) => p[0] * line.normal[0] + p[1] * line.normal[1]);
+        return (
+          Math.min(Math.max(...s), line.stops[line.stops.length - 1]!) - Math.max(Math.min(...s), line.stops[0]!) > SAME_PLACE &&
+          Math.min(Math.max(...t), line.baseline + line.descent) - Math.max(Math.min(...t), line.baseline - line.ascent) > SAME_PLACE
+        );
+      });
+    const [wiped, painted] = [changes.flatMap((x) => x.from), changes.flatMap((x) => x.to)];
     const revision = this.editor.revision;
     const drawn = this.drawn.get(page) ?? -1;
     const shown = this.snapshot.echo?.page === page ? this.snapshot.echo : null;
@@ -649,6 +694,8 @@ export class EditSession {
         // そのまま残る行：形の変わった版を引き継ぐ（ページの画に届いていれば、忘れる）
         taken.add(j);
         if (born !== undefined && born > drawn) fresh.set(lineKey(lines[j]!), born);
+        // 画の中の字を描き直さない行に、消す・塗る飾りが掛かる：字が欠ける
+        if (touches(x.line, wiped) || touches(lines[j]!, painted)) return null;
         continue;
       }
       covers.push({ born: born ?? since, revision, quad: lineQuad(x.line), glyphs: lineGlyphs(textBefore, x.line) });
@@ -658,7 +705,8 @@ export class EditSession {
       if (!taken.has(j)) fresh.set(lineKey(l), revision);
     });
     const moves = [...(shown?.moves ?? []).filter((m) => m.revision > drawn), ...moved.map((m) => ({ revision, quad: m.quad, by: m.by, ...(m.stretch ? { stretch: m.stretch } : {}) }))];
-    return { page, since, fresh, covers, moves };
+    const marks = [...(shown?.marks ?? []).filter((m) => m.revision > drawn), ...changes.filter((x) => x.from.length + x.to.length > 0).map((x) => ({ revision, ...x }))];
+    return { page, since, fresh, covers, moves, marks };
   }
 
   /** 字をすべて消した段落に、打ち直す：消したことを取り消して、消した範囲を置き換える */

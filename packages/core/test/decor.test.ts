@@ -79,7 +79,7 @@ describe("decorations attached to characters", () => {
       const shown = r.decorated![0]!;
       expect(quads(shown.from)).toEqual([[[160, 698.75], [184, 698.75], [184, 698.25], [160, 698.25]]]);
       expect(quads(shown.to)).toEqual([[[172, 698.75], [196, 698.75], [196, 698.25], [172, 698.25]]]);
-      expect(shown).toMatchObject({ alpha: 1, dashed: false, over: true });
+      expect(shown).toMatchObject({ alpha: 1, dashed: false, over: true, line: true, annotation: false, plain: true });
       // 消せば、元の数に戻る。取り消しても
       expect(pull(editor)).toMatchObject({ changed: true });
       expect(read(editor)).toEqual(BODY);
@@ -200,13 +200,41 @@ describe("decorations attached to characters", () => {
       expect(editor.page(0).text.shapes).toHaveLength(1);
     });
 
+    it("tells whether a decoration is one plain colour with nothing else around it", () => {
+      // 画面の即時の映しは、plain な飾りだけを、自分で消して塗る
+      const underline = "0.5 w 160 698.5 m 184 698.5 l S";
+      const states = "<< /Font << /F1 10 0 R /F2 11 0 R >> /ExtGState << /Half << /ca 0.5 >> /Mix << /BM /Multiply >> /Plain << /BM /Normal >> >> >>";
+      const plain = (content: string) => {
+        const r = push(open(content, {}, states));
+        expect(r.decorated, content).toHaveLength(1);
+        return r.decorated![0]!.plain;
+      };
+      // 白いページの下線。ページの地（先に描いた、一色の矩形）の上の下線
+      expect(plain(`${body} ${underline}`)).toBe(true);
+      expect(plain(`0.9 1 0.9 rg 0 0 600 800 re f 0 g ${body} ${underline}`)).toBe(true);
+      // 動いた先（172〜196）のすぐそば（197〜）に、ほかの図形。地の矩形の縁が、すぐそば
+      expect(plain(`${body} ${underline} 1 0 0 rg 197 697 3 3 re f`)).toBe(false);
+      expect(plain(`0.9 1 0.9 rg 0 0 197 800 re f 0 g ${body} ${underline}`)).toBe(false);
+      // 後から描いた地（飾りを隠す）
+      expect(plain(`${body} ${underline} 0.9 1 0.9 rg 0 0 600 800 re f`)).toBe(false);
+      // 地の色：不透明な一色。半透明・色を混ぜる重ね方・塗りと線の両方は、塗っただけでは同じにならない
+      expect(plain(`q 1 1 0 rg 220 673 12 11 re f Q ${body}`)).toBe(true);
+      expect(plain(`q /Plain gs 1 1 0 rg 220 673 12 11 re f Q ${body}`)).toBe(true);
+      expect(plain(`q /Half gs 1 1 0 rg 220 673 12 11 re f Q ${body}`)).toBe(false);
+      expect(plain(`q /Mix gs 1 1 0 rg 220 673 12 11 re f Q ${body}`)).toBe(false);
+      expect(plain(`q 1 1 0 rg 0 0 1 RG 220 673 12 11 re B Q ${body}`)).toBe(false);
+      // 切り抜き：動く前も後も、周りごと中にあれば、切り抜かれない
+      expect(plain(`${body} q 150 690 100 20 re W n ${underline} Q`)).toBe(true);
+      expect(plain(`${body} q 150 690 47 20 re W n ${underline} Q`)).toBe(false);
+    });
+
     it("keeps the ground of a word behind the word", () => {
       // "oo"（3行目の 220〜232）の地の色：字の前に塗ってある
       const editor = open(`q 1 1 0 rg 220 673 12 11 re f Q ${body}`);
       const r = push(editor);
       expect(read(editor)).toEqual(PUSHED);
       expect(head(editor)).toBe("q 1 1 0 rg 130 661 12 11 re f Q ");
-      expect(r.decorated![0]).toMatchObject({ over: false, color: { space: "DeviceRGB", values: [1, 1, 0] } });
+      expect(r.decorated![0]).toMatchObject({ over: false, line: false, plain: true, color: { space: "DeviceRGB", values: [1, 1, 0] } });
       pull(editor);
       expect(head(editor)).toBe("q 1 1 0 rg 220 673 12 11 re f Q ");
     });
@@ -362,6 +390,8 @@ describe("decorations attached to characters", () => {
       const r = push(editor);
       expect(r).toMatchObject({ changed: true });
       expect(r.left).toBeUndefined();
+      // リンクは見えない：画面に返す飾りは、ない
+      expect(r.decorated).toBeUndefined();
       expect(numbers(editor, 30, "Rect")).toEqual([170, 697, 198, 710]);
       expect(numbers(editor, 30, "QuadPoints")).toBeNull();
       pull(editor);
@@ -477,6 +507,19 @@ describe("decorations attached to characters", () => {
       expect(read(editor).slice(3)).toEqual(["pppppp qqqq.", "Caption"]);
       expect(numbers(editor, 30, "Rect")).toEqual([140, 19, 174, 32]);
       expect(numbers(editor, 30, "QuadPoints")).toBeNull();
+    });
+
+    it("tells the screen that a highlight moved, and that it cannot be painted as a plain colour", () => {
+      // "cccc"（160〜184）の蛍光ペン（外観なし：表示するソフトが描く）と、その下の下線（図形）
+      const editor = withAnnotations(`${body} 0.5 w 160 698.5 m 184 698.5 l S`, "30 0 R", { 30: "<< /Type /Annot /Subtype /Highlight /Rect [160 697 184 708] /QuadPoints [160 708 184 708 160 697 184 697] /C [1 1 0] >>" });
+      const r = push(editor);
+      expect(numbers(editor, 30, "Rect")).toEqual([172, 697, 196, 708]);
+      expect(r.decorated).toHaveLength(2);
+      // 下線は、蛍光ペンのすぐそば：一色の周りではない
+      expect(r.decorated![0]).toMatchObject({ annotation: false, plain: false });
+      expect(r.decorated![1]).toMatchObject({ annotation: true, plain: false });
+      expect(quads(r.decorated![1]!.from)).toEqual([[[160, 697], [184, 697], [184, 708], [160, 708]]]);
+      expect(quads(r.decorated![1]!.to)).toEqual([[[172, 697], [196, 697], [196, 708], [172, 708]]]);
     });
 
     it("keeps the range of an annotation that is narrower than its quadrilaterals as narrow", () => {

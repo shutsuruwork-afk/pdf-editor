@@ -1510,7 +1510,9 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
  * 「覆っていない字」（ページの chars の番号）。覚えた飾りのある段落（前に組み直した段落）の行には、覚えた飾りだけが付く
  */
 export function attachedDecor(page: ParagraphPage, lines: readonly number[], execution: number, d: Vector, n: Vector): { readonly decorations: readonly Decoration[]; readonly carriers: ReadonlySet<number>; readonly shapes: ReadonlySet<number>; readonly annotations: ReadonlySet<number>; readonly beyond: ReadonlyMap<Decoration, readonly number[]> } {
-  const graphics = page.graphics?.(execution) ?? null;
+  // コンテンツの構造（図形の運び手）は、要るときにだけ読む（下の decorCandidates）
+  let read: PageGraphics | null | undefined;
+  const graphics = (): PageGraphics | null => (read === undefined ? (read = page.graphics?.(execution) ?? null) : read);
   const own = lines.map((i) => page.lines[i]!);
   // 行ごとの、段落の覚え
   const memoryOf = new Map<number, DecorMemory | null>();
@@ -1532,15 +1534,19 @@ export function attachedDecor(page: ParagraphPage, lines: readonly number[], exe
   }
   return {
     decorations,
-    carriers: new Set(decorations.flatMap((x) => (x.kind === "shape" ? [graphics!.ofShape.get(x.index)!] : []))),
+    carriers: new Set(decorations.flatMap((x) => (x.kind === "shape" ? [graphics()!.ofShape.get(x.index)!] : []))),
     shapes: new Set(decorations.flatMap((x) => (x.kind === "shape" ? [x.index] : []))),
     annotations: new Set(decorations.flatMap((x) => (x.kind === "annotation" ? [x.index] : []))),
     beyond,
   };
 }
 
-/** 飾りかもしれないもの：段落のコンテンツの、単独で作り直せる図形と、範囲だけで場所の決まる注釈のうち、行の近くにあるもの */
-function decorCandidates(page: ParagraphPage, graphics: PageGraphics | null, lines: readonly EditableLine[], d: Vector, n: Vector): DecorCandidate[] {
+/**
+ * 飾りかもしれないもの：段落のコンテンツの、単独で作り直せる図形と、範囲だけで場所の決まる注釈のうち、行の近くにあるもの。
+ * コンテンツの構造（graphics）は、行の近くに、飾りになりうる図形が1つでもあるときにだけ読む：打つたびに読むと、図形の
+ * ない段落でも、1字ごとに待たせる（実在の論文で 2ms）
+ */
+function decorCandidates(page: ParagraphPage, graphics: () => PageGraphics | null, lines: readonly EditableLine[], d: Vector, n: Vector): DecorCandidate[] {
   const out: DecorCandidate[] = [];
   if (lines.length === 0) return out;
   // 行の近く（行送りの向きに、行の高さの中。行の向きに、行の端から端まで）
@@ -1554,14 +1560,15 @@ function decorCandidates(page: ParagraphPage, graphics: PageGraphics | null, lin
     }
     return points.length > 0;
   };
-  if (graphics) {
-    for (const [i] of graphics.paths) {
+  const likely = (shape: PageShape) => painted(shape) && !shape.throughText && shape.mask === null && shape.curves === 0 && near([shape.box[0], shape.box[1], shape.box[2], shape.box[3]]);
+  const structure = page.text.shapes.some(likely) ? graphics() : null;
+  if (structure) {
+    for (const [i] of structure.paths) {
       const shape = page.text.shapes[i]!;
-      const carrier = graphics.carriers[graphics.ofShape.get(i) ?? -1];
+      if (!likely(shape)) continue;
+      const carrier = structure.carriers[structure.ofShape.get(i) ?? -1];
       if (!carrier || !carrier.movable || carrier.shapes.length !== 1 || carrier.images.length > 0 || carrier.executions.length > 0) continue;
-      if (!painted(shape) || shape.throughText || shape.mask !== null || shape.curves > 0) continue;
-      if (!near([shape.box[0], shape.box[1], shape.box[2], shape.box[3]])) continue;
-      const parts = subpaths(graphics, i);
+      const parts = subpaths(structure, i);
       const stroked = shape.stroke !== null && shape.stroke.alpha > 0;
       // 線分は、線を引くときだけ見える
       if (!parts || parts.length === 0 || (!stroked && parts.some((x) => x.points.length < 8))) continue;

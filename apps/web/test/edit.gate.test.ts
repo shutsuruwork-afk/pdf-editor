@@ -4,6 +4,8 @@
 // - 段落：打つと折り返しが組み直され、キャレットは語と一緒に次の行へ移る。行をまたいで選ぶ・写す・置き換える。
 //   Enter で段落を分け、Backspace でつなぐ。段落の終わりの改行は、字を打つまで文書を変えない。
 //   足した行が下のものに重なったこと、段落として組み直せない理由を伝える。
+// - 語に付いた下線・地の色は、語と一緒に動く。描き直しが届く前の映しも、描き直した画と同じ。確かに描けない飾り
+//   （蛍光ペンなどの注釈）は、映さずに描き直しを待つ。動かしきれなかった飾りは、知らせる。
 // - 入れられない字・編集できない行は、理由を伝えて、文書を変えない。
 // - 空白の字のない書体でも、空白を1字ずつ打てる（行の終わりの空白は、次の字が来るまで編集器が覚えている）。
 // - IME の変換は、確定したときに1つの編集として入る。
@@ -1051,6 +1053,158 @@ describe("editing text in place in a real browser", () => {
     expect(c.problems).toEqual([]);
     await c.context.close();
   }, 90_000);
+
+  it("moves the underline and the ground of a word with the word, and shows them before the page is drawn again", async () => {
+    // 字形の分かる書体（a・b の幅 6.67、空白 3）の段落（170・158・146）と、下の行（110）。1行目の2つ目の語 "ba" は
+    // 36.34〜49.68。その前に1字打つと、語は 6.67 右へ動き、行の最後の語が次の行へ送られる
+    const A = simple([square(10, 0, 600, 700)]);
+    const B = simple([square(20, 0, 560, 700)]);
+    const squares = trueTypeFont({ revision: 0x00050000, glyphs: [empty, empty, A, B], advances: [500, 300, 667, 667], cmap: [[3, 1, { 32: 1, 97: 2, 98: 3 }]], post: [".notdef", "space", "a", "b"] });
+    const text = "BT /F1 10 Tf 20 170 Td (ab ba ab ba ab ba) Tj 0 -12 Td (ba ab ba ab ba) Tj 0 -12 Td (ab ba ab) Tj ET BT /F1 10 Tf 20 110 Td (ba ab) Tj ET";
+    const decorated = (content: string, annotations: (string | { dict: string; stream: string })[] = []) =>
+      makePdf([
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >>${annotations.length > 0 ? " /Annots [8 0 R]" : ""} >>`,
+        { dict: "", stream: content },
+        `<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+Squares /FirstChar 32 /LastChar 98 /Widths [300 ${"0 ".repeat(64)}667 667] /Encoding /WinAnsiEncoding /FontDescriptor 6 0 R >>`,
+        "<< /Type /FontDescriptor /FontName /ABCDEF+Squares /Flags 32 /FontBBox [0 -200 700 900] /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 /FontFile2 7 0 R >>",
+        { dict: "", stream: String.fromCharCode(...squares) },
+        ...annotations,
+      ]);
+    const shapesOf = (data: Uint8Array) => new DocumentEditor(PdfDocument.load(new Uint8Array(data))).page(0).text.shapes.filter((x) => !x.fromAnnotation).map((x) => x.box.map((v) => Math.round(v)));
+    /** 2つの画（PNG）の、同じ所の画素の色の差のいちばん大きいもの（0〜255）。大きさが違えば 255 */
+    const apart = (page: Page, a: Buffer, b: Buffer) =>
+      page.evaluate(
+        async ([a, b]) => {
+          const pixels = async (src: string) => {
+            const img = new Image();
+            img.src = `data:image/png;base64,${src}`;
+            await img.decode();
+            const c = document.createElement("canvas");
+            [c.width, c.height] = [img.width, img.height];
+            const ctx = c.getContext("2d")!;
+            ctx.drawImage(img, 0, 0);
+            return { data: ctx.getImageData(0, 0, c.width, c.height).data, w: img.width, h: img.height };
+          };
+          const [p, q] = [await pixels(a!), await pixels(b!)];
+          if (p.w !== q.w || p.h !== q.h) return 255;
+          let most = 0;
+          for (let i = 0; i < p.data.length; i++) most = Math.max(most, Math.abs(p.data[i]! - q.data[i]!));
+          return most;
+        },
+        [a.toString("base64"), b.toString("base64")],
+      );
+    /**
+     * 1行目の2つ目の語の前に "a" を打つ：映しが出たかと、描き直しが届く前の画と、描き直した後の画の、clips の所の色の
+     * 差（apart）
+     */
+    const typeBefore = async (page: Page, clips: readonly { x: number; y: number; width: number; height: number }[]) => {
+      await page.mouse.click(...(await at(page, 1, 36.6, 173)));
+      const from = await revision(page);
+      await page.keyboard.type("a");
+      await page.waitForSelector(`[data-overlay="1"] [data-echo="${from + 1}"], [data-page="1"][data-rendered-revision="${from + 1}"]`, { state: "attached", timeout: 20_000 });
+      const echo: Buffer[] = [];
+      for (const clip of clips) echo.push(await page.screenshot({ clip }));
+      const echoed = (await page.locator(`[data-overlay="1"] [data-echo="${from + 1}"]`).count()) > 0;
+      await settled(page, 1, from + 1);
+      await page.waitForSelector(`[data-overlay="1"] [data-echo]`, { state: "detached", timeout: 10_000 });
+      let most = 0;
+      for (const [i, clip] of clips.entries()) most = Math.max(most, await apart(page, echo[i]!, await page.screenshot({ clip })));
+      return { echoed, apart: most };
+    };
+    /**
+     * 映しと描き直しの画素の色の差の限り（0〜255）。映しは、線・面を画素に合わせた矩形で塗り、pdf.js は経路で塗る：縁の
+     * 画素の濃さが、ブラウザの丸めの分（測ると 3）だけ違う。場所・色・太さが違えば、差は 100 を越える
+     */
+    const NEAR = 8;
+    /** ページの、PDF の座標の矩形（x0〜x1、y0〜y1：y0 が上） */
+    const clipOf = async (page: Page, x0: number, y0: number, x1: number, y1: number) => {
+      const box = (await slot(page, 1).boundingBox())!;
+      return { x: box.x + x0 * PX, y: box.y + (200 - y0) * PX, width: (x1 - x0) * PX, height: (y0 - y1) * PX };
+    };
+
+    // 下線（字の後に描いた、字と同じ色の線。太さ 0.5 と、太さのない線）：語と一緒に動く。映しも、下線の所（前の所と
+    // 後の所を含む、字の下）は、描き直しと同じ画。消すと、元の画に戻る
+    for (const width of ["0.5 w", "0 w"]) {
+      const u = await openEditor({ init: NO_PICKER }, decorated(`${text} ${width} 36.34 168.5 m 49.68 168.5 l S`), 1);
+      const original = await picture(u.page, 1);
+      // （キャレット（打った字の後ろ：43.01）は点滅する：その左と右を見る）
+      const shown = await typeBefore(u.page, [await clipOf(u.page, 30, 169.4, 42, 167), await clipOf(u.page, 44.2, 169.4, 62, 167)]);
+      expect(shown.echoed, `the underline (${width}): the typed character is shown before the page is drawn again`).toBe(true);
+      expect(shown.apart, `the underline (${width}): the echo shows the underline where the page drawn again has it`).toBeLessThanOrEqual(NEAR);
+      const moved = (await download(u.page)).data;
+      expect(shapesOf(moved)).toEqual([[43, 169, 56, 169]]);
+      expect((await linesOf(moved))[0]!.map((l) => l.trimEnd())).toEqual(["ab aba ab ba ab", "ba ba ab ba ab ba", "ab ba ab", "ba ab"]);
+      // 続けて打つ（前の編集の映しが残っている間でも）：下線は、また動く
+      const again = await revision(u.page);
+      await u.page.keyboard.type("aa");
+      await settled(u.page, 1, again + 2);
+      await u.page.waitForSelector(`[data-overlay="1"] [data-echo]`, { state: "detached", timeout: 10_000 });
+      expect(shapesOf((await download(u.page)).data)).toEqual([[56, 169, 70, 169]]);
+      for (let k = 0; k < 3; k++) await press(u.page, 1, "Backspace");
+      expect(await picture(u.page, 1)).toBe(original);
+      expect(u.problems).toEqual([]);
+      await u.context.close();
+    }
+
+    // 地の色（字の前に塗った矩形。36.34〜49.68 × 167〜180）：語と一緒に動く。映しも、地の色の上の縁の所（字のない所。
+    // 前の所と後の所を含む）は、描き直しと同じ画
+    {
+      const g = await openEditor({ init: NO_PICKER }, decorated(`1 1 0 rg 36.34 167 13.34 13 re f 0 g ${text}`), 1);
+      const original = await picture(g.page, 1);
+      const shown = await typeBefore(g.page, [await clipOf(g.page, 30, 181.5, 42, 177.6), await clipOf(g.page, 44.2, 181.5, 62, 177.6)]);
+      expect(shown.echoed, "the ground: the typed character is shown before the page is drawn again").toBe(true);
+      expect(shown.apart, "the echo shows the ground where the page drawn again has it").toBeLessThanOrEqual(NEAR);
+      expect(shapesOf((await download(g.page)).data)).toEqual([[43, 167, 56, 180]]);
+      await press(g.page, 1, "Backspace");
+      expect(await picture(g.page, 1)).toBe(original);
+      expect(g.problems).toEqual([]);
+      await g.context.close();
+    }
+
+    // すぐそばに、ほかの図形のある下線：確かには描けない。映さずに、描き直しを待つ（描き直した画は、動いている）
+    {
+      const n = await openEditor({ init: NO_PICKER }, decorated(`${text} 0.5 w 36.34 168.5 m 49.68 168.5 l S 1 0 0 rg 57 167.5 2 2 re f`), 1);
+      const shown = await typeBefore(n.page, []);
+      expect(shown.echoed, "an underline with another shape beside it is not painted before the page is drawn again").toBe(false);
+      expect(shapesOf((await download(n.page)).data)[0]).toEqual([43, 169, 56, 169]);
+      expect(n.problems).toEqual([]);
+      await n.context.close();
+    }
+
+    // 蛍光ペン（注釈。外観なし：表示するソフトが描く）：語と一緒に動く。映さずに、描き直しを待つ
+    {
+      const h = await openEditor({ init: NO_PICKER }, decorated(text, ["<< /Type /Annot /Subtype /Highlight /Rect [36.34 167 49.68 180] /QuadPoints [36.34 180 49.68 180 36.34 167 49.68 167] /C [1 1 0] >>"]), 1);
+      const shown = await typeBefore(h.page, []);
+      expect(shown.echoed, "a highlight annotation is not painted before the page is drawn again").toBe(false);
+      const saved = new DocumentEditor(PdfDocument.load(new Uint8Array((await download(h.page)).data))).page(0).annotations();
+      expect(saved.map((a) => a.box.map((v) => Math.round(v)))).toEqual([[43, 167, 56, 180]]);
+      expect(await notice(h.page).filter({ hasText: "動かせないもの" }).count()).toBe(0);
+      expect(h.problems).toEqual([]);
+      await h.context.close();
+    }
+
+    // 外観を持つ、四角が2つの蛍光ペン（1行目の終わりの語と、2行目の始めの語）：語と一緒には動かせない。元の所に
+    // 残して、知らせる
+    {
+      const l = await openEditor(
+        { init: NO_PICKER },
+        decorated(text, [
+          "<< /Type /Annot /Subtype /Highlight /Rect [20 155 115.04 180] /QuadPoints [101.7 180 115.04 180 101.7 167 115.04 167 20 168 33.34 168 20 155 33.34 155] /C [1 1 0] /AP << /N 9 0 R >> >>",
+          { dict: "/Type /XObject /Subtype /Form /BBox [20 155 115.04 180]", stream: "1 1 0 rg 101.7 167 13.34 13 re f 20 155 13.34 13 re f" },
+        ]),
+        1,
+      );
+      await l.page.mouse.click(...(await at(l.page, 1, 36.6, 173)));
+      await type(l.page, 1, "a");
+      await notice(l.page).filter({ hasText: "文字と一緒に動かせないものがありました" }).waitFor();
+      const saved = new DocumentEditor(PdfDocument.load(new Uint8Array((await download(l.page)).data))).page(0).annotations();
+      expect(saved.map((a) => a.box.map((v) => Math.round(v)))).toEqual([[20, 155, 115, 180]]);
+      expect(l.problems).toEqual([]);
+      await l.context.close();
+    }
+  }, 180_000);
 
   it("overwrites the file it opened, and saves under another name on request", async () => {
     const s = await openApp(app, { width: 900, height: 1000, init: FAKE_PICKER + FAKE_OPEN });

@@ -21,9 +21,9 @@ import { parseSfnt } from "../font/sfnt";
 import { SimilarFont, type SimilarSignature } from "../font/similar";
 import { PdfDict, PdfName, PdfRef, PdfStream, type PdfObject } from "../objects";
 import { pageAnnotations, reshapedAnnotation, shiftedAnnotation, type PlacedAnnotation } from "./annotations";
-import { TextExtractor, inherited, type PageText, type TextExecution, type TextRun } from "../text/extract";
+import { TextExtractor, inherited, type Box, type PageText, type TextExecution, type TextRun } from "../text/extract";
 import { formatName } from "../writer";
-import { sameColor, type Color } from "../text/color";
+import { BLACK, sameColor, type Color } from "../text/color";
 import { layoutText, relineText, type TextLayout, type TextLine, type Vector } from "../text/layout";
 import { FontEncoders } from "./encode";
 import { GlyphSources, familyOf } from "./sources";
@@ -96,14 +96,16 @@ export interface EditResult {
    */
   readonly moved?: readonly MovedBlock[];
   /**
-   * 字と一緒に動かした、見える飾り（段落の中の語に付いた下線・取り消し線・地の色。decor.ts）：編集の前と後の範囲
-   * （ユーザー空間の四角。線の太さを含む。字が残らずに消した飾りは、後が空）と、塗り・線の色。画面は、ページの画の
-   * 前の範囲を消して、後の範囲を塗れば、描き直さずに動かした後を見せられる
+   * 字と一緒に動かした、見える飾り（段落の中の語に付いた下線・取り消し線・地の色と、蛍光ペンなどの見える注釈。
+   * decor.ts）：編集の前と後の範囲（ユーザー空間の四角。線の太さを含む。字が残らずに消した飾りは、後が空）と、
+   * 塗り・線の色。plain なら、画面は、ページの画の前の範囲を周りの色で埋めて、後の範囲を塗れば、描き直さずに
+   * 動かした後を見せられる
    */
   readonly decorated?: readonly DecoratedShape[];
   /**
-   * 字と一緒に動かせずに、元の所に残した飾りの数（外観を持つ書き込みが、行をまたぐ・切り抜きの外へ出る・書き戻しが
-   * 決めたとおりにならなかった）
+   * 字と一緒に動かしきれなかった飾りの数：元の所に残して字から外した（四角が2つ以上の外観を持つ書き込み・切り抜きの
+   * 外へ出る図形・書き戻しが決めたとおりにならなかった）か、字の一部にだけ付いている（外観を持つ書き込みの字が、
+   * 2行に分かれている間）
    */
   readonly left?: number;
   /**
@@ -116,7 +118,7 @@ export interface EditResult {
   readonly refused?: ReflowProblem;
 }
 
-/** 字と一緒に動かした飾り（図形）の、編集の前後の範囲と見た目 */
+/** 字と一緒に動かした飾り（図形・見える注釈）の、編集の前後の範囲と見た目 */
 export interface DecoratedShape {
   readonly from: readonly (readonly [Vector, Vector, Vector, Vector])[];
   readonly to: readonly (readonly [Vector, Vector, Vector, Vector])[];
@@ -124,9 +126,26 @@ export interface DecoratedShape {
   readonly color: Color;
   readonly alpha: number;
   readonly dashed: boolean;
+  /** 線で描いている（塗っていない） */
+  readonly line: boolean;
   /** 段落の字より後に描かれている（字の上に重なる） */
   readonly over: boolean;
+  /**
+   * 注釈（蛍光ペン・下線・取り消し線・波線・外観を持つもの）：どう見えるかは、表示するソフトが決める（色・不透明度・
+   * 破線か・線か・字との前後は、当てにならない。範囲は、注釈の四角）
+   */
+  readonly annotation: boolean;
+  /**
+   * 前の範囲を周りの色で埋め、後の範囲を color で塗れば、描き直した画と同じになる：不透明な一色（模様でない）を、
+   * ふつうの重ね方で、切り抜かれずに、破線でなく描いた図形で、変わる範囲（前にも後にもある四角は除く）の周り
+   * （PLAIN_MARGIN の幅）に、ほかの見えるものの境目がない（図形・画像・注釈がないか、範囲ごと覆う、先に描いた
+   * 一色の矩形の中にある）。行の字は見ない：字を描き直さない行に掛かるかは、画面が見る
+   */
+  readonly plain: boolean;
 }
+
+/** DecoratedShape.plain の、周りを見る幅（ユーザー空間） */
+export const PLAIN_MARGIN = 1.5;
 
 /** 行の場所（位置で覚える。字が変わっても、同じ場所の行に当たる） */
 export interface LineKey {
@@ -1028,11 +1047,36 @@ export class PageEditor {
     const emptied = plan.lines.every((l) => l.empty);
     const held = options.unsent ?? (unsent ? "unwritable" : plan.stop);
     const first = this.lines[from.line]!.line.chars[0] ?? 0;
+    // 見える飾り：図形と、見える注釈（リンクは、外観がなければ見えない）
+    const removed = gone(plan.decor.shapes);
+    const moving = new Set(plan.decor.drawn.map((x) => x.shape));
     const decorated = plan.decor.drawn.map((x): DecoratedShape => {
       const shape = this.text.shapes[x.shape]!;
-      const paint = shape.fill !== null && shape.fill.alpha > 0 ? shape.fill : shape.stroke!;
-      return { from: x.from, to: x.to, color: paint.color, alpha: paint.alpha, dashed: paint === shape.stroke && shape.stroke.dashed, over: shape.before > first };
+      const filled = shape.fill !== null && shape.fill.alpha > 0;
+      const paint = filled ? shape.fill! : shape.stroke!;
+      const dashed = paint === shape.stroke && shape.stroke.dashed;
+      // 塗りと線の両方が見える図形は、一色ではない
+      const single = !(filled && shape.stroke !== null && shape.stroke.alpha > 0) && paint.alpha === 1 && !dashed && !shape.blended && shape.mask === null && paint.color.space !== "Pattern";
+      const [was, now] = [x.from.filter((q) => !x.to.some((r) => sameQuad(q, r))), x.to.filter((q) => !x.from.some((r) => sameQuad(q, r)))];
+      // 書き戻した後の図形の番号：消した飾りの分だけ、前へ詰まる
+      const after = (i: number) => i - removed.filter((g) => g < i).length;
+      const plain =
+        single &&
+        was.every((q) => plainAround(q, this.text, this.annotations(), x.shape, moving, shape.clip)) &&
+        now.every((q) => plainAround(q, page.text, page.annotations(), after(x.shape), new Set([...moving].filter((i) => !removed.includes(i)).map(after)), shape.clip));
+      return { from: x.from, to: x.to, color: paint.color, alpha: paint.alpha, dashed, line: !filled, over: shape.before > first, annotation: false, plain };
     });
+    const notes = this.annotations();
+    for (const [i, parts] of plan.decor.annotations) {
+      const note = notes[i];
+      if (!note || !note.visible || (!note.drawn && note.subtype === "Link")) continue;
+      const ring = (q: readonly number[]): readonly [Vector, Vector, Vector, Vector] => {
+        const [xs, ys] = [q.filter((_, k) => k % 2 === 0), q.filter((_, k) => k % 2 === 1)];
+        const [x0, y0, x1, y1] = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+        return [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+      };
+      decorated.push({ from: (note.quads ?? [[note.box[0], note.box[1], note.box[2], note.box[3]]]).map(ring), to: parts.map(ring), color: BLACK, alpha: 1, dashed: false, line: false, over: true, annotation: true, plain: false });
+    }
     return {
       changed: true, rejected: [], caret: plan.caret, index: position?.index ?? 0, position, emptied, added: plan.added, overlap: plan.overlap, ...(plan.outside ? { outside: true } : {}), sent: plan.sent,
       ...(held ? { held } : {}), ...(plan.moved.length > 0 ? { moved: plan.moved } : {}), ...(decorated.length > 0 ? { decorated } : {}), ...(plan.decor.left > 0 ? { left: plan.decor.left } : {}),
@@ -1652,6 +1696,39 @@ function indexAfter(before: PageText, patches: ReadonlyMap<TextRun, readonly Pla
 
 /** 字が残らずに消す飾りの番号（小さい順） */
 const gone = (plan: ReadonlyMap<number, readonly unknown[]>): number[] => [...plan].filter(([, parts]) => parts.length === 0).map(([i]) => i).sort((a, b) => a - b);
+
+const sameQuad = (a: readonly Vector[], b: readonly Vector[]): boolean => a.length === b.length && a.every((p, k) => Math.abs(p[0] - b[k]![0]) <= 1e-9 * Math.max(1, Math.abs(p[0])) && Math.abs(p[1] - b[k]![1]) <= 1e-9 * Math.max(1, Math.abs(p[1])));
+
+/**
+ * 四角 quad（飾りの範囲）の周り（PLAIN_MARGIN の幅）に、ほかの見えるものの境目がない（DecoratedShape.plain）。
+ * own は、飾りの図形（text.shapes の番号）、skip は、同じ編集で動く飾り（それぞれ、自分の範囲で見る）、clip は、飾りの
+ * 切り抜き
+ */
+function plainAround(quad: readonly Vector[], text: PageText, annotations: readonly PlacedAnnotation[], own: number, skip: ReadonlySet<number>, clip: Box | null): boolean {
+  const [xs, ys] = [quad.map((p) => p[0]), quad.map((p) => p[1])];
+  const area: Box = [Math.min(...xs) - PLAIN_MARGIN, Math.min(...ys) - PLAIN_MARGIN, Math.max(...xs) + PLAIN_MARGIN, Math.max(...ys) + PLAIN_MARGIN];
+  const meets = (b: Box) => b[0] < area[2] && b[2] > area[0] && b[1] < area[3] && b[3] > area[1];
+  const holds = (b: Box) => b[0] <= area[0] && b[1] <= area[1] && b[2] >= area[2] && b[3] >= area[3];
+  // 飾りが切り抜かれない
+  if (clip !== null && !holds(clip)) return false;
+  // 画像・シェーディング（範囲のないものは、ページの全体）
+  for (const image of text.images) if (!image.hidden && image.alpha > 0 && (image.box === null || meets(image.box)) && (image.clip === null || meets(image.clip))) return false;
+  // 注釈：外観のない蛍光ペンなども、表示するソフトが描く（外観の図形は、下の図形として見る）
+  for (const note of annotations) if (note.visible && !(note.subtype === "Link" && !note.drawn) && meets(note.box)) return false;
+  for (let i = 0; i < text.shapes.length; i++) {
+    if (i === own || skip.has(i)) continue;
+    const x = text.shapes[i]!;
+    const [filled, stroked] = [x.fill !== null && x.fill.alpha > 0, x.stroke !== null && x.stroke.alpha > 0];
+    if (x.hidden || (!filled && !stroked)) continue;
+    const half = stroked ? x.stroke!.width / 2 : 0;
+    if (!meets([x.box[0] - half, x.box[1] - half, x.box[2] + half, x.box[3] + half]) || (x.clip !== null && !meets(x.clip))) continue;
+    // 範囲ごと覆う、先に描いた、不透明な一色の矩形（ページの地・表の欄の地）の中なら、周りは一色
+    const upright = x.curves === 0 && x.lines.length >= 16 && x.lines.length <= 20 && x.lines.every((v, k) => Math.abs(v - x.box[k % 2]!) <= 1e-6 * Math.max(1, Math.abs(v)) || Math.abs(v - x.box[2 + (k % 2)]!) <= 1e-6 * Math.max(1, Math.abs(v)));
+    const flat = i < own && filled && x.fill!.alpha === 1 && x.fill!.color.space !== "Pattern" && !x.blended && x.mask === null && !x.throughText && !x.fromAnnotation && upright;
+    if (!flat || !holds([x.box[0] + half, x.box[1] + half, x.box[2] - half, x.box[3] - half]) || (x.clip !== null && !holds(x.clip))) return false;
+  }
+  return true;
+}
 
 /**
  * 覚えた読み方の、図形・注釈の番号を、消した飾り（shapes・annotations。消す前の番号）の分だけ詰める。消したものは、

@@ -334,6 +334,17 @@ describe("shapes", () => {
     expect(form.shapes.map((s) => s.throughText)).toEqual([true, false]);
   });
 
+  it("tells which shapes are painted with a blend mode that mixes colours", () => {
+    // /BM（§11.3.5）：名前か、名前の配列。Normal・Compatible は、混ぜない。q・Q で戻り、フォームの中にも掛かる
+    const states = "<< /ExtGState << /Mix << /BM /Multiply >> /List << /BM [/Screen /Normal] >> /Plain << /BM /Normal >> /Old << /BM /Compatible >> >> /XObject << /X 11 0 R >> >>";
+    const t = pageText(
+      "0 0 10 10 re f q /Mix gs 0 0 10 10 re f /X Do /Plain gs 0 0 10 10 re f Q 0 0 10 10 re f /List gs 0 0 10 10 re f /Old gs 0 0 10 10 re f",
+      { 11: ["/Type /XObject /Subtype /Form /BBox [0 0 50 10]", "0 0 10 10 re f"] },
+      states,
+    );
+    expect(t.shapes.map((s) => s.blended)).toEqual([false, true, true, false, false, true, false]);
+  });
+
   it("reads inside forms, clipped by their /BBox, and inside annotations", () => {
     const b = new PdfBuilder();
     b.obj(1, "<< /Type /Catalog /Pages 2 0 R >>");
