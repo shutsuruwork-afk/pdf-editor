@@ -10,6 +10,8 @@ const HASH_BITS = 15;
 const HASH_MASK = (1 << HASH_BITS) - 1;
 /** 一致を探すときに辿る候補の数の上限（速さと圧縮率の釣り合い） */
 const MAX_CHAIN = 128;
+/** 速い圧縮（deflate の fast）で、一致を探す候補の数 */
+const FAST_CHAIN = 8;
 /** この長さ以上の一致が見つかったら、次の位置からの一致は探さない */
 const GOOD_MATCH = 32;
 /** 1ブロックの記号の数 */
@@ -371,8 +373,12 @@ function adler32(data: Uint8Array): number {
   return ((b << 16) | a) >>> 0;
 }
 
-/** データを Flate（zlib 形式）で圧縮する。 */
-export function deflate(data: Uint8Array): Uint8Array {
+/**
+ * データを Flate（zlib 形式）で圧縮する。fast：候補を少しだけ探し、一致を1つ先と比べない（zlib の level 1 の考え方。
+ * 数倍速く、少し大きくなる）。編集のたびに作り直すコンテンツに使う（字を打つたびに待たせない）
+ */
+export function deflate(data: Uint8Array, options: { readonly fast?: boolean } = {}): Uint8Array {
+  const chainLimit = options.fast ? FAST_CHAIN : MAX_CHAIN;
   const n = data.length;
   const d = new Deflater(data);
   const head = new Int32Array(1 << HASH_BITS).fill(-1);
@@ -395,7 +401,7 @@ export function deflate(data: Uint8Array): Uint8Array {
     if (i + MIN_MATCH > n) return;
     const max = Math.min(MAX_MATCH, n - i);
     let p = head[hash(i)]!;
-    for (let chain = MAX_CHAIN; p >= 0 && i - p <= WINDOW && chain > 0; chain--) {
+    for (let chain = chainLimit; p >= 0 && i - p <= WINDOW && chain > 0; chain--) {
       if (data[p + bestLen] === data[i + bestLen] && data[p] === data[i]) {
         let len = 0;
         while (len < max && data[p + len] === data[i + len]) len++;
@@ -414,6 +420,24 @@ export function deflate(data: Uint8Array): Uint8Array {
       matchDist = bestDist;
     }
   };
+
+  if (options.fast) {
+    // 見つけた一致をそのまま使う（1つ先と比べない）
+    let i = 0;
+    while (i < n) {
+      longest(i, MIN_MATCH - 1);
+      insert(i);
+      if (matchLen >= MIN_MATCH) {
+        d.match(matchLen, matchDist, i);
+        for (let k = i + 1; k < i + matchLen; k++) insert(k);
+        i += matchLen;
+      } else {
+        d.literal(data[i]!, i);
+        i++;
+      }
+    }
+    return finish(d, data, n);
+  }
 
   // 一致は1つ先の位置からの一致と比べ、長いほうを使う（zlib の遅延評価と同じ考え方）
   let prevLen = 0;
@@ -441,8 +465,12 @@ export function deflate(data: Uint8Array): Uint8Array {
     }
   }
   if (pending) d.literal(data[n - 1]!, n - 1);
-  d.flush(true, n);
+  return finish(d, data, n);
+}
 
+/** 最後のブロックを書き、zlib の頭と終わり（Adler-32）を付ける */
+function finish(d: Deflater, data: Uint8Array, n: number): Uint8Array {
+  d.flush(true, n);
   const body = d.out.toBytes();
   const out = new Uint8Array(body.length + 6);
   out[0] = 0x78; // 窓 32KiB の Deflate

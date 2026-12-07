@@ -331,6 +331,16 @@ export class DocumentEditor {
     return this.editors.get(index);
   }
 
+  /**
+   * 書き戻した後の確かめに要る、ページの字と注釈。ページの編集器（すべての行の、編集できる行）は作らない：編集の
+   * あとは読み方を覚えてから編集器を作るので、確かめのために作ると、1回の編集で2度作ることになる（字の多いページで重い）
+   */
+  written(index: number): { readonly text: PageText; readonly annotations: readonly PlacedAnnotation[] } {
+    const entry = this.pages[index];
+    if (!entry) throw new EditError(`page ${index + 1} does not exist`);
+    return { text: this.read(index, entry.dict, pageBounds(this.doc, entry.dict)).text, annotations: pageAnnotations(this.doc, entry.dict) };
+  }
+
   /** ページ（0 から）の字と、推定した行・段落。文書が変わるまで同じものを返す */
   read(index: number, page: PdfDict, bounds: readonly [number, number, number, number]): { readonly text: PageText; readonly layout: TextLayout } {
     let e = this.extracted.get(index);
@@ -1415,11 +1425,11 @@ export class PageEditor {
     editor.apply(changes);
     const placedAt = new Map<PlacedGlyph, number>();
     try {
-      const after = editor.page(this.index);
+      const after = editor.written(this.index);
       const shifts = new Map(sent.map(({ annotation, by }) => [`${annotation.ref!.num} ${annotation.ref!.gen}`, by]));
       const moved = new Map(sent.map(({ annotation, by }) => [annotation, by]));
       const placed = new Map(reshaped.map(({ annotation, quads }) => [annotation, quads]));
-      const now = after.annotations();
+      const now = after.annotations;
       const was = this.annotations().filter((a) => placed.get(a)?.length !== 0);
       // 字に付いた注釈の外観は、範囲（/Rect）に合わせて描かれる：元の範囲を、新しい範囲へ移す伸び縮みと平行移動
       const fitted = new Map<string, readonly [number, number, number, number]>();
@@ -1522,7 +1532,8 @@ function contentStream(dict: PdfDict, data: Uint8Array): PdfStream {
   const map = new Map(dict.map);
   for (const key of ["Filter", "DecodeParms", "Length", "DL", "F", "FFilter", "FDecodeParms"]) map.delete(key);
   map.set("Filter", new PdfName("FlateDecode"));
-  return new PdfStream(new PdfDict(map), deflate(data), 0);
+  // 速い圧縮：字を打つたびに作り直すので（図形の多いページでは、ふつうの圧縮が編集1回の半分を占めた）
+  return new PdfStream(new PdfDict(map), deflate(data, { fast: true }), 0);
 }
 
 /** ページの範囲：CropBox、なければ MediaBox（§7.7.3.3。親から受け継ぐ）。どちらもなければ US Letter */
