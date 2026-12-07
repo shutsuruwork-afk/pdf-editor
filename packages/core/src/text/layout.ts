@@ -443,7 +443,9 @@ interface Fragment {
  * 大きさだけで決める（何も描かない字は、重ね書きにしない）
  */
 function markDuplicates(chars: readonly TextChar[], glyphs: readonly Glyph[]): void {
-  const cells = new Map<string, Glyph[]>();
+  // 升目（横・縦の番号）ごとの字。鍵を数にする（文字列の鍵は、字の多いページで、字ごとに9つ作るのが重い）
+  const cells = new Map<number, Map<number, Glyph[]>>();
+  const cellAt = (kx: number, ky: number) => cells.get(kx)?.get(ky);
   for (const g of glyphs) {
     const text = chars[g.index]!.text;
     const advance = chars[g.index]!.advance;
@@ -456,7 +458,7 @@ function markDuplicates(chars: readonly TextChar[], glyphs: readonly Glyph[]): v
     let dup: Glyph | null = null;
     for (let dx = -1; dx <= 1 && !dup; dx++)
       for (let dy = -1; dy <= 1 && !dup; dy++)
-        for (const o of cells.get(`${kx + dx},${ky + dy}`) ?? [])
+        for (const o of cellAt(kx + dx, ky + dy) ?? [])
           if (
             chars[o.index]!.text === text &&
             o.ink === g.ink &&
@@ -472,10 +474,11 @@ function markDuplicates(chars: readonly TextChar[], glyphs: readonly Glyph[]): v
       g.duplicate = g.ink;
       g.duplicateOf = dup.index;
     } else {
-      const key = `${kx},${ky}`;
-      const list = cells.get(key);
+      let column = cells.get(kx);
+      if (!column) cells.set(kx, (column = new Map()));
+      const list = column.get(ky);
       if (list) list.push(g);
-      else cells.set(key, [g]);
+      else column.set(ky, [g]);
     }
   }
 }

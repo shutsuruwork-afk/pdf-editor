@@ -91,7 +91,8 @@ export function drawEcho(editor: PageView, echo: Echo, geometry: PageGeometry): 
   const pending = echo.covers.filter((c) => c.born <= rendered && c.revision > rendered);
   const moving = echo.moves.filter((m) => m.revision > rendered);
   // 今の版の、ページの画にない行（画の版より後に、今の形になった）。かたまりごと移っただけの行は、画の中で移す
-  const changed = editor.lines.filter((l) => (echo.fresh.get(lineKey(l)) ?? -1) > rendered);
+  const changedAt = editor.lines.flatMap((l, i) => ((echo.fresh.get(lineKey(l)) ?? -1) > rendered ? [i] : []));
+  const changed = changedAt.map((i) => editor.lines[i]!);
   const marking = echo.marks.filter((m) => m.revision > rendered);
   if (pending.length === 0 && moving.length === 0 && changed.length === 0 && marking.length === 0) return null;
   const [a, b, c, d, e, f] = geometry.toView;
@@ -277,14 +278,16 @@ export function drawEcho(editor: PageView, echo: Echo, geometry: PageGeometry): 
 
   // 形の変わった行の字形（塗りの色ごと。色は文書の色、分からなければページの画から拾ったインクの色）
   const byColor = new Map<string, string>();
-  for (const element of changed.flatMap((l) => l.elements)) {
+  for (const [element, line, k] of changedAt.flatMap((l) => editor.lines[l]!.elements.map((e, k) => [e, l, k] as const))) {
     if (element.kind !== "cell") continue;
-    for (const i of element.chars) {
-      const ch = editor.text.chars[i]!;
+    // 字（写しは、映しで描く行の字を持つ。持っていなければ、確かには描けない）
+    const chars = editor.cellChars(line, k);
+    if (!chars) return null;
+    for (const ch of chars) {
       if (ch.hidden) continue;
       if (ch.renderMode !== 0 || ch.fillAlpha < 1) return null;
       // 画面のページの画は pdf.js が描く：TrueType の字も pdf.js と同じに置く
-      const path = editor.outline(i);
+      const path = editor.outline(ch);
       if (!path) {
         if (ch.text.trim() === "") continue; // 空白：描くものがない
         return null;

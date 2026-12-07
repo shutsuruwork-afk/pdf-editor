@@ -1,7 +1,7 @@
 // ページの写し（view.ts）：別の流れへ送る、ページの字・行・段落のただのデータ。写しで答える問い合わせが、PageEditor と
 // 同じ答えになり、詰めた字形の輪郭が、元の輪郭に戻ること
 import { describe, expect, it } from "vitest";
-import { OutlineTable, locateLine, nearestStop, neighbourLine, pageView, paragraphIndex, textSpacePath, unpackOutline, type Vector } from "../src";
+import { OutlineTable, VIEW_LINE_KEYS, locateLine, nearestStop, neighbourLine, pageView, paragraphIndex, sameViewLine, textSpacePath, unpackOutline, withoutChars, type Vector } from "../src";
 import { HELVETICA, open } from "./helpers/edit";
 import { empty, font as trueTypeFont, simple, square } from "./helpers/truetype";
 
@@ -22,19 +22,28 @@ describe("page views", () => {
   it("packs each glyph outline once and unpacks it to the same path", () => {
     const page = open(content, objects, resources).page(0);
     const view = pageView(page);
-    expect(view.chars.length).toBe(page.text.chars.length);
     // 同じ書体の同じ字形は、1つの輪郭
-    const embedded = page.text.chars.flatMap((c, i) => (c.font.trueType && c.text !== " " ? [i] : []));
+    // 要素ごとの字：ページの字と同じ並び
+    const byChar = new Map<number, (typeof view.cells)[number][1][number][number]>();
+    for (const [l, cells] of view.cells) page.lines[l]!.elements.forEach((e, k) => (e.kind === "cell" ? e.chars : []).forEach((c, j) => byChar.set(c, cells[k]![j]!)));
+    expect(view.cells.map(([l]) => l)).toEqual([...page.lines.keys()]);
+    const embedded = page.text.chars.flatMap((c, i) => (c.font.trueType && c.text !== " " && byChar.has(i) ? [i] : []));
     expect(embedded.length).toBe(8);
-    expect(new Set(embedded.map((i) => view.chars[i]!.outline)).size).toBe(2);
+    expect(new Set(embedded.map((i) => byChar.get(i)!.outline)).size).toBe(2);
     const outlines = new Map(view.outlines);
     expect(outlines.size).toBe(view.outlines.length);
-    page.text.chars.forEach((c, i) => {
+    for (const [i, v] of byChar) {
+      const c = page.text.chars[i]!;
       const path = textSpacePath(c.font, c.glyph, "glyf");
-      const k = view.chars[i]!.outline;
-      if (!path) expect(k).toBe(-1);
-      else expect(unpackOutline(outlines.get(k)!)).toEqual(path);
-      expect(view.chars[i]).toMatchObject({ text: c.text, matrix: c.matrix, renderMode: c.renderMode, fillAlpha: c.fillAlpha, hidden: c.hidden });
+      if (!path) expect(v.outline).toBe(-1);
+      else expect(unpackOutline(outlines.get(v.outline)!)).toEqual(path);
+      expect(v).toMatchObject({ text: c.text, matrix: c.matrix, renderMode: c.renderMode, fillAlpha: c.fillAlpha, hidden: c.hidden });
+    }
+    // 行は、字の番号を外したもの
+    view.lines.forEach((l, i) => {
+      expect(l).toEqual(withoutChars(page.lines[i]!));
+      expect(l.line.chars).toEqual([]);
+      expect(l.elements.every((e) => e.kind === "gap" || e.chars.length === 0)).toBe(true);
     });
     // 構造化複製で送れる（関数・書体のオブジェクトを含まない）
     expect(structuredClone(view)).toEqual(view);
@@ -44,13 +53,40 @@ describe("page views", () => {
     const page = open(content, objects, resources).page(0);
     const table = new OutlineTable();
     const first = pageView(page, [0], table);
-    expect(first.chars.flatMap((c, i) => (c ? [i] : []))).toEqual(page.lines[0]!.elements.flatMap((e) => (e.kind === "cell" ? [...e.chars] : [])));
+    expect(first.cells.map(([l]) => l)).toEqual([0]);
     const ids = new Set(first.outlines.map(([id]) => id));
     expect(ids.size).toBeGreaterThan(0);
     // 同じ表から作る次の写しは、もう送った輪郭を入れない（番号は同じ）
     const again = pageView(page, undefined, table);
     expect(again.outlines.some(([id]) => ids.has(id))).toBe(false);
-    page.text.chars.forEach((c, i) => expect(again.chars[i]!.outline).toBe(table.id(c.font, c.glyph)));
+    for (const [l, cells] of again.cells)
+      page.lines[l]!.elements.forEach((e, k) => (e.kind === "cell" ? e.chars : []).forEach((c, j) => expect(cells[k]![j]!.outline).toBe(table.id(page.text.chars[c]!.font, page.text.chars[c]!.glyph))));
+  });
+
+  it("tells unchanged lines apart from changed ones, comparing every field", () => {
+    const e = open(content, objects, resources);
+    const before = pageView(e.page(0));
+    // 同じ行は同じ
+    before.lines.forEach((l) => expect(sameViewLine(l, structuredClone(l))).toBe(true));
+    // 比べる項目が、行の項目のすべて（項目が増えたら、sameViewLine も直す）
+    const line = e.page(0).lines[0]!;
+    const cell = line.elements.find((x) => x.kind === "cell")!;
+    expect(Object.keys(line).sort()).toEqual([...VIEW_LINE_KEYS.line].sort());
+    expect(Object.keys(line.line).sort()).toEqual([...VIEW_LINE_KEYS.textLine].sort());
+    expect(Object.keys(cell).sort()).toEqual([...VIEW_LINE_KEYS.cell].sort());
+    // 1つの項目でも違えば、違う
+    const l = before.lines[0]!;
+    const c = l.elements[0]!;
+    expect(sameViewLine(l, { ...l, baseline: l.baseline + 0.001 })).toBe(false);
+    expect(sameViewLine(l, { ...l, line: { ...l.line, size: l.line.size + 1 } })).toBe(false);
+    expect(sameViewLine(l, { ...l, elements: [{ ...c, start: c.start + 0.5 }, ...l.elements.slice(1)] })).toBe(false);
+    expect(sameViewLine(l, { ...l, elements: [c.kind === "cell" ? { ...c, text: "Z" } : c, ...l.elements.slice(1)] })).toBe(false);
+    // 編集すると、編集した行は変わり、ほかの行はそのまま
+    const target = e.page(0).lines.findIndex((x) => x.line.text === "ABBA");
+    const edited = e.page(0).replace(target, { from: 0, to: 0, text: "A" });
+    expect(edited.changed).toBe(true);
+    const after = pageView(e.page(0));
+    expect(after.lines.map((x) => before.lines.some((y) => sameViewLine(x, y)))).toEqual(after.lines.map((x) => x.line.text !== "AABBA"));
   });
 
   it("answers point and caret queries the same as the page editor", () => {

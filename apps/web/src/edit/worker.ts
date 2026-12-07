@@ -2,10 +2,10 @@
 // 文書を持つ流れ（Web Worker）。文書の読み込み・字と行の解析・編集・書き出しを、すべてここで行う：どれも、大きな
 // 文書・字や図形の多いページでは 0.1〜0.5 秒かかり、画面の流れで行うと、そのあいだ画面が固まる（入力にも応えない）。
 // 編集の状態（EditSession）も、ここに置く。画面の流れ（client.ts）は、操作を送り、編集の状態とページの写しを受け取る。
-import { OutlineTable, PdfDocument, PdfError, loadPredefined, pageView, predefinedResources, type PageViewData } from "@pdf-editor/core";
+import { OutlineTable, PdfDocument, PdfError, loadPredefined, pageView, predefinedResources, sameViewLine, type EditableLine, type PageViewData } from "@pdf-editor/core";
 import { setOnMeasure, timed } from "../perf";
 import { lineKey } from "./lines";
-import type { DocInfo, FromWorker, LocalFontInfo, ToWorker } from "./protocol";
+import type { DocInfo, FromWorker, LocalFontInfo, SentView, ToWorker } from "./protocol";
 import { EditSession } from "./session";
 
 const scope = self as unknown as DedicatedWorkerGlobalScope;
@@ -30,6 +30,32 @@ let published = false;
 const sent = new Map<number, { editor: object; view: PageViewData; lines: ReadonlySet<number> }>();
 /** 字形の輪郭の表（画面は、送った輪郭を番号で覚えている：同じ輪郭を送り直さない） */
 const outlines = new OutlineTable();
+/** ページごとに、画面に最後に送った写しの行と版（次の写しは、その行との違いで送る） */
+const delivered = new Map<number, { version: number; lines: readonly EditableLine[] }>();
+let versions = 0;
+
+/** 写しを、前に送った写しとの違いにして送る形にする（full なら、すべての行） */
+function deliver(view: PageViewData, full = false): SentView {
+  const before = full ? undefined : delivered.get(view.index);
+  const version = ++versions;
+  delivered.set(view.index, { version, lines: view.lines });
+  if (!before) return { ...view, version, base: null };
+  const keyOf = (l: EditableLine) => `${l.baseline}|${l.stops[0]}|${l.stops[l.stops.length - 1]}|${l.line.text}`;
+  const old = new Map<string, number[]>();
+  before.lines.forEach((l, i) => {
+    const k = keyOf(l);
+    const list = old.get(k);
+    if (list) list.push(i);
+    else old.set(k, [i]);
+  });
+  const lines = view.lines.map((l) => {
+    const list = old.get(keyOf(l));
+    const at = list?.findIndex((i) => sameViewLine(before.lines[i]!, l)) ?? -1;
+    if (at < 0) return l;
+    return list!.splice(at, 1)[0]!;
+  });
+  return { ...view, lines, version, base: before.version };
+}
 
 function info(d: PdfDocument): DocInfo {
   let pages: DocInfo["pages"] = null;
@@ -78,7 +104,7 @@ function viewOf(index: number): PageViewData | null {
 function publish(): void {
   const snapshot = session!.getSnapshot();
   const interest = new Set([snapshot.selection?.page, snapshot.ghost?.page, snapshot.echo?.page].filter((p): p is number => p !== undefined));
-  const out: PageViewData[] = [];
+  const out: SentView[] = [];
   const stale: number[] = [];
   for (const [index, known] of [...sent]) {
     if (session!.editor.peek(index) === known.editor) continue;
@@ -89,7 +115,7 @@ function publish(): void {
   for (const index of interest) {
     const before = sent.get(index)?.view;
     const view = viewOf(index);
-    if (view && view !== before) out.push(view);
+    if (view && view !== before) out.push(deliver(view));
     else if (!view && before) stale.push(index);
   }
   published = true;
@@ -173,7 +199,8 @@ scope.onmessage = (event: MessageEvent<ToWorker>) => {
     }
     case "page": {
       if (!session) return;
-      post({ type: "view", index: m.index, view: viewOf(m.index) });
+      const view = viewOf(m.index);
+      post({ type: "view", index: m.index, view: view && deliver(view, m.full) });
       return;
     }
     case "similar": {

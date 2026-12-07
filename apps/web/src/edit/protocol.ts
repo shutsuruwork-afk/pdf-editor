@@ -1,7 +1,7 @@
 // 画面の流れ（main thread）と、文書を持つ流れ（worker.ts）の間のやりとり。文書の読み込み・解析・編集・書き出しは
 // すべて worker で行い、画面の流れは、ページの写し（PageViewData）と編集の状態（Snapshot）を受け取って描くだけ
 // （画面を固まらせない：docs/decisions.md 2026-12-07）。
-import type { PageViewData } from "@pdf-editor/core";
+import type { EditableLine, PageViewData } from "@pdf-editor/core";
 import type { Snapshot } from "./session";
 
 /** 開いた文書のこと（App の見出しに出す） */
@@ -14,6 +14,16 @@ export interface DocInfo {
   readonly securityError: string | null;
   readonly needsPassword: boolean;
   readonly security: { readonly revisionNumber: number; readonly isOwner: boolean } | null;
+}
+
+/**
+ * 送るページの写し。行は、同じページの前に送った写し（版 base）に同じ行があれば、その番号で示す（1字打つたびに
+ * 変わるのは段落の行だけ：大きなページの、ほかの行を送り直さない）。base がなければ、すべての行を送る
+ */
+export interface SentView extends Omit<PageViewData, "lines"> {
+  readonly lines: readonly (EditableLine | number)[];
+  readonly version: number;
+  readonly base: number | null;
 }
 
 /** EditSession の、画面から呼ぶ操作（worker でそのまま呼ぶ） */
@@ -42,7 +52,8 @@ export type ToWorker =
   | { readonly type: "start"; readonly id: number; readonly similar: boolean }
   /** 描く・保存するバイト列（前の版を残さない書き直し） */
   | { readonly type: "render"; readonly id: number }
-  | { readonly type: "page"; readonly index: number }
+  /** ページの写しを頼む（full：前の写しとの違いでなく、すべての行を） */
+  | { readonly type: "page"; readonly index: number; readonly full?: boolean }
   | { readonly type: "similar"; readonly value: boolean }
   /** EditSession の操作。seq は送った順の番号（worker は、どこまで行ったかを snapshot・ack で返す） */
   | ({ readonly type: "call"; readonly seq: number } & SessionCall)
@@ -57,10 +68,10 @@ export type FromWorker =
    * 編集の状態が変わった。views は、画面に要るページ（キャレット・映しのあるページ）の、新しくなった写し。stale は、
    * 前に送った写しが古くなったページ（文書・読み方・覚えた隙間が変わった）：画面が、要るときに取り直す
    */
-  | { readonly type: "snapshot"; readonly snapshot: Snapshot; readonly views: readonly PageViewData[]; readonly stale: readonly number[]; readonly seq: number }
+  | { readonly type: "snapshot"; readonly snapshot: Snapshot; readonly views: readonly SentView[]; readonly stale: readonly number[]; readonly seq: number }
   /** 操作 seq までを行った（編集の状態は変わらなかった） */
   | { readonly type: "ack"; readonly seq: number }
-  | { readonly type: "view"; readonly view: PageViewData | null; readonly index: number }
+  | { readonly type: "view"; readonly view: SentView | null; readonly index: number }
   /** 計測の印（worker の時計の、ページを開いた時刻からの ms） */
   | { readonly type: "measure"; readonly name: string; readonly start: number; readonly end: number }
   /** パソコンのフォントを問い合わせる（Local Font Access は画面の流れにしかない） */

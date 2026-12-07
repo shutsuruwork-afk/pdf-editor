@@ -24,13 +24,17 @@ export interface ViewChar {
 export interface PageViewData {
   readonly index: number;
   readonly bounds: readonly [number, number, number, number];
+  /**
+   * 行。字の番号（line.chars・line.gaps・要素の chars）は空：ページの字の番号は、前の字を書き換えると後ろの字が
+   * みなずれるので、写しには持たない（変わらない行は、編集の前後で同じ写しになり、送り直さずに済む）
+   */
   readonly lines: readonly EditableLine[];
   readonly paragraphs: readonly (readonly number[])[];
   /**
-   * 字（ページの chars と同じ番号）。pageView に only を渡したら、その行の字だけ（ほかは空き：大きなページの写しを、
-   * 編集のたびに送るのを軽くする）
+   * 字を入れた行（pageView の only。なければすべての行）の、要素ごとの字（要素の chars の順。隙間は空）：
+   * [行の番号, 要素ごとの字]
    */
-  readonly chars: readonly (ViewChar | undefined)[];
+  readonly cells: readonly (readonly [number, readonly (readonly ViewChar[])[]])[];
   /**
    * 字形の輪郭（番号と、文字空間の輪郭：textSpacePath(font, glyph, "glyf")。画面のページの画を描く pdf.js と同じ置き方）。
    * 輪郭は数の並びに詰める：0 x y は move、1 x y は line、2 x1 y1 x2 y2 x y は curve。同じ表から作った前の写しで
@@ -88,18 +92,66 @@ export class OutlineTable {
  */
 export function pageView(page: ViewSource, only?: Iterable<number>, table = new OutlineTable()): PageViewData {
   const outlines: [number, Float64Array][] = [];
-  const wanted = only ? new Set([...only].flatMap((l) => (page.lines[l]?.elements ?? []).flatMap((e) => (e.kind === "cell" ? e.chars : [])))) : null;
-  const all = page.text.chars;
-  const chars: (ViewChar | undefined)[] = wanted ? new Array<ViewChar | undefined>(all.length) : [];
-  all.forEach((c, i) => {
-    if (wanted && !wanted.has(i)) return;
+  const charOf = (i: number): ViewChar => {
+    const c = page.text.chars[i]!;
     const outline = table.id(c.font, c.glyph);
     const packed = table.take(outline);
     if (packed) outlines.push([outline, packed]);
-    chars[i] = { text: c.text, matrix: c.matrix, renderMode: c.renderMode, fill: c.fill, fillAlpha: c.fillAlpha, hidden: c.hidden, outline };
-  });
-  return { index: page.index, bounds: page.bounds, lines: page.lines, paragraphs: page.paragraphs, chars, outlines };
+    return { text: c.text, matrix: c.matrix, renderMode: c.renderMode, fill: c.fill, fillAlpha: c.fillAlpha, hidden: c.hidden, outline };
+  };
+  const cells: [number, ViewChar[][]][] = [];
+  for (const l of only ?? page.lines.keys()) {
+    const line = page.lines[l];
+    if (line) cells.push([l, line.elements.map((e) => (e.kind === "cell" ? e.chars.map(charOf) : []))]);
+  }
+  return { index: page.index, bounds: page.bounds, lines: page.lines.map(withoutChars), paragraphs: page.paragraphs, cells, outlines };
 }
+
+const NONE: readonly number[] = [];
+
+/** 行から、ページの字の番号を外したもの（PageViewData.lines） */
+export function withoutChars(line: EditableLine): EditableLine {
+  return {
+    ...line,
+    line: { ...line.line, chars: NONE, gaps: NONE },
+    elements: line.elements.map((e) => (e.kind === "cell" ? { ...e, chars: NONE } : e)),
+  };
+}
+
+/** 字の番号を外した行どうしが、同じか（写しを送り直すかを決める） */
+export function sameViewLine(a: EditableLine, b: EditableLine): boolean {
+  if (
+    a.baseline !== b.baseline ||
+    a.ascent !== b.ascent ||
+    a.descent !== b.descent ||
+    a.locked !== b.locked ||
+    a.elements.length !== b.elements.length ||
+    a.stops.length !== b.stops.length ||
+    a.direction[0] !== b.direction[0] ||
+    a.direction[1] !== b.direction[1] ||
+    a.normal[0] !== b.normal[0] ||
+    a.normal[1] !== b.normal[1]
+  )
+    return false;
+  const [p, q] = [a.line, b.line];
+  if (p.text !== q.text || p.rtl !== q.rtl || p.size !== q.size || p.start !== q.start || p.end !== q.end || p.position !== q.position || p.direction[0] !== q.direction[0] || p.direction[1] !== q.direction[1]) return false;
+  for (let i = 0; i < a.stops.length; i++) if (a.stops[i] !== b.stops[i]) return false;
+  for (let i = 0; i < a.elements.length; i++) {
+    const [e, f] = [a.elements[i]!, b.elements[i]!];
+    if (e.kind !== f.kind || e.start !== f.start) return false;
+    if (e.kind === "gap" && f.kind === "gap" && e.width !== f.width) return false;
+    if (e.kind === "cell" && f.kind === "cell" && (e.text !== f.text || e.advance !== f.advance || e.lead !== f.lead || e.blank !== f.blank)) return false;
+  }
+  return true;
+}
+
+/** sameViewLine が比べる項目（項目を足したら、比べ方も足す。test/view.test.ts が確かめる） */
+export const VIEW_LINE_KEYS = {
+  line: ["line", "elements", "locked", "direction", "normal", "baseline", "ascent", "descent", "stops"],
+  textLine: ["chars", "text", "rtl", "direction", "size", "start", "end", "position", "gaps"],
+  cell: ["kind", "chars", "text", "start", "advance", "lead", "blank"],
+  gap: ["kind", "start", "width"],
+} as const;
 
 function pack(path: readonly PathSegment[]): Float64Array {
   const out: number[] = [];

@@ -4,33 +4,42 @@
 import { linePoint, locateLine, nearestStop, neighbourLine, paragraphIndex, textBetween, unpackOutline, type EditableLine, type LineLock, type PageViewData, type PathSegment, type Position, type Vector, type ViewChar } from "@pdf-editor/core";
 import { ordered } from "./lines";
 import { navDrag, navLine, navMove, navParagraph, navPress, navToEdge, type Nav } from "./navigate";
-import type { DocInfo, FromWorker, LocalFontInfo, SessionCall, ToWorker } from "./protocol";
+import type { DocInfo, FromWorker, LocalFontInfo, SentView, SessionCall, ToWorker } from "./protocol";
 import type { Snapshot } from "./session";
 
-/** ページの写し：行・段落・字（描くのに要るものだけ） */
+/**
+ * ページの写し：行・段落と、映しで描く行の字（描くのに要るものだけ）。行は、ページの字の番号を持たない
+ * （PageViewData.lines）：字は cells で、行と要素の番号で引く
+ */
 export class PageView {
   readonly index: number;
   readonly bounds: readonly [number, number, number, number];
   readonly lines: readonly EditableLine[];
   readonly paragraphs: readonly (readonly number[])[];
-  /** 字：映しで描く行の字だけ（ほかは空き。PageViewData.chars） */
-  readonly text: { readonly chars: readonly (ViewChar | undefined)[] };
+  private readonly cells: ReadonlyMap<number, readonly (readonly ViewChar[])[]>;
 
   constructor(
     data: PageViewData,
+    /** 同じページの、worker が送った写しの版（次の写しは、この版との違いで届く） */
+    readonly version: number,
     private readonly outlines: OutlineStore,
   ) {
     this.index = data.index;
     this.bounds = data.bounds;
     this.lines = data.lines;
     this.paragraphs = data.paragraphs;
-    this.text = { chars: data.chars };
+    this.cells = new Map(data.cells);
     outlines.add(data.outlines);
   }
 
-  /** 字（chars の番号）の字形の輪郭（文字空間）。分からなければ null */
-  outline(char: number): PathSegment[] | null {
-    return this.outlines.get(this.text.chars[char]?.outline ?? -1);
+  /** 行 line の要素 element の字（映しで描く行だけ。字の入っていない行は null） */
+  cellChars(line: number, element: number): readonly ViewChar[] | null {
+    return this.cells.get(line)?.[element] ?? null;
+  }
+
+  /** 字の字形の輪郭（文字空間）。分からなければ null */
+  outline(char: ViewChar): PathSegment[] | null {
+    return this.outlines.get(char.outline);
   }
 
   paragraphOf(line: number): number {
@@ -241,16 +250,28 @@ export class SessionClient {
         const known = this.views.get(index);
         if (known) known.current = false;
       }
-      for (const v of m.views) this.views.set(v.index, { view: new PageView(v, this.outlines), current: true });
+      for (const v of m.views) this.accept(v);
       // ここで先に動かしたキャレット・選択に、worker がまだ追いついていなければ、それを残す
       this.snapshot = m.seq >= this.predicted ? m.snapshot : { ...m.snapshot, selection: this.snapshot.selection, ghost: this.snapshot.ghost, notice: this.snapshot.notice };
     } else {
       this.requested.delete(m.index);
-      if (m.view) this.views.set(m.index, { view: new PageView(m.view, this.outlines), current: true });
+      if (m.view) this.accept(m.view);
       // 写しが届いた：画面に描き直させる（編集の状態は同じなので、写しの届いたことを新しい状態として渡す）
       this.snapshot = { ...this.snapshot };
     }
     this.changed();
+  }
+
+  /** 届いた写しを、前の写しの行と合わせて置く。前の写しが合わなければ（届いていない）、すべての行を頼み直す */
+  private accept(v: SentView): void {
+    const before = this.views.get(v.index)?.view;
+    if (v.base !== null && before?.version !== v.base) {
+      this.requested.add(v.index);
+      this.link.send({ type: "page", index: v.index, full: true });
+      return;
+    }
+    const lines = v.lines.map((l) => (typeof l === "number" ? before!.lines[l]! : l));
+    this.views.set(v.index, { view: new PageView({ ...v, lines }, v.version, this.outlines), current: true });
   }
 
   /**
