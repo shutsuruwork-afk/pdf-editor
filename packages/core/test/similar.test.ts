@@ -1,6 +1,6 @@
 // 似た書体で字を補う（src/font/similar.ts と、編集での使い方）。
 import { describe, expect, it } from "vitest";
-import { SimilarFont, matchSimilar, outlineDistance, parseSfnt, rankSimilar, similarGlyph, similarSamples, similarSignature, trueTypeGlyphOutline, type GlyphOutline } from "../src";
+import { SimilarFont, matchSimilar, outlineDistance, parseSfnt, rankSimilar, similarGlyph, similarPart, similarSamples, similarSignature, subsetTrueType, textSpacePath, trueTypeGlyphOutline, type GlyphOutline } from "../src";
 import { lineOf, lines, open } from "./helpers/edit";
 import { empty, font, simple, type P } from "./helpers/truetype";
 
@@ -109,6 +109,34 @@ describe("typing a character the typeface lacks, with similar typefaces allowed"
     expect(lines(e)).toEqual(["ABCDEFGH"]);
     // 足したあとも、似た書体と目録は覚えている
     expect(e.page(0).replace(at("ABCDEFGH"), { from: 8, to: 8, text: "Z" }, { similar: true })).toMatchObject({ changed: true, similar: [{ char: "Z" }] });
+  });
+
+  it("fits with the base of a split typeface, then asks only for the part that has the character", () => {
+    const cps = (s: string) => [...s].map((c) => c.codePointAt(0)!);
+    const run = (e: ReturnType<typeof open>) => e.page(0).replace(lineOf(e.page(0), "ABCDEFGH"), { from: 8, to: 8, text: "Z" }, { similar: true });
+    // 丸ごと渡したとき
+    const whole = open(content, objects, resources);
+    whole.setSimilarIndex([similarSignature(new SimilarFont("similar.ttf", "Similar", parseSfnt(similar)))]);
+    whole.addSimilarFont("similar.ttf", "Similar", similar);
+    const expected = run(whole);
+    // 土台（手本の字）と、Z を含む部分（Unicode の 128 字ごと：Z は 0 番）に分けて渡す
+    const e = open(content, objects, resources);
+    e.setSimilarIndex([similarSignature(new SimilarFont("similar.ttf", "Similar", parseSfnt(similar)))]);
+    expect(run(e)).toMatchObject({ changed: false, wantedSimilar: ["similar.ttf"] });
+    expect(similarPart("Z".codePointAt(0)!)).toBe(0);
+    expect(e.addSimilarFont("similar.ttf", "Similar", subsetTrueType(similar, cps("ABCDEFGH")).data, [0])).toBe(true);
+    expect(run(e)).toMatchObject({ changed: false, rejected: ["Z"], wantedSimilar: ["similar.ttf#0"] });
+    expect(e.canUndo).toBe(false);
+    expect(e.addSimilarPart("similar.ttf", 0, subsetTrueType(similar, cps("Z")).data)).toBe(true);
+    const r = run(e);
+    expect(r).toMatchObject({ changed: true, supplied: ["Z"], similar: [{ char: "Z", typeface: "Similar" }] });
+    expect(r.similar![0]!.difference).toBe(expected.similar![0]!.difference);
+    // 書いた字形は、丸ごと渡したときと同じ
+    const z = (x: ReturnType<typeof open>) => x.page(0).text.chars.find((c) => c.text === "Z")!;
+    expect(z(e).glyph.width).toBe(z(whole).glyph.width);
+    expect(textSpacePath(z(e).font, z(e).glyph)).toEqual(textSpacePath(z(whole).font, z(whole).glyph));
+    // 部分は1度だけ足す・ない書体の部分は渡せない
+    expect(e.addSimilarPart("other.ttf", 0, subsetTrueType(similar, cps("Z")).data)).toBe(false);
   });
 
   it("does not take a glyph from a typeface that is not a TrueType font", () => {

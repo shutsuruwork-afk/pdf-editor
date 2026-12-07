@@ -17,11 +17,16 @@ import { variationAxes, type VariationAxis } from "./variation";
 
 type Pt = [number, number];
 
-/** 同梱の書体（1つのファイル。可変フォントは軸ごと） */
+/**
+ * 同梱の書体（1つのファイル。可変フォントは軸ごと）。書体を部分に分けて配るときは、まず土台（手本の英字・数字）を
+ * 渡し、ほかの字は、その字を含む部分（Unicode の 128 字ごと：similarPart）を足す（addPart）
+ */
 export class SimilarFont {
   readonly axes: readonly VariationAxis[];
-  private readonly cmap: Sfnt["cmaps"][number] | undefined;
+  private readonly parts: { readonly sfnt: Sfnt; readonly cmap: Sfnt["cmaps"][number] | undefined }[] = [];
   private readonly cache = new Map<string, GlyphOutline | null>();
+  /** まだ足していない部分の番号（部分に分けていない書体なら空） */
+  private readonly missing: Set<number>;
 
   constructor(
     /** 見分ける名前（目録と同じ。ファイルの名前など） */
@@ -29,10 +34,31 @@ export class SimilarFont {
     /** 知らせに出す名前（書体のファミリーとスタイル） */
     readonly name: string,
     readonly sfnt: Sfnt,
+    /** 部分に分けた書体の、土台のほかの部分の番号（similarPart）。なければ、sfnt が書体の全体 */
+    parts: readonly number[] = [],
   ) {
     this.axes = variationAxes(sfnt);
-    this.cmap = sfnt.cmaps.find((c) => c.platform === 3 && (c.encoding === 1 || c.encoding === 10)) ?? sfnt.cmaps.find((c) => c.platform === 0);
+    this.missing = new Set(parts);
+    this.addSfnt(sfnt);
+  }
+
+  private addSfnt(sfnt: Sfnt): void {
     if (!sfnt.table("glyf")) throw new FontFormatError("similar: only TrueType outlines");
+    const cmap = sfnt.cmaps.find((c) => c.platform === 3 && (c.encoding === 1 || c.encoding === 10)) ?? sfnt.cmaps.find((c) => c.platform === 0);
+    this.parts.push({ sfnt, cmap });
+  }
+
+  /** 部分 part（similarPart の番号）を足す */
+  addPart(part: number, sfnt: Sfnt): void {
+    if (!this.missing.delete(part)) return;
+    this.addSfnt(sfnt);
+    this.cache.clear();
+  }
+
+  /** 字 ch を引くのに、まだ足していない部分が要るなら、その番号（要らない・書体にその部分がなければ null） */
+  wantedPart(ch: string): number | null {
+    const part = similarPart(ch.codePointAt(0)!);
+    return this.missing.has(part) ? part : null;
   }
 
   /** 字 ch の字形（軸の位置 location で）。なければ null */
@@ -40,20 +66,28 @@ export class SimilarFont {
     const key = location ? `${ch}|${this.axes.map((a) => location[a.tag] ?? a.default).join(",")}` : ch;
     const known = this.cache.get(key);
     if (known !== undefined) return known;
-    const gid = this.cmap?.glyph(ch.codePointAt(0)!) ?? 0;
     let g: GlyphOutline | null = null;
-    if (gid > 0 && gid < this.sfnt.numGlyphs) {
+    for (const { sfnt, cmap } of this.parts) {
+      const gid = cmap?.glyph(ch.codePointAt(0)!) ?? 0;
+      if (gid <= 0 || gid >= sfnt.numGlyphs) continue;
       try {
-        g = trueTypeGlyphOutline(this.sfnt, gid, location);
+        g = trueTypeGlyphOutline(sfnt, gid, location);
       } catch (e) {
         if (!(e instanceof FontFormatError)) throw e;
       }
+      break;
     }
     if (this.cache.size > 4096) this.cache.clear();
     this.cache.set(key, g);
     return g;
   }
 }
+
+/** 同梱の書体を分けて配るときの、字（Unicode の値）の部分の番号：128 字ごと */
+export const similarPart = (codepoint: number): number => codepoint >> 7;
+
+/** 分けた書体の土台に入れる字：手本の英字・数字と空白 */
+export const SIMILAR_BASE = [..." ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"];
 
 /** 合わせ方：書体・軸の位置・縦横の倍率・傾き。difference は手本の字との形の違いの平均（em） */
 export interface SimilarMatch {

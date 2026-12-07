@@ -521,15 +521,33 @@ describe("editing text in place in a real browser", () => {
       await page.keyboard.press("End");
       await page.keyboard.insertText("Z");
       if (similar) {
-        // 要る同梱の書体だけを読み（目録で絞った8つまで）、形を合わせて足し、小さく知らせる
+        // 要る同梱の書体だけを読み（目録で絞った8つまでの土台：手本の英字・数字。Z も土台にある）、形を合わせて足し、
+        // 小さく知らせる
         await page.locator(".notice.info").filter({ hasText: "「Z」は、この書体に字形がないため、似た書体" }).waitFor();
         await settled(page, 1, 2);
         // 書体は、文書を持つ worker（edit/worker.ts）が読む：その worker の resource timing で数える
         const docWorker = page.workers().find((w) => /\/assets\/worker-[^/]*\.js$/.test(w.url()));
-        const fetched = await docWorker!.evaluate(() => performance.getEntriesByType("resource").filter((e) => e.name.includes("/fonts/")).length);
-        expect(fetched).toBeGreaterThan(0);
-        expect(fetched).toBeLessThanOrEqual(8);
+        const fonts = await docWorker!.evaluate(() =>
+          performance
+            .getEntriesByType("resource")
+            .filter((e) => e.name.includes("/fonts/"))
+            .map((e) => ({ name: e.name, size: (e as PerformanceResourceTiming).encodedBodySize })),
+        );
+        const files = fonts.filter((f) => f.name.endsWith(".ttf"));
+        expect(files.length).toBeGreaterThan(0);
+        expect(files.length).toBeLessThanOrEqual(8);
+        expect(files.every((f) => f.name.endsWith("/base.ttf"))).toBe(true);
+        // 書体を丸ごと読んでいた頃は 2.5〜6 MB
+        expect(fonts.reduce((sum, f) => sum + f.size, 0)).toBeLessThan(800_000);
         expect(await linesOf((await download(page)).data)).toEqual([["ABCDEFGHZ"]]);
+        // 土台にない字（é：U+00E9 は 128 字ごとの 1 番の部分）は、選んだ書体の、その部分だけを読む
+        await page.keyboard.insertText("é");
+        await page.locator(".notice.info").filter({ hasText: "「é」は、この書体に字形がないため、似た書体" }).waitFor();
+        await settled(page, 1, 4);
+        const more = await docWorker!.evaluate(() => performance.getEntriesByType("resource").filter((e) => e.name.endsWith(".ttf")).map((e) => e.name));
+        expect(more.filter((name) => !name.endsWith("/base.ttf")).map((name) => name.replace(/^.*\//, ""))).toEqual(["1.ttf"]);
+        expect(more.length).toBe(files.length + 1);
+        expect(await linesOf((await download(page)).data)).toEqual([["ABCDEFGHZé"]]);
       } else {
         await notice(page).filter({ hasText: "「Z」の字形がないため、入力できません" }).waitFor();
         expect(await revision(page)).toBe(0);

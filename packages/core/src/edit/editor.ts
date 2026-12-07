@@ -427,6 +427,8 @@ export class DocumentEditor {
       this.supplementProblem = why;
       return null;
     };
+    /** 選んだ似た書体の、まだ加えていない部分（その字を含むもの）：すべての字を見てから、まとめて頼む */
+    const parts = new Set<string>();
     for (const [font, chars] of missing) {
       const ref = this.extractor.fonts.refOf(font);
       if (!ref) return give("the font is not an indirect object");
@@ -442,6 +444,11 @@ export class DocumentEditor {
               this.wantedSimilar = wanted;
               return give("the similar typefaces are not given yet");
             }
+            const part = this.sources.similarPartWanted(ref, ch);
+            if (part !== null) {
+              parts.add(part);
+              continue;
+            }
           }
         }
         if (!source) return give(`no source for ${JSON.stringify(ch)}`);
@@ -449,6 +456,10 @@ export class DocumentEditor {
         if (source.kind === "similar") similar.push({ char: ch, typeface: source.typeface ?? "", difference: source.difference ?? 0 });
       }
       plans.push({ ref, font, additions });
+    }
+    if (parts.size > 0) {
+      this.wantedSimilar = [...parts];
+      return give("parts of the similar typeface are not given yet");
     }
     const changes: Change[] = [];
     try {
@@ -482,18 +493,32 @@ export class DocumentEditor {
 
   /**
    * 同梱の似た書体のファイル（TrueType の輪郭のもの。可変フォントも）を渡す。id は目録の id、name は知らせに出す名前。
-   * 読めなければ false
+   * 書体を部分に分けて配るときは、data は土台（font/similar.ts の SIMILAR_BASE の字）で、parts は書体にあるほかの
+   * 部分の番号（要る字の部分は wantedSimilar の "<id>#<番号>" で頼むので、addSimilarPart で渡す）。読めなければ false
    */
-  addSimilarFont(id: string, name: string, data: Uint8Array): boolean {
+  addSimilarFont(id: string, name: string, data: Uint8Array, parts: readonly number[] = []): boolean {
     let font: SimilarFont;
     try {
-      font = new SimilarFont(id, name, parseSfnt(data));
+      font = new SimilarFont(id, name, parseSfnt(data), parts);
     } catch (e) {
       if (e instanceof PdfError) return false;
       throw e;
     }
     this.similarFonts.push(font);
     this.sources.addSimilarFont(font);
+    return true;
+  }
+
+  /** 似た書体 id の部分 part（addSimilarFont の parts の1つ）を渡す。書体がまだない・読めなければ false */
+  addSimilarPart(id: string, part: number, data: Uint8Array): boolean {
+    const font = this.similarFonts.find((f) => f.id === id);
+    if (!font) return false;
+    try {
+      font.addPart(part, parseSfnt(data));
+    } catch (e) {
+      if (e instanceof PdfError) return false;
+      throw e;
+    }
     return true;
   }
 

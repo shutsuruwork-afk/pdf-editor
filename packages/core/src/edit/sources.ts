@@ -228,6 +228,24 @@ export class GlyphSources {
    * 縦横の倍率・傾きを合わせる：font/similar.ts）。手本の字が足りない・候補がまだ加えられていない・その字がなければ null
    */
   findSimilar(fontRef: PdfRef, ch: string): GlyphSource | null {
+    const match = this.similarMatch(fontRef);
+    const outline = match ? similarGlyph(match, ch) : null;
+    if (!match || !outline) return null;
+    return { format: "outline", outline, kind: "similar", typeface: match.font.name, difference: match.difference };
+  }
+
+  /**
+   * 似た書体で字 ch を作るのに、選んだ書体の、まだ加えていない部分が要るなら、その部分（"<id>#<部分の番号>"。
+   * 書体を部分に分けて配るとき：font/similar.ts の similarPart）。要らない・まだ書体を選べていなければ null
+   */
+  similarPartWanted(fontRef: PdfRef, ch: string): string | null {
+    const match = this.similarMatch(fontRef);
+    const part = match?.font.wantedPart(ch) ?? null;
+    return match && part !== null ? `${match.font.id}#${part}` : null;
+  }
+
+  /** フォント fontRef に最もよく合う似た書体と合わせ方（候補がそろっていなければ null） */
+  private similarMatch(fontRef: PdfRef): SimilarMatch | null {
     const target = this.loader.load(fontRef);
     const samples = this.samplesOf(target);
     if (!samples) return null;
@@ -239,10 +257,7 @@ export class GlyphSources {
       known = { key, match: matchSimilar(samples, ids.map((id) => this.similarFonts.get(id)!)) };
       this.matches.set(target, known);
     }
-    const match = known.match;
-    const outline = match ? similarGlyph(match, ch) : null;
-    if (!match || !outline) return null;
-    return { format: "outline", outline, kind: "similar", typeface: match.font.name, difference: match.difference };
+    return known.match;
   }
 
   /** 書体の英字・数字の字形（似た書体の手本） */

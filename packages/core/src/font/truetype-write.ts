@@ -76,7 +76,7 @@ const WE_HAVE_AN_X_AND_Y_SCALE = 0x0040;
 const WE_HAVE_A_TWO_BY_TWO = 0x0080;
 const WE_HAVE_INSTRUCTIONS = 0x0100;
 
-function glyphData(sfnt: Sfnt, gid: number): Uint8Array {
+export function glyphData(sfnt: Sfnt, gid: number): Uint8Array {
   const loca = sfnt.table("loca");
   const glyf = sfnt.table("glyf");
   const head = sfnt.table("head");
@@ -167,7 +167,7 @@ export function trueTypeOutline(sfnt: Sfnt, gid: number): Outline {
   };
 }
 
-class Writer {
+export class Writer {
   private bytes: number[] = [];
   u8(v: number) {
     this.bytes.push(v & 0xff);
@@ -654,7 +654,7 @@ function extendCmap(
 }
 
 /** 対応（コード順）を cmap の表にする：コードとグリフ番号が 256 未満なら形式 0、65536 未満なら形式 4、ほかは 12 */
-function encodeCmap(entries: readonly (readonly [number, number])[], language: number): Uint8Array {
+export function encodeCmap(entries: readonly (readonly [number, number])[], language: number): Uint8Array {
   const w = new Writer();
   const maxCode = entries.length > 0 ? entries[entries.length - 1]![0] : 0;
   if (maxCode < 256 && entries.every(([, g]) => g < 256)) {
@@ -716,7 +716,7 @@ function encodeCmap(entries: readonly (readonly [number, number])[], language: n
 }
 
 /** 表から sfnt を組む：目次は名前の順、表は 4 バイトにそろえ、検査和を計算する（head の checkSumAdjustment も） */
-function writeSfnt(original: Uint8Array, tables: Map<string, Uint8Array>): Uint8Array {
+export function writeSfnt(original: Uint8Array, tables: Map<string, Uint8Array>): Uint8Array {
   const version = new Bytes(original, "TrueType").u32(0);
   const tags = [...tables.keys()].sort();
   const head = tables.get("head");

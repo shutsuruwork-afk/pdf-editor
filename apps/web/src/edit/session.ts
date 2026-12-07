@@ -744,22 +744,36 @@ export class EditSession {
 
   /** 同梱の似た書体を読み、編集器に渡す（src/edit/similar-fonts.json の id。配信先の fonts/ 以下）。どれか読めれば true */
   private async loadSimilar(ids: readonly string[]): Promise<boolean> {
+    // 書体は土台と部分に分けて配ってある（vite.config.ts）：id は土台、"<id>#<番号>" はその書体の部分（core が頼む）
+    const manifest = await this.similarParts();
     let ok = false;
     await Promise.all(
-      ids.map(async (id) => {
+      ids.map(async (key) => {
+        const hash = key.lastIndexOf("#");
+        const [id, part] = hash < 0 ? [key, null] : [key.slice(0, hash), Number(key.slice(hash + 1))];
         const entry = similarFonts.fonts.find((f) => f.id === id);
-        if (!entry) return;
-        // 名前の "," は書いたまま（"%2C" にすると、配信元によってはファイルに着かず、ページが返る）
-        const url = `${import.meta.env.BASE_URL}fonts/${encodeURI(id)}`;
-        const res = await fetch(url);
+        const where = manifest?.fonts[id];
+        if (!entry || !where) return;
+        const res = await fetch(`${import.meta.env.BASE_URL}fonts/${where.dir}/${part === null ? "base" : part}.ttf`);
         if (!res.ok) return;
-        if (this.editor.addSimilarFont(id, entry.name, new Uint8Array(await res.arrayBuffer()))) {
-          this.loaded.add(id);
+        const data = new Uint8Array(await res.arrayBuffer());
+        if (part === null ? this.editor.addSimilarFont(id, entry.name, data, where.parts) : this.editor.addSimilarPart(id, part, data)) {
+          this.loaded.add(key);
           ok = true;
         }
       }),
     );
     return ok;
+  }
+
+  /** 同梱の書体の、置き場と部分の一覧（fonts/parts.json。1度だけ読む） */
+  private partsList: Promise<{ readonly fonts: Readonly<Record<string, { readonly dir: string; readonly parts: readonly number[] }>> } | null> | null = null;
+  private similarParts() {
+    this.partsList ??= fetch(`${import.meta.env.BASE_URL}fonts/parts.json`).then(
+      (res) => (res.ok ? res.json() : null),
+      () => null,
+    );
+    return this.partsList;
   }
 
   /** 選択が、今のページの行に当たるか（当たらなければ null） */
