@@ -24,13 +24,21 @@
 //     送る量は、元の配置と、段落の下の端の位置だけで決まる（1字ずつ打っても、まとめて入れても、同じ。打って
 //     消せば、元に戻る）。送った後の配置から決め直すと答えが変わる規則は、置かない。送った後の編集では、
 //     送ってあるものを元の位置に戻した配置で読む（FlowHome。覚えるのは paragraph.ts の FlowMemory）。
-//   - 段落を囲む図形・画像は、段落を入れている枠・面：動かず、その下の端より先へは送らない。
+//   - 段落を囲む図形・画像は、段落を入れている枠・面：動かず、その下の端より先へは送らない。伸ばせる図形は別
+//     （下の「伸ばす」）。
 //   - どのページにも同じ所にあるもの（柱・ページ番号・その罫線や印。呼ぶ側が渡す）は、動かない。
 //   - 図形・画像（下線・罫線・図）も、流れのもの：字と同じだけ動く。切り抜きの窓・パターン・マスクに縛られて
 //     動かせないものは、流れを止める。触れ合う図形・画像（表の罫線・枠の辺）は1つのもの：列の外にあっても、
 //     片方だけを動かさない。段落の最後の行の飾り（その行の字の範囲に収まる下線）は、行のもの：送らない。段落を
 //     囲む入れ物の中の辺（1つの経路で描いた表の罫線）が、段落の脇から切れ目の下へ続いていれば、その先へは
 //     送らない。
+//   - 伸ばす：切れ目をまたぐ罫線・枠・地の色（表の欄の縦の罫線・段落を囲む枠・欄の地の色・列の帯）は、切れ目より
+//     下の部分だけが、流れのもの：切れ目より下の頂点が、層と一緒に動く（縦の辺が長くなる。上の部分は動かない）。
+//     切れ目をまたぐ辺が、どれも行送りの向きの直線であること（曲線・斜めの辺がまたぐ図は、伸ばすと形が変わる）。
+//     またぐ辺のない図形（1つの経路に描いた、ばらばらの線）は、罫線だけ（縦横の直線だけ）なら、同じに扱う。
+//     下の部分は、その辺に触れ合うものと1つのまとまり。上の端と下の端のそろった箱（同じ行の欄）も、1つのまとまり。
+//     伸ばす図形のあるまとまり（欄・枠の底）は、中のものが底に近づくまでは動かない：段落の上の空き（上の縁から
+//     最初の字まで）より、下の空きが広ければ、その差の分は、欄の中で吸収する（層の床）。
 //   - 注釈（リンクの範囲・記入欄・書き込み）も、流れのもの。場所を表す項目をずらせる注釈は、字と一緒に動く
 //     （外観は /Rect に合わせて描かれるので、外観ごと動く）。
 //   - 見えないもの（描かない字・画面に出ない注釈）は、流れを決めない：動くものの範囲の中にあれば、一緒に動く。
@@ -39,10 +47,12 @@
 // 流れが止まる所（限り）より先へは、送らない。迷う所では、送らない側に倒す：送らなければ、足した行が下に重なって
 // 見え、知らせも出る。間違って送ると、見ていない所が黙って変わる。
 
+import { textSpacePath } from "../font/draw";
+import type { FontGlyph, PdfFont } from "../font/font";
 import type { PdfRef } from "../objects";
 import type { Box, PageText, TextChar } from "../text/extract";
 import type { Vector } from "../text/layout";
-import type { PageGraphics } from "./graphics";
+import { pathOutline, stretchPath, type PageGraphics } from "./graphics";
 import type { EditableLine } from "./line";
 
 /** 流れを止めたもの */
@@ -108,6 +118,8 @@ export interface FlowHome {
   readonly shapes: ReadonlyMap<number, number>;
   readonly images: ReadonlyMap<number, number>;
   readonly annotations: ReadonlyMap<number, number>;
+  /** 伸ばしてある図形（PageText の番号）→ 境目（行送りの向きの位置：これより下の頂点が動いている）と、伸ばしてある長さ */
+  readonly stretched?: ReadonlyMap<number, { readonly level: number; readonly by: number }>;
 }
 
 /** 流れの層：同じだけ動くもののまとまり */
@@ -121,6 +133,11 @@ export interface FlowTier {
   /** 送る図形・画像（FlowPage.graphics の運び手の番号）と、それが運ぶ行（フォームの中の字の行。lines の番号） */
   readonly graphics: readonly number[];
   readonly borne: readonly number[];
+  /**
+   * 伸ばす図形（PageText の shapes の番号）と、境目（行送りの向きの位置）：境目より下の頂点が、この層と一緒に動く。
+   * 境目は、動かない頂点のすぐ下：上へ動かせる長さ（up）の中では、送った後も、動く頂点はすべて境目より下にある
+   */
+  readonly stretched: readonly { readonly shape: number; readonly level: number }[];
   /** この層のもののいちばん下（元の位置。ものがなければ -Infinity） */
   readonly bottom: number;
   /**
@@ -134,6 +151,22 @@ export interface FlowTier {
 }
 
 export interface FlowCell {
+  readonly s0: number;
+  readonly s1: number;
+  readonly t0: number;
+  readonly t1: number;
+  /**
+   * 伸ばす図形の下の部分を含むかたまり：かたまりを下へ送った跡（元の上の端から、送った先の上の端まで）に続く画の、
+   * 元にする帯（今の位置。かたまりの幅を、端から端まで、行の向きにすき間なく分ける）。帯の中には、伸ばす図形の、
+   * 切れ目をまたぐ辺・地の色のほかに何も見えず、帯からかたまりの上の端までの間で、またぐ辺・地の色が始まりも
+   * 終わりもしない：帯を行の向きに横切る画の1行は、かたまりのすぐ上を横切る画（またぐ辺・地の色）と同じで、
+   * 跡には、その画が続く。帯を取れない幅があれば null（跡の画は、ここからは分からない）
+   */
+  readonly bands?: () => readonly FlowBand[] | null;
+}
+
+/** 帯（行の向き s・行送りの向き t） */
+export interface FlowBand {
   readonly s0: number;
   readonly s1: number;
   readonly t0: number;
@@ -163,7 +196,7 @@ export function flowShifts(flow: Flow, bottom: number): number[] {
   for (const tier of flow.tiers) {
     const press = Math.max(before, tier.floor);
     let by = Math.max(after, tier.floor) - press;
-    if (by < 0 && tier.lines.length + tier.annotations.length + tier.graphics.length > 0) by = Math.max(by, -tier.up);
+    if (by < 0 && tier.lines.length + tier.annotations.length + tier.graphics.length + tier.stretched.length > 0) by = Math.max(by, -tier.up);
     out.push(by);
     before = Math.max(press, tier.bottom);
     after = before + by;
@@ -176,7 +209,7 @@ export function flowExceeds(flow: Flow, bottom: number, shifts: readonly number[
   if (bottom > flow.limit + tolerance) return flow.stop;
   for (let k = 0; k < flow.tiers.length; k++) {
     const tier = flow.tiers[k]!;
-    if (tier.lines.length + tier.annotations.length + tier.graphics.length === 0) continue;
+    if (tier.lines.length + tier.annotations.length + tier.graphics.length + tier.stretched.length === 0) continue;
     if (tier.bottom + shifts[k]! > flow.limit + tolerance) return flow.stop;
     if (shifts[k]! > tier.down + tolerance) return "container";
   }
@@ -212,6 +245,14 @@ interface Thing {
   readonly clipUp: number;
   /** 元の位置から今の位置までの動き（FlowHome。範囲・ベースライン・動かせる長さは、元の位置のもの） */
   readonly at?: number;
+  /**
+   * 伸ばす図形の、切れ目より下の部分：図形（PageText の番号）・境目・図形の全体の上の端。範囲は、動く頂点を囲む
+   * もの。parts は、触れ合いを見る部分（切れ目より下の辺の1つずつ）
+   */
+  readonly stretch?: { readonly shape: number; readonly level: number; readonly top: number };
+  readonly parts?: readonly Span[];
+  /** 伸ばす図形の、切れ目より上の部分：動かない。流れを決めない */
+  readonly upper?: boolean;
 }
 
 /**
@@ -406,6 +447,12 @@ export function flowBelow(page: FlowPage, origin: FlowOrigin, pinned: ReadonlySe
             : x.graphics.length > 0
               ? most([...graphics!.carriers[x.graphics[0]!]!.shapes.map((i) => home.shapes.get(i)), ...graphics!.carriers[x.graphics[0]!]!.images.map((i) => home.images.get(i)), ...x.borne.map((i) => home.lines.get(i))])
               : 0;
+      // 伸ばしてある図形：下の端だけが動いている
+      const stretched = x.graphics.length === 1 ? graphics!.carriers[x.graphics[0]!]!.shapes.map((i) => home.stretched?.get(i)).find((v) => v !== undefined) : undefined;
+      if (stretched && stretched.by !== 0) {
+        things[k] = { ...x, t1: x.t1 - stretched.by, clipDown: x.clipDown + stretched.by };
+        return;
+      }
       if (by === 0) return;
       things[k] = {
         ...x,
@@ -483,12 +530,91 @@ export function flowBelow(page: FlowPage, origin: FlowOrigin, pinned: ReadonlySe
    * 部品。触れ合うものは1つのもの：片方だけを動かすと、ちぎれる
    */
   const near = 0.05 * size;
-  const touches = (a: Span, b: Span) => a.s0 <= b.s1 + near && a.s1 >= b.s0 - near && a.t0 <= b.t1 + near && a.t1 >= b.t0 - near;
+  const touchesSpan = (a: Span, b: Span) => a.s0 <= b.s1 + near && a.s1 >= b.s0 - near && a.t0 <= b.t1 + near && a.t1 >= b.t0 - near;
+  const partsOf = (x: Thing): readonly Span[] => x.parts ?? [x];
+  const touches = (a: Thing, b: Thing) => partsOf(a).some((p) => partsOf(b).some((q) => touchesSpan(p, q)));
+  /**
+   * 上の端と下の端のそろった箱（太さのある図形・画像どうし）：同じ行の欄（欄ごとに描いた地の色・枠）。間が空いて
+   * いても、1つの行：片方だけを動かす・伸ばすと、行がちぎれる
+   */
+  const topOf = (x: Thing) => x.stretch?.top ?? x.t0;
+  const boxed = (x: Thing) => drawn(x) && x.t1 - topOf(x) > 2 * tol;
+  const levelBoxes = (a: Thing, b: Thing) => boxed(a) && boxed(b) && Math.abs(topOf(a) - topOf(b)) <= near && Math.abs(a.t1 - b.t1) <= near;
 
   // 限り：ページの下の端と、段落を入れている枠・面の下の端
   let limit = spanOf(page.bounds).t1;
   let stop: FlowStop = "page";
-  const others = seen.filter((x) => !mates.has(x));
+  /**
+   * 伸ばす図形：切れ目をまたぐ、伸ばせる経路（graphics.paths）の図形を、切れ目より上の部分（動かない）と、下の部分
+   * （流れのもの）に分ける。頂点は、切れ目（字の枠の余白 tol だけ上）より下にあれば、下の部分。upperEdges は、
+   * 上の部分の横の辺（段落の上の縁を探すのに使う）
+   */
+  const level0 = cut - tol;
+  const upperEdges: { t: number; s0: number; s1: number }[] = [];
+  const split = (x: Thing): Thing[] => {
+    if (x.kind !== "shape" || x.graphics.length !== 1 || x.borne.length > 0 || !x.movable || !upright || !graphics) return [x];
+    const carrier = graphics.carriers[x.graphics[0]!]!;
+    if (carrier.shapes.length !== 1 || carrier.images.length > 0 || carrier.executions.length > 0) return [x];
+    const index = carrier.shapes[0]!;
+    const shape = page.text.shapes[index]!;
+    const outline = pathOutline(graphics, index, shape.fill !== null);
+    if (!outline) return [x];
+    // 頂点（行の向き・行送りの向き）。伸ばしてあるもの・送ってあるものは、元の位置に戻す
+    const back = home?.stretched?.get(index);
+    const sent = back ? 0 : (x.at ?? 0);
+    const s: number[] = [];
+    const t: number[] = [];
+    for (let k = 0; k + 1 < outline.points.length; k += 2) {
+      const p = proj(outline.points[k]!, outline.points[k + 1]!);
+      s.push(p[0]);
+      t.push(back && p[1] >= back.level ? p[1] - back.by : p[1] - sent);
+    }
+    const lower = t.map((v) => v >= level0);
+    if (!lower.includes(true) || !lower.includes(false)) return [x];
+    // またぐ曲線・斜めにまたぐ辺があれば、伸ばせない。またぐ辺がなければ、罫線だけ（縦横の直線だけ）であること
+    if (outline.curves.some((c) => c.some((i) => lower[i] !== lower[c[0]]))) return [x];
+    const straight = (a: number, b: number) => Math.abs(s[a]! - s[b]!) <= 1e-4 * Math.max(1, Math.abs(t[a]! - t[b]!));
+    const flat = (a: number, b: number) => Math.abs(t[a]! - t[b]!) <= 1e-4 * Math.max(1, Math.abs(s[a]! - s[b]!));
+    const crossing = outline.segments.filter(([a, b]) => lower[a] !== lower[b]);
+    if (crossing.some(([a, b]) => !straight(a, b))) return [x];
+    if (crossing.length === 0 && (outline.curves.length > 0 || outline.segments.some(([a, b]) => !straight(a, b) && !flat(a, b)))) return [x];
+    const upperMost = Math.max(...t.filter((_, i) => !lower[i]));
+    const lowerMost = Math.min(...t.filter((_, i) => lower[i]));
+    const level = upperMost + Math.min(near / 2, (lowerMost - upperMost) / 2);
+    // 書き戻せること（re の四隅が、矩形のまま動かせる）
+    if (!stretchPath(graphics, index, { normal: n, level, by: 1 })) return [x];
+    const half = shape.stroke !== null && shape.stroke.alpha > 0 ? shape.stroke.width / 2 : 0;
+    const parts: Span[] = [];
+    for (const [a, b] of outline.segments) {
+      if (!lower[a] && !lower[b]) {
+        if (flat(a, b)) upperEdges.push({ t: Math.max(t[a]!, t[b]!) + half, s0: Math.min(s[a]!, s[b]!), s1: Math.max(s[a]!, s[b]!) });
+        continue;
+      }
+      parts.push({ s0: Math.min(s[a]!, s[b]!) - half, s1: Math.max(s[a]!, s[b]!) + half, t0: Math.max(level0, Math.min(t[a]!, t[b]!)) - half, t1: Math.max(t[a]!, t[b]!) + half });
+    }
+    for (const c of outline.curves) {
+      if (!lower[c[0]]) continue;
+      parts.push({ s0: Math.min(...c.map((i) => s[i]!)) - half, s1: Math.max(...c.map((i) => s[i]!)) + half, t0: Math.min(...c.map((i) => t[i]!)) - half, t1: Math.max(...c.map((i) => t[i]!)) + half });
+    }
+    const moving = s.filter((_, i) => lower[i]);
+    return [
+      { ...x, t1: upperMost + half, graphics: [], upper: true },
+      {
+        ...x,
+        s0: Math.min(...moving) - half,
+        s1: Math.max(...moving) + half,
+        t0: lowerMost - half,
+        graphics: [],
+        stretch: { shape: index, level, top: x.t0 },
+        parts,
+        // 伸ばしてある長さ（下の部分の、元の位置から今の位置までの動き）
+        ...(back && back.by !== 0 ? { at: back.by } : {}),
+        // 上へは、動かない頂点の手前まで（図形の中に収まる：窓の中で見える範囲は、増えない）
+        clipUp: Math.max(0, lowerMost - upperMost - near),
+      },
+    ];
+  };
+  const others = seen.filter((x) => !mates.has(x)).flatMap(split);
   /**
    * 切れ目より下のもの（上から）と、切れ目より下にないもの（段落の横に並ぶもの・切れ目をまたぐもの）。
    * 注釈の範囲は、字の周りに余白を持つ（次の行のリンクの範囲が、切れ目に少し掛かる）：余白の分（字の大きさの半分）
@@ -504,7 +630,7 @@ export function flowBelow(page: FlowPage, origin: FlowOrigin, pinned: ReadonlySe
   const last = origin.last ?? null;
   const decorates = (x: Thing): boolean =>
     last !== null && x.kind === "shape" && x.t1 - x.t0 <= 0.2 * size && x.t0 < last.baseline + Math.max(origin.bottom - last.baseline, 0.25 * size) && x.s0 >= last.start - tol && x.s1 <= last.end + tol;
-  const low = (x: Thing) => !decorates(x) && x.t0 >= cut - margin(x);
+  const low = (x: Thing) => x.stretch !== undefined || (!x.upper && !decorates(x) && x.t0 >= cut - margin(x));
   const beside = others.filter((x) => !low(x) && x.t1 > origin.top + tol);
   const sideways = new Set(beside);
   const below = others.filter(low).sort((a, b) => a.t0 - b.t0 || a.s0 - b.s0);
@@ -520,7 +646,7 @@ export function flowBelow(page: FlowPage, origin: FlowOrigin, pinned: ReadonlySe
   /** 最初の層の床：段落の横に並ぶ項目と、段落の行の横にある字の、いちばん下 */
   let rest = floor;
   for (const x of beside) {
-    if (decorates(x)) {
+    if (decorates(x) || x.upper) {
       apart.add(x);
       continue;
     }
@@ -549,6 +675,128 @@ export function flowBelow(page: FlowPage, origin: FlowOrigin, pinned: ReadonlySe
       if (cut < limit) [limit, stop] = [cut, x.kind === "text" ? "held" : x.kind === "annotation" ? "annotation" : "fixed"];
     }
   }
+
+  /**
+   * 段落の上の空き：段落の上の、いちばん近い横の縁（段落の上の端までで終わる図形・画像の下の端と、伸ばす図形の、
+   * 切れ目より上の横の辺。段落の列に掛かるもの）から、その下の最初の字の上の端まで。縁がなければ null
+   */
+  let gapAbove: number | null | undefined;
+  const cellGap = (): number | null => {
+    if (gapAbove !== undefined) return gapAbove;
+    let edge = -Infinity;
+    for (const x of others) if (drawn(x) && !x.upper && !x.stretch && x.t1 <= origin.top + tol && overlapsRange(x, origin.start, origin.end)) edge = Math.max(edge, x.t1);
+    for (const e of upperEdges) if (e.t <= origin.top + tol && meets(e.s0, e.s1, origin.start, origin.end)) edge = Math.max(edge, e.t);
+    if (edge === -Infinity) return (gapAbove = null);
+    let top = origin.top;
+    for (const x of texts) if (x.t0 >= edge - tol && x.t1 <= origin.top + tol && overlapsRange(x, origin.start, origin.end)) top = Math.min(top, x.t0);
+    return (gapAbove = Math.max(0, top - edge));
+  };
+
+  /**
+   * 行のインクの範囲（今の位置）：字形の輪郭を囲む矩形から（行の枠＝書体の上の端・下の端は、組みの寸法：インクは、
+   * その中の一部にしかなく、外へ出ることもある）。輪郭の分からない字（埋め込まれていない書体・Type 3）・塗りの
+   * ほかの描き方の字があれば、行の枠を、字の大きさの 0.25 倍だけ広げたものも含める。何も描かない行は null
+   */
+  const inks = new Map<number, Span | null>();
+  const inkOf = (i: number): Span | null => {
+    const known = inks.get(i);
+    if (known !== undefined) return known;
+    const l = page.lines[i]!;
+    let [s0, s1, t0, t1] = [Infinity, -Infinity, Infinity, -Infinity];
+    const add = (p: readonly [number, number]) => {
+      [s0, s1, t0, t1] = [Math.min(s0, p[0]), Math.max(s1, p[0]), Math.min(t0, p[1]), Math.max(t1, p[1])];
+    };
+    let unsure = false;
+    if (l.locked !== "invisible") {
+      for (const ci of l.line.chars) {
+        const c = page.text.chars[ci]!;
+        if (c.hidden) continue;
+        const box = glyphBox(c.font, c.glyph);
+        if (box === null) continue;
+        if (box === undefined || c.renderMode !== 0) {
+          if (box !== undefined || c.text.trim() !== "") unsure = true;
+          continue;
+        }
+        const m = c.matrix;
+        for (const [x, y] of [[box[0], box[1]], [box[2], box[1]], [box[0], box[3]], [box[2], box[3]]]) add(proj(m[0] * x! + m[2] * y! + m[4], m[1] * x! + m[3] * y! + m[5]));
+      }
+      if (unsure) {
+        const [b, pad] = [boxes[i]!, 0.25 * l.line.size];
+        add([b.s0 - pad, b.t0 - pad]);
+        add([b.s1 + pad, b.t1 + pad]);
+      }
+    }
+    const ink = s0 <= s1 ? { s0, s1, t0, t1 } : null;
+    inks.set(i, ink);
+    return ink;
+  };
+  /**
+   * かたまり cell（今の位置）を下へ送った跡に続く画の、元にする帯（FlowCell.bands）。かたまりの幅を、上にあるもの
+   * （かたまりの外の、見えるもの。今の位置）の左右の端で分け、分けた幅ごとに、かたまりの上の端より上で、何も
+   * 見えない所を選ぶ：
+   * - 字のインクと、図形・画像・描かれる注釈（段落の中の下線など、それだけで完結するもの）に掛からない所。伸ばす
+   *   図形の、切れ目をまたぐ辺は、ものの範囲に入っていない（上の部分は動かない頂点まで、下の部分は動く頂点から）：
+   *   帯を通り、かたまりの上の端まで続く
+   * - 伸ばす図形の部分（切れ目より上の部分・ほかのかたまりの下の部分）より下。その上では、横切る画が違う（またぐ
+   *   辺・地の色は、そこで始まる・終わる）
+   * - かたまりの上の端をまたぐ、字のほかのものがあれば、取れない（跡に続くのは、その画）
+   * - かたまりに近い所から、字の大きさの半分より高い所。なければ、いちばん高い所（字の大きさの 12 倍より上は、見ない）
+   */
+  const bandsAbove = (cell: Span, unit: ReadonlySet<Thing>): readonly FlowBand[] | null => {
+    const top = cell.t0;
+    const reach = 12 * size;
+    const want = 0.5 * size;
+    /** 上にあるもの：字（text）・それだけで完結するもの（thing）・伸ばす図形の部分（edge） */
+    const above: (Span & { kind: "text" | "thing" | "edge" })[] = [];
+    const add = (x: Span, kind: "text" | "thing" | "edge", pad: number) => {
+      if (x.s1 + pad <= cell.s0 || x.s0 - pad >= cell.s1 || x.t0 >= top) return;
+      above.push({ s0: x.s0 - pad, s1: x.s1 + pad, t0: x.t0, t1: x.t1, kind });
+    };
+    const lines = [...origin.own];
+    for (const x of [...others, ...mates]) {
+      if (!x.ink || unit.has(x)) continue;
+      if (x.kind === "text") lines.push(...x.lines);
+      else add({ s0: x.s0, s1: x.s1, t0: x.t0 + (x.at ?? 0), t1: x.t1 + (x.at ?? 0) }, x.upper || x.stretch ? "edge" : "thing", 0);
+    }
+    for (const i of lines) {
+      const b = boxes[i]!;
+      const pad = page.lines[i]!.line.size;
+      if (b.s1 + pad <= cell.s0 || b.s0 - pad >= cell.s1 || b.t0 - pad >= top || b.t1 + pad <= top - reach) continue;
+      const ink = inkOf(i);
+      if (ink) add(ink, "text", near);
+    }
+    const edges = [...new Set([cell.s0, cell.s1, ...above.flatMap((o) => [o.s0, o.s1]).filter((v) => v > cell.s0 && v < cell.s1)])].sort((p, q) => p - q);
+    const bands: FlowBand[] = [];
+    for (let k = 0; k + 1 < edges.length; k++) {
+      const [a, b] = [edges[k]!, edges[k + 1]!];
+      const over = above.filter((o) => o.s0 < b && o.s1 > a);
+      let from = top - reach;
+      for (const o of over) {
+        if (o.kind === "text") continue;
+        if (o.t1 > top) return null;
+        if (o.kind === "edge") from = Math.max(from, o.t1);
+      }
+      let best: [number, number] | null = null;
+      const offer = (t0: number, t1: number) => {
+        if (!(t1 > t0)) return;
+        if (t1 - t0 >= want || !best || (best[1] - best[0] < want && t1 - t0 >= best[1] - best[0])) best = [t0, t1];
+      };
+      for (const o of over.filter((o) => o.kind !== "edge").sort((p, q) => p.t0 - q.t0)) {
+        offer(from, Math.min(o.t0, top));
+        from = Math.max(from, o.t1);
+      }
+      offer(from, top);
+      if (!best) return null;
+      // かたまりに近い側の、字の大きさ1つぶんまで（画面が写しを持つ範囲を、広げすぎない）
+      const [t0, t1]: [number, number] = [Math.max(best[0], best[1] - size), best[1]];
+      // 隣の幅と同じ所を使えるなら、1つの帯にする
+      const last = bands[bands.length - 1];
+      const [c0, c1] = last ? [Math.max(last.t0, t0), Math.min(last.t1, t1)] : [0, 0];
+      if (last && c1 - c0 >= Math.min(want, last.t1 - last.t0, t1 - t0) - 1e-9) bands[bands.length - 1] = { s0: last.s0, s1: b, t0: c0, t1: c1 };
+      else bands.push({ s0: a, s1: b, t0, t1 });
+    }
+    return bands;
+  };
 
   const moved = new Set<Thing>();
   const skipped = new Set<Thing>();
@@ -579,7 +827,7 @@ export function flowBelow(page: FlowPage, origin: FlowOrigin, pinned: ReadonlySe
           !within && x.kind === "text" && x.t0 >= cut - tol &&
           [...unit].some((u) => ((x.first !== null && u.heads.some((h) => level(h, x.first!))) || (u.first !== null && x.heads.some((h) => level(u.first!, h)))) && row(u, x, unit));
         // つながった図形：まとまりの図形・画像に触れている図形・画像。列の外にあっても、切れ目の上から続いていても
-        const joined = !within && !mate && drawn(x) && [...unit].some((u) => drawn(u) && touches(u, x));
+        const joined = !within && !mate && drawn(x) && [...unit].some((u) => drawn(u) && (touches(u, x) || levelBoxes(u, x)));
         if (!within && !mate && !joined) continue;
         unit.add(x);
         [grown[0], grown[1]] = [Math.min(grown[0], x.s0), Math.max(grown[1], x.s1)];
@@ -608,14 +856,25 @@ export function flowBelow(page: FlowPage, origin: FlowOrigin, pinned: ReadonlySe
       [limit, stop] = [o.t0, reason];
       break;
     }
+    // 伸ばす図形のあるまとまり（欄・枠の底）：中のものが底に近づくまでは、動かない。段落の上の空きより、下の空きが
+    // 広ければ、その差の分は、欄の中で吸収する（床：底から、上の空きの分だけ上）
+    let held = -Infinity;
+    if (members.some((u) => u.stretch)) {
+      const top = Math.min(...members.map((u) => u.t0));
+      const before = Math.max(cut, ...tiers.flatMap((tier) => [tier.floor, ...tier.things.map((x) => x.t1)]));
+      const gap = cellGap();
+      if (gap !== null && top - before > gap + tol) held = top - gap;
+    }
     // 広げた先に、上で終わる動かないものがある：ここからは、その下の端にも支えられた、新しい層
-    if (fresh.length > 0) tiers.push({ floor: Math.max(...fresh.map((x) => x.t1)), things: [], riders: [], cells: [] });
+    if (fresh.length > 0 || held > -Infinity) tiers.push({ floor: Math.max(held, ...fresh.map((x) => x.t1)), things: [], riders: [], cells: [] });
     for (const u of members) {
       moved.add(u);
       skipped.delete(u);
       tiers[tiers.length - 1]!.things.push(u);
     }
-    tiers[tiers.length - 1]!.cells.push({ s0: Math.min(...members.map((u) => u.s0)), s1: Math.max(...members.map((u) => u.s1)), t0: Math.min(...members.map((u) => u.t0 + (u.at ?? 0))), t1: Math.max(...members.map((u) => u.t1 + (u.at ?? 0))) });
+    const cell = { s0: Math.min(...members.map((u) => u.s0)), s1: Math.max(...members.map((u) => u.s1)), t0: Math.min(...members.map((u) => u.t0 + (u.at ?? 0))), t1: Math.max(...members.map((u) => u.t1 + (u.at ?? 0))) };
+    let bands: readonly FlowBand[] | null | undefined;
+    tiers[tiers.length - 1]!.cells.push(members.some((u) => u.stretch) ? { ...cell, bands: () => (bands === undefined ? (bands = bandsAbove(cell, unit)) : bands) } : cell);
     hull = grown;
   }
   // 層の中の、見えないもの（読み取りの層・隠した字だけの行、画面に出ない注釈）は、一緒に送る。動かせなければ、
@@ -637,6 +896,7 @@ export function flowBelow(page: FlowPage, origin: FlowOrigin, pinned: ReadonlySe
       annotations: [...tier.things, ...tier.riders].flatMap((x) => x.annotations),
       graphics: [...tier.things, ...tier.riders].flatMap((x) => x.graphics),
       borne: [...tier.things, ...tier.riders].flatMap((x) => x.borne),
+      stretched: tier.things.flatMap((x) => (x.stretch ? [{ shape: x.stretch.shape, level: x.stretch.level }] : [])),
       bottom: Math.max(-Infinity, ...tier.things.map((x) => x.t1)),
       cells: tier.cells,
       down: Math.min(Infinity, ...[...tier.things, ...tier.riders].map((x) => x.clipDown)),
@@ -783,6 +1043,35 @@ interface Span {
   readonly s1: number;
   readonly t0: number;
   readonly t1: number;
+}
+
+/**
+ * 字形の輪郭を囲む矩形（文字空間の [x0, y0, x1, y1]。曲線は、制御点ごと囲む）。画面のページの画（pdf.js）と同じ
+ * 置き方の輪郭から。輪郭に何もない字形（空白）は null、輪郭の分からない字形は undefined
+ */
+const glyphBoxes = new WeakMap<PdfFont, Map<number, readonly [number, number, number, number] | null | undefined>>();
+function glyphBox(font: PdfFont, glyph: FontGlyph): readonly [number, number, number, number] | null | undefined {
+  let boxes = glyphBoxes.get(font);
+  if (!boxes) glyphBoxes.set(font, (boxes = new Map()));
+  if (boxes.has(glyph.code)) return boxes.get(glyph.code);
+  const path = textSpacePath(font, glyph, "glyf");
+  let box: readonly [number, number, number, number] | null | undefined;
+  if (path) {
+    let [x0, y0, x1, y1] = [Infinity, Infinity, -Infinity, -Infinity];
+    const add = (x: number, y: number) => {
+      [x0, y0, x1, y1] = [Math.min(x0, x), Math.min(y0, y), Math.max(x1, x), Math.max(y1, y)];
+    };
+    for (const s of path) {
+      if (s.op === "curve") {
+        add(s.x1, s.y1);
+        add(s.x2, s.y2);
+      }
+      add(s.x, s.y);
+    }
+    box = x0 <= x1 && y0 <= y1 ? [x0, y0, x1, y1] : null;
+  }
+  boxes.set(glyph.code, box);
+  return box;
 }
 
 /** 行の枠（字のある範囲 × 上の端から下の端）を、与えた向きの座標で */

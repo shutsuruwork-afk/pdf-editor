@@ -31,7 +31,7 @@ import { extendFont, type FontAddition } from "./supplement";
 import type { PdfFont } from "../font/font";
 import { editableLine, inferAnchor, lineText, planLineEdit, withGaps, withHeld, type Anchor, type EditableLine, type HeldGap, type LineChange } from "./line";
 import { clipped, flowBelow, flowShifts, graphicMarks, lineMarks, pinnedGraphics, pinnedLines, type FlowOrigin, type FlowStop, type PageMarks } from "./flow";
-import { carrierShift, moveGraphics, readGraphics, type PageGraphics } from "./graphics";
+import { carrierShift, moveGraphics, readGraphics, stretchPath, type PageGraphics } from "./graphics";
 import { flowHomeOf, flowMatches, planParagraphEdit, steadied, textBetween, type ComposedLine, type Composition, type FlowMemory, type MovedBlock, type ParagraphPlan, type Position, type ReflowProblem } from "./paragraph";
 import { EditError, originalGlyphs, patchContent, type PlacedGlyph } from "./patch";
 
@@ -159,7 +159,7 @@ export interface StoredFlow {
   readonly own: readonly number[];
   readonly rest: number;
   readonly descent: number;
-  readonly tiers: readonly { readonly by: number; readonly floor: number; readonly bottom: number; readonly up: number; readonly chars: readonly number[]; readonly shapes: readonly number[]; readonly images: readonly number[]; readonly annotations: readonly number[] }[];
+  readonly tiers: readonly { readonly by: number; readonly floor: number; readonly bottom: number; readonly up: number; readonly chars: readonly number[]; readonly shapes: readonly number[]; readonly images: readonly number[]; readonly annotations: readonly number[]; readonly stretched: readonly { readonly shape: number; readonly level: number }[] }[];
 }
 
 /** ページの、覚えた読み方：行の続き・切れ目と、組み直した段落の形 */
@@ -669,7 +669,7 @@ export class PageEditor {
     const stored = g === undefined ? undefined : this.editor.reading(this.index).composed[g]?.flow;
     if (!stored) return null;
     const linesOf = (chars: readonly number[]) => [...new Set(chars.map((c) => this.lineOf(c)))].filter((i) => i >= 0);
-    const tiers = stored.tiers.map((t) => ({ by: t.by, floor: t.floor, bottom: t.bottom, up: t.up, lines: linesOf(t.chars), shapes: t.shapes, images: t.images, annotations: t.annotations }));
+    const tiers = stored.tiers.map((t) => ({ by: t.by, floor: t.floor, bottom: t.bottom, up: t.up, lines: linesOf(t.chars), shapes: t.shapes, images: t.images, annotations: t.annotations, stretched: t.stretched }));
     return { origin: { ...stored.origin, own: new Set(linesOf(stored.own)) }, rest: stored.rest, descent: stored.descent, tiers };
   }
 
@@ -918,10 +918,10 @@ export class PageEditor {
     /** 後ろを送る書き戻しができなかった */
     let unsent = false;
     try {
-      written = plan.patches.size > 0 ? this.write(plan.patches, plan.annotations, plan.graphics) : null;
+      written = plan.patches.size > 0 ? this.write(plan.patches, plan.annotations, plan.graphics, { shapes: plan.stretched, normal: origin.normal }) : null;
     } catch (e) {
       // 後ろに続くものを運ぶ書き戻しが、決めたとおりにならなかった：送らずに組み直す（足した行は、下に重なりうる）
-      if (!(e instanceof EditError) || (plan.carried.size === 0 && plan.annotations.size === 0 && plan.graphics.size === 0)) throw e;
+      if (!(e instanceof EditError) || (plan.carried.size === 0 && plan.annotations.size === 0 && plan.graphics.size === 0 && plan.stretched.size === 0)) throw e;
       plan = planParagraphEdit(this, from, to, text, editor.encoders, options.erase ?? 0, { flow: false });
       written = plan.patches.size > 0 ? this.write(plan.patches) : null;
       unsent = true;
@@ -955,7 +955,7 @@ export class PageEditor {
     // 打つたびに、その行までを送れるか確かめているのと同じ）。やり直しは RESEND 回まで。それでも読めなければ、
     // 縮んで後ろを上げるときも、送らずに組み直す。段落の分かれ方は見ない（上の段落との間隔で、推定が変わりうる。
     // 流れは、行のまとまりで決まる）
-    if (moved && plan.flow && (plan.carried.size > 0 || plan.borne.size > 0 || plan.annotations.size > 0 || plan.graphics.size > 0)) {
+    if (moved && plan.flow && (plan.carried.size > 0 || plan.borne.size > 0 || plan.annotations.size > 0 || plan.graphics.size > 0 || plan.stretched.size > 0)) {
       if (!this.readAlike(page, [...plan.carried.keys(), ...plan.borne.keys()], moved) || !this.flowsBack(page, plan, rows)) {
         editor.retract(revision);
         const again = options.again ?? 0;
@@ -1120,11 +1120,11 @@ export class PageEditor {
     // しれない。次は、今の配置から読む）。覚えた段落の中（改行で分けた、前の部分）を直しただけなら、残す
     const sentLines = new Set(sent);
     const drawn = plan.graphics.size > 0 ? this.graphics(this.text.chars[edited.values().next().value ?? -1]?.run.execution ?? 0) : null;
-    const sentShapes = new Set([...plan.graphics.keys()].flatMap((k) => drawn?.carriers[k]?.shapes ?? []));
+    const sentShapes = new Set([...[...plan.graphics.keys()].flatMap((k) => drawn?.carriers[k]?.shapes ?? []), ...plan.stretched.keys()]);
     const sentImages = new Set([...plan.graphics.keys()].flatMap((k) => drawn?.carriers[k]?.images ?? []));
     const disturbed = (flow: StoredFlow) =>
       !flow.own.some((i) => edited.has(i)) ||
-      flow.tiers.some((t) => t.chars.some((i) => sentLines.has(this.lineOf(i))) || t.shapes.some((i) => sentShapes.has(i)) || t.images.some((i) => sentImages.has(i)) || t.annotations.some((i) => plan.annotations.has(i)));
+      flow.tiers.some((t) => t.chars.some((i) => sentLines.has(this.lineOf(i))) || t.shapes.some((i) => sentShapes.has(i)) || t.stretched.some((x) => sentShapes.has(x.shape)) || t.images.some((i) => sentImages.has(i)) || t.annotations.some((i) => plan.annotations.has(i)));
     const remembered = current.composed.map((c): Composed => {
       const offs = c.rows.map((row) => {
         const l = row.length > 0 ? this.lineOf(row[0]!) : -1;
@@ -1183,19 +1183,22 @@ export class PageEditor {
     const cells = (i: number) => this.lines[i]!.elements.flatMap((e) => (e.kind === "cell" ? e.chars : []));
     // 段落の行：流れを読んだときの行（残った字）と、組んだ行
     const own = [...new Set([...renumber([...m.origin.own].flatMap(cells)), ...rows.flat()])];
-    return { origin: { ...m.origin, own: new Set() }, own, rest: m.rest, descent: m.descent, tiers: m.tiers.map((t) => ({ by: t.by, floor: t.floor, bottom: t.bottom, up: t.up, chars: renumber(t.lines.flatMap(cells)), shapes: t.shapes, images: t.images, annotations: t.annotations })) };
+    return { origin: { ...m.origin, own: new Set() }, own, rest: m.rest, descent: m.descent, tiers: m.tiers.map((t) => ({ by: t.by, floor: t.floor, bottom: t.bottom, up: t.up, chars: renumber(t.lines.flatMap(cells)), shapes: t.shapes, images: t.images, annotations: t.annotations, stretched: t.stretched })) };
   }
 
   /**
    * 命令ごとの新しい字の並びを、文書に書き戻す（まだ履歴には入れない）。触ったページの道筋だけを複製し、読み直して
    * 確かめ、合わなければ元に戻して EditError。書いても同じバイト列になるなら null（文書は変わらない）。
    * annotations は、一緒に送る注釈（annotations() の番号 → 送る向きと長さ）：辞書の、場所を表す項目をずらす。
-   * graphics は、一緒に送る図形・画像（graphics(実行) の運び手の番号 → 送る向きと長さ）：描く命令の前で、座標系を移す
+   * graphics は、一緒に送る図形・画像（graphics(実行) の運び手の番号 → 送る向きと長さ）：描く命令の前で、座標系を移す。
+   * stretched は、伸ばす図形（shapes の番号 → 境目と、動かす長さ。normal は行送りの向き）：経路の、境目より下の
+   * 頂点を動かす
    */
   private write(
     patches: Map<TextRun, PlacedGlyph[]>,
     annotations: ReadonlyMap<number, readonly [number, number]> = new Map(),
     graphics: ReadonlyMap<number, readonly [number, number]> = new Map(),
+    stretched: { readonly shapes: ReadonlyMap<number, { readonly level: number; readonly by: number }>; readonly normal: Vector } = { shapes: new Map(), normal: [0, -1] },
   ): { changes: Change[]; placedAt: Map<PlacedGlyph, number> } | null {
     const { editor, text } = this;
     const doc = editor.doc;
@@ -1208,10 +1211,18 @@ export class PageEditor {
     const runs = text.runs.filter((r) => r.execution === execution);
     const page = new PdfDict(new Map(this.entry.dict.map));
     // 図形・画像を動かす書き換えと、動いた先（書いた値は丸めてある：確かめは、書いた値から）
-    const drawn = graphics.size > 0 ? this.graphics(execution) : null;
-    if (graphics.size > 0 && !drawn) throw new EditError("the shapes to send on cannot be read");
+    const drawn = graphics.size > 0 || stretched.shapes.size > 0 ? this.graphics(execution) : null;
+    if ((graphics.size > 0 || stretched.shapes.size > 0) && !drawn) throw new EditError("the shapes to send on cannot be read");
     const edits = drawn ? moveGraphics(drawn, graphics) : [];
-    const borne: SentGraphics = { shapes: new Map(), images: new Map(), executions: new Map() };
+    const borne: SentGraphics = { shapes: new Map(), images: new Map(), executions: new Map(), stretched: new Map() };
+    if (drawn) {
+      for (const [i, { level, by }] of stretched.shapes) {
+        const plan = stretchPath(drawn, i, { normal: stretched.normal, level, by });
+        if (!plan) throw new EditError("a shape cannot be stretched");
+        edits.push(...plan.edits);
+        borne.stretched!.set(i, { normal: stretched.normal, level, by: plan.actual });
+      }
+    }
     if (drawn) {
       for (const [k, by] of graphics) {
         const carrier = drawn.carriers[k]!;
@@ -1510,6 +1521,11 @@ export interface SentGraphics {
   readonly shapes: Map<number, readonly [number, number]>;
   readonly images: Map<number, readonly [number, number]>;
   readonly executions: Map<number, readonly [number, number]>;
+  /**
+   * 伸ばした図形（before の番号）→ 境目（normal の向きの位置：これより先の頂点が動く）と、動いた向きと長さ
+   * （ユーザー空間）
+   */
+  readonly stretched?: Map<number, { readonly normal: readonly [number, number]; readonly level: number; readonly by: readonly [number, number] }>;
 }
 
 /**
@@ -1610,6 +1626,21 @@ export function verifyWritten(
     const b = after.shapes[i]!;
     const paint = (x: { color: Color; alpha: number } | null, y: { color: Color; alpha: number } | null) => (x === null || y === null ? x === y : sameColor(x.color, y.color) && x.alpha === y.alpha);
     const carried = borne.shapes.get(i);
+    const pulled = borne.stretched?.get(i);
+    if (pulled) {
+      // 伸ばした図形：直線の辺の端は、境目より先にあれば、動いた分だけ先に。ほかは、元のまま。色・切り抜きも元のまま
+      const { normal, level, by } = pulled;
+      const same = (now: number, was: number) => Math.abs(was - now) <= 1e-9 * Math.max(1, Math.abs(was), Math.abs(by[0]), Math.abs(by[1]));
+      let ok = a.execution === b.execution && paint(a.fill, b.fill) && paint(a.stroke, b.stroke) && a.lines.length === b.lines.length && a.curves === b.curves && a.throughText === b.throughText && a.hidden === b.hidden && boxes(undefined)(a.clip, b.clip);
+      for (let k = 0; k + 1 < a.lines.length && ok; k += 2) {
+        const far = a.lines[k]! * normal[0] + a.lines[k + 1]! * normal[1] >= level;
+        ok = same(b.lines[k]!, a.lines[k]! + (far ? by[0] : 0)) && same(b.lines[k + 1]!, a.lines[k + 1]! + (far ? by[1] : 0));
+      }
+      // 範囲：それぞれの端は、元のままか、動いた分だけ先（曲線の制御点も、頂点と同じに動く）
+      for (let k = 0; k < 4 && ok; k++) ok = same(b.box[k]!, a.box[k]!) || same(b.box[k]!, a.box[k]! + by[k % 2]!);
+      if (!ok) return `shape ${i} is not stretched as planned`;
+      continue;
+    }
     const box = boxes(sentBy(a.annotation) ?? carried);
     // 一緒に送った図形：切り抜きは、一緒に動いたものと、動かない窓の重なり。切り抜きの中に見える部分で比べる
     const clip = carried ? box(clipped(a.box, a.clip), clipped(b.box, b.clip)) : box(a.clip, b.clip);

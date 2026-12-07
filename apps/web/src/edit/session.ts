@@ -70,6 +70,11 @@ export interface EchoMove {
   readonly revision: number;
   readonly quad: readonly Vector[];
   readonly by: Vector;
+  /**
+   * 伸ばした・縮めた図形（表の欄・枠）の下の部分を含むかたまり（core の MovedBlock.stretch）：伸ばしたなら、動いた跡に、
+   * from の帯（送る前のページの画の中の四角）を横切る1行が続く。縮めたなら、かたまりの先にあった画が続く
+   */
+  readonly stretch?: { readonly longer: boolean; readonly from: readonly (readonly [Vector, Vector, Vector, Vector])[] | null };
 }
 
 /** これより多くの行を消すことになったら、映さずに描き直しを待つ（打つたびの手間が、行の数だけ増える） */
@@ -130,11 +135,11 @@ const OVERLAP = "行が増えて、下にある文字や図に重なりました
 /** 後ろに続くものを、送りきれなかった理由（足した行が、下のものに重なったとき） */
 const HELD: Record<NonNullable<EditResult["held"]>, string> = {
   page: "後ろに続くものを、ページの下の端より先へは送れません",
-  container: "後ろに続くものを、囲みや地の色の外へは送れません",
+  container: "後ろに続くものを、伸ばせない囲み（曲線の枠・画像）や切り抜きの外へは送れません",
   pinned: "ページ番号や柱など、どのページにも同じ所にあるものは動かしません",
   held: "下にあるものが隣の段とつながっている（送ると、隣の段の行と1つの行に並ぶ）ため、送れません",
   annotation: "段落から下の行にまたがる注釈（蛍光ペンなど）や、動かせない種類の注釈があるため、送れません",
-  fixed: "段落の脇から下へ続く罫線・枠や、位置を変えられない図があるため、送れません",
+  fixed: "段落の脇から下へ続く、伸ばせない図（斜めの線・曲線）や、位置を変えられない図があるため、送れません",
   unwritable: "この文書の文字の描き方では、後ろに続く行を送れません",
 };
 /**
@@ -652,7 +657,7 @@ export class EditSession {
     lines.forEach((l, j) => {
       if (!taken.has(j)) fresh.set(lineKey(l), revision);
     });
-    const moves = [...(shown?.moves ?? []).filter((m) => m.revision > drawn), ...moved.map((m) => ({ revision, quad: m.quad, by: m.by }))];
+    const moves = [...(shown?.moves ?? []).filter((m) => m.revision > drawn), ...moved.map((m) => ({ revision, quad: m.quad, by: m.by, ...(m.stretch ? { stretch: m.stretch } : {}) }))];
     return { page, since, fresh, covers, moves };
   }
 

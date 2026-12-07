@@ -150,6 +150,8 @@ export interface FlowMemoryTier {
   readonly shapes: readonly number[];
   readonly images: readonly number[];
   readonly annotations: readonly number[];
+  /** 伸ばした図形（PageText の番号）と、境目（FlowTier.stretched と同じ） */
+  readonly stretched: readonly { readonly shape: number; readonly level: number }[];
 }
 
 /**
@@ -170,6 +172,7 @@ export function flowMatches(page: Pick<ParagraphPage, "lines" | "graphics">, flo
       same([...tier.lines, ...tier.borne].filter(inked), m.lines.filter(inked)) &&
       same(tier.graphics.flatMap((g) => graphics?.carriers[g]?.shapes ?? []), m.shapes) &&
       same(tier.graphics.flatMap((g) => graphics?.carriers[g]?.images ?? []), m.images) &&
+      same(tier.stretched.map((x) => x.shape), m.stretched.map((x) => x.shape)) &&
       same(tier.annotations, m.annotations)
     );
   });
@@ -182,9 +185,10 @@ export function steadied(flow: Flow, memory: FlowMemory): Flow {
 
 /** 覚えた流れの、送ってあるものの動き（flowBelow に渡す） */
 export function flowHomeOf(memory: FlowMemory): FlowHome {
-  const home = { lines: new Map<number, number>(), shapes: new Map<number, number>(), images: new Map<number, number>(), annotations: new Map<number, number>() };
+  const home = { lines: new Map<number, number>(), shapes: new Map<number, number>(), images: new Map<number, number>(), annotations: new Map<number, number>(), stretched: new Map<number, { level: number; by: number }>() };
   for (const tier of memory.tiers) {
     if (tier.by === 0) continue;
+    for (const x of tier.stretched) home.stretched.set(x.shape, { level: x.level, by: tier.by });
     for (const i of tier.lines) home.lines.set(i, tier.by);
     for (const i of tier.shapes) home.shapes.set(i, tier.by);
     for (const i of tier.images) home.images.set(i, tier.by);
@@ -198,6 +202,13 @@ export function flowHomeOf(memory: FlowMemory): FlowHome {
 export interface MovedBlock {
   readonly quad: readonly [Vector, Vector, Vector, Vector];
   readonly by: Vector;
+  /**
+   * 伸ばした・縮めた図形（表の欄・枠）の下の部分を含むかたまり。伸ばした（longer）なら、かたまりが動いた跡（送る前の
+   * 上の端から、送った先の上の端まで）に、切れ目をまたぐ辺・地の色が続く：その画は、from の帯（送る前のページの画の
+   * 中の四角。かたまりの幅を、端から端まで、行の向きにすき間なく分ける）を行の向きに横切る1行と同じ。帯を取れな
+   * ければ from は null（跡の画は、描き直すまで分からない）。縮めたなら、跡には、かたまりの先（下）にあった画が続く
+   */
+  readonly stretch?: { readonly longer: boolean; readonly from: readonly (readonly [Vector, Vector, Vector, Vector])[] | null };
 }
 
 export interface ParagraphPage {
@@ -270,6 +281,11 @@ export interface ParagraphPlan {
    */
   readonly graphics: ReadonlyMap<number, readonly [number, number]>;
   readonly borne: ReadonlyMap<number, number>;
+  /**
+   * 伸ばす図形（PageText の shapes の番号）→ 境目（行送りの向きの位置：これより下の頂点を動かす）と、動かす長さ
+   * （行送りの向き。下へが正）
+   */
+  readonly stretched: ReadonlyMap<number, { readonly level: number; readonly by: number }>;
   /**
    * 送ったかたまり：見えるものを囲む矩形（編集の前の位置。ユーザー空間の4点）と、送る向きと長さ。矩形の中に見える
    * ものは、すべて同じだけ動く
@@ -492,7 +508,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     const lines = page.paragraphs[p]!;
     lines.forEach((index, k) => group.push({ line: page.lines[index]!, index, para: p - pa, first: k === 0, last: k === lines.length - 1 }));
   }
-  const failed = (problem: ReflowProblem): ParagraphPlan => ({ problem, patches: new Map(), rejected: [], missing: new Map(), caret: [0, 0], caretAt: { line: 0, index: 0 }, lines: [], shapes: [], prefer: [], open: 0, anchor: [0, 0], added: 0, overlap: false, outside: false, sent: 0, carried: new Map(), annotations: new Map(), graphics: new Map(), borne: new Map(), moved: [], stop: null, flow: null, trailing: [], last: null, splits: [] });
+  const failed = (problem: ReflowProblem): ParagraphPlan => ({ problem, patches: new Map(), rejected: [], missing: new Map(), caret: [0, 0], caretAt: { line: 0, index: 0 }, lines: [], shapes: [], prefer: [], open: 0, anchor: [0, 0], added: 0, overlap: false, outside: false, sent: 0, carried: new Map(), annotations: new Map(), graphics: new Map(), borne: new Map(), stretched: new Map(), moved: [], stop: null, flow: null, trailing: [], last: null, splits: [] });
   if (group.some((g) => g.line.locked)) return failed("locked");
   const d = group[0]!.line.direction;
   const n = group[0]!.line.normal;
@@ -1021,6 +1037,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
   const carriedLines = new Map<number, number>();
   const carriedAnnotations = new Map<number, readonly [number, number]>();
   const carriedGraphics = new Map<number, readonly [number, number]>();
+  const stretchedShapes = new Map<number, { level: number; by: number }>();
   const borneLines = new Map<number, number>();
   const movedBlocks: MovedBlock[] = [];
   /** いちばん長く送った長さ（行・注釈） */
@@ -1097,18 +1114,24 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
       shapes: tier.graphics.flatMap((g) => graphics?.carriers[g]?.shapes ?? []),
       images: tier.graphics.flatMap((g) => graphics?.carriers[g]?.images ?? []),
       annotations: tier.annotations,
+      stretched: tier.stretched,
     }));
     const atHome = Math.abs(settledBottom - home) <= tiny && targets.every((t) => !(Math.abs(t) > tiny));
     flowed = { memory: atHome ? null : { origin: memory ? { ...memory.origin, own: new Set([...origin.own, ...memory.origin.own]) } : origin, rest: home, descent: drop, tiers: members }, settled: settledBottom, rows: settledRows };
     flow.tiers.forEach((tier, k) => {
       if (!(Math.abs(shifts[k]!) > tiny)) return;
-      if (tier.lines.length + tier.annotations.length + tier.graphics.length > 0 && Math.abs(shifts[k]!) > Math.abs(sent)) sent = shifts[k]!;
+      if (tier.lines.length + tier.annotations.length + tier.graphics.length + tier.stretched.length > 0 && Math.abs(shifts[k]!) > Math.abs(sent)) sent = shifts[k]!;
       for (const i of tier.lines) carriedLines.set(i, shifts[k]!);
       for (const i of tier.annotations) carriedAnnotations.set(i, [shifts[k]! * n[0], shifts[k]! * n[1]]);
       for (const i of tier.graphics) carriedGraphics.set(i, [shifts[k]! * n[0], shifts[k]! * n[1]]);
+      for (const x of tier.stretched) stretchedShapes.set(x.shape, { level: x.level, by: shifts[k]! });
       for (const i of tier.borne) borneLines.set(i, shifts[k]!);
       for (const c of tier.cells) {
-        movedBlocks.push({ quad: [point2(d, n, c.s0, c.t0), point2(d, n, c.s1, c.t0), point2(d, n, c.s1, c.t1), point2(d, n, c.s0, c.t1)], by: [shifts[k]! * n[0], shifts[k]! * n[1]] });
+        movedBlocks.push({
+          quad: [point2(d, n, c.s0, c.t0), point2(d, n, c.s1, c.t0), point2(d, n, c.s1, c.t1), point2(d, n, c.s0, c.t1)],
+          by: [shifts[k]! * n[0], shifts[k]! * n[1]],
+          ...(c.bands ? { stretch: { longer: shifts[k]! > 0, from: shifts[k]! > 0 ? (c.bands()?.map((x): [Vector, Vector, Vector, Vector] => [point2(d, n, x.s0, x.t0), point2(d, n, x.s1, x.t0), point2(d, n, x.s1, x.t1), point2(d, n, x.s0, x.t1)]) ?? null) : null } } : {}),
+        });
       }
     });
   }
@@ -1310,7 +1333,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
   const sentBy = (carrier: number | undefined): readonly [number, number] | undefined => (carrier === undefined ? undefined : carriedGraphics.get(carrier));
   const sentShape = (i: number) => sentBy(sentGraphics?.ofShape.get(i));
   const sentImage = (i: number) => sentBy(sentGraphics?.ofImage.get(i));
-  const overlap = addedRows.some((r) => overlaps(page, r, d, n, new Set(group.map((g) => g.index)), movedLines, sentShape, sentImage));
+  const overlap = addedRows.some((r) => overlaps(page, r, d, n, new Set(group.map((g) => g.index)), movedLines, sentShape, sentImage, (i) => stretchedShapes.get(i)));
   const outside = addedRows.some((r) => leaves(page, r, d, n));
 
   // キャレットのある行の終わりの、文書に書けない隙間
@@ -1365,7 +1388,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     }
     return [...cells].map(refOf);
   });
-  return { problem: null, patches, rejected, missing: new Map(), caret, caretAt: caretRowAt, lines: composed, shapes: composedShapes, prefer, open, anchor, added: rows.filter((r) => r.slot.own === null).length, overlap, outside, sent, carried: carriedLines, annotations: carriedAnnotations, graphics: carriedGraphics, borne: borneLines, moved: movedBlocks, stop, flow: flowed, trailing: last ? trailing : [], last, splits };
+  return { problem: null, patches, rejected, missing: new Map(), caret, caretAt: caretRowAt, lines: composed, shapes: composedShapes, prefer, open, anchor, added: rows.filter((r) => r.slot.own === null).length, overlap, outside, sent, carried: carriedLines, annotations: carriedAnnotations, graphics: carriedGraphics, borne: borneLines, stretched: stretchedShapes, moved: movedBlocks, stop, flow: flowed, trailing: last ? trailing : [], last, splits };
 }
 
 /**
@@ -1764,6 +1787,7 @@ function overlaps(
   carried: ReadonlyMap<number, number> = new Map(),
   sentShape: (i: number) => readonly [number, number] | undefined = () => undefined,
   sentImage: (i: number) => readonly [number, number] | undefined = () => undefined,
+  stretched: (i: number) => { readonly level: number; readonly by: number } | undefined = () => undefined,
 ): boolean {
   const [s0, s1] = [row.start, row.end];
   const [t0, t1] = [row.slot.baseline - row.slot.ascent, row.slot.baseline + row.slot.descent];
@@ -1818,8 +1842,22 @@ function overlaps(
     return false;
   };
   for (let i = 0; i < page.text.shapes.length; i++) {
-    const shape = page.text.shapes[i]!;
+    let shape = page.text.shapes[i]!;
     if (!painted(shape)) continue;
+    // 伸ばす図形は、伸ばした形で見る（境目より下の頂点が動く。範囲は、行送りの向きの先の端が動く）
+    const pull = stretched(i);
+    if (pull && pull.by !== 0) {
+      const lines = [...shape.lines];
+      for (let k = 0; k + 1 < lines.length; k += 2) {
+        if (lines[k]! * n[0] + lines[k + 1]! * n[1] < pull.level) continue;
+        lines[k] = lines[k]! + pull.by * n[0];
+        lines[k + 1] = lines[k + 1]! + pull.by * n[1];
+      }
+      const b = shape.box;
+      const [dx, dy] = [pull.by * n[0], pull.by * n[1]];
+      const far = (v: number, along: number, high: boolean) => ((high ? n[0] + n[1] > 0 : n[0] + n[1] < 0) ? v + along : v);
+      shape = { ...shape, lines, box: [far(b[0], dx, false), far(b[1], dy, false), far(b[2], dx, true), far(b[3], dy, true)] };
+    }
     if (crosses(shape.box, sentShape(i))) return true;
     if (!(shape.fill !== null && shape.fill.alpha > 0) && cuts(shape, sentShape(i))) return true;
   }

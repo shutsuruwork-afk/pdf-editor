@@ -2,6 +2,9 @@
 // 「前の版の行（段落の組み直しで変わった行も）の字形を背景の色で消す（字形が分からなければ行の枠ごと）・後ろへ
 // 送ったかたまりを、画のまま移す」を当て、その上に、今の版の変わった行の字形（core の輪郭：textSpacePath）を描く。
 // 描き直しが届けば消える。
+// 伸ばした欄・枠（かたまりに stretch の印）は、かたまりが動いた跡に、core が選んだ帯（字のインクのない所。幅ごとに
+// 別の所でよい）を横切る画素の1行を続ける（切れ目をまたぐ辺・地の色は、行送りの向きに変わらない：その1行を続けた
+// 画が、伸ばした後の画）。縮めたときは、跡の全体を、かたまりの先にあった色にする。
 // 確かに描けないとき（字形の分からない書体・塗り以外の描き方・背景が一色でない・傾いたかたまり）は何も描かず、
 // 描き直しを待つ。
 import { textSpacePath, type PageEditor, type Vector } from "@pdf-editor/core";
@@ -14,8 +17,22 @@ export interface EchoStep {
   readonly erase: readonly { readonly d: string; readonly fill: string }[];
   /** 枠ごと消す所（path の d。前の字形が分からない行だけ） */
   readonly cover: readonly { readonly d: string; readonly fill: string }[];
-  /** 画のまま移す矩形（表示の座標）と、移す長さ。元の所は、その場所の背景の色（fill）で塗る */
-  readonly moves: readonly { readonly x: number; readonly y: number; readonly width: number; readonly height: number; readonly dx: number; readonly dy: number; readonly fill: string }[];
+  /**
+   * 画のまま移す矩形（表示の座標）と、移す長さ。元の所は、その場所の背景の色（fill）で塗る。trail があれば、動いた跡
+   * （元の所から、移した先まで）の全体を埋める：repeat は、from の帯（表示の座標の [x0, y0, x1, y1]。送る向きと
+   * 直角に並び、矩形の幅を分ける）ごとに、帯の中ほどを横切る画素の1行を続け、clear は fill で塗る
+   */
+  readonly moves: readonly {
+    readonly x: number;
+    readonly y: number;
+    readonly width: number;
+    readonly height: number;
+    readonly dx: number;
+    readonly dy: number;
+    readonly fill: string;
+    readonly trail?: "repeat" | "clear";
+    readonly from?: readonly (readonly [number, number, number, number])[];
+  }[];
 }
 
 export interface EchoDrawing {
@@ -114,6 +131,31 @@ export function drawEcho(editor: PageEditor, echo: Echo, geometry: PageGeometry)
     const [dx, dy] = [a * m.by[0] + c * m.by[1], b * m.by[0] + d * m.by[1]];
     if (Math.abs(dx) > 0.01 && Math.abs(dy) > 0.01) return null;
     grow(Math.min(x0, x0 + dx), Math.min(y0, y0 + dy), Math.max(x1, x1 + dx), Math.max(y1, y1 + dy));
+    if (m.stretch?.longer) {
+      // 伸ばした図形：跡に、core が選んだ帯（伸ばす図形の辺・地の色のほかに何も見えない所）を横切る画素の1行を
+      // 続ける。帯の中ほどの1行が、帯の端のものの縁に掛からないこと：細い線は、画素1つの幅で描かれ、端から画素の
+      // 半分まで出る。1行の両側に画素の半分の余りがあるのは、帯が画素 3 つより広いとき。帯がない・狭ければ、
+      // 描き直しを待つ
+      if (!m.stretch.from) return null;
+      const down = Math.abs(dy) > 0.01;
+      const from: [number, number, number, number][] = [];
+      for (const band of m.stretch.from) {
+        const q = band.map(toView);
+        const [bx0, by0] = [Math.min(...q.map((p) => p[0])), Math.min(...q.map((p) => p[1]))];
+        const [bx1, by1] = [Math.max(...q.map((p) => p[0])), Math.max(...q.map((p) => p[1]))];
+        if (!q.every((p) => Math.min(Math.abs(p[0] - bx0), Math.abs(p[0] - bx1)) < 0.05 && Math.min(Math.abs(p[1] - by0), Math.abs(p[1] - by1)) < 0.05)) return null;
+        if ((down ? by1 - by0 : bx1 - bx0) < 3 * pixel) return null;
+        from.push([bx0, by0, bx1, by1]);
+        // 写しに要るのは、帯の中ほどの1行
+        const mid = down ? (by0 + by1) / 2 : (bx0 + bx1) / 2;
+        if (down) grow(x0, mid - 2 * pixel, x1, mid + 2 * pixel);
+        else grow(mid - 2 * pixel, y0, mid + 2 * pixel, y1);
+      }
+      from.sort((p, q) => (down ? p[0] - q[0] : p[1] - q[1]));
+      grow(Math.min(x0, x0 + dx) - pixel, Math.min(y0, y0 + dy) - pixel, Math.max(x1, x1 + dx) + pixel, Math.max(y1, y1 + dy) + pixel);
+      stepOf(m.revision).moves.push({ x: x0, y: y0, width: x1 - x0, height: y1 - y0, dx, dy, fill: "", trail: "repeat", from });
+      continue;
+    }
     // 移した後に空く所の背景の色：かたまりの、空く側の縁のすぐ外（上のものとの間の、何もない所）の画から拾う。
     // かたまりの中から拾うと、一緒に移る地の色（蛍光ペンなど）を拾う。打った行の背景とも限らない。一色でなければ、
     // 描き直しを待つ
@@ -124,7 +166,7 @@ export function drawEcho(editor: PageEditor, echo: Echo, geometry: PageGeometry)
         : [[dx > 0 ? x0 - EDGE : x1, y0], [dx > 0 ? x0 : x1 + EDGE, y1]];
     const fill = sampleColors(canvas, [strip], rendered)?.[0];
     if (!fill) return null;
-    stepOf(m.revision).moves.push({ x: x0, y: y0, width: x1 - x0, height: y1 - y0, dx, dy, fill: fill.background });
+    stepOf(m.revision).moves.push({ x: x0, y: y0, width: x1 - x0, height: y1 - y0, dx, dy, fill: fill.background, ...(m.stretch ? { trail: "clear" as const } : {}) });
   }
 
   // 形の変わった行の字形（塗りの色ごと。色は文書の色、分からなければページの画から拾ったインクの色）
@@ -212,12 +254,40 @@ export function paintEcho(target: HTMLCanvasElement, source: HTMLCanvasElement, 
     copy.getContext("2d")!.drawImage(target, 0, 0);
     const rects = step.moves.map((m) => {
       const [sx, sy] = [Math.round(m.x * ratio) - x0, Math.round(m.y * ratio) - y0];
-      return { sx, sy, w: Math.round((m.x + m.width) * ratio) - x0 - sx, h: Math.round((m.y + m.height) * ratio) - y0 - sy, dx: Math.round(m.dx * ratio), dy: Math.round(m.dy * ratio), fill: m.fill };
+      const [dx, dy] = [Math.round(m.dx * ratio), Math.round(m.dy * ratio)];
+      // 帯：送る向きと直角の範囲（a〜b）と、元にする画素の1行（横へ送るなら1列）の位置（at）
+      const from = (m.from ?? []).map(([bx0, by0, bx1, by1]) =>
+        dy !== 0
+          ? { a: Math.round(bx0 * ratio) - x0, b: Math.round(bx1 * ratio) - x0, at: Math.floor(((by0 + by1) / 2) * ratio) - y0 }
+          : { a: Math.round(by0 * ratio) - y0, b: Math.round(by1 * ratio) - y0, at: Math.floor(((bx0 + bx1) / 2) * ratio) - x0 },
+      );
+      return { sx, sy, w: Math.round((m.x + m.width) * ratio) - x0 - sx, h: Math.round((m.y + m.height) * ratio) - y0 - sy, dx, dy, fill: m.fill, trail: m.trail, from };
     });
     for (const r of rects) {
+      // 伸ばした図形の元の所は、跡（下で続ける画）と、移した先で埋まる
+      if (r.trail === "repeat") continue;
       context.fillStyle = r.fill;
-      context.fillRect(r.sx, r.sy, r.w, r.h);
+      if (r.trail === "clear") {
+        // 縮めた図形：動いた跡の全体（かたまりの高さより長く動いても、その間も）を、かたまりの先にあった色にする
+        const [fx, fy] = [Math.min(r.sx, r.sx + r.dx), Math.min(r.sy, r.sy + r.dy)];
+        context.fillRect(fx, fy, Math.max(r.sx, r.sx + r.dx) + r.w - fx, Math.max(r.sy, r.sy + r.dy) + r.h - fy);
+      } else context.fillRect(r.sx, r.sy, r.w, r.h);
     }
+    // 伸ばした図形：跡に、帯ごとの画素の1行（横へ送るなら1列）を、この編集の前の画（前の字形を消したもの）から
+    // 取って続ける。最初と最後の帯は、かたまりの端（外側へ丸めた分）まで
+    context.imageSmoothingEnabled = false;
+    for (const r of rects) {
+      if (r.trail !== "repeat" || r.w <= 0 || r.h <= 0) continue;
+      const [lo, hi] = r.dy !== 0 ? [r.sx, r.sx + r.w] : [r.sy, r.sy + r.h];
+      r.from.forEach((band, i) => {
+        const a = i === 0 ? lo : Math.min(hi, Math.max(lo, band.a));
+        const b = i === r.from.length - 1 ? hi : Math.min(hi, Math.max(lo, band.b));
+        if (b <= a) return;
+        if (r.dy !== 0) context.drawImage(copy!, a, band.at, b - a, 1, a, r.dy > 0 ? r.sy : r.sy + r.h + r.dy, b - a, Math.abs(r.dy));
+        else if (r.dx !== 0) context.drawImage(copy!, band.at, a, 1, b - a, r.dx > 0 ? r.sx : r.sx + r.w + r.dx, a, Math.abs(r.dx), b - a);
+      });
+    }
+    context.imageSmoothingEnabled = true;
     for (const r of rects) if (r.w > 0 && r.h > 0) context.drawImage(copy, r.sx, r.sy, r.w, r.h, r.sx + r.dx, r.sy + r.dy, r.w, r.h);
   }
   context.setTransform(1, 0, 0, 1, 0, 0);

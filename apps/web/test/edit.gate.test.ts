@@ -893,13 +893,103 @@ describe("editing text in place in a real browser", () => {
       await r.context.close();
     }
 
-    // 段落を囲む表の罫線（脇の縦の線が、段落から下へ続く）：罫線の一部だけを送ると、表がちぎれる。送らない。
-    // 足した行は下の罫線に重なり、送れない理由と一緒に知らせる
+    // 段落を囲む枠と、その中の罫線（1つの経路。枠 14〜170 × 104〜184、罫線 138）：枠が伸びる。下の罫線・下の辺・
+    // 表の下の行は、足した行の分だけ下がり、縦の辺は長くなる。描き直しが届く前の映しも、描き直しと同じ画
+    // （動いた跡に、縦の辺が続く）。つなぎ直すと、元の画に戻る
+    {
+      const f = await openEditor({ init: NO_PICKER }, ruled("0.5 w 14 104 156 80 re 14 138 m 170 138 l S"), 1);
+      const original = await picture(f.page, 1);
+      await f.page.mouse.click(...(await at(f.page, 1, 49, 149)));
+      // 枠の右の部分（足した行の字の右）：中の罫線（138 → 126）・右の辺・下の辺（104 → 92）を含む
+      const box = (await slot(f.page, 1).boundingBox())!;
+      const clip = { x: box.x + 100 * PX, y: box.y + (200 - 144) * PX, width: 76 * PX, height: 58 * PX };
+      const from = await revision(f.page);
+      await f.page.keyboard.press("Enter");
+      await f.page.waitForSelector(`[data-overlay="1"] [data-echo="${from + 1}"], [data-page="1"][data-rendered-revision="${from + 1}"]`, { state: "attached", timeout: 20_000 });
+      const echo = await f.page.screenshot({ clip });
+      const echoed = (await f.page.locator(`[data-overlay="1"] [data-echo="${from + 1}"]`).count()) > 0;
+      await settled(f.page, 1, from + 1);
+      await f.page.waitForSelector(`[data-overlay="1"] [data-echo]`, { state: "detached", timeout: 10_000 });
+      expect(echoed, "the stretched frame: the line break is shown before the page is drawn again").toBe(true);
+      expect(echo.equals(await f.page.screenshot({ clip })), "the echo shows the stretched frame as the page drawn again has it").toBe(true);
+      expect(await notice(f.page).filter({ hasText: "行が増えて" }).count()).toBe(0);
+      const saved = (await download(f.page)).data;
+      expect(new DocumentEditor(PdfDocument.load(new Uint8Array(saved))).page(0).text.shapes.map((x) => x.box.map((v) => Math.round(v * 10) / 10))).toEqual([[14, 92, 170, 184]]);
+      expect((await rowsOf(saved)).slice(-2)).toEqual([[" AB", 134], ["BA AB", 98]]);
+      // 縮めるときの映しも、描き直しと同じ画（動いた跡から、縦の辺が消える）
+      const back = await revision(f.page);
+      await f.page.keyboard.press("Backspace");
+      await f.page.waitForSelector(`[data-overlay="1"] [data-echo="${back + 1}"], [data-page="1"][data-rendered-revision="${back + 1}"]`, { state: "attached", timeout: 20_000 });
+      const shrunk = await f.page.screenshot({ clip });
+      await settled(f.page, 1, back + 1);
+      await f.page.waitForSelector(`[data-overlay="1"] [data-echo]`, { state: "detached", timeout: 10_000 });
+      expect(shrunk.equals(await f.page.screenshot({ clip })), "the echo shows the frame shrunk back as the page drawn again has it").toBe(true);
+      expect(await picture(f.page, 1)).toBe(original);
+      expect(f.problems).toEqual([]);
+      await f.context.close();
+    }
+
+    // 詰まった表（枠 14〜290 × 104〜184、中の罫線 144.5、欄の境の縦の罫線 170。1つの経路）：段落の最後の行のインク
+    // （146 から上）のすぐ下に罫線（縁は 144.75：間は画素1つ半）、隣の欄の字（150 から上）は、段落の行と互い違い。
+    // 罫線のすぐ上を横切る画素の1行には、どこかで字が掛かる。映しは、幅ごとに、字のインクのない所（段落の行の幅では
+    // 行と行の間、隣の欄の字の幅ではその下）の1行を、動いた跡に続ける：描き直しと同じ画
+    {
+      const f = await openEditor({ init: NO_PICKER }, ruled("0.5 w 14 104 276 80 re 14 144.5 m 290 144.5 l 170 104 m 170 184 l S BT /F1 10 Tf 180 150 Td (BA) Tj ET"), 1);
+      const original = await picture(f.page, 1);
+      await f.page.mouse.click(...(await at(f.page, 1, 49, 149)));
+      // 形の変わった行の字（20〜50）の右：消した字（52〜66）の所・中の罫線（144.5 → 132.5）・縦の罫線・隣の欄の字・
+      // 右の辺・下の辺（104 → 92）を含む
+      const box = (await slot(f.page, 1).boundingBox())!;
+      const clip = { x: box.x + 52 * PX, y: box.y + (200 - 162) * PX, width: 242 * PX, height: 76 * PX };
+      const from = await revision(f.page);
+      await f.page.keyboard.press("Enter");
+      await f.page.waitForSelector(`[data-overlay="1"] [data-echo="${from + 1}"], [data-page="1"][data-rendered-revision="${from + 1}"]`, { state: "attached", timeout: 20_000 });
+      const echo = await f.page.screenshot({ clip });
+      const echoed = (await f.page.locator(`[data-overlay="1"] [data-echo="${from + 1}"]`).count()) > 0;
+      await settled(f.page, 1, from + 1);
+      await f.page.waitForSelector(`[data-overlay="1"] [data-echo]`, { state: "detached", timeout: 10_000 });
+      expect(echoed, "the tight table: the line break is shown before the page is drawn again").toBe(true);
+      expect(echo.equals(await f.page.screenshot({ clip })), "the echo shows the stretched cells of the tight table as the page drawn again has them").toBe(true);
+      expect(await notice(f.page).filter({ hasText: "行が増えて" }).count()).toBe(0);
+      const saved = (await download(f.page)).data;
+      expect(new DocumentEditor(PdfDocument.load(new Uint8Array(saved))).page(0).text.shapes.map((x) => x.box.map((v) => Math.round(v * 10) / 10))).toEqual([[14, 92, 290, 184]]);
+      // 隣の欄の字（150）は、動かない
+      expect((await rowsOf(saved)).slice(-3)).toEqual([[" AB", 134], ["BA AB", 98], ["BA", 150]]);
+      await press(f.page, 1, "Backspace");
+      expect(await picture(f.page, 1)).toBe(original);
+      expect(f.problems).toEqual([]);
+      await f.context.close();
+    }
+
+    // 段落を囲む表の欄（罫線は、塗った細い矩形。脇の縦の罫線が、段落から下へ続く）：欄が伸びる。下の罫線と、表の下の
+    // 行は下がり、縦の罫線は長くなる（知らせない）。つなぎ直すと、元の画に戻る
     const cell = "16 176 152 0.5 re f 16 126 152 0.5 re f 16 100 152 0.5 re f 16 100 0.5 76.5 re f 167.5 100 0.5 76.5 re f";
-    const r = await openEditor({ init: NO_PICKER }, paragraphs(false, cell), 1);
+    const t = await openEditor({ init: NO_PICKER }, paragraphs(false, cell), 1);
+    const table = await picture(t.page, 1);
+    await t.page.mouse.click(...(await inRow(t.page, 3, 6)));
+    await press(t.page, 1, "Enter");
+    expect(await notice(t.page).filter({ hasText: "行が増えて" }).count()).toBe(0);
+    const stretched = (await download(t.page)).data;
+    expect(new DocumentEditor(PdfDocument.load(new Uint8Array(stretched))).page(0).text.shapes.map((x) => x.box.map((v) => Math.round(v * 10) / 10))).toEqual([
+      [16, 176, 168, 176.5],
+      [16, 114, 168, 114.5],
+      [16, 88, 168, 88.5],
+      [16, 88, 16.5, 176.5],
+      [167.5, 88, 168, 176.5],
+    ]);
+    expect((await rowsOf(stretched)).slice(-2)).toEqual([[" qqqq.", 122], ["Other text.", 48]]);
+    await press(t.page, 1, "Backspace");
+    expect(await picture(t.page, 1)).toBe(table);
+    expect(t.problems).toEqual([]);
+    await t.context.close();
+
+    // 段落の下の罫線（126）から、段落の脇を斜めに上がる線：斜めの線は伸ばせず、罫線だけを送ると、図がちぎれる。
+    // 送らない。足した行は罫線に重なり、送れない理由と一緒に知らせる
+    const slant = "0.5 w 16 126 m 168 126 l S 168 126 m 200 180 l S";
+    const r = await openEditor({ init: NO_PICKER }, paragraphs(false, slant), 1);
     await r.page.mouse.click(...(await inRow(r.page, 3, 6)));
     await press(r.page, 1, "Enter");
-    const overlapping = notice(r.page).filter({ hasText: "行が増えて、下にある文字や図に重なりました（段落の脇から下へ続く罫線・枠や、位置を変えられない図があるため、送れません）" });
+    const overlapping = notice(r.page).filter({ hasText: "行が増えて、下にある文字や図に重なりました（段落の脇から下へ続く、伸ばせない図（斜めの線・曲線）や、位置を変えられない図があるため、送れません）" });
     await overlapping.waitFor();
     // 足した行に打ち続けても、重なっている間は知らせる。段落をつなぎ直して、足した行がなくなれば、知らせない
     await type(r.page, 1, "x");

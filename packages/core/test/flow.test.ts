@@ -4,11 +4,15 @@ import { describe, expect, it } from "vitest";
 import { DocumentEditor, PdfDict, PdfDocument, PdfStream, lineText, type EditResult, type PageEditor, type PdfObject } from "../src";
 import { PdfBuilder, enc } from "./helpers/build";
 import { COURIER, HELVETICA, contentOf, open, type Objects } from "./helpers/edit";
+import { font as trueTypeFont, simple, type P } from "./helpers/truetype";
 
 /** 行を、行送り 12 で積む（1つのテキストオブジェクト。行ごとに Td） */
 const stack = (x: number, y: number, lines: readonly string[], font = "F2", size = 10) =>
   `BT /${font} ${size} Tf ${x} ${y} Td ${lines.map((l, i) => `${i ? "0 -12 Td " : ""}(${l.replace(/[()\\]/g, "\\$&")}) Tj`).join(" ")} ET`;
 const round = (x: number) => Math.round(x * 1000) / 1000 + 0;
+/** 送ったかたまり：四角・送る長さと、伸ばしたかたまりなら、動いた跡に続く画の元にする帯 */
+const blocks = (r: EditResult) =>
+  (r.moved ?? []).map((m) => ({ quad: m.quad.map((p) => p.map(round)), by: m.by.map(round), stretch: m.stretch ? { longer: m.stretch.longer, from: m.stretch.from?.map((q) => q.map((p) => p.map(round))) ?? null } : null }));
 /** 語 word の最初の字の位置 */
 const where = (editor: DocumentEditor, word: string, page = 0): [number, number] => {
   const chars = editor.page(page).text.chars;
@@ -335,17 +339,129 @@ describe("sending what follows a paragraph", () => {
     expect(read(editor).map((p) => p.map((l) => l.trimEnd()))).toEqual([["aaaa bbbb cccc dddd eeee", "ffff gggg hhhh iiiiiii", "kkkk llll mmmm nnnn ooX"]]);
   });
 
-  it("keeps a paragraph within the frame drawn around it", () => {
-    // 枠（650〜720）の中の段落。枠の下の文は、別のもの
+  it("stretches the frame drawn around a paragraph: its lower edge goes down with what follows", () => {
+    // 枠（650〜720）の中の段落。上の空き（上の辺 → 最初の行の上の端 708）と、下の空き（最後の行の下の端 662 → 下の辺）は
+    // 同じ：行が増えれば、すぐに伸びる。枠の下の文は、枠の下の辺と一緒に下がる
     const frame = "90 650 170 70 re S";
     const outside = "BT /F2 10 Tf 100 636 Td (Outside the frame) Tj ET";
     const editor = open(`${frame} ${body} ${outside}`);
-    // 1行ぶん（652。下の端 650.43）は、枠の中に収まる
+    const content = contentOf(editor);
+    const box = () => editor.page(0).text.shapes.map((x) => x.box.map(round));
+    const r = insert(editor, "qqqq.", ONE, 5);
+    expect(r).toMatchObject({ changed: true, added: 1, overlap: false, sent: 12 });
+    expect(r.held).toBeUndefined();
+    // 上の辺は動かず、下の辺だけが下がる（縦の辺が長くなる）
+    expect(box()).toEqual([[90, 638, 260, 720]]);
+    expect(where(editor, "Outside")).toEqual([100, 624]);
+    // 経路の数だけを書き換える（矩形の下の端と高さ）。包む命令は足さない
+    expect(contentOf(editor).split(" BT")[0]).toBe("90 638 170 82 re S");
+    // 送ったかたまり：枠の下の辺（線の太さを含む。伸ばしたもの）と、枠の下の文
+    // 伸ばしたかたまりが動いた跡に続く画の、元にする帯：かたまりのすぐ上の、枠の縦の辺のほかに何もない所（段落の
+    // 最後の行の下の端 662 から、輪郭の分からない書体の字のぶん 2.5 だけ空けた所まで）
+    expect(blocks(r)).toEqual([
+      { quad: [[89.5, 650.5], [260.5, 650.5], [260.5, 649.5], [89.5, 649.5]], by: [0, -12], stretch: { longer: true, from: [[[89.5, 659.5], [260.5, 659.5], [260.5, 650.5], [89.5, 650.5]]] } },
+      { quad: [[100, 644], [202, 644], [202, 634], [100, 634]], by: [0, -12], stretch: null },
+    ]);
+    // もう1行ぶん
+    expect(insert(editor, "uuuu", TWO.slice(ONE.length), 4)).toMatchObject({ changed: true, added: 1, overlap: false, sent: 12 });
+    expect(box()).toEqual([[90, 626, 260, 720]]);
+    expect(where(editor, "Outside")).toEqual([100, 612]);
+    expect(contentOf(editor).split(" BT")[0]).toBe("90 626 170 94 re S");
+    // ほかの所を直しても、伸ばした枠は動かない
+    const word = find(editor.page(0), "cccc");
+    expect(editor.page(0).edit(word, { ...word, index: word.index + 4 }, "CCCC")).toMatchObject({ changed: true, added: 0, sent: 0 });
+    expect(box()).toEqual([[90, 626, 260, 720]]);
+    // 行が減れば、縮む。すべて消せば、経路は元の数に戻る
+    expect(remove(editor, " vvvv", "zzzz")).toMatchObject({ changed: true, sent: -12, overlap: false });
+    expect(box()).toEqual([[90, 638, 260, 720]]);
+    expect(remove(editor, " rrrr", "uuuu")).toMatchObject({ changed: true, sent: -12 });
+    expect(contentOf(editor).split(" BT")[0]).toBe(frame);
+    expect(where(editor, "Outside")).toEqual([100, 636]);
+    // 取り消すと、元のバイト列。やり直すと、伸びた枠
+    for (let i = 0; i < 5; i++) expect(editor.undo()).toBe(true);
+    expect(contentOf(editor)).toBe(content);
+    expect(editor.redo() && editor.redo()).toBe(true);
+    expect(box()).toEqual([[90, 626, 260, 720]]);
+    // 元の行を消せば、枠は元より縮む
+    expect(editor.undo() && editor.undo()).toBe(true);
+    expect(remove(editor, " oo", "qqqq.")).toMatchObject({ changed: true, sent: -12 });
+    expect(box()).toEqual([[90, 662, 260, 720]]);
+    expect(where(editor, "Outside")).toEqual([100, 648]);
+  });
+
+  it("stretches the frame by the same length whether the text is typed or pasted", () => {
+    const page = `90 650 170 70 re S ${body} BT /F2 10 Tf 100 636 Td (Outside the frame) Tj ET`;
+    const [typed, pasted] = [open(page), open(page)];
+    type(typed, "qqqq.", TWO, 5);
+    insert(pasted, "qqqq.", TWO, 5);
+    expect(typed.page(0).text.shapes.map((x) => x.box.map(round))).toEqual([[90, 626, 260, 720]]);
+    expect(ink(typed)).toEqual(ink(pasted));
+    expect(contentOf(typed).split(" BT")[0]).toBe(contentOf(pasted).split(" BT")[0]);
+    // 1字ずつ消しても、元に戻る
+    const start = find(typed.page(0), "qqqq.", 5);
+    for (let i = 0; i < TWO.length; i++) typed.page(0).erase({ line: start.line, index: start.index }, 1);
+    expect(contentOf(typed).split(" BT")[0]).toBe("90 650 170 70 re S");
+    expect(where(typed, "Outside")).toEqual([100, 636]);
+  });
+
+  it("absorbs a line in the room the frame has below the paragraph before it stretches the frame", () => {
+    // 枠（638〜720）：下の空き（662 → 638）は、上の空き（720 → 708）より1行ぶん広い。1行ぶんは、枠の中に収まる
+    const editor = open(`90 638 170 82 re S ${body} BT /F2 10 Tf 100 624 Td (Outside the frame) Tj ET`);
+    const box = () => editor.page(0).text.shapes.map((x) => x.box.map(round));
+    const one = insert(editor, "qqqq.", ONE, 5);
+    expect(one).toMatchObject({ changed: true, added: 1, overlap: false, sent: 0 });
+    expect(one.held).toBeUndefined();
+    expect(box()).toEqual([[90, 638, 260, 720]]);
+    // 次の行からは、上の空きと同じだけを保って、伸びる
+    expect(insert(editor, "uuuu", TWO.slice(ONE.length), 4)).toMatchObject({ changed: true, added: 1, overlap: false, sent: 12 });
+    expect(box()).toEqual([[90, 626, 260, 720]]);
+    expect(where(editor, "Outside")).toEqual([100, 612]);
+    // 行が減っても、元の下の端より上へは縮まない
+    expect(remove(editor, " rrrr", "zzzz")).toMatchObject({ changed: true, sent: -12 });
+    expect(box()).toEqual([[90, 638, 260, 720]]);
+    expect(remove(editor, " oo", "qqqq.")).toMatchObject({ changed: true, sent: 0 });
+    expect(box()).toEqual([[90, 638, 260, 720]]);
+  });
+
+  it("keeps a paragraph within a frame it cannot stretch", () => {
+    // 曲線が切れ目をまたぐ枠（楕円。640〜730）：伸ばすと、形が変わる。入れ物：その下の端より先へは送らない
+    const oval = "90 685 m 90 730 260 730 260 685 c 260 640 90 640 90 685 c S";
+    const outside = "BT /F2 10 Tf 100 620 Td (Outside) Tj ET";
+    const editor = open(`${oval} ${body} ${outside}`);
+    const before = editor.page(0).text.shapes.map((x) => x.box.map(round));
+    // 1行ぶん（652）は、枠の中に収まる
     expect(insert(editor, "qqqq.", ONE, 5)).toMatchObject({ changed: true, added: 1, overlap: false, sent: 0 });
     // 次の行は、枠の外へ出る：枠の下の文は送らない
     const r = insert(editor, "uuuu", " vvvv wwww xxxx yyyy zzzz", 4);
     expect(r).toMatchObject({ changed: true, added: 1, overlap: true, sent: 0, held: "container" });
-    expect(where(editor, "Outside")).toEqual([100, 636]);
+    expect(where(editor, "Outside")).toEqual([100, 620]);
+    expect(editor.page(0).text.shapes.map((x) => x.box.map(round))).toEqual(before);
+  });
+
+  it("does not stretch a frame that is at the same place on every page", () => {
+    // どのページにも同じ所にある枠（書式の枠）：伸ばさない。中の段落は、枠の下の辺より先へは送らない
+    const b = new PdfBuilder();
+    b.obj(1, "<< /Type /Catalog /Pages 2 0 R >>");
+    b.obj(2, "<< /Type /Pages /Kids [20 0 R 22 0 R] /Count 2 >>");
+    b.obj(10, HELVETICA);
+    b.obj(11, COURIER);
+    const frame = "90 638 170 82 re S";
+    [body, stack(100, 700, ["Another page", "of the document."])].forEach((text, p) => {
+      b.obj(20 + 2 * p, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents ${21 + 2 * p} 0 R /Resources << /Font << /F1 10 0 R /F2 11 0 R >> >> >>`);
+      b.stream(21 + 2 * p, "", enc(`${frame} ${text} BT /F2 10 Tf 100 624 Td (Below the frame) Tj ET`));
+    });
+    b.xrefTable("<< /Size 24 /Root 1 0 R >>");
+    const editor = new DocumentEditor(PdfDocument.load(b.bytes()));
+    const box = () => editor.page(0).text.shapes.map((x) => x.box.map(round));
+    // 2行ぶん（652・640。下の端 638.43）は、枠の中の空きに収まる。伸ばせる枠なら、2行目で伸びる（上の空きを保つ）
+    expect(insert(editor, "qqqq.", ONE, 5)).toMatchObject({ changed: true, added: 1, overlap: false, sent: 0 });
+    expect(insert(editor, "uuuu", TWO.slice(ONE.length), 4)).toMatchObject({ changed: true, added: 1, overlap: false, sent: 0, held: "pinned" });
+    // 次の行は、枠の下の辺に重なる：枠も、その下の行も動かさない
+    const r = insert(editor, "zzzz", THREE.slice(TWO.length), 4);
+    expect(r).toMatchObject({ changed: true, added: 1, overlap: true, sent: 0, held: "pinned" });
+    expect(r.moved).toBeUndefined();
+    expect(box()).toEqual([[90, 638, 260, 720]]);
+    expect(where(editor, "Below")).toEqual([100, 624]);
   });
 
   it("leaves what is at the same place on every page where it is", () => {
@@ -709,21 +825,217 @@ describe("sending what follows a paragraph", () => {
       expect(ink(editor)).toEqual(inked);
     });
 
-    it("does not tear a table: stops at borders that run from beside the paragraph to below it", () => {
-      // 段落を囲む欄（646〜712）と、その下の欄（590〜646）。左右の縁（590〜712.5）は、段落の脇から下へ続く。
-      // 罫線を塗った矩形で引いた表と、1つの経路で引いた表（枠と、中の罫線）
-      for (const table of ["90 712 170 0.5 re f 90 646 170 0.5 re f 90 590 170 0.5 re f 90 590 0.5 122.5 re f 259.5 590 0.5 122.5 re f", "0.5 w 90 590 170 122 re 90 646 m 260 646 l S"]) {
-        const editor = open(`${body} ${table} BT /F2 10 Tf 100 630 Td (Next cell) Tj ET`);
+    describe("cells and frames that stretch", () => {
+      const cell = (y: number, text = "Next cell", x = 100) => `BT /F2 10 Tf ${x} ${y} Td (${text}) Tj ET`;
+      /** 内容のうち、段落と、その後ろの最初の字の間（図形の命令） */
+      const drawn = (editor: DocumentEditor) => contentOf(editor).split("ET ")[1]!.split(" BT")[0];
+
+      it("stretches the cell of a table: the borders below go down, the borders beside get longer", () => {
+        // 段落を囲む欄（658〜712）と、その下の欄（602〜658）。左右の縁（602〜712）は、段落の脇から下へ続く。欄の上の空き
+        // （712 → 708）と下の空き（662 → 658）は同じ。罫線を、塗った細い矩形で引いた表・1つの経路（枠と、中の罫線）で
+        // 引いた表・罫線ごとの線で引いた表
+        const tables: [string, string, number[][]][] = [
+          [
+            "90 712 170 0.5 re f 90 657.5 170 0.5 re f 90 602 170 0.5 re f 90 602 0.5 110.5 re f 259.5 602 0.5 110.5 re f",
+            // 横の罫線は、包んで移す。縦の罫線は、下の端と高さを書き換える
+            "90 712 170 0.5 re f q 1 0 0 1 0 -24 cm 90 657.5 170 0.5 re f Q q 1 0 0 1 0 -24 cm 90 602 170 0.5 re f Q 90 578 0.5 134.5 re f 259.5 578 0.5 134.5 re f",
+            [[90, 712, 260, 712.5], [90, 633.5, 260, 634], [90, 578, 260, 578.5], [90, 578, 90.5, 712.5], [259.5, 578, 260, 712.5]],
+          ],
+          // 枠は、下の端と高さ。中の罫線は、両端の点
+          ["0.5 w 90 602 170 110 re 90 658 m 260 658 l S", "0.5 w 90 578 170 134 re 90 634 m 260 634 l S", [[90, 578, 260, 712]]],
+          [
+            "0.5 w 90 712 m 260 712 l S 90 658 m 260 658 l S 90 602 m 260 602 l S 90 602 m 90 712 l S 260 602 m 260 712 l S",
+            "0.5 w 90 712 m 260 712 l S q 1 0 0 1 0 -24 cm 90 658 m 260 658 l S Q q 1 0 0 1 0 -24 cm 90 602 m 260 602 l S Q 90 578 m 90 712 l S 260 578 m 260 712 l S",
+            [[90, 712, 260, 712], [90, 634, 260, 634], [90, 578, 260, 578], [90, 578, 90, 712], [260, 578, 260, 712]],
+          ],
+        ];
+        for (const [table, stretched, after] of tables) {
+          const editor = open(`${body} ${table} ${cell(642)}`);
+          const before = boxes(editor);
+          const one = grow(editor);
+          expect(one, table).toMatchObject({ changed: true, added: 1, overlap: false, sent: 12 });
+          expect(one.held).toBeUndefined();
+          expect(where(editor, "Next")).toEqual([100, 630]);
+          expect(more(editor), table).toMatchObject({ changed: true, added: 1, overlap: false, sent: 12 });
+          expect(where(editor, "Next")).toEqual([100, 618]);
+          expect(boxes(editor), table).toEqual(after);
+          expect(drawn(editor), table).toBe(stretched);
+          // 行が減れば、縮んで、元の命令に戻る
+          expect(shrink(editor), table).toMatchObject({ changed: true, sent: -24, overlap: false });
+          expect(boxes(editor), table).toEqual(before);
+          expect(drawn(editor), table).toBe(table);
+          expect(where(editor, "Next")).toEqual([100, 642]);
+          // 元の行を消せば、欄は元より縮む。取り消すと、元の所
+          expect(remove(editor, " oo", "qqqq."), table).toMatchObject({ changed: true, sent: -12 });
+          expect(where(editor, "Next")).toEqual([100, 654]);
+          expect(boxes(editor).map((b) => b[1]), table).toEqual(before.map((b) => (b[1]! < 700 ? b[1]! + 12 : b[1])));
+          expect(editor.undo()).toBe(true);
+          expect(boxes(editor), table).toEqual(before);
+        }
+      });
+
+      it("uses the room a cell has below the paragraph first, and keeps the room it has above", () => {
+        // 欄の下の罫線（646）まで、下の空き（662 → 646.25）は、上の空き（711.75 → 708）より1行ぶん広い
+        const editor = open(`${body} 0.5 w 90 590 170 122 re 90 646 m 260 646 l S ${cell(630)}`);
+        const one = grow(editor);
+        expect(one).toMatchObject({ changed: true, added: 1, overlap: false, sent: 0 });
+        expect(one.held).toBeUndefined();
+        expect(boxes(editor)).toEqual([[90, 590, 260, 712]]);
+        // 次の行で、下の罫線と、その下の欄が下がる
+        expect(more(editor)).toMatchObject({ changed: true, added: 1, overlap: false, sent: 12 });
+        expect(boxes(editor)).toEqual([[90, 578, 260, 712]]);
+        expect(drawn(editor)).toBe("0.5 w 90 578 170 134 re 90 634 m 260 634 l S");
+        expect(where(editor, "Next")).toEqual([100, 618]);
+        expect(shrink(editor)).toMatchObject({ changed: true, sent: -12 });
+        expect(drawn(editor)).toBe("0.5 w 90 590 170 122 re 90 646 m 260 646 l S");
+      });
+
+      it("stretches the cells of the row together: grounds painted cell by cell, and a band down a column", () => {
+        // 欄ごとに塗った地の色（上の行 656〜712、下の行 596〜652。間は白い罫線）。段落の欄と、横の欄は、同じ行
+        const fills = "0.9 g 90 656 170 56 re f 270 656 100 56 re f 90 596 170 56 re f 270 596 100 56 re f 0 g";
+        const filled = open(`${fills} ${body} ${cell(700, "Side", 280)} ${cell(640)} ${cell(640, "Next side", 280)}`);
+        // 上の空き（712 → 708）と下の空き（662 → 656）の差（2）は、欄の中で吸収する
+        expect(grow(filled)).toMatchObject({ changed: true, added: 1, overlap: false, sent: 10 });
+        expect(boxes(filled)).toEqual([[90, 646, 260, 712], [270, 646, 370, 712], [90, 586, 260, 642], [270, 586, 370, 642]]);
+        expect([where(filled, "Side"), where(filled, "Next cell"), where(filled, "Next side")]).toEqual([[280, 700], [100, 630], [280, 630]]);
+        expect(more(filled)).toMatchObject({ changed: true, added: 1, overlap: false, sent: 12 });
+        expect(boxes(filled)).toEqual([[90, 634, 260, 712], [270, 634, 370, 712], [90, 574, 260, 630], [270, 574, 370, 630]]);
+        expect(contentOf(filled).split(" BT")[0]).toBe("0.9 g 90 634 170 78 re f 270 634 100 78 re f q 1 0 0 1 0 -22 cm 90 596 170 56 re f Q q 1 0 0 1 0 -22 cm 270 596 100 56 re f Q 0 g");
+        expect(shrink(filled)).toMatchObject({ changed: true, sent: -22 });
+        expect(contentOf(filled).split(" BT")[0]).toBe(fills);
+
+        // 列の帯（270〜370 × 602〜712。行をまたぐ地の色）と、行の間の罫線（658・602）
+        const band = "0.9 g 270 602 100 110 re f 0 g";
+        const rules = "0.5 w 90 658 m 370 658 l S 90 602 m 370 602 l S";
+        const banded = open(`${band} ${body} ${rules} ${cell(700, "1,234", 280)} ${cell(642)} ${cell(642, "5,678", 280)}`);
+        expect(grow(banded)).toMatchObject({ changed: true, added: 1, overlap: false, sent: 12 });
+        expect(boxes(banded)).toEqual([[270, 590, 370, 712], [90, 646, 370, 646], [90, 590, 370, 590]]);
+        expect([where(banded, "1,234"), where(banded, "Next cell"), where(banded, "5,678")]).toEqual([[280, 700], [100, 630], [280, 630]]);
+        expect(contentOf(banded).split(" BT")[0]).toBe("0.9 g 270 590 100 122 re f 0 g");
+        expect(shrink(banded, "uuuu")).toMatchObject({ changed: true, sent: -12 });
+        expect(contentOf(banded).split(" BT")[0]).toBe(band);
+      });
+
+      it("does not stretch a row while the cell beside is taller than the paragraph", () => {
+        // 横の欄は6行（700〜640）。行の下の罫線（634）は、横の欄にも支えられている：段落が6行になるまでは、動かない
+        const side = stack(280, 700, ["Side one", "side two", "side three", "side four", "side five", "side six"]);
+        const grid = "0.5 w 90 712 m 400 712 l S 90 634 m 400 634 l S 90 578 m 400 578 l S 90 578 m 90 712 l S 270 578 m 270 712 l S 400 578 m 400 712 l S";
+        const editor = open(`${body} ${side} ${grid} ${cell(618)}`);
         const before = boxes(editor);
-        // 1行ぶん（652）は、欄の中に収まる。送らない
-        expect(grow(editor), table).toMatchObject({ changed: true, added: 1, overlap: false, sent: 0 });
-        // 次の行（640。上の端 646.29）は、下の罫線（646）に重なる：罫線の一部だけを送ると、表がちぎれる。何も送らない
-        const r = more(editor);
-        expect(r, table).toMatchObject({ changed: true, added: 1, overlap: true, sent: 0, held: "fixed" });
+        expect(grow(editor)).toMatchObject({ changed: true, added: 1, overlap: false, sent: 0 });
+        expect(more(editor)).toMatchObject({ changed: true, added: 1, overlap: false, sent: 0 });
+        expect(boxes(editor)).toEqual(before);
+        // 7行目で、行ごと伸びる
+        const r = insert(editor, "zzzz", THREE.slice(TWO.length), 4);
+        expect(r).toMatchObject({ changed: true, added: 1, overlap: false, sent: 12 });
+        expect(boxes(editor)).toEqual([[90, 712, 400, 712], [90, 622, 400, 622], [90, 566, 400, 566], [90, 566, 90, 712], [270, 566, 270, 712], [400, 566, 400, 712]]);
+        expect([where(editor, "side six"), where(editor, "Next")]).toEqual([[280, 640], [100, 606]]);
+      });
+
+      it("stretches a frame with rounded corners: the corners below go down as they are", () => {
+        // 角の丸い枠（650〜720）。曲線（角）は、切れ目をまたがない。またぐのは、縦の辺だけ
+        const frame = "90 660 m 90 710 l 90 715.5 94.5 720 100 720 c 250 720 l 255.5 720 260 715.5 260 710 c 260 660 l 260 654.5 255.5 650 250 650 c 100 650 l 94.5 650 90 654.5 90 660 c h S";
+        const editor = open(`${frame} ${body} ${cell(636, "Outside the frame")}`);
+        expect(grow(editor)).toMatchObject({ changed: true, added: 1, overlap: false, sent: 12 });
+        expect(boxes(editor)).toEqual([[90, 638, 260, 720]]);
+        expect(contentOf(editor).split(" BT")[0]).toBe("90 648 m 90 710 l 90 715.5 94.5 720 100 720 c 250 720 l 255.5 720 260 715.5 260 710 c 260 648 l 260 642.5 255.5 638 250 638 c 100 638 l 94.5 638 90 642.5 90 648 c h S");
+        expect(where(editor, "Outside")).toEqual([100, 624]);
+        expect(shrink(editor, "uuuu")).toMatchObject({ changed: true, sent: -12 });
+        expect(contentOf(editor).split(" BT")[0]).toBe(frame);
+      });
+
+      it("stretches in the coordinate system the frame is drawn in, and along the line feed of rotated text", () => {
+        // 縮めて上下を返した座標系（1 → 0.24）で引いた枠（ページでは 90〜260 × 650〜720）：その座標系の数を書き換える
+        const scaled = "q .24 0 0 -.24 0 800 cm 375 333.3333 708.3333 291.6667 re S Q";
+        const editor = open(`${scaled} ${body} ${cell(636, "Outside the frame")}`);
+        expect(boxes(editor)).toEqual([[90, 650, 260, 720]]);
+        expect(grow(editor)).toMatchObject({ changed: true, added: 1, overlap: false, sent: 12 });
+        expect(boxes(editor)).toEqual([[90, 638, 260, 720]]);
+        expect(contentOf(editor).split(" BT")[0]).toBe("q .24 0 0 -.24 0 800 cm 375 333.3333 708.3333 341.6667 re S Q");
+        expect(where(editor, "Outside")).toEqual([100, 624]);
+        expect(shrink(editor, "uuuu")).toMatchObject({ changed: true, sent: -12 });
+        expect(contentOf(editor).split(" BT")[0]).toBe(scaled);
+
+        // 90 度回した文（行は上へ進み、行送りは右へ）を囲む枠（80〜150 × 90〜254）：右の辺が、右へ動く
+        const turned = (x: number, lines: readonly string[]) => `BT /F2 10 Tf 0 1 -1 0 ${x} 100 Tm ${lines.map((l, i) => `${i ? "0 -12 Td " : ""}(${l}) Tj`).join(" ")} ET`;
+        const sideways = open(`80 90 70 164 re S ${turned(100, BODY)} ${turned(164, ["Outside"])}`);
+        expect(grow(sideways)).toMatchObject({ changed: true, added: 1, overlap: false, sent: 12 });
+        expect(boxes(sideways)).toEqual([[80, 90, 162, 254]]);
+        expect(contentOf(sideways).split(" BT")[0]).toBe("80 90 82 164 re S");
+        expect(where(sideways, "Outside")).toEqual([176, 100]);
+        expect(shrink(sideways, "uuuu")).toMatchObject({ changed: true, sent: -12 });
+        expect(contentOf(sideways).split(" BT")[0]).toBe("80 90 70 164 re S");
+      });
+
+      it("tells where the picture that follows a stretched block comes from: a band clear of ink, chosen column by column", () => {
+        // 字形の分かる書体（埋め込み。x は 0〜500、b は 0〜700、p は -200〜500 の四角。幅 600）で組んだ、詰まった表：
+        // 段落（行は 700・688・676・664）のすぐ下に罫線（661.5。最後の行の p の下の端 662 から、線の縁 661.75 まで 0.25）。
+        // 隣の欄の字（668）は、段落の行と互い違い。かたまり（罫線から下）のすぐ上を横切る1行には、どこかで字が掛かる
+        const square = (x0: number, y0: number, x1: number, y1: number): P[] => [[x0, y0, true], [x1, y0, true], [x1, y1, true], [x0, y1, true]];
+        const program = trueTypeFont({
+          glyphs: [[], [], simple([square(50, 0, 550, 500)]), simple([square(50, 0, 550, 700)]), simple([square(50, -200, 550, 500)])],
+          advances: [600, 600, 600, 600, 600],
+          cmap: [[3, 1, { 32: 1, 120: 2, 98: 3, 112: 4 }]],
+          post: [".notdef", "space", "x", "b", "p"],
+        });
+        const objects: Objects = {
+          12: `<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+Boxes /FirstChar 32 /LastChar 120 /Widths [${"600 ".repeat(89)}] /Encoding /WinAnsiEncoding /FontDescriptor 13 0 R >>`,
+          13: "<< /Type /FontDescriptor /FontName /ABCDEF+Boxes /Flags 32 /FontBBox [0 -200 600 800] /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 /FontFile2 14 0 R >>",
+          14: ["", String.fromCharCode(...program)],
+        };
+        const text = stack(100, 700, ["xxxx bbbb xxxx bbbb xxxx", "bbbb xxxx bbbb xxxxxxx", "xxxx bbbb xxxx bbbb xx", "pppppp xxxx"], "F3");
+        const table = "0.5 w 90 712 m 380 712 l S 90 661.5 m 380 661.5 l S 90 602 m 380 602 l S 90 602 m 90 712 l S 260 602 m 260 712 l S 380 602 m 380 712 l S";
+        const editor = open(`${text} BT /F3 10 Tf 270 668 Td (bbbb) Tj ET ${table} BT /F3 10 Tf 100 640 Td (xxxx) Tj ET`, objects, "<< /Font << /F3 12 0 R >> >>");
+        const r = insert(editor, "pppppp xxxx", " bbbb xxxx bbbb xxxx", 11);
+        expect(r).toMatchObject({ changed: true, added: 1, overlap: false, sent: 12 });
+        expect(where(editor, "xxxx", 0)).toEqual([100, 700]);
+        const moved = blocks(r);
+        expect(moved.map((m) => [m.quad[0], m.quad[2], m.by])).toEqual([[[89.75, 661.75], [380.25, 601.75], [0, -12]]]);
+        // 帯（左から）：字のない幅では、かたまりのすぐ上（字の大きさ1つぶんまで）。段落の最後の行の幅では、その行と
+        // 前の行のインクの間（669〜676）。隣の欄の字の幅では、その字のインクの下（668 まで）：続く幅と1つの帯
+        expect(moved[0]!.stretch).toEqual({
+          longer: true,
+          from: [
+            [[89.75, 671.75], [100, 671.75], [100, 661.75], [89.75, 661.75]],
+            [[100, 676], [166, 676], [166, 669], [100, 669]],
+            [[166, 668], [380.25, 668], [380.25, 661.75], [166, 661.75]],
+          ],
+        });
+        // 段落の最後の行の語の下線（行の飾り：動かない）は、字と同じに避ける。帯は、下線と罫線の間に限らない
+        const underlined = open(`${text} BT /F3 10 Tf 270 668 Td (bbbb) Tj ET ${table} 101 663.2 m 136 663.2 l S BT /F3 10 Tf 100 640 Td (xxxx) Tj ET`, objects, "<< /Font << /F3 12 0 R >> >>");
+        expect(blocks(insert(underlined, "pppppp xxxx", " bbbb xxxx bbbb xxxx", 11))[0]!.stretch).toEqual(moved[0]!.stretch);
+        // 縮めるときは、帯は要らない（跡には、かたまりの下にあった画が続く）
+        const back = remove(editor, " bbbb xxxx bbbb xxxx", " bbbb xxxx bbbb xxxx");
+        expect(back).toMatchObject({ changed: true, sent: -12 });
+        expect(blocks(back).map((m) => m.stretch)).toEqual([{ longer: false, from: null }]);
+      });
+
+      it("does not stretch what would change its shape: stops at an edge that crosses the cut at a slant", () => {
+        // 欄の下の罫線（658）と、段落の脇を斜めに上がる辺（1つの経路）。斜めの辺は、伸ばせない：罫線の一部だけを
+        // 送ると、図がちぎれる。何も送らない
+        const editor = open(`${body} 0.5 w 90 658 m 260 658 l S 260 658 m 300 720 l S ${cell(642)}`);
+        const before = boxes(editor);
+        const r = grow(editor);
+        expect(r).toMatchObject({ changed: true, added: 1, overlap: true, sent: 0, held: "fixed" });
         expect(r.moved).toBeUndefined();
         expect(boxes(editor)).toEqual(before);
-        expect(where(editor, "Next")).toEqual([100, 630]);
-      }
+        expect(where(editor, "Next")).toEqual([100, 642]);
+      });
+
+      it("reads a frame it sent up past the old end of the paragraph as sent, not as a frame around the paragraph", () => {
+        // 段落の下の枠（600〜658）。段落の最後の行を消すと、枠は1行ぶん上がり、上の辺（670）は、段落の元の下の端（662）より
+        // 上に来る。次の編集でも、元の位置の配置で読む：枠は、送ってあるもの
+        const editor = open(`${body} 0.5 w 90 600 170 58 re S ${cell(620, "In the frame")}`);
+        expect(remove(editor, " oo", "qqqq.")).toMatchObject({ changed: true, sent: -12, overlap: false });
+        expect(boxes(editor)).toEqual([[90, 612, 260, 670]]);
+        expect(where(editor, "In the")).toEqual([100, 632]);
+        // 行を足し直すと、元の所に戻る
+        const r = insert(editor, "nnnn", " oo pppppp qqqq.", 4);
+        expect(r).toMatchObject({ changed: true, sent: 12, overlap: false });
+        expect(r.held).toBeUndefined();
+        expect(boxes(editor)).toEqual([[90, 600, 260, 658]]);
+        expect(drawn(editor)).toBe("0.5 w 90 600 170 58 re S");
+      });
     });
 
     it("leaves the underline of the last line with the line, and sends a rule that is wider than the line", () => {

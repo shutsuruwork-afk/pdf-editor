@@ -21,6 +21,11 @@
 //
 // どの命令の所の座標系・切り抜きも、抽出（text/extract.ts）が読んだもの（実行の始まりの座標系・切り抜きの経路の
 // 記録）を、q・Q・cm でたどり直して求める（経路や切り抜きの計算を、ここに二重に持たない）。
+//
+// 伸ばす：罫線の表の欄・段落を囲む枠は、動かすのではなく、伸ばす（切れ目より下の頂点だけを動かす。縦の辺が長く
+// なる）。これは、経路を作る命令の数を書き直す（座標系を移しても、形は変わらない）。書く数は、動かす長さを
+// 丸めてから足す：戻せば、元の数に戻る。伸ばせるのは、この実行の命令がそのまま描いた、単独で動かせる経路だけ
+// （切り抜きに切られていない・マスクやパターンに縛られていない）。
 
 import type { ContentOp } from "../content/parse";
 import { multiply, operandMatrix, type Box, type MaskSource, type Matrix, type PageText, type TextChar } from "../text/extract";
@@ -63,6 +68,15 @@ export interface PageGraphics {
   readonly ofShape: ReadonlyMap<number, number>;
   readonly ofImage: ReadonlyMap<number, number>;
   readonly ofExecution: ReadonlyMap<number, number>;
+  /** 伸ばせる経路：図形（PageText の番号）→ 経路を作る命令から塗る命令までの範囲と、その座標系 */
+  readonly paths: ReadonlyMap<number, PathUnit>;
+}
+
+/** 図形の経路（この実行の命令が、そのまま描いたもの）：命令の範囲（first 〜 last。last が塗る命令）と、座標系 */
+export interface PathUnit {
+  readonly first: number;
+  readonly last: number;
+  readonly matrix: Matrix;
 }
 
 /** 書き換え：コンテンツの範囲 [start, end) を bytes に（start = end なら、そこに足す） */
@@ -126,7 +140,7 @@ interface Unit {
  */
 export function readGraphics(text: PageText, ops: readonly ContentOp[], execution: number): PageGraphics {
   const base = text.executions[execution];
-  const none: PageGraphics = { execution, ops, carriers: [], ofShape: new Map(), ofImage: new Map(), ofExecution: new Map() };
+  const none: PageGraphics = { execution, ops, carriers: [], ofShape: new Map(), ofImage: new Map(), ofExecution: new Map(), paths: new Map() };
   if (!base) return none;
 
   // 命令 → 描いたもの
@@ -329,7 +343,7 @@ export function readGraphics(text: PageText, ops: readonly ContentOp[], executio
   const sound = text.complete && !unbalanced;
 
   const carriers: GraphicCarrier[] = [];
-  const result = { execution, ops, carriers, ofShape: new Map<number, number>(), ofImage: new Map<number, number>(), ofExecution: new Map<number, number>() };
+  const result = { execution, ops, carriers, ofShape: new Map<number, number>(), ofImage: new Map<number, number>(), ofExecution: new Map<number, number>(), paths: new Map<number, PathUnit>() };
   const made = new Map<number, number>();
   const assign = (unit: Unit, k: number) => {
     for (const i of unit.shapes) result.ofShape.set(i, k);
@@ -338,6 +352,10 @@ export function readGraphics(text: PageText, ops: readonly ContentOp[], executio
   };
   units.forEach((unit, u) => {
     if (!drawing[u]) return;
+    // 伸ばせる経路：単独で動かせる（切り抜きに切られていない）・範囲の外で決まる見た目を持たない
+    if (unit.kind === "path" && unit.shapes.length === 1 && sound && scopes[u] === "unit" && !unit.tied && invertible(unit.ctm) && unit.masks.length === 0) {
+      result.paths.set(unit.shapes[0]!, { first: unit.first, last: unit.last, matrix: unit.ctm });
+    }
     const g = carrying(unit);
     if (g >= 0) {
       // まとまりごと：中の単位は、すべて一緒
@@ -424,7 +442,7 @@ export function carrierShift(carrier: GraphicCarrier, by: readonly [number, numb
 }
 
 /** 平行移動の値を丸める細かさ（1 / 刻み） */
-function gridOf(carrier: GraphicCarrier): number {
+function gridOf(carrier: { readonly matrix: Matrix }): number {
   const scale = Math.max(Math.abs(carrier.matrix[0]), Math.abs(carrier.matrix[1]), Math.abs(carrier.matrix[2]), Math.abs(carrier.matrix[3]));
   const digits = Math.min(15, Math.max(0, 9 + Math.ceil(Math.log10(scale))));
   return 10 ** digits;
@@ -476,4 +494,140 @@ export function moveGraphics(graphics: PageGraphics, moves: ReadonlyMap<number, 
     }
   }
   return edits;
+}
+
+/** 図形の経路の形（ページのユーザー空間） */
+export interface PathOutline {
+  /** 頂点（x, y の並び）：経路を作る命令の、座標の組の順。re は、四隅（x y・x+w y・x+w y+h・x y+h） */
+  readonly points: readonly number[];
+  /** 直線の辺（頂点の番号の組）。re の四辺・h で閉じる辺・塗る経路の、閉じていない部分を閉じる辺を含む */
+  readonly segments: readonly (readonly [number, number])[];
+  /** 曲線（頂点の番号：始まり・制御点2つ・終わり） */
+  readonly curves: readonly (readonly [number, number, number, number])[];
+}
+
+const numbers = (operands: readonly unknown[], count: number): number[] | null =>
+  operands.length === count && operands.every((v) => typeof v === "number" && Number.isFinite(v)) ? (operands as number[]) : null;
+
+/**
+ * 図形 shape（PageText の番号）の経路の形。伸ばせる経路（graphics.paths）でなければ・読めない命令があれば null。
+ * filled は、塗る図形か（閉じていない部分を閉じる辺も、形の縁）
+ */
+export function pathOutline(graphics: PageGraphics, shape: number, filled: boolean): PathOutline | null {
+  const unit = graphics.paths.get(shape);
+  if (!unit) return null;
+  const m = unit.matrix;
+  const points: number[] = [];
+  const segments: [number, number][] = [];
+  const curves: [number, number, number, number][] = [];
+  const add = (x: number, y: number): number => {
+    points.push(x * m[0] + y * m[2] + m[4], x * m[1] + y * m[3] + m[5]);
+    return points.length / 2 - 1;
+  };
+  let [current, start, open] = [-1, -1, false];
+  const close = () => {
+    if (filled && open && current !== start && start >= 0) segments.push([current, start]);
+  };
+  for (let i = unit.first; i < unit.last; i++) {
+    const { operator, operands } = graphics.ops[i]!;
+    if (operator === "h") {
+      if (current >= 0 && start >= 0 && current !== start) segments.push([current, start]);
+      current = start;
+      open = false;
+      continue;
+    }
+    const n = numbers(operands, operator === "m" || operator === "l" ? 2 : operator === "c" ? 6 : 4);
+    if (!n) return null;
+    if (operator === "m") {
+      close();
+      current = start = add(n[0]!, n[1]!);
+      open = false;
+    } else if (operator === "re") {
+      close();
+      const [x, y, w, h] = n as [number, number, number, number];
+      const [a, b, c, d] = [add(x, y), add(x + w, y), add(x + w, y + h), add(x, y + h)];
+      segments.push([a, b], [b, c], [c, d], [d, a]);
+      current = start = a;
+      open = false;
+    } else {
+      if (current < 0) return null;
+      if (operator === "l") {
+        const p = add(n[0]!, n[1]!);
+        segments.push([current, p]);
+        current = p;
+      } else if (operator === "c") {
+        const [p1, p2, p3] = [add(n[0]!, n[1]!), add(n[2]!, n[3]!), add(n[4]!, n[5]!)];
+        curves.push([current, p1, p2, p3]);
+        current = p3;
+      } else if (operator === "v") {
+        const [p2, p3] = [add(n[0]!, n[1]!), add(n[2]!, n[3]!)];
+        curves.push([current, current, p2, p3]);
+        current = p3;
+      } else if (operator === "y") {
+        const [p1, p3] = [add(n[0]!, n[1]!), add(n[2]!, n[3]!)];
+        curves.push([current, p1, p3, p3]);
+        current = p3;
+      } else return null;
+      open = true;
+    }
+  }
+  close();
+  return { points, segments, curves };
+}
+
+/** 伸ばし方：ユーザー空間で、normal の向きに level 以上にある頂点を、normal の向きに by だけ動かす */
+export interface Stretch {
+  readonly normal: readonly [number, number];
+  readonly level: number;
+  readonly by: number;
+}
+
+/**
+ * 図形 shape の経路を伸ばす書き換えと、頂点が実際に動く向きと長さ（ユーザー空間。書く数は丸める）。伸ばせなければ
+ * null：伸ばせる経路でない・re の四隅が、矩形のまま動かせない（座標系が傾いていて、辺の途中で分かれる）
+ */
+export function stretchPath(graphics: PageGraphics, shape: number, stretch: Stretch): { readonly edits: ContentEdit[]; readonly actual: readonly [number, number] } | null {
+  const unit = graphics.paths.get(shape);
+  if (!unit) return null;
+  const m = unit.matrix;
+  const [a, b, c, d] = m;
+  const det = a * d - b * c;
+  const by = [stretch.by * stretch.normal[0], stretch.by * stretch.normal[1]];
+  const grid = gridOf(unit);
+  const round = (v: number) => Math.round(v * grid) / grid + 0;
+  // 経路の座標系での、動かす長さ（丸めたもの）と、それがユーザー空間で動く長さ
+  const delta = [round((by[0]! * d - by[1]! * c) / det), round((by[1]! * a - by[0]! * b) / det)] as const;
+  const actual = [delta[0] * a + delta[1] * c, delta[0] * b + delta[1] * d] as const;
+  const moved = (x: number, y: number) => (x * a + y * c + m[4]) * stretch.normal[0] + (x * b + y * d + m[5]) * stretch.normal[1] >= stretch.level;
+  const bytes = (s: string) => Uint8Array.from(s, (ch) => ch.charCodeAt(0));
+  const edits: ContentEdit[] = [];
+  for (let i = unit.first; i < unit.last; i++) {
+    const op = graphics.ops[i]!;
+    if (op.operator === "h") continue;
+    const n = numbers(op.operands, op.operator === "m" || op.operator === "l" ? 2 : op.operator === "c" ? 6 : 4);
+    if (!n) return null;
+    let out: number[];
+    if (op.operator === "re") {
+      const [x, y, w, h] = n as [number, number, number, number];
+      const [m00, m10, m11, m01] = [moved(x, y), moved(x + w, y), moved(x + w, y + h), moved(x, y + h)];
+      if (m00 === m10 && m01 === m11 && (m00 === m01 || delta[0] === 0)) {
+        // 下の辺と上の辺（経路の座標系の y）で分かれる・すべて動く・どれも動かない
+        const [y0, y1] = [m00 ? delta[1] : 0, m01 ? delta[1] : 0];
+        out = [round(x + (m00 && m01 ? delta[0] : 0)), round(y + y0), w, round(h + y1 - y0)];
+      } else if (m00 === m01 && m10 === m11 && delta[1] === 0) {
+        const [x0, x1] = [m00 ? delta[0] : 0, m10 ? delta[0] : 0];
+        out = [round(x + x0), y, round(w + x1 - x0), h];
+      } else return null;
+    } else {
+      out = [...n];
+      for (let k = 0; k + 1 < n.length; k += 2) {
+        if (!moved(n[k]!, n[k + 1]!)) continue;
+        out[k] = round(n[k]! + delta[0]);
+        out[k + 1] = round(n[k + 1]! + delta[1]);
+      }
+    }
+    if (out.every((v, k) => v === n[k])) continue;
+    edits.push({ start: op.start, end: op.end, bytes: bytes(`${out.map(formatNumber).join(" ")} ${op.operator}`) });
+  }
+  return { edits, actual };
 }
