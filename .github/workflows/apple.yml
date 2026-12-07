@@ -1,0 +1,31 @@
+# Apple の描画（Quartz：プレビュー・Safari）が、単純な TrueType のフォントのコードに、どの規則と同じグリフを描くかを
+# macOS の機械で調べる（packages/core/test/apple）。gate の外の検査（gate の機械は Linux）。フォントの読み取りと
+# 規則の写しを変えたときに回す。結果の表はログの最後に出す。
+name: apple
+on:
+  push:
+    branches: ["claude/**"]
+    paths: ["packages/core/src/font/**", "packages/core/test/apple/**", ".github/workflows/apple.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  apple:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with: { node-version: 22, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - run: bash scripts/corpus.sh
+      - name: Quartz で描く道具を組む
+        run: swiftc -O packages/core/test/apple/quartz_render.swift -o "$RUNNER_TEMP/quartz_render"
+      - name: 調べる
+        run: pnpm --filter @pdf-editor/core exec vitest run --config vitest.apple.config.ts
+        env:
+          QUARTZ_RENDER: ${{ runner.temp }}/quartz_render
+          APPLE_REPORT: ${{ runner.temp }}/viewers-apple.tsv
+      - name: 結果の表
+        if: always()
+        run: cat "$RUNNER_TEMP/viewers-apple.tsv" || true
