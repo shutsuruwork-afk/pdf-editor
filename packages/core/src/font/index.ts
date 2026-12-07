@@ -8,6 +8,7 @@ export * from "./program";
 export * from "./license";
 export * from "./truetype-write";
 export * from "./truetype-subset";
+export * from "./freetype";
 export * from "./sfnt";
 export * from "./type1";
 export * from "./predefined";

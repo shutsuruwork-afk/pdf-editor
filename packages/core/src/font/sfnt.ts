@@ -30,6 +30,9 @@ export interface Sfnt {
   advance(gid: number): number | null;
   /** 表の中身（目次にあって読めるもの） */
   table(tag: string): Uint8Array | null;
+  /** フォントのファイル全体（TrueType Collection ならコレクション全体）と、このフォントの表の目次の位置 */
+  readonly data: Uint8Array;
+  readonly base: number;
   readonly problems: readonly string[];
 }
 
@@ -123,6 +126,8 @@ export function parseSfnt(data: Uint8Array, index = 0): Sfnt {
     glyphNames,
     advance: (gid) => (metrics && lastMetric >= 0 && gid >= 0 && gid < numGlyphs ? metrics.u16(Math.min(gid, lastMetric) * 4) : null),
     table,
+    data,
+    base,
     problems,
   };
 }
@@ -165,6 +170,16 @@ function readCmap(t: Bytes, problems: string[]): CmapSubtable[] {
   if (broken.length === 1) problems.push(`cmap ${broken[0]}`);
   else if (broken.length > 1) problems.push(`cmap: ${broken.length} of ${count} subtables cannot be read; the first ${broken[0]}`);
   return out;
+}
+
+/** cmap の表 table（cmap の表全体）の offset にある1つの表を読む。読めない形式・壊れた表は null */
+export function readCmapSubtable(table: Uint8Array, offset: number, platform: number, encoding: number): CmapSubtable | null {
+  try {
+    return readSubtable(new Bytes(table, "TrueType cmap"), offset, platform, encoding, []);
+  } catch (e) {
+    if (e instanceof FontFormatError) return null;
+    throw e;
+  }
 }
 
 function readSubtable(t: Bytes, o: number, platform: number, encoding: number, problems: string[]): CmapSubtable | null {

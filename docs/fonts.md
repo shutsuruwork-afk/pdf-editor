@@ -133,6 +133,14 @@
       輪郭を塗ったものとインクの端を比べる。poppler は pdftoppm で、pdf.js は Node の中で（`test/tools/pdfjs_render.mjs`）
       描く。5597 コードのうち合わないのは 72：cmap の目次の壊れた1書体の 68 と、ほか 4（Apple のロゴの字など）。
       描き方の違い：pdf.js は着くグリフのないコードを描かず、TrueType の字形を左の余白で詰めずに（glyf の座標のまま）描く。
+      PDFium（Chrome。core/fpdfapi/font の CPDF_TrueTypeFont::LoadGlyphMap ほか、2026-12 の main）の規則も写した
+      （`pdfiumGlyphs`）。PDFium はフォントを FreeType で開き、その「顔」で引くので、FreeType の顔の作り方も写した
+      （`src/font/freetype.ts`）：壊れた cmap の表は捨てる（位置 0・表の外・形式の検査に落ちるもの）、Unicode の表が
+      なくグリフ名があれば名前から (3,1) の表を作る、unitsPerEm が 16〜16384 の外などのプログラムは開かない（PDFium は
+      代わりの書体で描く）。PDFium の実際の描画（pypdfium2 5.14.0 = PDFium 156.0.8076.0）と、上と同じ作りで突き合わせて、
+      392 の辞書の 2947 コード（うち 1480 は、こちらか poppler・pdf.js と食い違うコード）がすべて合い、代わりの書体で
+      描かれる 1 書体も言い当てる（2026-12-07。gate に入れるのは監査役の承認待ち：pypdfium2 を requirements に足す）。
+      まだ、字を足すとき・既存の字で打つときの確かめには入れていない。
 - [ ] 字の取り寄せ先：部品からの組み立て（é = e + ´）
 - [ ] 新しく打った字の字詰め（カーニング）と合字を、元の組みに合わせる
 - [ ] 日本語（縦書き含む）

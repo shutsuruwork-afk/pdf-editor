@@ -299,6 +299,9 @@ export function simpleTrueTypeInput(doc: PdfDocument, dict: PdfDict, sfnt: Sfnt,
     baseEncoding: encoding instanceof PdfName ? encoding.name : encoding instanceof PdfDict ? name(doc.resolve(encoding.get("BaseEncoding"))) : null,
     differences,
     toUnicode: toUnicode === undefined ? readToUnicode(doc, dict) : toUnicode,
+    toUnicodeKey: dict.get("ToUnicode") !== undefined,
+    encodingDict: encoding instanceof PdfDict,
+    firstChar: num(doc.resolve(dict.get("FirstChar"))),
   };
 }
 

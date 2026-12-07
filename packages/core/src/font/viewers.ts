@@ -8,6 +8,7 @@
 
 import { encodingTable } from "./encodings";
 import { aglUnicode, glyphUnicode } from "./glyphs";
+import { freetypeFace, freetypeNameUnicode, type FreeTypeFace } from "./freetype";
 import type { Sfnt } from "./sfnt";
 
 export interface SimpleTrueType {
@@ -20,6 +21,12 @@ export interface SimpleTrueType {
   readonly differences: ReadonlyMap<number, string> | null;
   /** /ToUnicode（なければ null） */
   readonly toUnicode: ((code: number) => string | undefined) | null;
+  /** フォントの辞書に /ToUnicode の項目があるか（読めなくても） */
+  readonly toUnicodeKey?: boolean;
+  /** /Encoding が辞書か */
+  readonly encodingDict?: boolean;
+  /** /FirstChar（なければ null） */
+  readonly firstChar?: number | null;
 }
 
 const KNOWN = new Set(["MacRomanEncoding", "MacExpertEncoding", "WinAnsiEncoding"]);
@@ -228,4 +235,185 @@ export function pdfjsGlyphs(f: SimpleTrueType): number[] {
     }
   }
   return Array.from({ length: 256 }, (_, i) => map.get(i) ?? 0);
+}
+
+// ---- PDFium（Chrome） ---------------------------------------------------------------------
+// core/fpdfapi/font の CPDF_TrueTypeFont（LoadGlyphMap・DetermineEncoding・DetermineCharmapType・SetGlyphIndicesFromFirstChar）、
+// CPDF_Font（UseTTCharmap・UseTTCharmapUnicode）、CPDF_SimpleFont（LoadCommon・LoadPDFEncoding・LoadDifferences）。
+// chromium/pdfium の main を 2026-12-07 に読んだもの。埋め込まれたフォントだけ。PDFium はフォントを FreeType で開いて
+// その顔で引くので、FreeType の顔（freetype.ts）の上で写す。確かめは test/viewers-pdfium.external.gate.test.ts。
+// 写していないもの：BaseFont が Symbol の TrueType（/Encoding がなければ MS Symbol の表）、PDFDocEncoding の名前。
+
+/** PDFium の MacRoman の Unicode の表（kMacRomanEncoding）の 128〜255。Mac OS Roman と違うところ（0 や ¡ の代わりの £）もそのまま */
+const PDFIUM_MAC_ROMAN_HIGH = (
+  "c4 c5 c7 c9 d1 d6 dc e1 e0 e2 e4 e3 e5 e7 e9 e8 ea eb ed ec ee ef f1 f3 f2 f4 f6 f5 fa f9 fb fc 2020 b0 a2 a3 a7 2022 b6 df ae a9 2122 " +
+  "b4 a8 0 c6 d8 0 b1 0 0 a5 b5 0 0 0 0 0 aa ba 0 e6 f8 bf a3 ac 0 192 0 0 ab bb 2026 20 c0 c3 d5 152 153 2013 2014 201c 201d 2018 2019 " +
+  "f7 0 ff 178 2044 a4 2039 203a fb01 fb02 2021 b7 201a 201e 2030 c2 ca c1 cb c8 cd ce cf cc d3 d4 0 d2 da db d9 131 2c6 2dc af 2d8 2d9 " +
+  "2da b8 2dd 2db 2c7"
+)
+  .split(" ")
+  .map((h) => parseInt(h, 16));
+/** CharCodeFromUnicodeForEncoding(kAppleRoman)：表で最初にその Unicode があるコード（なければ 0） */
+const pdfiumMacCode = (unicode: number): number => {
+  if (unicode >= 32 && unicode < 127) return unicode;
+  const i = PDFIUM_MAC_ROMAN_HIGH.indexOf(unicode);
+  return unicode !== 0 && i >= 0 ? 128 + i : 0;
+};
+
+/** UnicodeFromAdobeName：FreeType と同じ読み方で、変種の印を落とす */
+const pdfiumUnicode = (name: string): number => freetypeNameUnicode(name) % 0x80000000;
+
+/** PDFium の基本の表（FontEncoding）：Builtin は null。face は FreeType の顔（DetermineEncoding が cmap の一覧を見る） */
+function pdfiumBase(f: SimpleTrueType, face: FreeTypeFace): string | null {
+  // LoadCommon：記号でない書体は Standard、ほかは Builtin から
+  const symbolic = (f.flags & 4) !== 0;
+  let base: string | null = symbolic ? null : "Standard";
+  // LoadPDFEncoding：/Encoding の名前・辞書の /BaseEncoding が知っている表ならそれ（TrueType の MacExpert は WinAnsi）。
+  // 辞書で Builtin のままなら Standard
+  const named = f.baseEncoding === "WinAnsiEncoding" || f.baseEncoding === "MacExpertEncoding" ? "WinAnsi" : f.baseEncoding === "MacRomanEncoding" ? "MacRoman" : null;
+  if (named) base = named;
+  if (f.encodingDict && base === null) base = "Standard";
+  // DetermineEncoding：記号の書体の WinAnsi・MacRoman は、その表を引ける cmap がなければ、ほかの表か Builtin に
+  if (symbolic && (base === "WinAnsi" || base === "MacRoman") && face.charmaps.length > 0) {
+    const win = face.charmaps.some((c) => c.platform === 0 || c.platform === 3);
+    const mac = face.charmaps.some((c) => c.platform === 1);
+    if (base === "WinAnsi" && !win) base = mac ? "MacRoman" : null;
+    else if (base === "MacRoman" && !mac) base = win ? "WinAnsi" : null;
+  }
+  return base;
+}
+
+/** GetAdobeCharName：/Differences の名前、なければ基本の表の名前 */
+function pdfiumName(f: SimpleTrueType, base: string | null, code: number): string | null {
+  const d = f.differences?.get(code);
+  if (d) return d;
+  if (base === null) return null;
+  const table = base === "MacRoman" ? macRomanTable() : encodingTable(base as "WinAnsi" | "Standard");
+  return table[code] || null;
+}
+
+/** PDFium の、コード 0〜255 のグリフ番号（0 は .notdef か、描かない）。FreeType がフォントを開けなければ null（代わりの書体で描く） */
+export function pdfiumGlyphs(f: SimpleTrueType): number[] | null {
+  const face = freetypeFace(f.sfnt);
+  if (!face) return null;
+  const base = pdfiumBase(f, face);
+  const charmaps = face.charmaps;
+  const map = new Array<number>(256).fill(0);
+  // 選ばれている表（開いたときは find_unicode_charmap の表）。FT_Set_Charmap は形式 14 を選べない
+  let selected = face.unicode;
+  const charIndex = (code: number) => (selected >= 0 ? charmaps[selected]!.glyph(code) : 0);
+  const useTT = (platform: number, encoding: number): boolean => {
+    const i = charmaps.findIndex((c) => c.platform === platform && c.encoding === encoding);
+    if (i < 0) return false;
+    if (charmaps[i]!.format !== 14) selected = i;
+    return true;
+  };
+  // GetGlyphIndexForMSSymbol：頭に 0x00・0xF0・0xF1・0xF2 を付けて順に
+  const msSymbol = (code: number) => {
+    for (const prefix of [0, 0xf000, 0xf100, 0xf200]) {
+      const g = charIndex(prefix + code);
+      if (g) return g;
+    }
+    return 0;
+  };
+
+  // 分かれ道 A：WinAnsi・MacRoman で /Differences の配列がない、または記号でない書体
+  if (((base === "WinAnsi" || base === "MacRoman") && f.differences === null) || (f.flags & 32) !== 0) {
+    if (face.hasGlyphNames && charmaps.length === 0) {
+      // SetGlyphIndicesFromFirstChar：/FirstChar から順に 3, 4, 5, …
+      const first = Math.trunc(f.firstChar ?? 0);
+      if (first >= 0 && first <= 255) for (let code = first; code < 256; code++) map[code] = 3 + code - first;
+      return map;
+    }
+    // DetermineCharmapType（UseTTCharmapUnicode：(3,1) があればそれ。なければ、(3,0) がないときだけ最初の Unicode の表）
+    let type: "unicode" | "macRoman" | "symbol" | "other" = "other";
+    const ms = charmaps.findIndex((c) => c.platform === 3 && c.encoding === 1);
+    const anyUnicode = charmaps.findIndex((c) => !(c.platform === 3 && c.encoding === 0) && c.kind === "unicode");
+    const hasSymbol = charmaps.some((c) => c.platform === 3 && c.encoding === 0);
+    if (ms >= 0 || (anyUnicode >= 0 && !hasSymbol)) {
+      const i = ms >= 0 ? ms : anyUnicode;
+      if (charmaps[i]!.format !== 14) selected = i;
+      type = "unicode";
+    } else if ((f.flags & 32) !== 0) {
+      type = useTT(1, 0) ? "macRoman" : useTT(3, 0) ? "symbol" : "other";
+    } else {
+      type = useTT(3, 0) ? "symbol" : useTT(1, 0) ? "macRoman" : "other";
+    }
+    for (let code = 0; code < 256; code++) {
+      const name = pdfiumName(f, base, code);
+      if (!name) {
+        map[code] = charIndex(code);
+        continue;
+      }
+      let unicode = pdfiumUnicode(name);
+      let g = 0;
+      if (type === "symbol") g = msSymbol(code);
+      else if (unicode) {
+        if (type === "unicode") g = charIndex(unicode);
+        else if (type === "macRoman") {
+          const mac = pdfiumMacCode(unicode);
+          g = mac ? charIndex(mac) : face.nameIndex(name);
+        }
+      }
+      if (g !== 0 && g !== 0xffff) {
+        map[code] = g;
+        continue;
+      }
+      if (name === ".notdef") {
+        map[code] = charIndex(32);
+        continue;
+      }
+      g = face.nameIndex(name);
+      if (g === 0 && f.toUnicodeKey) {
+        // UnicodeFromCharCode：/ToUnicode、なければ名前の Unicode
+        const t = f.toUnicode?.(code);
+        unicode = t ? t.codePointAt(0)! : unicode;
+        if (unicode) g = charIndex(unicode);
+      }
+      map[code] = g;
+    }
+    return map;
+  }
+  // 分かれ道 B：(3,0) → (1,0) → Unicode の表（コードを Unicode とみなす）→ コードそのまま
+  if (useTT(3, 0)) {
+    for (let code = 0; code < 256; code++) map[code] = msSymbol(code);
+    if (map.some((g) => g > 0)) return map;
+  }
+  if (useTT(1, 0)) return map.map((_, code) => charIndex(code));
+  if (face.unicode >= 0) {
+    selected = face.unicode;
+    for (let code = 0; code < 256; code++) map[code] = charIndex(code);
+    if (map.some((g) => g > 0)) return map;
+  }
+  return map.map((_, code) => code);
+}
+
+/** PDFium が引く表（f.sfnt.cmaps の番号。なければ -1）と、引く値（足した字形のコードをどこに書くかを決めるのに使う） */
+export function pdfiumCmap(f: SimpleTrueType): CmapChoice {
+  const face = freetypeFace(f.sfnt);
+  const cmaps = f.sfnt.cmaps;
+  const none: CmapChoice = { table: -1, key: "code" };
+  if (!face) return none;
+  // FreeType の表を、こちらの読み取りの表に対応づける（同じ platform・encoding・形式の最初のもの）
+  const ours = (i: number) => {
+    const c = face.charmaps[i];
+    return c && c.format >= 0 ? cmaps.findIndex((x) => x.platform === c.platform && x.encoding === c.encoding && x.format === c.format) : -1;
+  };
+  const find = (p: number, e: number) => face.charmaps.findIndex((c) => c.platform === p && c.encoding === e);
+  const base = pdfiumBase(f, face);
+  if (((base === "WinAnsi" || base === "MacRoman") && f.differences === null) || (f.flags & 32) !== 0) {
+    if (face.charmaps.length === 0) return none;
+    const ms = find(3, 1);
+    const anyUnicode = face.charmaps.findIndex((c) => !(c.platform === 3 && c.encoding === 0) && c.kind === "unicode");
+    if (ms >= 0 || (anyUnicode >= 0 && find(3, 0) < 0)) return { table: ours(ms >= 0 ? ms : anyUnicode), key: "unicode" };
+    const [mac, symbol] = [find(1, 0), find(3, 0)];
+    const order = (f.flags & 32) !== 0 ? [mac, symbol] : [symbol, mac];
+    const i = order.find((x) => x >= 0);
+    return i === undefined ? none : { table: ours(i), key: i === mac ? "macRoman" : "code" };
+  }
+  const symbol = find(3, 0);
+  if (symbol >= 0) return { table: ours(symbol), key: "code" };
+  const mac = find(1, 0);
+  if (mac >= 0) return { table: ours(mac), key: "code" };
+  return { table: ours(face.unicode), key: "code" };
 }
