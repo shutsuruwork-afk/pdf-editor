@@ -71,6 +71,10 @@ export interface FlowAnnotation {
   readonly movable: boolean;
   readonly visible: boolean;
   readonly drawn: boolean;
+  /** 種類（/Subtype）・範囲の四角（/QuadPoints）・見た目を見分ける文字列（annotations.ts の PlacedAnnotation と同じ） */
+  readonly subtype?: string;
+  readonly quads?: readonly (readonly number[])[] | null;
+  readonly style?: string;
 }
 
 export interface FlowPage {
@@ -260,7 +264,18 @@ interface Thing {
  * 動かさない図形・画像（運び手の番号）。home があれば、送ってあるものを元の位置に戻した配置で読む（origin も、
  * そのときのもの）：層の床・下の端・限りは元の位置、送る長さ（flowShifts）は元の位置からの長さになる
  */
-export function flowBelow(page: FlowPage, origin: FlowOrigin, pinned: ReadonlySet<number> = new Set(), pinnedGraphics: ReadonlySet<number> = new Set(), home?: FlowHome): Flow {
+export function flowBelow(
+  page: FlowPage,
+  origin: FlowOrigin,
+  pinned: ReadonlySet<number> = new Set(),
+  pinnedGraphics: ReadonlySet<number> = new Set(),
+  home?: FlowHome,
+  /**
+   * 段落の字に付いた飾り（decor.ts。図形の運び手と、注釈の番号）：字と一緒に動く。流れのものでも、流れを止める
+   * ものでもない（地の色が切れ目をまたいでいても、伸ばさない）
+   */
+  attached: { readonly carriers: ReadonlySet<number>; readonly annotations: ReadonlySet<number> } = { carriers: new Set(), annotations: new Set() },
+): Flow {
   const d = origin.direction;
   const n = origin.normal;
   const size = origin.size;
@@ -466,7 +481,10 @@ export function flowBelow(page: FlowPage, origin: FlowOrigin, pinned: ReadonlySe
       };
     });
   }
-  const seen = things.filter((x) => x.visible);
+  const decorating = (x: Thing): boolean => (x.kind === "annotation" ? attached.annotations.has(x.annotations[0]!) : x.kind === "shape" && x.graphics.length === 1 && attached.carriers.has(x.graphics[0]!));
+  /** 段落の字に付いた飾り（見えるもの）：流れには入れない。伸ばしたかたまりの帯は、避ける */
+  const decor = things.filter((x) => x.visible && decorating(x));
+  const seen = things.filter((x) => x.visible && !decorating(x));
   const texts = seen.filter((x) => x.kind === "text");
 
   /** 横に並んだ項目か：最初の行が同じ高さ（0.3em 以内）で、重ならず、どちらかが短い（10em 未満。行の推定の「並ぶ行」と同じ） */
@@ -753,7 +771,7 @@ export function flowBelow(page: FlowPage, origin: FlowOrigin, pinned: ReadonlySe
       above.push({ s0: x.s0 - pad, s1: x.s1 + pad, t0: x.t0, t1: x.t1, kind });
     };
     const lines = [...origin.own];
-    for (const x of [...others, ...mates]) {
+    for (const x of [...others, ...mates, ...decor]) {
       if (!x.ink || unit.has(x)) continue;
       if (x.kind === "text") lines.push(...x.lines);
       else add({ s0: x.s0, s1: x.s1, t0: x.t0 + (x.at ?? 0), t1: x.t1 + (x.at ?? 0) }, x.upper || x.stretch ? "edge" : "thing", 0);

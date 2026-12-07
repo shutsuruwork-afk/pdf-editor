@@ -175,6 +175,8 @@ export interface TextExecution {
   /** この実行が名前を引く資源（フォームに /Resources がなければ、呼んだ側のもの） */
   readonly resources: PdfDict | null;
   readonly fromAnnotation: boolean;
+  /** 注釈の外観（と、その中のフォーム）の実行なら、その注釈（直接置かれた注釈は null のまま、fromAnnotation で分かる） */
+  readonly annotation: PdfRef | null;
   /**
    * 実行の始まりの座標系（CTM。フォームは /Matrix を重ねた後）と、切り抜き（フォームは /BBox を重ねた後。
    * PageShape.clip・TextRun.clipExact と同じ約束）。命令の q・Q・cm と PageText.clips を辿れば、どの命令の所の
@@ -548,7 +550,7 @@ class Run {
       s.strokeLocal = nameless(s.stroke);
     }
     const execution = this.executions.length;
-    this.executions.push({ caller, form, stream, resources, fromAnnotation: this.inAnnotation, matrix: initial.ctm, clip: initial.clip, clipExact: initial.clipExact && !initial.textClip, guessed });
+    this.executions.push({ caller, form, stream, resources, fromAnnotation: this.inAnnotation, annotation: this.annotation, matrix: initial.ctm, clip: initial.clip, clipExact: initial.clipExact && !initial.textClip, guessed });
     // 行の行列（Tlm）と、そこからのペンの変位。文字の行列 Tm は、変位 × 行の行列（§9.4.2）
     let tlm: Matrix = IDENTITY;
     let px = 0;

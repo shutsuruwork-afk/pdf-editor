@@ -39,10 +39,18 @@
 //    打った字・送った図形と画像・伸ばした図形の動いた部分・動いた注釈の所は除く）。ファイルで最初の1つ。ページの
 //    字が、どれも字形の分かる書体（埋め込み）のときだけ：埋め込まれていない書体の字は、poppler が機械の書体で
 //    描く（インクの範囲が、機械で変わる）。
+// 11. 字に付いた飾り（src/edit/decor.ts）：編集した段落の行の字に付いていた図形（下線・地の色…）と注釈（リンク・蛍光ペン…）
+//    が、編集で変わった（動いた・伸び縮みした・分かれた・なくなった）なら、編集の後のページで読み直しても、字に
+//    付いていて、覆う字は、元と同じ字の列に、打った字の続きが1か所に入ったか、消した字の続きが1か所から抜けたもの
+//    （なくなった飾りは、覆っていた字がすべて消えている）。付いているかは、ここで数え直す（test/helpers/decor-corpus.ts。
+//    書き戻しの帳簿は使わない）。変わらなかった飾りが、字から外れた（字が動いたのに、元の所に残った）数は、基準に残す。
+//    1字ずつ打っても、まとめて入れても、図形と注釈は同じ所（決まり 5）。打った字を消して、字が元の位置に戻れば、
+//    図形と注釈も元の所（決まり 6）。
 // 読み方が1つに決まらずに後ろを送らなかった編集（held: "held"）は、場所を記録（CORPUS_REPORT の reflow-notes）に残す。
 // ファイルごとの結果（調べたページ数・2行以上の段落の数/段落の数・段落として組み直した数/変わった編集の数/試した数・
 // 断った理由ごとの数・1字ずつ打った結果・消して戻った結果・描画・後ろを送った編集の数と送れなかった理由ごとの数・
-// 送った行の描画・伸ばしたかたまりの跡の描画）を test/corpus/reflow-N.tsv の基準と比べる。
+// 送った行の描画・伸ばしたかたまりの跡の描画・字と一緒に動いた飾りの数/字から外れて残った飾りの数）を
+// test/corpus/reflow-N.tsv の基準と比べる。
 // 変わったら（改善でも）基準を更新して差分をコミットする：
 //   UPDATE_CORPUS_BASELINE=1 GATE=1 pnpm --filter @pdf-editor/core test reflow-corpus
 import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
@@ -54,10 +62,11 @@ import {
   type Box, type EditResult, type EditableLine, type LineCell, type MovedBlock, type PageImage, type PageShape, type PageText, type Position, type TextChar,
 } from "../../src";
 import { passwords, pdfDir, pdfjs, sources } from "./corpus";
+import { barsOfShape, cornersOf, coverDiffers, coveredInk, decorSame, decorState, type Ink } from "./decor-corpus";
 import { DPI, externalTools, hash, sameChar, type Image } from "./edit-corpus";
 import { randomBytesFrom, rng } from "./random";
 
-const HEADER = "file\tpages\tparagraphs\tedits\trefused\ttyped\terased\tdrawn\tflow\tshifted\ttrail";
+const HEADER = "file\tpages\tparagraphs\tedits\trefused\ttyped\terased\tdrawn\tflow\tshifted\ttrail\tdecor";
 const QUIET = { supplement: false } as const;
 
 type Element = EditableLine["elements"][number];
@@ -66,6 +75,8 @@ const isSpace = (e: Element) => e.kind === "gap" || (e.text !== "" && e.text.tri
 const strip = (s: string) => s.replace(/[\s\u00ad\u2010\u2011-]/gu, "");
 const textOf = (page: PageEditor, lines: readonly number[]) => lines.map((i) => lineText(page.lines[i]!)).join("\n");
 const elementsText = (line: EditableLine, from: number, to: number) => lineText({ ...line, elements: line.elements.slice(from, to) });
+/** 行の要素 from 〜 to − 1 のうち、字（空白でないもの）の数 */
+const inkCount = (line: EditableLine, from: number, to: number) => line.elements.slice(from, to).filter((e) => !isSpace(e) && !(e.kind === "cell" && e.blank)).length;
 
 /** 行（lines の番号）の字（ページの chars の添字） */
 function charsOf(page: PageEditor, lines: readonly number[]): Set<number> {
@@ -75,11 +86,36 @@ function charsOf(page: PageEditor, lines: readonly number[]): Set<number> {
 }
 
 type Vec = readonly [number, number];
+/** 編集が入れた文字列と、消した字（空白でないもの）の数：飾りの覆う字の変わり方を確かめるのに使う（決まり 11） */
+interface EditText {
+  readonly typed: string;
+  readonly removed: number;
+  /** 編集の結果が返した、字と一緒に動かせなかった飾りの数（外観を持つ注釈は、いちばん長い部分へだけ動く） */
+  readonly left?: number;
+}
+const NO_TEXT: EditText = { typed: "", removed: 0 };
+/** 字と一緒に動いた飾りの数と、字から外れて残った飾りの数 */
+interface DecorCount {
+  followed: number;
+  stale: number;
+}
+/** 字に付く注釈の種類 */
+const DECOR_ANNOTATIONS = new Set(["Link", "Highlight", "Underline", "StrikeOut", "Squiggly"]);
+type Placed = ReturnType<PageEditor["annotations"]>[number];
+/** 編集の前の注釈ごとの、後の注釈（同じ参照。参照のないものは、並びの順）。なくなっていれば null */
+function pairAnnotations(was: readonly Placed[], now: readonly Placed[]): (Placed | null)[] {
+  const byRef = new Map(now.flatMap((a) => (a.ref ? [[`${a.ref.num} ${a.ref.gen}`, a] as const] : [])));
+  const loose = now.filter((a) => !a.ref);
+  let k = 0;
+  return was.map((a) => (a.ref ? (byRef.get(`${a.ref.num} ${a.ref.gen}`) ?? null) : (loose[k++] ?? null)));
+}
 /** 検査が空回りしていないことを見る下限（分割ごと）：後ろを送った編集の数・送った行の描画が元と同じだった文書の数 */
 const SENT_AT_LEAST = 60;
 const SHIFTED_AT_LEAST = 5;
 /** 同じ下限：後ろを送ってから、足した字を消して、後ろが元の位置に戻ったことを確かめた編集の数 */
 const RETURNED_AT_LEAST = 15;
+/** 同じ下限：字に付いた飾り（下線・リンク…）が、編集のとおりに字に付いたままだった、と確かめた数（決まり 11） */
+const FOLLOWED_AT_LEAST = 25;
 
 /**
  * inside（編集した段落の字）のほかの字が、編集の後も、元の順に、元のコード・書体のまま残っているか（決まり 3）。
@@ -227,21 +263,59 @@ function outsideMoves(page: PageEditor, inside: ReadonlySet<number>, after: Page
 /**
  * 注釈（決まり 3）：動いた行の上にある注釈（中央が、その行の枠の中）は、その行と同じだけ動き、動かない行の上の
  * 注釈は、元のまま。動いた注釈は、動かない行（編集した段落の行も）に掛かっていない。行の上にない注釈（図や余白への書き込み）は、動かないか、どれかの行と同じだけ・編集が送ったと
- * 言う長さ（sent）だけ動く。own は、編集した段落の行（行として数えない）。合わなければ説明を返す
+ * 言う長さ（sent）だけ動く。own は、編集した段落の行（行として数えない）。合わなければ説明を返す。
+ * 編集した段落の行の字に付いた注釈（リンク・蛍光ペン…）は、決まり 11 で見る：変わったなら、字に付いたまま（edit は、
+ * 編集が入れた文字列と、消した字の数）
  */
-function annotationsDiffer(page: PageEditor, after: PageEditor, shifts: ReadonlyMap<number, number>, own: ReadonlySet<number>, n: Vec, sent: number): string | null {
+function annotationsDiffer(page: PageEditor, after: PageEditor, shifts: ReadonlyMap<number, number>, own: ReadonlySet<number>, n: Vec, sent: number, edit: EditText): { problem: string | null; settled: Set<number> } & DecorCount {
   const [was, now] = [page.annotations(), after.annotations()];
-  if (was.length !== now.length) return `the page had ${was.length} annotations, and has ${now.length}`;
+  const pairs = pairAnnotations(was, now);
+  /** 字と一緒に動いた・なくなった注釈（決まり 11 で見た。後ろへ送ったものとしては数えない） */
+  const settled = new Set<number>();
+  const count: DecorCount = { followed: 0, stale: 0 };
+  const bad = (problem: string) => ({ problem, settled, ...count });
+  if (pairs.filter((x) => x !== null).length !== now.length) return bad(`the page had ${was.length} annotations, and has ${now.length}, some of them new`);
   const lengths = [...new Set([...shifts.values(), sent])];
+  const everyLine = after.lines.map((_, i) => i);
+  const barsOf = (x: Placed) => (x.quads ? x.quads.map((q) => [...q]) : [cornersOf(x.box)]);
   for (let i = 0; i < was.length; i++) {
-    const [a, b] = [was[i]!.box, now[i]!.box];
+    const [a, to] = [was[i]!.box, pairs[i]!];
     const at = `the ${was[i]!.subtype} annotation at ${a.join(", ")}`;
+    // 字に付いた注釈（決まり 11）
+    const cover = was[i]!.ref && was[i]!.visible && DECOR_ANNOTATIONS.has(was[i]!.subtype ?? "") ? coveredInk(page, own, barsOf(was[i]!), 0, "annotation", true) : null;
+    if (!to) {
+      if (!cover) return bad(`${at} is gone`);
+      const lost = coverDiffers(cover, [], "", edit.removed);
+      if (lost) return bad(`${at} is gone, but it ${lost}`);
+      count.followed++;
+      settled.add(i);
+      continue;
+    }
+    const b = to.box;
+    if (cover) {
+      // 字に付いた注釈は、字と同じ細かさで比べる（打って消した字の位置は、最後の桁が元と違いうる：注釈も、字に付いて動く）
+      const flat = (x: Placed) => [...x.box, ...(x.quads ?? []).flat()];
+      const [p, q] = [flat(was[i]!), flat(to)];
+      const same = p.length === q.length && p.every((v, k) => Math.abs(v - q[k]!) <= 1e-6 * Math.max(1, Math.abs(v)));
+      const next = coveredInk(after, everyLine, barsOf(to), 0, "annotation", false);
+      // 外観を持つ注釈は、四角が1つ：字が2行に分かれたら、その一部（続いた字）だけを覆う（編集が、動かせなかった数を返す）
+      const partly = was[i]!.drawn && (edit.left ?? 0) > 0;
+      const differs = next ? coverDiffers(cover, next, edit.typed, edit.removed, partly) : "is not on characters after the edit";
+      if (!same) {
+        if (differs) return bad(`${at} was put at ${b.join(", ")}, where it ${differs}`);
+        count.followed++;
+        settled.add(i);
+        continue;
+      }
+      if (differs) count.stale++;
+      continue;
+    }
     const [dx, dy] = [b[0] - a[0], b[1] - a[1]];
-    if (Math.abs(b[2] - a[2] - dx) > 1e-6 || Math.abs(b[3] - a[3] - dy) > 1e-6) return `${at} changed its size`;
+    if (Math.abs(b[2] - a[2] - dx) > 1e-6 || Math.abs(b[3] - a[3] - dy) > 1e-6) return bad(`${at} changed its size`);
     const k = dx * n[0] + dy * n[1];
-    if (Math.abs(dx - k * n[0]) > 2e-4 || Math.abs(dy - k * n[1]) > 2e-4) return `${at} moved off the direction the lines were sent`;
+    if (Math.abs(dx - k * n[0]) > 2e-4 || Math.abs(dy - k * n[1]) > 2e-4) return bad(`${at} moved off the direction the lines were sent`);
     // 動かない注釈は、元の数のまま（送って戻した注釈は、数を 10 億分の 1 の位に丸めてある：元の数の、その先の桁だけが違いうる）
-    if (Math.abs(k) <= 2e-4 ? Math.abs(dx) > 1e-9 || Math.abs(dy) > 1e-9 : !lengths.some((l) => Math.abs(l - k) <= 2e-4)) return `${at} moved by ${k}, and no line did`;
+    if (Math.abs(k) <= 2e-4 ? Math.abs(dx) > 1e-9 || Math.abs(dy) > 1e-9 : !lengths.some((l) => Math.abs(l - k) <= 2e-4)) return bad(`${at} moved by ${k}, and no line did`);
     const [cx, cy] = [(a[0] + a[2]) / 2, (a[1] + a[3]) / 2];
     for (let li = 0; li < page.lines.length; li++) {
       const l = page.lines[li]!;
@@ -249,7 +323,7 @@ function annotationsDiffer(page: PageEditor, after: PageEditor, shifts: Readonly
       const [s, t] = [cx * l.direction[0] + cy * l.direction[1], cx * l.normal[0] + cy * l.normal[1]];
       if (s < Math.min(l.stops[0]!, l.stops[l.stops.length - 1]!) || s > Math.max(l.stops[0]!, l.stops[l.stops.length - 1]!) || t < l.baseline - l.ascent || t > l.baseline + l.descent) continue;
       const with_ = shifts.get(li) ?? 0;
-      if (Math.abs(with_ - k) > 2e-4) return `${at} moved by ${k}, the line under it by ${with_}: ${JSON.stringify(lineText(l))}`;
+      if (Math.abs(with_ - k) > 2e-4) return bad(`${at} moved by ${k}, the line under it by ${with_}: ${JSON.stringify(lineText(l))}`);
     }
     // 動いた注釈は、動かない行の上から外れない：範囲の中に中央のある行は、編集した段落の行も含めて、どれも注釈と
     // 同じだけ動く（段落の行から下の行にまたがる蛍光ペンを、下のものとして送ると、段落の行から外れる）。画面に
@@ -261,16 +335,17 @@ function annotationsDiffer(page: PageEditor, after: PageEditor, shifts: Readonly
       const [x, y] = PageEditor.point(l, (l.stops[0]! + l.stops[l.stops.length - 1]!) / 2, l.baseline - (l.ascent - l.descent) / 2);
       if (x <= a[0] || x >= a[2] || y <= a[1] || y >= a[3]) continue;
       const with_ = own.has(li) ? 0 : (shifts.get(li) ?? 0);
-      if (Math.abs(with_ - k) > 2e-4) return `${at} moved by ${k} off a line it lies over, which moved by ${with_}: ${JSON.stringify(lineText(l))}`;
+      if (Math.abs(with_ - k) > 2e-4) return bad(`${at} moved by ${k} off a line it lies over, which moved by ${with_}: ${JSON.stringify(lineText(l))}`);
     }
   }
-  return null;
+  return { problem: null, settled, ...count };
 }
 
-/** 注釈ごとの、行送りの向き n に動いた長さ */
-function annotationShifts(page: PageEditor, after: PageEditor, n: Vec): number[] {
-  const [was, now] = [page.annotations(), after.annotations()];
-  return was.map((a, i) => (now[i] ? (now[i]!.box[0] - a.box[0]) * n[0] + (now[i]!.box[1] - a.box[1]) * n[1] : 0));
+/** 注釈ごとの、行送りの向き n に動いた長さ（settled は、字と一緒に動いた・なくなった注釈：0） */
+function annotationShifts(page: PageEditor, after: PageEditor, n: Vec, settled: ReadonlySet<number> = new Set()): number[] {
+  const was = page.annotations();
+  const pairs = pairAnnotations(was, after.annotations());
+  return was.map((a, i) => (pairs[i] && !settled.has(i) ? (pairs[i]!.box[0] - a.box[0]) * n[0] + (pairs[i]!.box[1] - a.box[1]) * n[1] : 0));
 }
 
 /** 後ろへ送ったもの：行（page.lines の番号 → 行送りの向きに動いた長さ）と、図形・画像（text.shapes・images の順の、動いた長さ） */
@@ -297,17 +372,107 @@ const inked = (x: PageShape) => !x.hidden && !x.throughText && ((x.fill !== null
  *   あり（伸ばした後も）、動いた端と動かない端を結ぶ辺は n に平行。範囲の端も、元のままか、同じ長さだけ先。
  *   切り抜きは変わらない。動いた端は、編集した段落の最後の行より下。
  * 注釈の外観の中のものは、位置を注釈の決まりで見る（注釈を動かすと、外観を置く行列を計算し直すので、線の太さは
- * 終わりの桁が揺れる）。own は、編集した段落の行。合わなければ説明を返す
+ * 終わりの桁が揺れる）。own は、編集した段落の行。合わなければ説明を返す。
+ * 編集した段落の行の字に付いた図形（下線・地の色…）は、決まり 11 で見る：変わったなら、字に付いたまま（edit は、
+ * 編集が入れた文字列と、消した字の数）。ページから外れた注釈の外観の図形・画像は、ない
  */
-function graphicMoves(page: PageEditor, after: PageText, shifts: ReadonlyMap<number, number>, own: ReadonlySet<number>, bottom: number, n: Vec): { problem: string | null } & Moves {
-  const before = page.text;
+function graphicMoves(page: PageEditor, now: PageEditor, shifts: ReadonlyMap<number, number>, own: ReadonlySet<number>, bottom: number, n: Vec, edit: EditText): { problem: string | null } & Moves & DecorCount {
+  const [before, after] = [page.text, now.text];
   const shapes = before.shapes.map(() => 0);
   const images = before.images.map(() => 0);
   const stretched = new Map<number, { k: number; from: number }>();
-  const bad = (problem: string) => ({ problem, lines: new Map<number, number>(), shapes, images, stretched });
-  if (after.shapes.length !== before.shapes.length) return bad(`the page drew ${before.shapes.length} shapes, and draws ${after.shapes.length}`);
-  if (after.images.length !== before.images.length) return bad(`the page drew ${before.images.length} images, and draws ${after.images.length}`);
+  const count: DecorCount = { followed: 0, stale: 0 };
+  const bad = (problem: string) => ({ problem, lines: new Map<number, number>(), shapes, images, stretched, ...count });
   const off = (a: number, b: number, tolerance: number) => Math.abs(a - b) > tolerance + 1e-9 * Math.max(Math.abs(a), Math.abs(b));
+  const at = (kind: string, box: Box | null) => `the ${kind} at ${box ? box.map((v) => +v.toFixed(3)).join(", ") : "(the whole page)"}`;
+  const look = (x: PageShape, outline = true) => JSON.stringify([x.fill, x.stroke && { ...x.stroke, width: 0 }, x.curves, outline ? x.lines.length : 0, x.throughText, x.hidden, x.widget, x.fromAnnotation]);
+  const width = (x: PageShape) => x.stroke?.width ?? 0;
+  // ページから外れた注釈の外観のものは、ない
+  const listed = (x: PageEditor) => new Set(x.annotations().flatMap((a) => (a.ref ? [`${a.ref.num} ${a.ref.gen}`] : [])));
+  const [had, has] = [listed(page), listed(now)];
+  const dropped = (x: { readonly annotation: { readonly num: number; readonly gen: number } | null }) => x.annotation !== null && had.has(`${x.annotation.num} ${x.annotation.gen}`) && !has.has(`${x.annotation.num} ${x.annotation.gen}`);
+  // 注釈ごとの、範囲（/Rect）の変わり方：x・y の倍率と、ずれ（前の範囲の点 → 後の範囲の点）
+  const fits = new Map<string, readonly [number, number, number, number]>();
+  {
+    const placed = new Map(now.annotations().flatMap((x) => (x.ref ? [[`${x.ref.num} ${x.ref.gen}`, x.box] as const] : [])));
+    for (const x of page.annotations()) {
+      const to = x.ref ? placed.get(`${x.ref.num} ${x.ref.gen}`) : undefined;
+      if (!x.ref || !to || !(x.box[2] > x.box[0]) || !(x.box[3] > x.box[1])) continue;
+      const [sx, sy] = [(to[2] - to[0]) / (x.box[2] - x.box[0]), (to[3] - to[1]) / (x.box[3] - x.box[1])];
+      fits.set(`${x.ref.num} ${x.ref.gen}`, [sx, sy, to[0] - sx * x.box[0], to[1] - sy * x.box[1]]);
+    }
+  }
+  // 字に付いた図形（決まり 11）：編集した段落の行の近くにある、線と塗りの図形のうち、字の並びに端のそろったもの
+  const reach = [Infinity, Infinity, -Infinity, -Infinity];
+  for (const li of own) {
+    const l = page.lines[li]!;
+    if (l.stops.length === 0) continue;
+    const size = Math.max(l.line.size, l.ascent + l.descent);
+    for (const s of [l.stops[0]! - size, l.stops[l.stops.length - 1]! + size]) {
+      for (const t of [l.baseline - l.ascent - size, l.baseline + l.descent + size]) {
+        const [x, y] = PageEditor.point(l, s, t);
+        [reach[0], reach[1], reach[2], reach[3]] = [Math.min(reach[0]!, x), Math.min(reach[1]!, y), Math.max(reach[2]!, x), Math.max(reach[3]!, y)];
+      }
+    }
+  }
+  const everyLine = now.lines.map((_, i) => i);
+  const half = (x: PageShape) => (x.stroke !== null && x.stroke.alpha > 0 ? x.stroke.width / 2 : 0);
+  const coverBefore = (x: PageShape): Ink[] | null => {
+    if (x.fromAnnotation || !inked(x) || x.box[0] < reach[0]! || x.box[1] < reach[1]! || x.box[2] > reach[2]! || x.box[3] > reach[3]!) return null;
+    const bars = barsOfShape(x);
+    return bars ? coveredInk(page, own, bars, half(x), "shape", true) : null;
+  };
+  /** 図形 b が、cover の字に、編集のとおりに付いているか。付いていなければ説明 */
+  const follows = (cover: readonly Ink[], b: PageShape): string | null => {
+    const bars = barsOfShape(b);
+    const next = bars ? coveredInk(now, everyLine, bars, half(b), "shape", false) : null;
+    return next ? coverDiffers(cover, next, edit.typed, edit.removed) : "is not on characters after the edit";
+  };
+  const unchanged = (a: PageShape, b: PageShape) => a.lines.length === b.lines.length && !a.box.some((v, k) => off(v, b.box[k]!, 2e-9)) && !a.lines.some((v, k) => off(v, b.lines[k]!, 2e-9));
+  // 編集の前の図形ごとの、後の図形（描いた順。なくなっていれば -1）
+  const pair: number[] = [];
+  /** 字と一緒に動いた・なくなった飾り（決まり 11 で見た。後ろへ送ったものとしては数えない） */
+  const settled = new Set<number>();
+  let spare = before.shapes.filter((x) => !dropped(x)).length - after.shapes.length;
+  if (spare < 0) return bad(`the page drew ${before.shapes.length} shapes, and draws ${after.shapes.length}`);
+  for (let i = 0, j = 0; i < before.shapes.length; i++) {
+    const a = before.shapes[i]!;
+    if (dropped(a)) {
+      pair.push(-1);
+      continue;
+    }
+    const cover = coverBefore(a);
+    const b = after.shapes[j];
+    if (!cover) {
+      pair.push(j++);
+      continue;
+    }
+    const alike = b !== undefined && look(a, false) === look(b, false) && Math.abs(width(a) - width(b)) <= 1e-9 * Math.max(1, width(a));
+    const same = alike && unchanged(a, b);
+    const differs = alike ? follows(cover, b) : "is drawn differently";
+    if (same) {
+      if (differs) count.stale++;
+      pair.push(j++);
+      continue;
+    }
+    if (!differs) {
+      count.followed++;
+      settled.add(i);
+      pair.push(j++);
+      continue;
+    }
+    // なくなった：覆っていた字が、すべて消えている
+    if (spare === 0) return bad(`${at("shape", a.box)} was redrawn at ${b ? b.box.map((v) => +v.toFixed(3)).join(", ") : "nowhere"}, where it ${differs}`);
+    const lost = coverDiffers(cover, [], "", edit.removed);
+    if (lost) return bad(`${at("shape", a.box)} is gone, but it ${lost}`);
+    spare--;
+    count.followed++;
+    settled.add(i);
+    pair.push(-1);
+  }
+  if (spare !== 0) return bad(`the page drew ${before.shapes.length} shapes, and draws ${after.shapes.length}`);
+  const keptImages = before.images.map((_, i) => i).filter((i) => !dropped(before.images[i]!));
+  if (after.images.length !== keptImages.length) return bad(`the page drew ${before.images.length} images, and draws ${after.images.length}`);
   /** 矩形 a が b になったときの、動いた長さ [dx, dy]。大きさが変わっていれば null */
   const delta = (a: Box, b: Box): Vec | null => (off(b[2] - a[2], b[0] - a[0], 2e-4) || off(b[3] - a[3], b[1] - a[1], 2e-4) ? null : [b[0] - a[0], b[1] - a[1]]);
   /**
@@ -369,11 +534,19 @@ function graphicMoves(page: PageEditor, after: PageText, shifts: ReadonlyMap<num
     if ((a.clip === null) !== (b.clip === null) || (a.clip && b.clip && a.clip.some((v, j) => off(v, b.clip![j]!, 2e-9)))) return "was stretched, and is clipped differently";
     return { k, from: moved };
   };
-  const look = (x: PageShape) => JSON.stringify([x.fill, x.stroke && { ...x.stroke, width: 0 }, x.curves, x.lines.length, x.throughText, x.hidden, x.widget, x.fromAnnotation]);
-  const width = (x: PageShape) => x.stroke?.width ?? 0;
-  const at = (kind: string, box: Box | null) => `the ${kind} at ${box ? box.map((v) => +v.toFixed(3)).join(", ") : "(the whole page)"}`;
   for (let i = 0; i < before.shapes.length; i++) {
-    const [a, b] = [before.shapes[i]!, after.shapes[i]!];
+    if (pair[i]! < 0 || settled.has(i)) continue;
+    const [a, b] = [before.shapes[i]!, after.shapes[pair[i]!]!];
+    // 注釈の外観の図形は、注釈の範囲（/Rect）に合わせて描かれる（§12.5.5 の算法 8.1）：範囲が変われば、同じ割合で
+    // 伸び縮みして、範囲の動いた所にある。線の太さは、面積の割合の平方根
+    const fit = a.annotation ? fits.get(`${a.annotation.num} ${a.annotation.gen}`) : undefined;
+    if (a.fromAnnotation && fit) {
+      const scale = Math.sqrt(Math.abs(fit[0] * fit[1]));
+      if (look(a) !== look(b) || Math.abs(width(a) * scale - width(b)) > 1e-6 * Math.max(1, width(a))) return bad(`${at("shape", a.box)} is drawn differently`);
+      const reach = Math.max(1, ...a.lines.map(Math.abs), ...b.lines.map(Math.abs));
+      for (let j = 0; j < a.lines.length; j++) if (off(a.lines[j]! * fit[j % 2]! + fit[2 + (j % 2)]!, b.lines[j]!, 2e-6 * reach)) return bad(`${at("shape", a.box)} is not drawn where the range of its annotation went`);
+      continue;
+    }
     if (look(a) !== look(b) || Math.abs(width(a) - width(b)) > 1e-9 * Math.max(1, width(a))) return bad(`${at("shape", a.box)} is drawn differently`);
     if (a.fromAnnotation) continue;
     const k = move(a.box, a.clip, b.box, b.clip);
@@ -391,8 +564,8 @@ function graphicMoves(page: PageEditor, after: PageText, shifts: ReadonlyMap<num
     shapes[i] = k;
   }
   const kindOf = (x: PageImage) => JSON.stringify([x.kind, x.alpha, x.throughText, x.hidden, x.widget, x.fromAnnotation]);
-  for (let i = 0; i < before.images.length; i++) {
-    const [a, b] = [before.images[i]!, after.images[i]!];
+  for (const [j, i] of keptImages.entries()) {
+    const [a, b] = [before.images[i]!, after.images[j]!];
     if (kindOf(a) !== kindOf(b)) return bad(`${at(a.kind, a.box)} is drawn differently`);
     if (a.fromAnnotation) continue;
     const k = move(a.box, a.clip, b.box, b.clip);
@@ -402,7 +575,7 @@ function graphicMoves(page: PageEditor, after: PageText, shifts: ReadonlyMap<num
   // 見えるもの（描く範囲の、切り抜きの中）
   const seen: { what: string; box: Box; k: number }[] = [];
   before.shapes.forEach((x, i) => {
-    const box = x.fromAnnotation || !inked(x) ? null : clipped(x.box, x.clip);
+    const box = x.fromAnnotation || !inked(x) || settled.has(i) ? null : clipped(x.box, x.clip);
     if (box) seen.push({ what: at("shape", x.box), box, k: shapes[i]! });
   });
   before.images.forEach((x, i) => {
@@ -441,7 +614,7 @@ function graphicMoves(page: PageEditor, after: PageText, shifts: ReadonlyMap<num
       if (within) return bad(`${g.what} moved by ${g.k}, the line it lies in by ${with_}: ${JSON.stringify(lineText(l))}`);
     }
   }
-  return { problem: null, lines: new Map(shifts), shapes, images, stretched };
+  return { problem: null, lines: new Map(shifts), shapes, images, stretched, ...count };
 }
 
 /** 空白でない字 */
@@ -546,7 +719,7 @@ export function reflowCorpusShard(shard: number, shards: number): void {
       /** 基準に数だけ残るもの（1字ずつ打った組みの違い・消しても戻らない組み）の詳しい記録（CORPUS_REPORT に書く） */
       const notes: string[] = [];
       const rows: string[] = [];
-      const total = { composed: 0, typed: 0, back: 0, drawn: 0, sent: 0, shifted: 0, trails: 0, returned: 0 };
+      const total = { composed: 0, typed: 0, back: 0, drawn: 0, sent: 0, shifted: 0, trails: 0, returned: 0, followed: 0, stale: 0 };
       for (const file of files) {
         const fail = (what: string) => failures.push(`${file}: ${what}`);
         const password = pw.get(file) ?? "";
@@ -557,7 +730,7 @@ export function reflowCorpusShard(shard: number, shards: number): void {
           if (err instanceof PdfError) continue;
           throw err;
         }
-        const row = { pages: 0, multi: 0, paragraphs: 0, composed: 0, changed: 0, tried: 0, refused: new Map<string, number>(), typed: "-", erased: "-", drawn: "-", flow: new Map<string, number>(), shifted: "-", trail: "-", returned: 0 };
+        const row = { pages: 0, multi: 0, paragraphs: 0, composed: 0, changed: 0, tried: 0, refused: new Map<string, number>(), typed: "-", erased: "-", drawn: "-", flow: new Map<string, number>(), shifted: "-", trail: "-", returned: 0, followed: 0, stale: 0 };
         const refuse = (why: string) => row.refused.set(why, (row.refused.get(why) ?? 0) + 1);
         const random = rng(hash(file));
         const fixed = () => ({ randomBytes: randomBytesFrom(rng(1)) });
@@ -607,6 +780,8 @@ export function reflowCorpusShard(shard: number, shards: number): void {
           if (r.held) row.flow.set(r.held, (row.flow.get(r.held) ?? 0) + 1);
           // 読み方が1つに決まらずに止めた流れは、場所を記録に残す（止めた数が増えたときに、どこかを調べる）
           if (r.held === "held") notes.push(`${file}: ${where}: what follows was not sent (held)`);
+          // 字と一緒に動かせずに残した飾り
+          if (r.left) notes.push(`${file}: ${where}: ${r.left} decoration(s) left where they were`);
           return r;
         };
         /** キャレットのある段落を読み直した文字列（空白とハイフンを除く） */
@@ -638,25 +813,33 @@ export function reflowCorpusShard(shard: number, shards: number): void {
             const head = strip(`${textOf(page, lines.slice(0, nth))}${elementsText(line, 0, index)}`);
             const normal = line.normal;
             /** 決まり 3：段落のほかの字と、図形・画像・注釈。送られたもの（→ 送られた長さ）を返す */
-            const outside = (what: string, r: EditResult | null, around: ReadonlySet<number> = inside): Moves => {
-              const { problem, shifts } = outsideMoves(page, around, editor.page(p).text, normal);
+            const outside = (what: string, r: EditResult | null, around: ReadonlySet<number> = inside, edit: EditText = NO_TEXT): Moves => {
+              const now = editor.page(p);
+              const { problem, shifts } = outsideMoves(page, around, now.text, normal);
               const ownLines = new Set(page.lines.map((_, i) => i).filter((i) => page.lines[i]!.elements.some((e) => e.kind === "cell" && e.chars.some((c) => around.has(c)))));
-              const annotation = problem ? null : annotationsDiffer(page, editor.page(p), shifts, ownLines, normal, r?.sent ?? 0);
-              const graphics = graphicMoves(page, editor.page(p).text, shifts, ownLines, lines[lines.length - 1]!, normal);
+              const told: EditText = { ...edit, left: r?.left ?? 0 };
+              const annotation = problem ? null : annotationsDiffer(page, now, shifts, ownLines, normal, r?.sent ?? 0, told);
+              const graphics = graphicMoves(page, now, shifts, ownLines, lines[lines.length - 1]!, normal, told);
               if (problem) fail(`${where}, ${what}: ${problem}`);
-              else if (annotation) fail(`${where}, ${what}: ${annotation}`);
+              else if (annotation?.problem) fail(`${where}, ${what}: ${annotation.problem}`);
               else if (graphics.problem) fail(`${where}, ${what}: ${graphics.problem}`);
-              else if (r) {
-                // いちばん長く送った長さ（行・図形・画像・注釈）は、編集の結果と同じ
-                const longest = [...shifts.values(), ...graphics.shapes, ...graphics.images, ...[...graphics.stretched.values()].map((x) => x.k), ...annotationShifts(page, editor.page(p), normal)].reduce((a, b) => (Math.abs(b) > Math.abs(a) ? b : a), 0);
-                if (Math.abs(longest - (r.sent ?? 0)) > 2e-4) fail(`${where}, ${what}: what follows was sent on by ${longest}, the edit tells ${r.sent ?? 0}`);
+              else {
+                // 字に付いた飾り（決まり 11）：字と一緒に動いた数と、字から外れて残った数
+                row.followed += graphics.followed + (annotation?.followed ?? 0);
+                row.stale += graphics.stale + (annotation?.stale ?? 0);
+                if (graphics.stale + (annotation?.stale ?? 0) > 0) notes.push(`${file}: ${where}, ${what}: ${graphics.stale + (annotation?.stale ?? 0)} decoration(s) stayed while the characters under them changed`);
+                if (r) {
+                  // いちばん長く送った長さ（行・図形・画像・注釈）は、編集の結果と同じ
+                  const longest = [...shifts.values(), ...graphics.shapes, ...graphics.images, ...[...graphics.stretched.values()].map((x) => x.k), ...annotationShifts(page, now, normal, annotation?.settled)].reduce((a, b) => (Math.abs(b) > Math.abs(a) ? b : a), 0);
+                  if (Math.abs(longest - (r.sent ?? 0)) > 2e-4) fail(`${where}, ${what}: what follows was sent on by ${longest}, the edit tells ${r.sent ?? 0}`);
+                }
               }
               return graphics;
             };
             /** 決まり 3・4：段落のほかの字と、段落の文字列 */
-            const verify = (what: string, r: EditResult, want: string, around: ReadonlySet<number> = inside): Moves => {
+            const verify = (what: string, r: EditResult, want: string, around: ReadonlySet<number> = inside, edit: EditText = NO_TEXT): Moves => {
               const after = editor.page(p);
-              const shifts = outside(what, r, around);
+              const shifts = outside(what, r, around, edit);
               if (r.added === undefined && anyMoved(shifts)) fail(`${where}, ${what}: an edit within a line sent what follows on`);
               // 段落として組み直せず、行の中で伸び縮みさせた編集は、読み方を覚えない（行の編集の検査 edit-corpus が確かめる）
               if (r.added === undefined) return shifts;
@@ -678,9 +861,11 @@ export function reflowCorpusShard(shard: number, shards: number): void {
             const inserting = `inserting ${JSON.stringify(text)}`;
             const inserted = apply(`${where}, ${inserting}`, () => editor.page(p).edit(at, at, text, QUIET));
             let once: TextChar[] | null = null;
+            let onceDecor: number[][] = [];
             if (inserted) {
-              const shifts = verify(inserting, inserted, head + strip(text) + whole.slice(head.length));
+              const shifts = verify(inserting, inserted, head + strip(text) + whole.slice(head.length), inside, { typed: text, removed: 0 });
               once = inkOf(editor.page(p).text);
+              onceDecor = decorState(editor.page(p));
               // 独立した実装で確かめる（決まり 8）：ファイルで最初の、段落として組み直した1つ
               if (row.drawn === "-" && inserted.added !== undefined) {
                 const after = editor.page(p);
@@ -709,6 +894,8 @@ export function reflowCorpusShard(shard: number, shards: number): void {
                 row.typed = differs ? "differs" : "same";
                 if (differs) fail(`${where}: typing ${JSON.stringify(text)} character by character composes the paragraph differently from inserting it at once: ${differs}`);
                 else total.typed++;
+                // 図形と注釈も、同じ所（決まり 5・11）
+                if (!differs && !decorSame(decorState(editor.page(p)), onceDecor)) fail(`${where}: typing ${JSON.stringify(text)} character by character leaves the shapes and annotations elsewhere than inserting it at once`);
                 if (!letters.every(() => step(`erasing ${JSON.stringify(text)} character by character`, (q) => editor.page(p).erase(q, -1, QUIET)))) row.erased = "skip:stopped";
                 else {
                   const after = editor.page(p);
@@ -721,6 +908,8 @@ export function reflowCorpusShard(shard: number, shards: number): void {
                   row.erased = back ? "differs" : "back";
                   if (back) notes.push(`${file}: ${where}, typing and erasing ${JSON.stringify(text)}: ${back}`);
                   else total.back++;
+                  // 字が元の位置に戻れば、図形と注釈も元の所（決まり 6・11）
+                  if (!back && !decorSame(decorState(after), decorState(page))) fail(`${where}, typing and erasing ${JSON.stringify(text)}: the characters are back in place, but the shapes and annotations are not`);
                 }
               }
               undo(steps);
@@ -750,10 +939,11 @@ export function reflowCorpusShard(shard: number, shards: number): void {
               const next = page.lines[below]!;
               const to: Position = { line: below, index: pickInsertion(next, random).index };
               const removed = strip(`${elementsText(line, index, line.elements.length)}${elementsText(next, 0, to.index)}`);
+              const removedInk = inkCount(line, index, line.elements.length) + inkCount(next, 0, to.index);
               const deleting = `deleting to line ${below}, index ${to.index}`;
               const deleted = apply(`${where}, ${deleting}`, () => editor.page(p).edit(at, to, "", QUIET));
               if (deleted) {
-                verify(deleting, deleted, head + whole.slice(head.length + removed.length));
+                verify(deleting, deleted, head + whole.slice(head.length + removed.length), inside, { typed: "", removed: removedInk });
                 undo(1);
               }
             }
@@ -768,7 +958,7 @@ export function reflowCorpusShard(shard: number, shards: number): void {
               const growing = `adding ${JSON.stringify(copy)} at the end of the paragraph`;
               const grown = apply(`${where}, ${growing}`, () => editor.page(p).edit(end, end, ` ${copy}`, QUIET));
               if (grown) {
-                const shifts = verify(growing, grown, whole + strip(copy));
+                const shifts = verify(growing, grown, whole + strip(copy), inside, { typed: copy, removed: 0 });
                 // 独立した実装で確かめる（決まり 8・9）：ファイルで最初の、後ろを送った1つ。伸ばしたかたまりの跡
                 // （決まり 10）は、跡に続く画の元の帯を返した、ファイルで最初の1つ
                 const trails = (grown.moved ?? []).filter((m) => m.stretch?.longer && m.stretch.from);
@@ -815,7 +1005,7 @@ export function reflowCorpusShard(shard: number, shards: number): void {
               const shrinking = "deleting the last line";
               const shrunk = apply(`${where}, ${shrinking}`, () => editor.page(p).edit(from, to, "", QUIET));
               if (shrunk) {
-                verify(shrinking, shrunk, strip(textOf(page, lines.slice(0, -1))));
+                verify(shrinking, shrunk, strip(textOf(page, lines.slice(0, -1))), inside, { typed: "", removed: inkCount(lastLine, 0, lastLine.elements.length) });
                 undo(1);
               }
             }
@@ -840,7 +1030,10 @@ export function reflowCorpusShard(shard: number, shards: number): void {
         const flow = [...row.flow].sort(([a], [b]) => (a === "sent" ? -1 : b === "sent" ? 1 : a < b ? -1 : 1)).map(([why, n]) => `${why}:${n}`).join(",") || "-";
         total.sent += row.flow.get("sent") ?? 0;
         total.returned += row.returned;
-        rows.push([file, row.pages, `${row.multi}/${row.paragraphs}`, `${row.composed}/${row.changed}/${row.tried}`, refused, row.typed, row.erased, row.drawn, flow, row.shifted, row.trail].join("\t"));
+        total.followed += row.followed;
+        total.stale += row.stale;
+        const decor = row.followed + row.stale > 0 ? `${row.followed}/${row.stale}` : "-";
+        rows.push([file, row.pages, `${row.multi}/${row.paragraphs}`, `${row.composed}/${row.changed}/${row.tried}`, refused, row.typed, row.erased, row.drawn, flow, row.shifted, row.trail, decor].join("\t"));
 
         /**
          * 編集した今の文書のページ p を描いて、元の文書と比べる（決まり 8）。band は、編集の前後の段落の行。moves は、
@@ -1113,6 +1306,7 @@ export function reflowCorpusShard(shard: number, shards: number): void {
       if (process.env.CORPUS_REPORT) {
         writeFileSync(`${process.env.CORPUS_REPORT}.reflow.${shard}`, `${failures.join("\n")}\n`);
         writeFileSync(`${process.env.CORPUS_REPORT}.reflow-notes.${shard}`, `${[...notes, `totals: ${JSON.stringify(total)}`].join("\n")}\n`);
+        writeFileSync(`${process.env.CORPUS_REPORT}.reflow-rows.${shard}`, `${[HEADER, ...rows].join("\n")}\n`);
       }
       const text = `${[HEADER, ...rows].join("\n")}\n`;
       if (process.env.UPDATE_CORPUS_BASELINE === "1") writeFileSync(baselinePath, text);
@@ -1125,6 +1319,7 @@ export function reflowCorpusShard(shard: number, shards: number): void {
       expect(total.sent).toBeGreaterThan(SENT_AT_LEAST);
       expect(total.shifted).toBeGreaterThan(SHIFTED_AT_LEAST);
       expect(total.returned).toBeGreaterThan(RETURNED_AT_LEAST);
+      expect(total.followed).toBeGreaterThan(FOLLOWED_AT_LEAST);
       expect(text).toBe(existsSync(baselinePath) ? readFileSync(baselinePath, "utf8") : "");
     }, 1_800_000);
   });

@@ -23,9 +23,10 @@
 import type { FontGlyph, PdfFont } from "../font/font";
 import { glyphAdvance, type Box, type PageShape, type PageText, type TextChar, type TextRun } from "../text/extract";
 import { drawsNothing, type TextLayout, type Vector } from "../text/layout";
+import { findDecorations, redecorate, type DecorCandidate, type DecorChange, type DecorRect, type Decoration } from "./decor";
 import { codeBytes, type FontEncoders } from "./encode";
 import { flowBelow, flowExceeds, flowShifts, type Flow, type FlowAnnotation, type FlowHome, type FlowOrigin, type FlowStop } from "./flow";
-import type { PageGraphics } from "./graphics";
+import { subpaths, type PageGraphics } from "./graphics";
 import { elementText, encodeIn, inferAnchor, penScale, steadyLead, usualLead, type EditableLine, type LineCell, type LineElement } from "./line";
 import { EditError, type PlacedGlyph } from "./patch";
 
@@ -211,6 +212,41 @@ export interface MovedBlock {
   readonly stretch?: { readonly longer: boolean; readonly from: readonly (readonly [Vector, Vector, Vector, Vector])[] | null };
 }
 
+/**
+ * 字と一緒に動かす飾り（段落の中の下線・取り消し線・地の色・リンクの範囲。decor.ts）：
+ * - shapes：作り直す図形（PageText の shapes の番号）→ 経路の部分ごとの、手本（今の経路の部分の番号）と頂点（ユーザー
+ *   空間）。空なら、経路ごと消す（飾りの字が、1つも残らない）
+ * - annotations：範囲を替える注釈（annotations() の番号）→ 範囲の四角（x y を4つずつ）。空なら、注釈を消す
+ * - drawn：見える飾り（図形）の、編集の前と後の範囲（線の太さを含む、ユーザー空間の四角）。画面の即時の映しが使う
+ * - left：字と一緒に動かせなかった飾りの数（切り抜きの外へ出る・外観を持つ注釈が、行をまたぐ：いちばん長い部分へ
+ *   だけ動かした）
+ * - kept：字に付いている飾り（この編集の前の番号。消すもの・動かせずに残したものを除く）と、飾りの字のうち、覆えな
+ *   かったもの（beyond。字は、書き戻した後の探し方で）：次の編集へ覚える（DecorMemory）
+ */
+export interface PlannedDecor {
+  readonly shapes: ReadonlyMap<number, readonly { readonly like: number; readonly points: readonly number[] }[]>;
+  readonly annotations: ReadonlyMap<number, readonly (readonly number[])[]>;
+  readonly drawn: readonly { readonly shape: number; readonly from: readonly (readonly [Vector, Vector, Vector, Vector])[]; readonly to: readonly (readonly [Vector, Vector, Vector, Vector])[] }[];
+  readonly left: number;
+  readonly kept: {
+    readonly shapes: readonly number[];
+    readonly annotations: readonly number[];
+    readonly beyond: readonly { readonly kind: "shape" | "annotation"; readonly index: number; readonly chars: readonly { readonly placed?: PlacedGlyph; readonly char?: number }[] }[];
+  };
+}
+
+const NO_DECOR: PlannedDecor = { shapes: new Map(), annotations: new Map(), drawn: [], left: 0, kept: { shapes: [], annotations: [], beyond: [] } };
+
+/**
+ * 覚えた飾り（decor.ts）：段落を組み直したときに、字に付いていた図形（PageText の shapes の番号）・注釈（annotations()
+ * の番号）と、飾りの字のうち、いま覆っていないもの（ページの chars の番号）。覚えのある段落の行には、覚えた飾りだけが付く
+ */
+export interface DecorMemory {
+  readonly shapes: readonly number[];
+  readonly annotations: readonly number[];
+  readonly beyond: readonly { readonly kind: "shape" | "annotation"; readonly index: number; readonly chars: readonly number[] }[];
+}
+
 export interface ParagraphPage {
   readonly text: PageText;
   readonly layout: TextLayout;
@@ -231,6 +267,8 @@ export interface ParagraphPage {
   pinnedGraphics?(execution: number): ReadonlySet<number>;
   /** 段落（paragraphs の番号）の、覚えた流れ（なければ null：今の配置から読む） */
   flowMemory?(paragraph: number): FlowMemory | null;
+  /** 段落（paragraphs の番号）の、覚えた飾り（まだ組み直していない段落は null：今の配置から読む） */
+  decorMemory?(paragraph: number): DecorMemory | null;
 }
 
 export interface ParagraphPlan {
@@ -292,6 +330,8 @@ export interface ParagraphPlan {
    */
   readonly moved: readonly MovedBlock[];
   readonly stop: FlowStop | null;
+  /** 字と一緒に動かす飾り（decor.ts） */
+  readonly decor: PlannedDecor;
   /**
    * 後ろに続くものを読んだ（段落の下の端が動いた）ときの、次の編集へ覚える流れ（行は、この版の lines の番号。
    * すべて元の位置に戻っていれば null：覚えない）と、段落の、落ち着いた最後の行のベースライン、元の下の端より
@@ -495,7 +535,7 @@ function wordSpaces(line: EditableLine): number[] {
  * 行の切れ目・選んだ行の切れ目。何でもない行の切れ目（空白のすぐ後ろで折り返した所・和文の字の間）は、文の中に
  * ないものなので、越えて、その先の1つを消す（行の頭での後退は、前の行の終わりの字を消す）。
  */
-export function planParagraphEdit(page: ParagraphPage, from: Position, to: Position, text: string, encoders: FontEncoders, erase: -1 | 0 | 1 = 0, options: { flow?: boolean; rows?: number } = {}): ParagraphPlan {
+export function planParagraphEdit(page: ParagraphPage, from: Position, to: Position, text: string, encoders: FontEncoders, erase: -1 | 0 | 1 = 0, options: { flow?: boolean; rows?: number; decor?: boolean } = {}): ParagraphPlan {
   const { chars } = page.text;
   if (from.line > to.line || (from.line === to.line && from.index > to.index)) [from, to] = [to, from];
   const paragraphOf = (line: number) => page.paragraphs.findIndex((p) => p.includes(line));
@@ -508,7 +548,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     const lines = page.paragraphs[p]!;
     lines.forEach((index, k) => group.push({ line: page.lines[index]!, index, para: p - pa, first: k === 0, last: k === lines.length - 1 }));
   }
-  const failed = (problem: ReflowProblem): ParagraphPlan => ({ problem, patches: new Map(), rejected: [], missing: new Map(), caret: [0, 0], caretAt: { line: 0, index: 0 }, lines: [], shapes: [], prefer: [], open: 0, anchor: [0, 0], added: 0, overlap: false, outside: false, sent: 0, carried: new Map(), annotations: new Map(), graphics: new Map(), borne: new Map(), stretched: new Map(), moved: [], stop: null, flow: null, trailing: [], last: null, splits: [] });
+  const failed = (problem: ReflowProblem): ParagraphPlan => ({ problem, patches: new Map(), rejected: [], missing: new Map(), caret: [0, 0], caretAt: { line: 0, index: 0 }, lines: [], shapes: [], prefer: [], open: 0, anchor: [0, 0], added: 0, overlap: false, outside: false, sent: 0, carried: new Map(), annotations: new Map(), graphics: new Map(), borne: new Map(), stretched: new Map(), moved: [], stop: null, decor: NO_DECOR, flow: null, trailing: [], last: null, splits: [] });
   if (group.some((g) => g.line.locked)) return failed("locked");
   const d = group[0]!.line.direction;
   const n = group[0]!.line.normal;
@@ -520,6 +560,10 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
   for (const g of group) for (const e of g.line.elements) if (e.kind === "cell") for (const i of e.chars) executions.add(chars[i]!.run.execution);
   if (executions.size > 1) return failed("container");
   const point = (s: number, t: number): Vector => [s * d[0] + t * n[0], s * d[1] + t * n[1]];
+  // 字に付いた飾り（decor.ts）：組む前の配置から読む
+  /** 段落の字に付いたもの（図形・注釈）：流れのものでも、流れを止めるものでもない */
+  const attached = attachedDecor(page, group.map((g) => g.index), [...executions][0]!, d, n);
+  const decorations = attached.decorations;
 
   // 要素の列
   const stream: Item[] = [];
@@ -963,6 +1007,72 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     return { slot, paragraph, first, items, at, start, end: start + width, kept: false, chosen, stretch: scale };
   }
 
+  // 字に付いた飾りを、組んだ後の字の所へ作り直す
+  const typed = new Set<Item>(fresh.filter((x) => x.kind === "new" || x.kind === "gap"));
+  /** 元の行の終わりの隙間（字のない空白）：文書にはない（編集器が覚えているだけ：line.ts の withHeld） */
+  const unwritten = (x: Item | undefined): boolean => x !== undefined && x.kind === "old" && x.e.kind === "gap" && group[x.line]!.line.elements.slice(x.k).every((e) => e.kind === "gap");
+  /** 打った字が受け継ぐ飾り（decor.ts）：消した最初の字。入れただけなら、すぐ前の要素と、行の切れ目をまたぐ前後の字 */
+  const inheritance = ((): { from: Item; also: Item | null }[] => {
+    const firstRemoved = removed.find((x) => x.kind === "old" && x.e.kind === "cell");
+    if (firstRemoved) return [{ from: firstRemoved, also: null }];
+    // すぐ前の、文書にない隙間は、この編集で初めて書く：打った空白と同じに、その前の要素の飾りを受け継ぐ
+    // （空白・字と1つずつ打っても、まとめて入れても、同じ）
+    let before = lo - 1;
+    for (; unwritten(stream[before]); before--) typed.add(stream[before]!);
+    const [prev, following] = [stream[before], stream[hi]];
+    // 段落の始まり：すぐ後ろの字
+    if (!prev || prev.kind === "para") return following?.kind === "old" ? [{ from: following, also: null }] : [];
+    const out: { from: Item; also: Item | null }[] = [];
+    if (prev.kind === "old") out.push({ from: prev, also: null });
+    // 行の切れ目の所：前の字と後ろの字（間は、空白と、行の切れ目が1つ）
+    let [a, b, soft] = [lo - 1, hi, 0];
+    for (; a >= 0 && !isInk(stream[a]) && stream[a]!.kind !== "para"; a--) if (stream[a]!.kind === "soft") soft++;
+    for (; b < stream.length && !isInk(stream[b]) && stream[b]!.kind !== "para"; b++) if (stream[b]!.kind === "soft") soft++;
+    if (soft === 1 && isInk(stream[a]) && isInk(stream[b])) out.push({ from: stream[a]!, also: stream[b]! });
+    return out;
+  })();
+  /** 元の行ごとの、残る字（消さない字）の、最初と最後（要素の番号。なければ -1） */
+  const erased = new Set<Item>(removed);
+  const inkEdges = group.map((g, gi): [number, number] => {
+    const inks = g.line.elements.map((_, k) => (isInk(stream[base[gi]! + k]) && !erased.has(stream[base[gi]! + k]!) ? k : -1)).filter((k) => k >= 0);
+    return [inks[0] ?? -1, inks[inks.length - 1] ?? -1];
+  });
+  /** 覚えた「覆っていない字」（ページの chars の番号）の、項目 */
+  const itemOfChar = new Map<number, Item>();
+  if (attached.beyond.size > 0) group.forEach((g, gi) => g.line.elements.forEach((e, k) => e.kind === "cell" && e.chars.forEach((c) => itemOfChar.set(c, stream[base[gi]! + k]!))));
+  const redone = planDecor(
+    page,
+    decorations,
+    options.decor !== false,
+    d,
+    n,
+    redecorate<Item>(
+      decorations,
+      d,
+      n,
+      // 行の終わりの隙間（字のない空白）は、文書に書かない：飾りを掛ける項目に入れない
+      rows.map((r) => {
+        let count = r.items.length;
+        while (count > 0 && isGap(r.items[count - 1]!)) count--;
+        return { baseline: r.slot.baseline, home: r.slot.own, kept: r.kept, items: count === r.items.length ? r.items : r.items.slice(0, count), at: (x: Item) => r.at.get(x) ?? 0 };
+      }),
+      {
+        old: (line, k) => stream[base[line]! + k]!,
+        ink: (x) => isInk(x),
+        advance: advanceOf,
+        typed: (x) => typed.has(x),
+        inherit: inheritance,
+        // 行の切れ目（同じ段落の行）の、手前の行の最後の字と、先の行の最初の字（残る字で見る：間の字・行は、すべて消える）
+        breaks: (a, b) => {
+          if (a.kind !== "old" || b.kind !== "old" || !(a.line < b.line) || a.k !== inkEdges[a.line]![1] || b.k !== inkEdges[b.line]![0]) return false;
+          for (let gi = a.line; gi < b.line; gi++) if (softAfter[gi] === null || (gi > a.line && inkEdges[gi]![0] >= 0)) return false;
+          return true;
+        },
+        beyond: decorations.map((dec) => (attached.beyond.get(dec) ?? []).flatMap((c) => itemOfChar.get(c) ?? [])),
+      },
+    ),
+  );
+
   const caretOf = (): { point: Vector; line: number; index: number } => {
     // 入れた文字列の終わり：前の要素の終わり。前が段落・行の切れ目なら、後ろの要素の行の始まり
     const before = next[caretAt - 1];
@@ -1065,8 +1175,9 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     };
     const graphics = page.graphics?.(origin.execution) ?? null;
     const read = (memory: FlowMemory | null) => {
-      if (!memory) return flowBelow(page, origin, page.pinned?.() ?? new Set(), page.pinnedGraphics?.(origin.execution) ?? new Set());
-      return flowBelow(page, { ...memory.origin, own: new Set([...origin.own, ...memory.origin.own]) }, page.pinned?.() ?? new Set(), page.pinnedGraphics?.(origin.execution) ?? new Set(), flowHomeOf(memory));
+      if (!memory) return flowBelow(page, origin, page.pinned?.() ?? new Set(), page.pinnedGraphics?.(origin.execution) ?? new Set(), undefined, attached);
+      const own = new Set([...origin.own, ...memory.origin.own]);
+      return flowBelow(page, { ...memory.origin, own }, page.pinned?.() ?? new Set(), page.pinnedGraphics?.(origin.execution) ?? new Set(), flowHomeOf(memory), attachedDecor(page, [...own], origin.execution, d, n));
     };
     // 覚えた流れ：同じコンテンツ・同じ向きの段落のもので、送ってあるものが、今も段落の外にあるとき（下の段落を
     // つないで、送ってあった行が段落の行になったら、今の配置から読み直す）。読み直した流れの層のものが覚えと
@@ -1333,7 +1444,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
   const sentBy = (carrier: number | undefined): readonly [number, number] | undefined => (carrier === undefined ? undefined : carriedGraphics.get(carrier));
   const sentShape = (i: number) => sentBy(sentGraphics?.ofShape.get(i));
   const sentImage = (i: number) => sentBy(sentGraphics?.ofImage.get(i));
-  const overlap = addedRows.some((r) => overlaps(page, r, d, n, new Set(group.map((g) => g.index)), movedLines, sentShape, sentImage, (i) => stretchedShapes.get(i)));
+  const overlap = addedRows.some((r) => overlaps(page, r, d, n, new Set(group.map((g) => g.index)), movedLines, sentShape, sentImage, (i) => stretchedShapes.get(i), attached.shapes));
   const outside = addedRows.some((r) => leaves(page, r, d, n));
 
   // キャレットのある行の終わりの、文書に書けない隙間
@@ -1388,7 +1499,162 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     }
     return [...cells].map(refOf);
   });
-  return { problem: null, patches, rejected, missing: new Map(), caret, caretAt: caretRowAt, lines: composed, shapes: composedShapes, prefer, open, anchor, added: rows.filter((r) => r.slot.own === null).length, overlap, outside, sent, carried: carriedLines, annotations: carriedAnnotations, graphics: carriedGraphics, borne: borneLines, stretched: stretchedShapes, moved: movedBlocks, stop, flow: flowed, trailing: last ? trailing : [], last, splits };
+  // 覚える飾り：覆えなかった字は、書き戻した後の探し方で
+  const decor: PlannedDecor = { ...redone.plan, kept: { shapes: redone.shapes, annotations: redone.annotations, beyond: redone.beyond.map((x) => ({ kind: x.kind, index: x.index, chars: x.items.filter(isCell).map(refOf) })) } };
+  return { problem: null, patches, rejected, missing: new Map(), caret, caretAt: caretRowAt, lines: composed, shapes: composedShapes, prefer, open, anchor, added: rows.filter((r) => r.slot.own === null).length, overlap, outside, sent, carried: carriedLines, annotations: carriedAnnotations, graphics: carriedGraphics, borne: borneLines, stretched: stretchedShapes, moved: movedBlocks, stop, decor, flow: flowed, trailing: last ? trailing : [], last, splits };
+}
+
+/**
+ * 行 lines（page.lines の番号。コンテンツの実行 execution の、向き d・n の行）の字に付いた飾り（decor.ts。部分の行は、
+ * lines の添字）と、その図形（shapes の番号）・図形の運び手（graphics の番号）・注釈（annotations() の番号）、覚えた
+ * 「覆っていない字」（ページの chars の番号）。覚えた飾りのある段落（前に組み直した段落）の行には、覚えた飾りだけが付く
+ */
+export function attachedDecor(page: ParagraphPage, lines: readonly number[], execution: number, d: Vector, n: Vector): { readonly decorations: readonly Decoration[]; readonly carriers: ReadonlySet<number>; readonly shapes: ReadonlySet<number>; readonly annotations: ReadonlySet<number>; readonly beyond: ReadonlyMap<Decoration, readonly number[]> } {
+  const graphics = page.graphics?.(execution) ?? null;
+  const own = lines.map((i) => page.lines[i]!);
+  // 行ごとの、段落の覚え
+  const memoryOf = new Map<number, DecorMemory | null>();
+  const memories = lines.map((i) => {
+    const p = page.decorMemory ? page.paragraphs.findIndex((list) => list.includes(i)) : -1;
+    if (p < 0) return null;
+    if (!memoryOf.has(p)) memoryOf.set(p, page.decorMemory!(p));
+    return memoryOf.get(p)!;
+  });
+  const sets = new Map<DecorMemory, { shapes: Set<number>; annotations: Set<number> }>();
+  for (const m of memories) if (m && !sets.has(m)) sets.set(m, { shapes: new Set(m.shapes), annotations: new Set(m.annotations) });
+  const remembers = (m: DecorMemory, c: DecorCandidate) => (c.kind === "shape" ? sets.get(m)!.shapes : sets.get(m)!.annotations).has(c.index);
+  const candidates = decorCandidates(page, graphics, own, d, n).map((c) => ([...sets.keys()].some((m) => remembers(m, c)) ? { ...c, known: true } : c));
+  const decorations = findDecorations(own, d, n, candidates, page.lines).filter((dec) => dec.pieces.every((p) => memories[p.line] === null || remembers(memories[p.line]!, dec)));
+  const beyond = new Map<Decoration, readonly number[]>();
+  for (const dec of decorations) {
+    const chars = [...sets.keys()].flatMap((m) => m.beyond.filter((x) => x.kind === dec.kind && x.index === dec.index).flatMap((x) => x.chars));
+    if (chars.length > 0) beyond.set(dec, chars);
+  }
+  return {
+    decorations,
+    carriers: new Set(decorations.flatMap((x) => (x.kind === "shape" ? [graphics!.ofShape.get(x.index)!] : []))),
+    shapes: new Set(decorations.flatMap((x) => (x.kind === "shape" ? [x.index] : []))),
+    annotations: new Set(decorations.flatMap((x) => (x.kind === "annotation" ? [x.index] : []))),
+    beyond,
+  };
+}
+
+/** 飾りかもしれないもの：段落のコンテンツの、単独で作り直せる図形と、範囲だけで場所の決まる注釈のうち、行の近くにあるもの */
+function decorCandidates(page: ParagraphPage, graphics: PageGraphics | null, lines: readonly EditableLine[], d: Vector, n: Vector): DecorCandidate[] {
+  const out: DecorCandidate[] = [];
+  if (lines.length === 0) return out;
+  // 行の近く（行送りの向きに、行の高さの中。行の向きに、行の端から端まで）
+  const size = Math.max(...lines.map((l) => l.line.size));
+  const span = { s0: Math.min(...lines.map((l) => l.stops[0] ?? 0)) - size, s1: Math.max(...lines.map((l) => l.stops[l.stops.length - 1] ?? 0)) + size, t0: Math.min(...lines.map((l) => l.baseline - l.ascent)) - size, t1: Math.max(...lines.map((l) => l.baseline + l.descent)) + size };
+  const near = (points: readonly number[]): boolean => {
+    for (let i = 0; i + 1 < points.length; i += 2) {
+      const s = points[i]! * d[0] + points[i + 1]! * d[1];
+      const t = points[i]! * n[0] + points[i + 1]! * n[1];
+      if (!(s >= span.s0 && s <= span.s1 && t >= span.t0 && t <= span.t1)) return false;
+    }
+    return points.length > 0;
+  };
+  if (graphics) {
+    for (const [i] of graphics.paths) {
+      const shape = page.text.shapes[i]!;
+      const carrier = graphics.carriers[graphics.ofShape.get(i) ?? -1];
+      if (!carrier || !carrier.movable || carrier.shapes.length !== 1 || carrier.images.length > 0 || carrier.executions.length > 0) continue;
+      if (!painted(shape) || shape.throughText || shape.mask !== null || shape.curves > 0) continue;
+      if (!near([shape.box[0], shape.box[1], shape.box[2], shape.box[3]])) continue;
+      const parts = subpaths(graphics, i);
+      const stroked = shape.stroke !== null && shape.stroke.alpha > 0;
+      // 線分は、線を引くときだけ見える
+      if (!parts || parts.length === 0 || (!stroked && parts.some((x) => x.points.length < 8))) continue;
+      out.push({ kind: "shape", index: i, parts: parts.map((x) => x.points), half: stroked ? shape.stroke!.width / 2 : 0, style: JSON.stringify([shape.fill, shape.stroke]) });
+    }
+  }
+  const upright = Math.abs(d[0]) < 1e-9 || Math.abs(d[1]) < 1e-9;
+  (page.annotations?.() ?? []).forEach((a, i) => {
+    if (!a.ref || !a.movable || !a.visible || !a.subtype || !DECOR_ANNOTATIONS.has(a.subtype)) return;
+    let parts: (readonly number[])[];
+    if (a.quads) parts = [...a.quads];
+    else {
+      // 範囲（/Rect）だけ：行の向きがページの縦か横なら、行の向きにそろった矩形。隅は、左上・右上・左下・右下
+      // （行の向きで見て）の順：四角が増えたとき、この順で /QuadPoints に書く
+      if (!upright) return;
+      const [x0, y0, x1, y1] = a.box;
+      const corners = [[x0, y0], [x1, y0], [x0, y1], [x1, y1]].map(([x, y]) => [x! * d[0] + y! * d[1], x! * n[0] + y! * n[1]]);
+      const [s0, s1, t0, t1] = [Math.min(...corners.map((c) => c[0]!)), Math.max(...corners.map((c) => c[0]!)), Math.min(...corners.map((c) => c[1]!)), Math.max(...corners.map((c) => c[1]!))];
+      parts = [[...point2(d, n, s0, t0), ...point2(d, n, s1, t0), ...point2(d, n, s0, t1), ...point2(d, n, s1, t1)]];
+    }
+    if (!parts.every(near)) return;
+    out.push({ kind: "annotation", index: i, parts, half: 0, style: a.style ?? `${a.subtype} ${i}` });
+  });
+  return out;
+}
+
+/** 字に付く注釈の種類：範囲（/Rect・/QuadPoints）だけで場所の決まる、字に重ねるもの（§12.5.6.5・§12.5.6.10） */
+const DECOR_ANNOTATIONS = new Set(["Link", "Highlight", "Underline", "StrikeOut", "Squiggly"]);
+
+/**
+ * 作り直す飾りを、書き戻す形に。覚えるもの（kept）の「覆えなかった字」は、項目のまま返す（beyond：字の、書き戻した
+ * 後の探し方は、字を置いてから決まる）
+ */
+function planDecor(page: ParagraphPage, decorations: readonly Decoration[], follow: boolean, d: Vector, n: Vector, changes: readonly DecorChange<Item>[]): { readonly plan: Omit<PlannedDecor, "kept">; readonly shapes: readonly number[]; readonly annotations: readonly number[]; readonly beyond: readonly { readonly kind: "shape" | "annotation"; readonly index: number; readonly items: readonly Item[] }[] } {
+  const attached = { shape: new Set(decorations.filter((x) => x.kind === "shape").map((x) => x.index)), annotation: new Set(decorations.filter((x) => x.kind === "annotation").map((x) => x.index)) };
+  const kept = () => ({ shapes: [...attached.shape].sort((a, b) => a - b), annotations: [...attached.annotation].sort((a, b) => a - b) });
+  if (changes.length === 0) return { plan: NO_DECOR, ...kept(), beyond: [] };
+  // 作り直さない（書き戻しが、決めたとおりにならなかった後のやり直し）：どれも、元の所に残す。残した飾りは、もう字に
+  // 付いていない（字は動いた）
+  if (!follow) {
+    for (const change of changes) attached[change.decoration.kind].delete(change.decoration.index);
+    return { plan: { ...NO_DECOR, left: changes.length }, ...kept(), beyond: [] };
+  }
+  const shapes = new Map<number, readonly { readonly like: number; readonly points: readonly number[] }[]>();
+  const annotations = new Map<number, readonly (readonly number[])[]>();
+  const drawn: { shape: number; from: (readonly [Vector, Vector, Vector, Vector])[]; to: (readonly [Vector, Vector, Vector, Vector])[] }[] = [];
+  const beyond: { kind: "shape" | "annotation"; index: number; items: readonly Item[] }[] = [];
+  let left = 0;
+  const quad = (r: DecorRect, half: number): readonly [Vector, Vector, Vector, Vector] => [point2(d, n, r.s0, r.t0 - half), point2(d, n, r.s1, r.t0 - half), point2(d, n, r.s1, r.t1 + half), point2(d, n, r.s0, r.t1 + half)];
+  const near = (u: number, v: number) => Math.abs(u - v) <= 1e-9 * Math.max(1, Math.abs(u), Math.abs(v));
+  for (const change of changes) {
+    const dec = change.decoration;
+    // 字が残らない：飾りごと消す
+    if (change.rects.length === 0) attached[dec.kind].delete(dec.index);
+    if (dec.kind === "shape") {
+      // 切り抜きの中に収まる所へだけ動かす（外へ出ると、見えなくなる）。動かせなければ、元の所に残す：もう、字に
+      // 付いていない
+      const clip = page.text.shapes[dec.index]!.clip;
+      const inside = (points: readonly number[]) => clip === null || points.every((v, k) => (k % 2 === 0 ? v >= clip[0] - dec.half && v <= clip[2] + dec.half : v >= clip[1] - dec.half && v <= clip[3] + dec.half));
+      if (!change.parts.every((x) => inside(x.points))) {
+        left++;
+        attached.shape.delete(dec.index);
+        continue;
+      }
+      shapes.set(dec.index, change.parts);
+      drawn.push({ shape: dec.index, from: dec.pieces.map((x) => quad(x.rect, dec.half)), to: change.rects.map((r) => quad(r, dec.half)) });
+      continue;
+    }
+    // 外観を持つ注釈は、範囲（/Rect）に合わせて描かれる：四角は1つ
+    if (page.annotations?.()[dec.index]?.drawn) {
+      // 元から四角が2つ以上：動かせない（元の所に残す。もう、字に付いていない）
+      if (dec.pieces.length !== 1) {
+        left++;
+        attached.annotation.delete(dec.index);
+        continue;
+      }
+      // 行をまたぐ：いちばん長い部分（同じ長さなら、前のもの）へ動かし、覆えなかった字を覚える
+      if (change.rects.length > 1) {
+        let best = 0;
+        change.rects.forEach((r, k) => {
+          if (r.s1 - r.s0 > change.rects[best]!.s1 - change.rects[best]!.s0 + 1e-9) best = k;
+        });
+        const covered = new Set(change.covers[best]!);
+        beyond.push({ kind: "annotation", index: dec.index, items: change.owned.filter((x) => !covered.has(x)) });
+        left++;
+        const [now, to] = [dec.pieces[0]!.rect, change.rects[best]!];
+        if (!(near(to.s0, now.s0) && near(to.s1, now.s1) && near(to.t0, now.t0) && near(to.t1, now.t1))) annotations.set(dec.index, [change.parts[best]!.points]);
+        continue;
+      }
+    }
+    annotations.set(dec.index, change.parts.map((x) => x.points));
+  }
+  return { plan: { shapes, annotations, drawn, left }, ...kept(), beyond };
 }
 
 /**
@@ -1788,6 +2054,8 @@ function overlaps(
   sentShape: (i: number) => readonly [number, number] | undefined = () => undefined,
   sentImage: (i: number) => readonly [number, number] | undefined = () => undefined,
   stretched: (i: number) => { readonly level: number; readonly by: number } | undefined = () => undefined,
+  /** 段落の字に付いた飾り（shapes の番号）：字と一緒に動く。重なりには数えない */
+  attached: ReadonlySet<number> = new Set(),
 ): boolean {
   const [s0, s1] = [row.start, row.end];
   const [t0, t1] = [row.slot.baseline - row.slot.ascent, row.slot.baseline + row.slot.descent];
@@ -1843,7 +2111,7 @@ function overlaps(
   };
   for (let i = 0; i < page.text.shapes.length; i++) {
     let shape = page.text.shapes[i]!;
-    if (!painted(shape)) continue;
+    if (!painted(shape) || attached.has(i)) continue;
     // 伸ばす図形は、伸ばした形で見る（境目より下の頂点が動く。範囲は、行送りの向きの先の端が動く）
     const pull = stretched(i);
     if (pull && pull.by !== 0) {

@@ -631,3 +631,101 @@ export function stretchPath(graphics: PageGraphics, shape: number, stretch: Stre
   }
   return { edits, actual };
 }
+
+/**
+ * 経路の部分（§8.5.2.1 の subpath）：m・re から、次の m・re の前まで。命令の範囲（first 〜 last − 1）と、頂点
+ * （ページのユーザー空間。x, y の並び：経路を作る命令の、座標の組の順。re は、四隅を x y・x+w y・x+w y+h・x y+h の順）
+ */
+export interface Subpath {
+  readonly first: number;
+  readonly last: number;
+  readonly points: readonly number[];
+}
+
+/**
+ * 図形 shape の経路を、部分に分ける。伸ばせる経路（graphics.paths）でない・曲線がある・読めない命令があれば null
+ */
+export function subpaths(graphics: PageGraphics, shape: number): Subpath[] | null {
+  const unit = graphics.paths.get(shape);
+  if (!unit) return null;
+  const m = unit.matrix;
+  const out: { first: number; last: number; points: number[] }[] = [];
+  const at = (x: number, y: number) => [x * m[0] + y * m[2] + m[4], x * m[1] + y * m[3] + m[5]];
+  for (let i = unit.first; i < unit.last; i++) {
+    const { operator, operands } = graphics.ops[i]!;
+    const current = out[out.length - 1];
+    if (operator === "h") {
+      if (!current) return null;
+      current.last = i + 1;
+      continue;
+    }
+    if (operator !== "m" && operator !== "l" && operator !== "re") return null;
+    const n = numbers(operands, operator === "re" ? 4 : 2);
+    if (!n) return null;
+    if (operator === "l") {
+      if (!current) return null;
+      current.points.push(...at(n[0]!, n[1]!));
+      current.last = i + 1;
+      continue;
+    }
+    const [x, y, w, h] = n as [number, number, number, number];
+    out.push({ first: i, last: i + 1, points: operator === "m" ? at(x, y) : [...at(x, y), ...at(x + w, y), ...at(x + w, y + h), ...at(x, y + h)] });
+  }
+  return out;
+}
+
+/**
+ * 図形 shape の経路を、部分ごとに作り直す書き換えと、書いた頂点（ユーザー空間。書く数は丸める）。parts は、手本に
+ * する部分（subpaths の番号）と、その頂点の新しい位置（ユーザー空間。手本の頂点と同じ順・同じ数）：手本と同じ命令の
+ * 並びで、数だけを替えて書く。parts が空なら、経路ごと（塗る命令も）外す。作り直せなければ null：re の四隅が、
+ * その座標系で、辺のそろった矩形にならない
+ */
+export function redrawPath(graphics: PageGraphics, shape: number, parts: readonly { readonly like: number; readonly points: readonly number[] }[]): { readonly edits: ContentEdit[]; readonly points: readonly (readonly number[])[] } | null {
+  const unit = graphics.paths.get(shape);
+  const subs = subpaths(graphics, shape);
+  if (!unit || !subs) return null;
+  const { ops } = graphics;
+  const bytes = (s: string) => Uint8Array.from(s, (ch) => ch.charCodeAt(0));
+  if (parts.length === 0) return { edits: [{ start: ops[unit.first]!.start, end: ops[unit.last]!.end, bytes: new Uint8Array(0) }], points: [] };
+  const m = unit.matrix;
+  const [a, b, c, d] = m;
+  const det = a * d - b * c;
+  const grid = gridOf(unit);
+  const round = (v: number) => Math.round(v * grid) / grid + 0;
+  /** ユーザー空間の点を、経路の座標系へ（丸めた値） */
+  const local = (x: number, y: number): [number, number] => [round(((x - m[4]) * d - (y - m[5]) * c) / det), round(((y - m[5]) * a - (x - m[4]) * b) / det)];
+  const user = (x: number, y: number): [number, number] => [x * a + y * c + m[4], x * b + y * d + m[5]];
+  const text: string[] = [];
+  const written: number[][] = [];
+  for (const part of parts) {
+    const sub = subs[part.like];
+    if (!sub || part.points.length !== sub.points.length) return null;
+    const points: number[] = [];
+    let k = 0;
+    for (let i = sub.first; i < sub.last; i++) {
+      const op = ops[i]!;
+      if (op.operator === "h") {
+        text.push("h");
+        continue;
+      }
+      if (op.operator === "re") {
+        const [p0, p1, p2, p3] = [0, 1, 2, 3].map((j) => local(part.points[k + 2 * j]!, part.points[k + 2 * j + 1]!)) as [[number, number], [number, number], [number, number], [number, number]];
+        k += 8;
+        // 四隅が、その座標系で矩形のまま（x y・x+w y・x+w y+h・x y+h）
+        const scale = Math.max(1, ...p0.map(Math.abs), ...p2.map(Math.abs));
+        const same = (u: number, v: number) => Math.abs(u - v) <= 2 / grid + 1e-12 * scale;
+        if (!same(p1[1], p0[1]) || !same(p3[0], p0[0]) || !same(p2[0], p1[0]) || !same(p2[1], p3[1])) return null;
+        const [x, y, w, h] = [p0[0], p0[1], round(p1[0] - p0[0]), round(p3[1] - p0[1])];
+        text.push(`${[x, y, w, h].map(formatNumber).join(" ")} re`);
+        points.push(...user(x, y), ...user(x + w, y), ...user(x + w, y + h), ...user(x, y + h));
+        continue;
+      }
+      const p = local(part.points[k]!, part.points[k + 1]!);
+      k += 2;
+      text.push(`${formatNumber(p[0])} ${formatNumber(p[1])} ${op.operator}`);
+      points.push(...user(p[0], p[1]));
+    }
+    written.push(points);
+  }
+  return { edits: [{ start: ops[unit.first]!.start, end: ops[unit.last - 1]!.end, bytes: bytes(text.join(" ")) }], points: written };
+}

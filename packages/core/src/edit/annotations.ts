@@ -5,7 +5,7 @@
 // 動く。分からない種類・辞書を置き換えられない注釈は、動かせない（流れを止める）。
 
 import type { PdfDocument } from "../document";
-import { PdfDict, PdfName, PdfRef, type PdfObject } from "../objects";
+import { PdfDict, PdfName, PdfRef, PdfString, type PdfObject } from "../objects";
 import type { Box } from "../text/extract";
 
 export interface PlacedAnnotation {
@@ -20,6 +20,16 @@ export interface PlacedAnnotation {
   readonly visible: boolean;
   /** 外観（/AP）を持つか：範囲に、何かを描く。持たない注釈（リンクなど）の範囲は、字の周りに余白を取った「場所」 */
   readonly drawn: boolean;
+  /**
+   * /QuadPoints（§12.5.6.5・§12.5.6.10）：範囲を作る四角（x y を4つずつ。ユーザー空間）。なければ・8 の倍数で
+   * なければ null（範囲は /Rect）
+   */
+  readonly quads: readonly (readonly number[])[] | null;
+  /**
+   * 見た目・働きの同じ注釈を見分ける文字列：種類と、リンクなら行き先（/A・/Dest）、ほかは色（/C）。行をまたぐ
+   * リンクは、行ごとの注釈が、同じ行き先を持つ
+   */
+  readonly style: string;
 }
 
 /**
@@ -47,6 +57,20 @@ function lists(doc: PdfDocument, o: PdfObject | undefined): number[][] | null {
   if (!Array.isArray(v)) return null;
   const out = v.map((x) => pairs(doc, x));
   return out.every((x) => x !== null) ? (out as number[][]) : null;
+}
+
+/** 値を、比べられる文字列に（参照は辿る。depth より深い所は、参照の番号・種類だけ） */
+function canonical(doc: PdfDocument, o: PdfObject | undefined, depth: number): string {
+  if (o === undefined) return "-";
+  if (o instanceof PdfRef && depth <= 0) return `R${o.num}.${o.gen}`;
+  const v = doc.resolve(o);
+  if (v === null || v === undefined) return "null";
+  if (typeof v === "number" || typeof v === "boolean") return String(v);
+  if (v instanceof PdfName) return `/${v.name}`;
+  if (v instanceof PdfString) return `(${Array.from(v.bytes).join(",")})`;
+  if (Array.isArray(v)) return depth <= 0 ? "[…]" : `[${v.map((x) => canonical(doc, x, depth - 1)).join(" ")}]`;
+  if (v instanceof PdfDict) return depth <= 0 ? "<<…>>" : `<<${[...v.map.keys()].sort().map((k) => `/${k} ${canonical(doc, v.map.get(k), depth - 1)}`).join(" ")}>>`;
+  return "stream";
 }
 
 /** ページの注釈（/Annots の順。ポップアップの窓と、範囲のない注釈を除く）。同じ辞書は一度だけ */
@@ -79,7 +103,10 @@ export function pageAnnotations(doc: PdfDocument, page: PdfDict): PlacedAnnotati
       FLAT.every((k) => annot.get(k) === undefined || pairs(doc, annot.get(k)) !== null) &&
       NESTED.every((k) => annot.get(k) === undefined || lists(doc, annot.get(k)) !== null);
     const drawn = doc.resolve(annot.get("AP")) instanceof PdfDict;
-    out.push({ ref: item instanceof PdfRef ? item : null, subtype, box, movable, visible, drawn });
+    const flat = annot.get("QuadPoints") === undefined ? null : pairs(doc, annot.get("QuadPoints"));
+    const quads = flat && flat.length > 0 && flat.length % 8 === 0 ? Array.from({ length: flat.length / 8 }, (_, q) => flat.slice(8 * q, 8 * q + 8)) : null;
+    const style = `${subtype} ${subtype === "Link" ? `${canonical(doc, annot.get("A"), 4)} ${canonical(doc, annot.get("Dest"), 4)}` : canonical(doc, annot.get("C"), 2)}`;
+    out.push({ ref: item instanceof PdfRef ? item : null, subtype, box, movable, visible, drawn, quads, style });
   }
   return out;
 }
@@ -101,5 +128,43 @@ export function shiftedAnnotation(doc: PdfDocument, annot: PdfDict, dx: number, 
     const n = annot.get(k) === undefined ? null : lists(doc, annot.get(k));
     if (n) map.set(k, n.map(move));
   }
+  return new PdfDict(map);
+}
+
+/**
+ * 注釈の辞書を、範囲を quads（四角ごとに、x y を4つ。ユーザー空間）に替えたもの。/Rect は、四角のすべてを囲む矩形に、
+ * 元の余白（元の /Rect − 元の /QuadPoints を囲む矩形。辺ごとに、外でも内でも）を足したもの：作った側の決めた関係を
+ * 変えない（/Rect が四角より狭い注釈を、囲むように直すと、四角を無視していた表示が、変わる。打って消せば、元の数）。/QuadPoints は、四角が2つ以上か、
+ * 前からあるときに書く。リンク（§12.5.6.5：/QuadPoints は任意）の四角が1つで、/Rect と同じ矩形なら、書かない
+ * （行をまたいだリンクが1行に戻ったとき、元の辞書に戻る）。数は 10 億分の 1 の位に丸める。
+ * 外観（/AP）は、/Rect に合わせて伸び縮みして描かれる（§12.5.5 の算法 8.1）：外観を持つ注釈の余白は、四角と同じ
+ * 割合で伸び縮みさせる（外観の中の、四角に当たる所が、新しい四角に重なる）
+ */
+export function reshapedAnnotation(doc: PdfDocument, annot: PdfDict, quads: readonly (readonly number[])[]): PdfDict {
+  const round = (v: number) => Math.round(v * 1e9) / 1e9 + 0;
+  const bounds = (flat: readonly number[]): [number, number, number, number] => {
+    const xs = flat.filter((_, i) => i % 2 === 0);
+    const ys = flat.filter((_, i) => i % 2 === 1);
+    return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+  };
+  const flat = quads.flatMap((q) => q.map(round));
+  const box = bounds(flat);
+  // 元の余白：/Rect − 元の四角を囲む矩形（辺ごと）
+  const rect = pairs(doc, annot.get("Rect"));
+  const old = annot.get("QuadPoints") === undefined ? null : pairs(doc, annot.get("QuadPoints"));
+  if (rect && rect.length === 4 && old && old.length >= 8) {
+    const [was, inner] = [bounds(rect), bounds(old)];
+    const drawn = annot.get("AP") !== undefined;
+    const ratio = [0, 1].map((axis) => (drawn && inner[axis + 2]! - inner[axis]! > 0 ? (box[axis + 2]! - box[axis]!) / (inner[axis + 2]! - inner[axis]!) : 1));
+    const margins = [0, 1, 2, 3].map((k) => (was[k]! - inner[k]!) * ratio[k % 2]!);
+    for (let k = 0; k < 4; k++) box[k] = round(box[k]! + margins[k]!);
+  }
+  const map = new Map(annot.map);
+  map.set("Rect", box);
+  const type = doc.resolve(annot.get("Subtype"));
+  const corners = new Set(quads.length === 1 ? [0, 2, 4, 6].map((k) => `${flat[k]} ${flat[k + 1]}`) : []);
+  const redundant = type instanceof PdfName && type.name === "Link" && quads.length === 1 && [`${box[0]} ${box[1]}`, `${box[2]} ${box[1]}`, `${box[2]} ${box[3]}`, `${box[0]} ${box[3]}`].every((c) => corners.has(c));
+  if (redundant) map.delete("QuadPoints");
+  else if (annot.get("QuadPoints") !== undefined || quads.length > 1) map.set("QuadPoints", flat);
   return new PdfDict(map);
 }

@@ -1039,11 +1039,12 @@ describe("sending what follows a paragraph", () => {
     });
 
     it("leaves the underline of the last line with the line, and sends a rule that is wider than the line", () => {
-      // 最後の行（664）の語 "qqqq."（142〜172）の下線（662.5）：行のもの。下のものとして送ると、字から離れる
-      const underlined = page("0.5 w 142 662.5 m 172 662.5 l S");
+      // 最後の行（664）の語 "pppppp"（100〜136）の下線（662.5）：行のもの。下のものとして送ると、字から離れる
+      // （後ろに足した字は、下線のない "qqqq." の続き：下線は、そのまま。下線の語に続けて打つ場合は decor.test.ts）
+      const underlined = page("0.5 w 100 662.5 m 136 662.5 l S");
       expect(grow(underlined)).toMatchObject({ changed: true, added: 1, overlap: false, sent: 12 });
       expect(where(underlined, "Caption")).toEqual([100, 628]);
-      expect(boxes(underlined)).toEqual([[142, 662.5, 172, 662.5]]);
+      expect(boxes(underlined)).toEqual([[100, 662.5, 136, 662.5]]);
       // 行より広い罫線（100〜244。段落の下の線）は、下のもの
       const ruled = page("0.5 w 100 660 m 244 660 l S");
       expect(grow(ruled)).toMatchObject({ changed: true, added: 1, overlap: false, sent: 12 });
@@ -1093,20 +1094,21 @@ describe("sending what follows a paragraph", () => {
     };
 
     it("sends the annotations over the lines it sends along with them", () => {
-      // 段落の最後の行のリンク（字の周りに余白）・次の段落の行のリンク（範囲と、四辺形）・見出しの上の書き込み（線）
+      // 段落の最後の行の語 "pppppp" のリンク（字の周りに余白）・次の段落の行のリンク（範囲と、四辺形）・見出しの上の
+      // 書き込み（線）
       const objects: Objects = {
-        30: "<< /Type /Annot /Subtype /Link /Rect [98 661 174 674] /Border [0 0 1] >>",
+        30: "<< /Type /Annot /Subtype /Link /Rect [98 661 138 674] /Border [0 0 1] >>",
         31: "<< /Type /Annot /Subtype /Link /Rect [98 637 228 650] /QuadPoints [100 648 226 648 100 638 226 638] >>",
         32: "<< /Type /Annot /Subtype /Ink /Rect [98 596 146 610] /InkList [[100 598 144 598] [100 608 144 608]] >>",
         33: "<< /Type /Annot /Subtype /Popup /Rect [300 500 400 640] >>",
       };
       const editor = withAnnotations(`${body} ${next}`, "30 0 R 31 0 R 32 0 R 33 0 R", objects);
       const before = boxes(editor);
-      expect(before).toEqual([[98, 661, 174, 674], [98, 637, 228, 650], [98, 596, 146, 610]]);
+      expect(before).toEqual([[98, 661, 138, 674], [98, 637, 228, 650], [98, 596, 146, 610]]);
       expect(insert(editor, "qqqq.", ONE, 5)).toMatchObject({ changed: true, added: 1, overlap: false, sent: 12 });
       expect([where(editor, "Second"), where(editor, "Heading")]).toEqual([[100, 628], [100, 588]]);
       // 段落の行のリンクは、そのまま。送った行のリンクと書き込みは、行と同じだけ下へ
-      expect(boxes(editor)).toEqual([[98, 661, 174, 674], [98, 625, 228, 638], [98, 584, 146, 598]]);
+      expect(boxes(editor)).toEqual([[98, 661, 138, 674], [98, 625, 228, 638], [98, 584, 146, 598]]);
       expect(numbers(editor, 31, "QuadPoints")).toEqual([100, 636, 226, 636, 100, 626, 226, 626]);
       expect(numbers(editor, 32, "InkList")).toEqual([100, 586, 144, 586, 100, 596, 144, 596]);
       expect(numbers(editor, 33, "Rect")).toEqual([300, 500, 400, 640]);
@@ -1117,7 +1119,7 @@ describe("sending what follows a paragraph", () => {
       expect(boxes(editor)).toEqual(before);
       expect(numbers(editor, 31, "QuadPoints")).toEqual([100, 648, 226, 648, 100, 638, 226, 638]);
       expect(editor.redo()).toBe(true);
-      expect(boxes(editor)).toEqual([[98, 661, 174, 674], [98, 625, 228, 638], [98, 584, 146, 598]]);
+      expect(boxes(editor)).toEqual([[98, 661, 138, 674], [98, 625, 228, 638], [98, 584, 146, 598]]);
     });
 
     it("sends an annotation with the appearance it draws", () => {
