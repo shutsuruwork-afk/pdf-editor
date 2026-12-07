@@ -80,6 +80,30 @@ export class Lexer {
   private readNumber(): Token {
     const d = this.data;
     const start = this.pos;
+    // 速い道：符号1つまで・数字・小数点1つまでの、ふつうの数（コンテンツの被演算子のほとんど）。文字列を作らずに読む。
+    // 値は下の読み方と同じ：数字が15桁まで（2^53 未満の整数）で小数点以下が22桁まで（10^k が正確）なら、
+    // 整数 ÷ 10^k は、IEEE の割り算で正しく丸めた値で、parseFloat と同じになる
+    let p = start;
+    const negative = d[p] === 0x2d;
+    if (negative || d[p] === 0x2b) p++;
+    let whole = 0;
+    let digits = 0;
+    let fraction = -1;
+    for (; p < d.length; p++) {
+      const c = d[p]!;
+      if (c >= 0x30 && c <= 0x39) {
+        whole = whole * 10 + (c - 0x30);
+        digits++;
+        if (fraction >= 0) fraction++;
+      } else if (c === 0x2e && fraction < 0) fraction = 0;
+      else break;
+    }
+    const after = d[p];
+    if (digits > 0 && digits <= 15 && fraction <= 22 && after !== 0x2b && after !== 0x2d && after !== 0x2e && after !== 0x65 && after !== 0x45) {
+      this.pos = p;
+      const magnitude = fraction > 0 ? whole / 10 ** fraction : whole;
+      return { type: "number", value: negative ? -magnitude : magnitude, integer: fraction < 0 };
+    }
     while (this.pos < d.length) {
       const c = d[this.pos]!;
       if ((c >= 0x30 && c <= 0x39) || c === 0x2b || c === 0x2d || c === 0x2e) this.pos++;
@@ -204,6 +228,24 @@ export class Lexer {
       this.pos++;
     }
     if (this.pos === start) this.pos++; // 進まない場合も必ず1バイト進める（無限ループ防止）
-    return { type: "keyword", value: latin1(d.subarray(start, this.pos)) };
+    const n = this.pos - start;
+    return { type: "keyword", value: n <= 3 ? shortKeyword(d, start, n) : latin1(d.subarray(start, this.pos)) };
   }
+}
+
+/**
+ * 3バイトまでの字句（演算子のほとんど：Tf・TJ・re・cm…）の文字列。同じものは同じ文字列を使う（字句ごとに文字列を
+ * 作らない）。覚える数には上限を置く（壊れた・悪意のある入力で、覚えるものが際限なく増えない）
+ */
+const SHORT_KEYWORDS = new Map<number, string>();
+const MAX_SHORT_KEYWORDS = 4096;
+function shortKeyword(d: Uint8Array, start: number, n: number): string {
+  let key = n;
+  for (let i = 0; i < 3; i++) key = key * 256 + (i < n ? d[start + i]! : 0);
+  let s = SHORT_KEYWORDS.get(key);
+  if (s === undefined) {
+    s = n === 1 ? String.fromCharCode(d[start]!) : n === 2 ? String.fromCharCode(d[start]!, d[start + 1]!) : String.fromCharCode(d[start]!, d[start + 1]!, d[start + 2]!);
+    if (SHORT_KEYWORDS.size < MAX_SHORT_KEYWORDS) SHORT_KEYWORDS.set(key, s);
+  }
+  return s;
 }

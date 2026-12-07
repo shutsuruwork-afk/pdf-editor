@@ -31,3 +31,7 @@
 - 手元で確かめるときは、`pdf-editor-audit` を作業ディレクトリの外に読み取り専用で clone し、`bash <clone>/run.sh <pdf-editor のパス>` を実行する。
 - 監査テストは監査役の管轄。実装者は変更しない・弱めない・回避しない（CI 設定から外すことも含む）。
 - 監査テストと食い違ったら、pdf-editor に `audit` ラベルの issue を立てて監査役の判断を待つ。
+- gate の一部（gate のテスト・補助・見本・基準表 `test/corpus/*.tsv`・promote.yml・corpus.sh・vitest.config・scripts）は、
+  監査役が指紋で管理する（pdf-editor-audit の `gate/managed.json`）。変える・消すときは、ブランチの段階で `audit` の
+  issue で承認を求め（ブランチかコミットと、理由。基準表なら、どの行がなぜ変わるか）、待つあいだは別の作業を進める。
+  一覧にない gate のテストを足すのは承認なしでよい。

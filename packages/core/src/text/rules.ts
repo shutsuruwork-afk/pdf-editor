@@ -12,7 +12,7 @@
 //
 // 軸は使う側が決める（行の向き）。斜めの行の表も、行の向きを軸にすれば同じに読める。
 
-import type { Color } from "./color";
+import { sameColor, type Color } from "./color";
 import type { Box, PageShape } from "./extract";
 
 export interface Rule {
@@ -265,6 +265,39 @@ interface Found {
  * 座標（axis が [1, 0] なら、ユーザー空間そのもの）。
  */
 export function pageRules(shapes: readonly PageShape[], options: RuleOptions = {}): Rule[] {
+  // 前に同じ図形・同じ向き・同じ範囲で求めていれば、それを使う：編集のたびにページを読み直すと、変わるのは字だけで
+  // 図形は同じ（図形の多いページで、罫線を求め直すのは重い。線分1万で、1回 50ms ほど）
+  const [axis, bounds] = [options.axis ?? null, options.bounds ?? null];
+  const known = rememberedRules.find((m) => sameVector(m.axis, axis) && sameBox(m.bounds, bounds) && sameRuleShapes(m.shapes, shapes));
+  if (known) return [...known.rules];
+  const rules = findRules(shapes, options);
+  rememberedRules.unshift({ shapes, axis, bounds, rules });
+  if (rememberedRules.length > 4) rememberedRules.pop();
+  return [...rules];
+}
+
+const rememberedRules: { shapes: readonly PageShape[]; axis: readonly [number, number] | null; bounds: Box | null; rules: Rule[] }[] = [];
+
+const sameVector = (a: readonly number[] | null, b: readonly number[] | null) => a === b || (!!a && !!b && a.length === b.length && a.every((v, i) => v === b[i]));
+const sameBox = sameVector;
+
+/** 罫線を求めるのに使う図形の項目（pageRules が読むもの）が、すべて同じか */
+function sameRuleShapes(a: readonly PageShape[], b: readonly PageShape[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const [p, q] = [a[i]!, b[i]!];
+    if (p === q) continue;
+    if (p.hidden !== q.hidden || p.throughText !== q.throughText || p.curves !== q.curves || !sameVector(p.lines, q.lines) || !sameVector(p.clip, q.clip)) return false;
+    const [f, g] = [p.fill, q.fill];
+    if (f !== g && (!f || !g || f.alpha !== g.alpha || f.evenOdd !== g.evenOdd || !sameColor(f.color, g.color))) return false;
+    const [s, t] = [p.stroke, q.stroke];
+    if (s !== t && (!s || !t || s.alpha !== t.alpha || s.width !== t.width || !sameColor(s.color, t.color))) return false;
+  }
+  return true;
+}
+
+function findRules(shapes: readonly PageShape[], options: RuleOptions): Rule[] {
   const [ax, ay] = options.axis ?? [1, 0];
   const turned = ax !== 1 || ay !== 0;
   // 軸の座標へ。縦横の辺は、座標がちょうど等しくなるように丸める（回した後の誤差で、縦横でなくなるのを防ぐ）

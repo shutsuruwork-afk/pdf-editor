@@ -2,7 +2,7 @@
 // 文書を持つ流れ（Web Worker）。文書の読み込み・字と行の解析・編集・書き出しを、すべてここで行う：どれも、大きな
 // 文書・字や図形の多いページでは 0.1〜0.5 秒かかり、画面の流れで行うと、そのあいだ画面が固まる（入力にも応えない）。
 // 編集の状態（EditSession）も、ここに置く。画面の流れ（client.ts）は、操作を送り、編集の状態とページの写しを受け取る。
-import { OutlineTable, PdfDocument, PdfError, loadPredefined, pageView, predefinedResources, sameViewLine, type EditableLine, type PageViewData } from "@pdf-editor/core";
+import { DocumentEditor, OutlineTable, PdfDocument, PdfError, loadPredefined, pageView, predefinedResources, sameViewLine, type EditableLine, type PageViewData } from "@pdf-editor/core";
 import { setOnMeasure, timed } from "../perf";
 import { lineKey } from "./lines";
 import type { DocInfo, FromWorker, LocalFontInfo, SentView, ToWorker } from "./protocol";
@@ -150,6 +150,47 @@ function installLocalFonts(): void {
   };
 }
 
+/**
+ * 最初の1字の編集を待たせないための下ごしらえ：はじめて通る処理（読み込み・行の推定・段落の組み直し・書き戻し・確かめ）
+ * は、2度目以降の2〜3倍かかる（手紙で 1字目 61ms、2字目から 21〜28ms）。編集を始めて手が空いたら、小さな見本の文書
+ * （利用者の文書とは別のもの）で何度か編集して、処理を温めておく。利用者の文書・編集の状態には触れない
+ */
+const WARM_AFTER = 300;
+function warmUp(): void {
+  const lines = ["Warm up the editor so that the first character", "typed into a paragraph shows at once, as the", "rest of the typing does."];
+  const text = lines.map((l, i) => `BT /F1 11 Tf 72 ${700 - 14 * i} Td (${l}) Tj ET`).join("\n");
+  const content = `${text}\n0 0 1 rg 72 600 200 1 re f`;
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+    `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+  ];
+  let pdf = "%PDF-1.7\n";
+  const offsets: number[] = [];
+  objects.forEach((o, i) => {
+    offsets.push(pdf.length);
+    pdf += `${i + 1} 0 obj\n${o}\nendobj\n`;
+  });
+  const xref = pdf.length;
+  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.map((o) => `${String(o).padStart(10, "0")} 00000 n \n`).join("")}`;
+  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  try {
+    const editor = new DocumentEditor(PdfDocument.load(Uint8Array.from(pdf, (c) => c.charCodeAt(0))));
+    for (let k = 0; k < 3; k++) {
+      const page = editor.page(0);
+      const r = page.edit({ line: 0, index: 0 }, { line: 0, index: 0 }, "m");
+      pageView(editor.page(0), [0, 1, 2]);
+      if (!r.changed) break;
+    }
+    editor.undo();
+    editor.page(0);
+  } catch {
+    // 下ごしらえが失敗しても、編集には関わらない
+  }
+}
+
 const reply = (id: number, value: unknown, transfer: Transferable[] = []) => post({ type: "reply", id, value }, transfer);
 const fail = (id: number, e: unknown) => post({ type: "reply", id, value: null, error: e instanceof Error ? e.message : String(e) });
 
@@ -181,6 +222,7 @@ scope.onmessage = (event: MessageEvent<ToWorker>) => {
           session.similar = similar;
           session.subscribe(publish);
           reply(m.id, session.getSnapshot());
+          setTimeout(warmUp, WARM_AFTER);
         },
         (e: unknown) => fail(m.id, e),
       );

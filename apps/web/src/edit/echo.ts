@@ -10,7 +10,7 @@
 // 塗る（字の下の飾りは、ページの画の写しに。字の上の飾りは、字形の上に）。
 // 確かに描けないとき（字形の分からない書体・塗り以外の描き方・背景が一色でない・傾いたかたまり・色の分からない
 // 飾り）は何も描かず、描き直しを待つ。
-import { PLAIN_MARGIN, type Vector } from "@pdf-editor/core";
+import { PLAIN_MARGIN, type EditableLine, type Vector } from "@pdf-editor/core";
 import type { PageView } from "./client";
 import type { PageGeometry } from "../view/PdfView";
 import { cssColor, exactColor } from "./color";
@@ -484,6 +484,16 @@ let sampledBefore: { canvas: HTMLCanvasElement; rendered: number; colors: Map<st
  * 範囲（regions：表示の座標の点の集まり。それぞれを囲む矩形）ごとの、ページの画の背景の色とインクの色。背景が一色で
  * ない範囲は null。画を読めなければ、全体が null。画素は、全部の範囲を囲む矩形を1度に読む
  */
+/**
+ * 行（ユーザー空間の行の枠。lineQuad）の背景とインクの色を、ページの画から先に読んでおく：キャレットを置いた段落の
+ * 行は、打つと消す行になる。最初の1字の映しで画素を読まずに済む（読んだ色は、映しが使うのと同じ範囲で覚える）
+ */
+export function warmColors(lines: readonly EditableLine[], geometry: PageGeometry): void {
+  const [a, b, c, d, e, f] = geometry.toView;
+  const toView = (p: Vector): Vector => [a * p[0] + c * p[1] + e, b * p[0] + d * p[1] + f];
+  if (geometry.rendered !== null) sampleColors(geometry.canvas(), lines.map((l) => lineQuad(l).map(toView)), geometry.rendered);
+}
+
 function sampleColors(canvas: HTMLCanvasElement | null, regions: readonly Vector[][], rendered: number): (Colors | null)[] | null {
   if (!canvas) return null;
   if (regions.length === 0) return [];
@@ -522,41 +532,60 @@ function readColors(canvas: HTMLCanvasElement, boxes: readonly (readonly [number
   return rects.map((r) => (r[2] > r[0] && r[3] > r[1] ? colorsIn(all, width, r[0] - x0, r[1] - y0, r[2] - x0, r[3] - y0) : null));
 }
 
-/** 読んだ画素（all。1行が width 画素）の、矩形 [x0, x1) × [y0, y1) の中の、背景の色とインクの色 */
+/**
+ * 読んだ画素（all。1行が width 画素）の、矩形 [x0, x1) × [y0, y1) の中の、背景の色とインクの色。色は 16 段に丸めて
+ * 数え（段の番号は12ビット）、最も多い段が背景（同じ数なら先に出てきた段）。インクは、背景から十分に離れた画素の
+ * うち、最も多い段。どちらも、その段の画素の平均（打つたびに読むので、型付きの表で数え、画素を2度だけ回る）
+ */
+const allCounts = new Int32Array(4096);
+const allFirst = new Int32Array(4096);
+const allSums = new Float64Array(4096 * 3);
+const farCounts = new Int32Array(4096);
+const farFirst = new Int32Array(4096);
 function colorsIn(all: Uint8ClampedArray, width: number, x0: number, y0: number, x1: number, y1: number): Colors | null {
-  const data = new Uint8ClampedArray((x1 - x0) * (y1 - y0) * 4);
-  for (let y = y0; y < y1; y++) data.set(all.subarray((y * width + x0) * 4, (y * width + x1) * 4), (y - y0) * (x1 - x0) * 4);
-  // 色を 16 段に丸めて数える
-  const counts = new Map<number, number>();
-  const total = data.length / 4;
-  for (let i = 0; i < data.length; i += 4) {
-    const key = ((data[i]! >> 4) << 8) | ((data[i + 1]! >> 4) << 4) | (data[i + 2]! >> 4);
-    counts.set(key, (counts.get(key) ?? 0) + 1);
-  }
-  let [bgKey, bgCount] = [-1, 0];
-  for (const [k, n] of counts) if (n > bgCount) [bgKey, bgCount] = [k, n];
-  if (bgCount / total < UNIFORM) return null;
-  // 背景：その段の画素の平均。インク：背景から十分に離れた画素のうち、最も多い段の平均
-  const mean = (match: (r: number, g: number, b: number) => boolean): [number, number, number] | null => {
-    let [r, g, b, n] = [0, 0, 0, 0];
-    for (let i = 0; i < data.length; i += 4) {
-      if (!match(data[i]!, data[i + 1]!, data[i + 2]!)) continue;
-      [r, g, b, n] = [r + data[i]!, g + data[i + 1]!, b + data[i + 2]!, n + 1];
+  const total = (x1 - x0) * (y1 - y0);
+  /** 最も多い段（同じ数なら先に出てきた段）。なければ -1 */
+  const most = (counts: Int32Array, first: Int32Array) => {
+    let best = -1;
+    for (let k = 0; k < 4096; k++) {
+      const n = counts[k]!;
+      if (n > 0 && (best < 0 || n > counts[best]! || (n === counts[best]! && first[k]! < first[best]!))) best = k;
     }
-    return n > 0 ? [r / n, g / n, b / n] : null;
+    return best;
   };
-  const bucket = (r: number, g: number, b: number) => ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4);
-  const background = mean((r, g, b) => bucket(r, g, b) === bgKey)!;
-  const far = (r: number, g: number, b: number) => Math.abs(r - background[0]) + Math.abs(g - background[1]) + Math.abs(b - background[2]) > INK_DISTANCE;
-  const inkCounts = new Map<number, number>();
-  for (let i = 0; i < data.length; i += 4) {
-    if (!far(data[i]!, data[i + 1]!, data[i + 2]!)) continue;
-    const k = bucket(data[i]!, data[i + 1]!, data[i + 2]!);
-    inkCounts.set(k, (inkCounts.get(k) ?? 0) + 1);
+  const meanOf = (k: number): [number, number, number] => [allSums[k * 3]! / allCounts[k]!, allSums[k * 3 + 1]! / allCounts[k]!, allSums[k * 3 + 2]! / allCounts[k]!];
+  // 1度目：すべての画素を段ごとに数え、段ごとの和をとる
+  allCounts.fill(0);
+  allSums.fill(0);
+  let seen = 0;
+  for (let y = y0; y < y1; y++) {
+    for (let i = (y * width + x0) * 4, end = (y * width + x1) * 4; i < end; i += 4) {
+      const [r, g, b] = [all[i]!, all[i + 1]!, all[i + 2]!];
+      const k = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4);
+      if (allCounts[k] === 0) allFirst[k] = seen++;
+      allCounts[k] = allCounts[k]! + 1;
+      allSums[k * 3] = allSums[k * 3]! + r;
+      allSums[k * 3 + 1] = allSums[k * 3 + 1]! + g;
+      allSums[k * 3 + 2] = allSums[k * 3 + 2]! + b;
+    }
   }
-  let [inkKey, inkCount] = [-1, 0];
-  for (const [k, n] of inkCounts) if (n > inkCount) [inkKey, inkCount] = [k, n];
-  const ink = inkKey >= 0 ? mean((r, g, b) => bucket(r, g, b) === inkKey)! : ([0, 0, 0] as [number, number, number]);
+  const bgKey = most(allCounts, allFirst);
+  if (bgKey < 0 || allCounts[bgKey]! / total < UNIFORM) return null;
+  const background = meanOf(bgKey);
+  // 2度目：背景から十分に離れた画素を、段ごとに数える。インクは、その最も多い段の（すべての画素の）平均
+  farCounts.fill(0);
+  seen = 0;
+  for (let y = y0; y < y1; y++) {
+    for (let i = (y * width + x0) * 4, end = (y * width + x1) * 4; i < end; i += 4) {
+      const [r, g, b] = [all[i]!, all[i + 1]!, all[i + 2]!];
+      if (!(Math.abs(r - background[0]) + Math.abs(g - background[1]) + Math.abs(b - background[2]) > INK_DISTANCE)) continue;
+      const k = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4);
+      if (farCounts[k] === 0) farFirst[k] = seen++;
+      farCounts[k] = farCounts[k]! + 1;
+    }
+  }
+  const inkKey = most(farCounts, farFirst);
+  const ink = inkKey >= 0 ? meanOf(inkKey) : ([0, 0, 0] as [number, number, number]);
   const css3 = (v: readonly number[]) => `rgb(${v.map((x) => Math.round(x)).join(",")})`;
   return { background: css3(background), ink: css3(ink) };
 }

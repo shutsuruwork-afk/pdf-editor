@@ -5,7 +5,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { EditableLine, Vector } from "@pdf-editor/core";
 import type { PageGeometry } from "../view/PdfView";
-import { drawEcho, paintEcho } from "./echo";
+import { drawEcho, paintEcho, warmColors } from "./echo";
 import { timed } from "../perf";
 import { PageView, type SessionClient } from "./client";
 import { ordered } from "./lines";
@@ -112,6 +112,21 @@ export function PageOverlay({ session, page, geometry }: Props) {
   useEffect(() => {
     if (visible) session.page(page);
   }, [session, page, visible, snap.revision]);
+
+  // キャレットを置いた段落の行の色を、手が空いたときに先に読んでおく（最初の1字の映しを待たせない：echo.ts の warmColors）
+  const paragraph = selection && editor ? editor.paragraphOf(selection.focus.line) : -1;
+  useEffect(() => {
+    if (!editor || paragraph < 0 || geometry.rendered === null) return;
+    const rows = (editor.paragraphs[paragraph] ?? []).map((i) => editor.lines[i]!).filter(Boolean);
+    const run = () => warmColors(rows, geometry);
+    if (typeof requestIdleCallback === "function") {
+      const id = requestIdleCallback(run, { timeout: 500 });
+      return () => cancelIdleCallback(id);
+    }
+    const id = setTimeout(run, 50);
+    return () => clearTimeout(id);
+    // geometry は描き直すたびに新しい：中身（a〜f と rendered）で比べる
+  }, [editor, paragraph, geometry.rendered, a, b, c, d, e, f]);
 
   // 入力を受ける textarea に、キャレットがある間はフォーカスを置く
   useEffect(() => {
