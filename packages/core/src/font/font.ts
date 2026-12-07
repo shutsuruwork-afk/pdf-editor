@@ -13,7 +13,7 @@ import { collectionUnicode, predefinedCMap, predefinedCMapCollection, systemInfo
 import { cffPresence, glyfPresence, type1Presence, type GlyphPresence } from "./presence";
 import type { Type1Program } from "./type1";
 import { FontProgramCache, cffEncodingNames, sfntUnicodes, symbolicTrueTypeGlyph, trueTypeGlyphOfName, type FontProgram } from "./program";
-import { pdfjsGlyphs, popplerGlyphs, type SimpleTrueType } from "./viewers";
+import { pdfiumGlyphs, pdfjsGlyphs, popplerGlyphs, type SimpleTrueType } from "./viewers";
 import type { Sfnt } from "./sfnt";
 import type { Cff } from "./cff";
 
@@ -245,10 +245,11 @@ function simpleFont(doc: PdfDocument, dict: PdfDict, subtype: string | null, pro
     if (kind !== "TrueType" || !sfnt || !glyfPresence(sfnt)) return true;
     if (!alike) {
       const input = simpleTrueTypeInput(doc, dict, sfnt, toUnicode ? (c) => toUnicode.get(c) : null);
-      const [poppler, pdfjs] = [popplerGlyphs(input), pdfjsGlyphs(input)];
+      // PDFium（Chrome）がプログラムを開かない書体は、どの字も代わりの書体で描かれる（打った字だけが違って見えはしない）
+      const [poppler, pdfjs, pdfium] = [popplerGlyphs(input), pdfjsGlyphs(input), pdfiumGlyphs(input)];
       alike = glyphs.map((x) => {
         const ours = trueTypeGid(x);
-        return ours === poppler[x.code] && ours === pdfjs[x.code];
+        return ours === poppler[x.code] && ours === pdfjs[x.code] && (!pdfium || ours === pdfium[x.code]);
       });
     }
     return alike[g.code] ?? true;

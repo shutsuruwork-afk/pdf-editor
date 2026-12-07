@@ -42,10 +42,10 @@
   で扱う：glyf の座標のままの輪郭（trueTypeRawPath）は fontTools との突き合わせにだけ使う。
 - 書体に字形を足す（`src/edit/supplement.ts`）ときは、文書で描かれているコードの意味を1つも変えない。書いたら読み直して
   確かめ、合わなければ書かない。足した字形は、独立した実装（poppler の描画・fontTools）で取り寄せ元と同じことを確かめる。
-  TrueType のコードからグリフへの引き方は表示するソフトごとに違うので、poppler と pdf.js の規則（`src/font/viewers.ts`。
-  それぞれのソースから写したもの）でも、前からのコードのグリフが変わらず、足したコードが足したグリフに着くことを確かめる。
+  TrueType のコードからグリフへの引き方は表示するソフトごとに違うので、poppler・pdf.js・PDFium の規則（`src/font/viewers.ts`。
+  それぞれのソースから写したもの。PDFium は FreeType の顔の写し `src/font/freetype.ts` の上で引く）でも、前からのコードのグリフが変わらず、足したコードが足したグリフに着くことを確かめる。
   cmap の表は増やさない（表が増えると、ソフトが前からの字まで別の表で引く）。既存の字で打つときも、こちらの読み取りと
-  両方の規則が同じグリフを引くコードだけを使う（`PdfFont.drawnAlike`）。規則の写しは gate が実際の描画と突き合わせる
+  すべての規則が同じグリフを引くコードだけを使う（`PdfFont.drawnAlike`）。規則の写しは gate が実際の描画と突き合わせる
   （`viewers.external.gate.test.ts`。pdf.js は Node の中で描く：`test/tools/pdfjs_render.mjs`）。
 - フォントで読めなかったこと・推測したことは例外にせず `problems` に残す（コーパスの基準に書体ごとの数が残る）。
 - 埋め込みフォントのプログラム（`src/font/{sfnt,cff,type1}.ts`）は、宣言（FontFile の鍵・/Subtype）より中身で形式を

@@ -25,7 +25,7 @@ import { appendTrueTypeGlyphs, type GlyphToAdd } from "../font/truetype-write";
 import { appendCffGlyphs, type CffGlyphToAdd } from "../font/cff-write";
 import { cffGlyphOutline, trueTypeGlyphOutline, type GlyphOutline } from "../font/outline";
 import { parseType1, type Type1Program } from "../font/type1";
-import { macRomanCode, pdfjsCmap, pdfjsGlyphs, popplerCmap, popplerGlyphs, type SimpleTrueType } from "../font/viewers";
+import { macRomanCode, pdfiumCmap, pdfiumGlyphs, pdfjsCmap, pdfjsGlyphs, popplerCmap, popplerGlyphs, type SimpleTrueType } from "../font/viewers";
 import { type1GlyphOutline } from "../font/type1-charstring";
 import { appendType1Glyphs } from "../font/type1-write";
 import { parseCff, type Cff } from "../font/cff";
@@ -185,12 +185,17 @@ function compareFonts(before: PdfFont, after: PdfFont, added: ReadonlySet<number
 }
 
 /**
- * 表示するソフト（poppler・pdf.js）の規則で、文書で描かれているコードのグリフが変わらず、足したコード（added：
- * コード → 足したグリフ）が足したグリフに着くか。問題があればその説明
+ * 表示するソフト（poppler・pdf.js・PDFium）の規則で、文書で描かれているコードのグリフが変わらず、足したコード（added：
+ * コード → 足したグリフ）が足したグリフに着くか。問題があればその説明。PDFium がプログラムを開かない（代わりの書体で
+ * 描く）書体は、書いたあとも開かなければ、足した字も代わりの書体で描かれるだけなので問わない。開くかが変わるなら書かない
  */
 function compareViewers(before: SimpleTrueType, after: SimpleTrueType, used: ReadonlySet<number>, added: ReadonlyMap<number, number>): string | null {
-  for (const [viewer, glyphs] of [["poppler", popplerGlyphs], ["pdf.js", pdfjsGlyphs]] as const) {
+  for (const [viewer, glyphs] of [["poppler", popplerGlyphs], ["pdf.js", pdfjsGlyphs], ["PDFium", pdfiumGlyphs]] as const) {
     const [a, b] = [glyphs(before), glyphs(after)];
+    if (!a || !b) {
+      if (a !== b) return `${viewer} would ${b ? "start" : "stop"} using the embedded program`;
+      continue;
+    }
     for (const code of used) if (code < 256 && a[code] !== b[code]) return `${viewer} would draw code ${code}, which the document draws, with another glyph`;
     for (const [code, gid] of added) if (b[code] !== gid) return `${viewer} would draw glyph ${b[code]} for code ${code}, not the added glyph ${gid}`;
   }
@@ -328,7 +333,8 @@ function glyphOutline(g: SourceGlyph): GlyphOutline {
 
 /**
  * 単純な TrueType のフォントに足すコードを、cmap のどの表にどの値で書くか。表を新しく作ると、表示するソフトが前からの
- * 字まで別の表で引くようになる（poppler は /Encoding があれば (3,1) を、pdf.js は記号でなければ (3,1) を選ぶ）ので、
+ * 字まで別の表で引くようになる（poppler は /Encoding があれば (3,1) を、pdf.js は記号でなければ (3,1) を、PDFium は
+ * (3,1) を何より先に選ぶ）ので、
  * 表があれば、表示するソフト（font/viewers.ts）が引く表だけに、そのソフトが引く値で足す：名前の Unicode（このときは
  * Unicode の表のすべてに）、名前の MacRoman のコード、コード（(3,0) は 0xF000 + コード）。
  * どれでも引けなければ、post のグリフ名で引かれる。cmap がなければ作る：(3,1) に Unicode と、記号の書体なら (3,0) に
@@ -340,7 +346,7 @@ function cmapKeys(prog: Program, p: { readonly code: number; readonly unicode: n
   if (cmaps.length === 0) return [{ platform: 3, encoding: 1, code: p.unicode }, ...((viewer.flags & 4) !== 0 ? [{ platform: 3, encoding: 0, code: 0xf000 + p.code }] : [])];
   const out: { platform: number; encoding: number; code: number }[] = [];
   const mac = macRomanCode(p.name);
-  const choices = [popplerCmap(viewer), pdfjsCmap(viewer)];
+  const choices = [popplerCmap(viewer), pdfjsCmap(viewer), pdfiumCmap(viewer)];
   // Unicode で引くソフトがあれば、Unicode の表のすべてに（表どうしで意味が同じなので、書体の中で食い違わないように）
   if (choices.some((c) => c.key === "unicode")) {
     cmaps.forEach((c, i) => {
