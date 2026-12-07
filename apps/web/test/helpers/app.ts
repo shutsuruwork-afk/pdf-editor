@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
-import { build, preview, type PreviewServer } from "vite";
+import { build, preview, type InlineConfig, type PreviewServer } from "vite";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const BASE = "/pdf-editor/";
@@ -17,11 +17,26 @@ export interface App {
   close: () => Promise<void>;
 }
 
+/**
+ * 本番と同じビルド。vitest は NODE_ENV を "test" にする。vite.config.ts は組み立てのあいだ NODE_ENV を "production" に
+ * する（でないと React と JSX を開発用の形で組む）ので、組み終えたら、このテストの流れの値に戻す
+ */
+export async function buildProduction(config: InlineConfig): Promise<void> {
+  const env = process.env.NODE_ENV;
+  process.env.NODE_ENV = "production";
+  try {
+    await build({ ...config, mode: "production" });
+  } finally {
+    if (env === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = env;
+  }
+}
+
 /** アプリをビルドして配り、ブラウザを起こす */
 export async function startApp(): Promise<App> {
   const tmp = mkdtempSync(join(tmpdir(), "pdf-editor-web-"));
   const outDir = join(tmp, "dist");
-  await build({ root, base: BASE, logLevel: "silent", build: { outDir, emptyOutDir: true } });
+  await buildProduction({ root, base: BASE, logLevel: "silent", build: { outDir, emptyOutDir: true } });
   const server: PreviewServer = await preview({ root, base: BASE, logLevel: "silent", build: { outDir }, preview: { host: "127.0.0.1", port: 0 } });
   const browser = await chromium.launch();
   return {

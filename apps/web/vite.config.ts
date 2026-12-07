@@ -70,4 +70,10 @@ function bundledFonts(): Plugin {
 }
 
 // GitHub Pages では /pdf-editor/ 配下に置かれるため、配信先のパスを外から渡す。
-export default defineConfig({ base: process.env.BASE_PATH ?? "/", plugins: [react(), pdfjsAssets(), bundledFonts()] });
+export default defineConfig(({ command, mode }) => {
+  // 組み立て（vite build）は、いつも利用者に届くのと同じ本番の形にする。外から NODE_ENV が入ると（テストの中から
+  // 組むと "test"）、vite はそれを引き継いで React と JSX を開発用の形で組む（遅く・大きい）。そうして組んだ画面を
+  // 測ると、利用者の使う画面と違う速さを測ることになる
+  if (command === "build" && mode === "production") process.env.NODE_ENV = "production";
+  return { base: process.env.BASE_PATH ?? "/", plugins: [react(), pdfjsAssets(), bundledFonts()] };
+});
