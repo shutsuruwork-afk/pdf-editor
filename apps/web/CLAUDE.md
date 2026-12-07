@@ -92,4 +92,4 @@
 ## 検査
 - 画面の検査は `test/*.gate.test.ts`（gate だけ。表示は `view`、編集は `edit`。共通の道具は `test/helpers/app.ts`）。本番と同じ `/pdf-editor/` 配下にビルドし、Chromium（Playwright）で開いて
   画素まで確かめる。配信元以外への通信・GET 以外の通信・読み込みの失敗・エラーは、それだけで失敗にする。
-- `playwright` の版は、CI と手元のブラウザに合わせて固定している。上げるときは `promote.yml` の導入と合わせて確かめる。
+- `playwright` の版は、CI と手元のブラウザに合わせて固定している。上げるときは、監査リポジトリの gate.yml の導入と合わせて確かめる（版の上げは監査役と相談）。

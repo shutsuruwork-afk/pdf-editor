@@ -1,11 +1,10 @@
-# main が promote で更新されたら、Web アプリを GitHub Pages に公開する。
-# （GITHUB_TOKEN による main への push は他のワークフローを起動しないため、promote の完了を合図にする）
+# main が更新されたら、Web アプリを GitHub Pages に公開する。main を進めるのは監査リポジトリの gate（監査の鍵での push。
+# GITHUB_TOKEN の push と違い、ワークフローを起動する）。
 # ビルドと公開はジョブを分ける（GitHub の推奨構成。同じジョブだと公開側が成果物を見つけられないことがある）。
 name: pages
 on:
-  workflow_run:
-    workflows: [promote]
-    types: [completed]
+  push:
+    branches: [main]
   workflow_dispatch:
 concurrency:
   group: pages
@@ -14,7 +13,6 @@ permissions:
   contents: read
 jobs:
   build:
-    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
