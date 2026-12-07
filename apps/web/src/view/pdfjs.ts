@@ -2,8 +2,11 @@
 // このモジュールは最初の描画のときに読み込む（pdf.js は大きいので、起動を重くしない）。
 import { GlobalWorkerOptions, RenderingCancelledException, getDocument, type PDFDocumentProxy } from "pdfjs-dist";
 import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
+import rendererUrl from "pdfjs-dist/build/pdf.renderer.min.mjs?url";
 
 GlobalWorkerOptions.workerSrc = workerUrl;
+// ページの描画も別の流れ（pdf.js の描画用のワーカー。OffscreenCanvas）で行う：描き直しのあいだ、画面の流れを止めない
+GlobalWorkerOptions.rendererSrc = rendererUrl;
 
 /** pdf.js が読む補助データの置き場（vite.config.ts が配信する）。ワーカーから読むので絶対 URL にする。 */
 const asset = (dir: string) => new URL(`${import.meta.env.BASE_URL}pdfjs/${dir}/`, location.href).href;

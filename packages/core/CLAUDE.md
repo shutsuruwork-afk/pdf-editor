@@ -7,6 +7,8 @@
   編集しなかった部分は、値と描画を変えない。`save()` は増分保存（元のバイト列をそのまま残して追記する）で、署名を保つときに使う。
   どちらも文書（`PdfDocument`）は変えない。
 - Flate の圧縮（`src/filters/deflate.ts`）も自作。展開は Node の zlib と自前の inflate の両方で確かめる。
+  展開（`src/filters/inflate.ts`）は表で符号を引く。1ビットずつ読む前の実装（`test/helpers/inflate-reference.ts`）と、
+  壊れた・途中で切れた入力も含めて同じ結果・同じ誤りになることを `inflate.fuzz.gate` が確かめる（変えたら通す）。
 - 入力は壊れている・悪意があるものとして扱う。寛容に読み、無限ループ・スタック溢れ・巨大な確保を起こさない。
 - 振る舞いは必ずテストで固定する（`test/`、vitest）。重い検査は `*.gate.test.ts`。
 - 独立した実装（qpdf など）で作ったテスト用PDFは `test/fixtures/`（作り方は `make.mjs`）。自作の組み立ては `test/helpers/build.ts`。

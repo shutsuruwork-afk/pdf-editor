@@ -69,6 +69,8 @@
   固まった時間と、その内訳を測り、予算と比べる（CI では作業の要約に表を出す）。行を足して後ろを送る改行も、
   同じに測る（映しが出ること・描き直しと同じに見えること）。目標は、打った字が 0.1 秒以内に見え、画面が
   0.05 秒以上固まらないこと。
+- 重い処理を画面の流れ（main thread）でしない。ページの描画は pdf.js の描画用の worker（`rendererSrc`）。ページの解析は、
+  見えたページを手が空いたときに先に読む（`requestIdleCallback`）。
 
 ## 検査
 - 画面の検査は `test/*.gate.test.ts`（gate だけ。表示は `view`、編集は `edit`。共通の道具は `test/helpers/app.ts`）。本番と同じ `/pdf-editor/` 配下にビルドし、Chromium（Playwright）で開いて

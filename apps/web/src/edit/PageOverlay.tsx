@@ -105,6 +105,20 @@ export function PageOverlay({ session, page, geometry }: Props) {
     caret = { top: toView(PageEditor.point(line, s, line.baseline - line.ascent)), bottom: toView(PageEditor.point(line, s, line.baseline + line.descent)) };
   } else if (ghost) caret = { top: toView(ghost.top), bottom: toView(ghost.bottom) };
 
+  // 見えているページ（画が描かれたもの）は、手が空いているときに字と行を先に読んでおく（初めてポインターを載せた・
+  // 押したときに、大きな書体の展開などで画面が止まらないように）
+  const visible = geometry.rendered !== null;
+  useEffect(() => {
+    if (!visible) return;
+    const ahead = () => void session.page(page);
+    if (typeof requestIdleCallback === "function") {
+      const id = requestIdleCallback(ahead, { timeout: 2000 });
+      return () => cancelIdleCallback(id);
+    }
+    const id = setTimeout(ahead, 200); // requestIdleCallback のないブラウザ（Safari）
+    return () => clearTimeout(id);
+  }, [session, page, visible]);
+
   // 入力を受ける textarea に、キャレットがある間はフォーカスを置く
   useEffect(() => {
     if (active) input.current?.focus({ preventScroll: true });

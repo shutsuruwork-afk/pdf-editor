@@ -1,5 +1,6 @@
 // Flate（zlib / deflate）の展開（RFC 1950・RFC 1951、ISO 32000-2 §7.4.4）。
-// 壊れた・途中で切れたデータは、そこまでに展開できた分を返す。
+// 壊れた・途中で切れたデータは、そこまでに展開できた分を返す。符号は表で一度に引く（前の、1ビットずつ読む実装と
+// 同じ結果になることを、壊れたデータも含めて gate が確かめる：test/inflate.fuzz.gate.test.ts）。
 
 import { PdfFilterError } from "../errors";
 
@@ -12,31 +13,51 @@ const CL_ORDER = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 
 /** 展開後の大きさの既定の上限（圧縮爆弾への備え）。 */
 export const DEFAULT_MAX_OUTPUT = 256 * 1024 * 1024;
 
-interface Huffman {
-  count: Uint16Array;
-  symbol: Uint16Array;
+/**
+ * 符号の表：読む向き（下位のビットから）の bits ビットで引く。値は (記号 << 4) | 符号の長さ、0 は符号でない。
+ * bits は最も長い符号の長さ（符号がなければ 0）。1ビットずつ読む方式（puff）と同じ符号を、一度に引く
+ */
+interface Table {
+  readonly entries: Uint32Array;
+  readonly bits: number;
 }
 
 class EndOfInput {}
 class BadData {}
 
-function buildHuffman(lengths: ArrayLike<number>, n: number): Huffman {
+function buildTable(lengths: ArrayLike<number>, n: number): Table {
   const count = new Uint16Array(16);
-  const symbol = new Uint16Array(n);
   for (let s = 0; s < n; s++) count[lengths[s]!]!++;
   let left = 1;
   for (let len = 1; len < 16; len++) {
     left = (left << 1) - count[len]!;
     if (left < 0) throw new BadData(); // 過剰な符号
   }
-  const offs = new Uint16Array(16);
-  for (let len = 1; len < 15; len++) offs[len + 1] = offs[len]! + count[len]!;
-  for (let s = 0; s < n; s++) {
-    const l = lengths[s]!;
-    if (l !== 0) symbol[offs[l]!++] = s;
-  }
   count[0] = 0;
-  return { count, symbol };
+  let bits = 0;
+  for (let len = 15; len > 0; len--) {
+    if (count[len]) {
+      bits = len;
+      break;
+    }
+  }
+  // 正準の符号（RFC 1951 §3.2.2）：短い符号から、同じ長さでは記号の順に
+  const next = new Uint16Array(16);
+  for (let len = 1, code = 0; len < 16; len++) {
+    code = (code + count[len - 1]!) << 1;
+    next[len] = code;
+  }
+  const size = 1 << bits;
+  const entries = new Uint32Array(size);
+  for (let s = 0; s < n; s++) {
+    const len = lengths[s]!;
+    if (len === 0) continue;
+    const code = next[len]!++;
+    let reversed = 0;
+    for (let i = 0; i < len; i++) reversed |= ((code >> i) & 1) << (len - 1 - i);
+    for (let k = reversed; k < size; k += 1 << len) entries[k] = (s << 4) | len;
+  }
+  return { entries, bits };
 }
 
 const FIXED_LEN = (() => {
@@ -45,9 +66,9 @@ const FIXED_LEN = (() => {
   l.fill(9, 144, 256);
   l.fill(7, 256, 280);
   l.fill(8, 280, 288);
-  return buildHuffman(l, 288);
+  return buildTable(l, 288);
 })();
-const FIXED_DIST = buildHuffman(new Uint8Array(30).fill(5), 30);
+const FIXED_DIST = buildTable(new Uint8Array(30).fill(5), 30);
 
 class Inflater {
   private bitBuf = 0;
@@ -86,23 +107,33 @@ class Inflater {
     this.out = next;
   }
 
-  private decode(h: Huffman): number {
-    let code = 0;
-    let first = 0;
-    let index = 0;
-    for (let len = 1; len < 16; len++) {
-      code |= this.bits(1);
-      const count = h.count[len]!;
-      if (code - count < first) return h.symbol[index + (code - first)]!;
-      index += count;
-      first = (first + count) << 1;
-      code <<= 1;
+  /**
+   * 記号を1つ読む。1ビットずつ読む方式と同じに終わる：残りのビットの中で符号が決まらなければ（データの終わり）
+   * EndOfInput、15 ビット読んでも符号でなければ BadData
+   */
+  private decode(t: Table): number {
+    const input = this.input;
+    while (this.bitCnt < t.bits && this.pos < input.length) {
+      this.bitBuf |= input[this.pos++]! << this.bitCnt;
+      this.bitCnt += 8;
     }
-    throw new BadData();
+    const e = t.bits ? t.entries[this.bitBuf & ((1 << t.bits) - 1)]! : 0;
+    const len = e & 15;
+    if (e !== 0 && len <= this.bitCnt) {
+      this.bitBuf >>>= len;
+      this.bitCnt -= len;
+      return e >>> 4;
+    }
+    // 符号が決まらない：その符号の長さぶんのビットが残っていないか、どの符号でもない（15 ビット読めれば形式に
+    // 合わない、読めなければデータの終わり）
+    if (e === 0 && this.bitCnt + (input.length - this.pos) * 8 >= 15) throw new BadData();
+    throw new EndOfInput();
   }
 
   private stored(): void {
-    this.bitBuf = 0; // バイト境界に揃える（残りは常に8ビット未満）
+    // バイト境界に揃える：先読みした丸ごとのバイトは入力に戻し、半端なビットは捨てる
+    this.pos -= this.bitCnt >> 3;
+    this.bitBuf = 0;
     this.bitCnt = 0;
     if (this.pos + 4 > this.input.length) throw new EndOfInput();
     const i = this.input;
@@ -118,11 +149,111 @@ class Inflater {
     if (avail < len) throw new EndOfInput();
   }
 
-  private codes(lencode: Huffman, distcode: Huffman): void {
+  /**
+   * 1つの区切りの記号を読む。入力が十分に残っている間（8 バイト以上：1組の長さと距離を読み切れる）は、状態を局所の
+   * 変数に持って一度に引く速い道。残りが少なくなったら、1つずつ確かめる道（codesNearEnd）で続ける。速い道では
+   * データの終わりに当たらないので、符号でないビット列は、どちらの道でも「形式に合わない」になる
+   */
+  private codes(lencode: Table, distcode: Table): void {
+    const input = this.input;
+    const lt = lencode.entries;
+    const lmask = (1 << lencode.bits) - 1;
+    const dt = distcode.entries;
+    const dmask = (1 << distcode.bits) - 1;
+    let buf = this.bitBuf;
+    let cnt = this.bitCnt;
+    let pos = this.pos;
+    let out = this.out;
+    let n = this.outLen;
+    const save = () => {
+      this.bitBuf = buf;
+      this.bitCnt = cnt;
+      this.pos = pos;
+      this.outLen = n;
+    };
+    for (;;) {
+      if (input.length - pos < 8) {
+        save();
+        this.codesNearEnd(lencode, distcode);
+        return;
+      }
+      while (cnt <= 24) {
+        buf |= input[pos++]! << cnt;
+        cnt += 8;
+      }
+      let e = lt[buf & lmask]!;
+      if (e === 0) {
+        save();
+        throw new BadData();
+      }
+      let len = e & 15;
+      buf >>>= len;
+      cnt -= len;
+      let sym = e >>> 4;
+      if (sym < 256) {
+        if (n >= out.length) {
+          this.outLen = n;
+          this.reserve(1);
+          out = this.out;
+        }
+        out[n++] = sym;
+        continue;
+      }
+      if (sym === 256) {
+        save();
+        return;
+      }
+      sym -= 257;
+      if (sym >= 29) {
+        save();
+        throw new BadData();
+      }
+      let x = LEN_EXTRA[sym]!;
+      const length = LEN_BASE[sym]! + (buf & ((1 << x) - 1));
+      buf >>>= x;
+      cnt -= x;
+      while (cnt <= 24) {
+        buf |= input[pos++]! << cnt;
+        cnt += 8;
+      }
+      e = dt[buf & dmask]!;
+      if (e === 0) {
+        save();
+        throw new BadData();
+      }
+      len = e & 15;
+      buf >>>= len;
+      cnt -= len;
+      const ds = e >>> 4;
+      if (ds >= 30) {
+        save();
+        throw new BadData();
+      }
+      x = DIST_EXTRA[ds]!;
+      const dist = DIST_BASE[ds]! + (buf & ((1 << x) - 1));
+      buf >>>= x;
+      cnt -= x;
+      if (dist > n) {
+        save();
+        throw new BadData();
+      }
+      if (n + length > out.length) {
+        this.outLen = n;
+        this.reserve(length);
+        out = this.out;
+      }
+      if (dist >= length) out.copyWithin(n, n - dist, n - dist + length);
+      else for (let k = 0; k < length; k++) out[n + k] = out[n - dist + k]!;
+      n += length;
+    }
+  }
+
+  /** 入力の終わりの近く：1つずつ確かめながら読む（データの終わりに当たれば、そこまで） */
+  private codesNearEnd(lencode: Table, distcode: Table): void {
     for (;;) {
       let sym = this.decode(lencode);
       if (sym < 256) {
-        this.reserve(1);
+        if (this.outLen >= this.out.length) this.reserve(1);
         this.out[this.outLen++] = sym;
       } else if (sym === 256) {
         return;
@@ -136,8 +267,10 @@ class Inflater {
         if (dist > this.outLen) throw new BadData();
         this.reserve(len);
         const o = this.out;
-        let from = this.outLen - dist;
-        for (let k = 0; k < len; k++) o[this.outLen++] = o[from++]!;
+        const at = this.outLen;
+        if (dist >= len) o.copyWithin(at, at - dist, at - dist + len);
+        else for (let k = 0; k < len; k++) o[at + k] = o[at - dist + k]!;
+        this.outLen = at + len;
       }
     }
   }
@@ -149,7 +282,7 @@ class Inflater {
     if (nlen > 286 || ndist > 30) throw new BadData();
     const lengths = new Uint8Array(320);
     for (let i = 0; i < ncode; i++) lengths[CL_ORDER[i]!] = this.bits(3);
-    const clcode = buildHuffman(lengths, 19);
+    const clcode = buildTable(lengths, 19);
     lengths.fill(0);
     let index = 0;
     while (index < nlen + ndist) {
@@ -174,8 +307,8 @@ class Inflater {
       index += rep;
     }
     if (lengths[256] === 0) throw new BadData();
-    const lencode = buildHuffman(lengths.subarray(0, nlen), nlen);
-    const distcode = buildHuffman(lengths.subarray(nlen, nlen + ndist), ndist);
+    const lencode = buildTable(lengths.subarray(0, nlen), nlen);
+    const distcode = buildTable(lengths.subarray(nlen, nlen + ndist), ndist);
     this.codes(lencode, distcode);
   }
 
