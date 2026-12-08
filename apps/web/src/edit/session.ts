@@ -1,7 +1,7 @@
 // 編集の状態：どの行のどこにキャレット（選択）があるか、取り消しの履歴、利用者への知らせ。
 // 文字の書き換えそのもの（どの命令をどう書き直すか・段落をどう組み直すか）は core の DocumentEditor が行う。
 // ここは操作を編集に結ぶだけ。
-import { DocumentEditor, EditError, PLAIN_MARGIN, PageEditor, PdfError, textSpacePath, type EditResult, type EditableLine, type LineLock, type PageText, type PdfDocument, type Position, type ReflowProblem, type Vector } from "@pdf-editor/core";
+import { DocumentEditor, EditError, PLAIN_MARGIN, PageEditor, PdfError, textSpacePath, type EditResult, type EditableLine, type LineLock, type PageText, type PdfDocument, type Position, type ReflowProblem, type SimilarSignature, type Vector } from "@pdf-editor/core";
 import { exactColor } from "./color";
 import { lineKey, lineQuad, lineString, ordered, samePosition } from "./lines";
 import { navDrag, navLine, navMove, navParagraph, navPress, navToEdge, wordEdge, type Nav } from "./navigate";
@@ -268,7 +268,8 @@ export class EditSession {
 
   constructor(readonly doc: PdfDocument) {
     this.editor = new DocumentEditor(doc);
-    this.editor.setSimilarIndex(similarFonts.fonts);
+    // 目録の JSON は、書体ごとに持つ字が違う（和文の書体だけがかなを持つ）：字ごとの値の表として渡す
+    this.editor.setSimilarIndex(similarFonts.fonts as readonly SimilarSignature[]);
     // 変更を禁じた文書・編集を禁じた書体を含む文書は、開いたときに知らせる（字を押してから知るのでなく）。書体の
     // ときは、その書体の字の行だけを直せない（ユーザーの判断。docs/decisions.md 2026-12-08）
     const font = this.editor.license;

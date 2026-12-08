@@ -1,6 +1,6 @@
 // 似た書体で字を補う（src/font/similar.ts と、編集での使い方）。
 import { describe, expect, it } from "vitest";
-import { SimilarFont, isTeXFontName, matchSimilar, outlineDistance, parseSfnt, rankSimilar, similarGlyph, similarPart, similarSamples, similarSignature, subsetTrueType, textSpacePath, trueTypeGlyphOutline, type GlyphOutline } from "../src";
+import { SimilarFont, decodeFontName, isTeXFontName, japaneseStyle, matchSimilar, outlineDistance, parseSfnt, rankSimilar, similarGlyph, similarPart, similarSamples, similarSignature, subsetTrueType, textSpacePath, trueTypeGlyphOutline, type GlyphOutline } from "../src";
 import { lineOf, lines, open } from "./helpers/edit";
 import { empty, font, simple, type P } from "./helpers/truetype";
 
@@ -85,6 +85,78 @@ describe("matching a similar typeface", () => {
 
   it("needs at least four sample characters", () => {
     expect(similarSamples(outlines(shapes("ABC"), "ABC"))).toBeNull();
+  });
+});
+
+/** 和文の書体：かな（と漢字）を SHAPES の形で、送り幅は advance（全角）。名前を付ける */
+const KANA_SHAPES: Record<string, string> = { あ: "A", い: "B", う: "C", え: "D", お: "E", か: "F", 漢: "G", 字: "H", 国: "Z" };
+function japanese(chars: string, s = 1, k = 0, advance = 1000): Uint8Array {
+  const list = [...chars];
+  const be = (v: number, n: number) => Array.from({ length: n }, (_, i) => (v >>> (8 * (n - 1 - i))) & 0xff);
+  // cmap の (3,10) の format 12（字ごとに1つの組）
+  const groups = list.map((ch, i) => [ch.codePointAt(0)!, i + 1] as const).sort((a, b) => a[0] - b[0]);
+  const sub = [...be(12, 2), ...be(0, 2), ...be(16 + groups.length * 12, 4), ...be(0, 4), ...be(groups.length, 4), ...groups.flatMap(([c, g]) => [...be(c, 4), ...be(c, 4), ...be(g, 4)])];
+  return font({
+    glyphs: [empty, ...list.map((ch) => simple(SHAPES[KANA_SHAPES[ch]!]!.map(([w, h], i): P[] => [[10, i * 20], [10, h], [w, h], [w, i * 20]].map(([x, y]): P => [Math.round(10 + (x! - 10) * s + k * y! * s), Math.round(y! * s), true]))))],
+    advances: [500, ...list.map(() => Math.round(advance * s))],
+    extra: { cmap: [...be(0, 2), ...be(1, 2), ...be(3, 2), ...be(10, 2), ...be(12, 4), ...sub] },
+  });
+}
+
+describe("matching a similar Japanese typeface", () => {
+  it("fits by the kana with one scale and no slant, and sets a kanji on the document's full-width advance", () => {
+    const own = outlines(japanese("あいうえおか漢"), "あいうえおか漢");
+    // 候補：1.1 倍で、傾いた（和文の書体では、傾きは合わせない）
+    const candidate = new SimilarFont("notosansjp/NotoSansJP[wght].ttf", "Noto Sans JP", parseSfnt(japanese("あいうえおか漢字", 1.1, 0.1)));
+    const samples = similarSamples(own, "MS-Gothic")!;
+    expect(samples.kana).toBe(true);
+    expect(samples.style).toBe("gothic");
+    expect(samples.fullWidth).toBeCloseTo(1, 6);
+    const match = matchSimilar(samples, [candidate])!;
+    expect(match.shear).toBe(0);
+    expect(match.sx).toBeCloseTo(match.sy, 6);
+    expect(match.sy).toBeCloseTo(1 / 1.1, 2);
+    // 漢字は、元の書体の全角の送り幅（1 em）で、真ん中に置く
+    const made = similarGlyph(match, "字")!;
+    expect(made.advance / made.em).toBeCloseTo(1, 6);
+  });
+
+  it("offers Japanese typefaces only for Japanese fonts, and only of the style their name tells", () => {
+    const kana = outlines(japanese("あいうえおか"), "あいうえおか");
+    const latin = outlines(shapes("ABCDEFGH"), "ABCDEFGH");
+    const gothic = similarSignature(new SimilarFont("notosansjp/a.ttf", "Noto Sans JP", parseSfnt(japanese("あいうえおか"))));
+    const mincho = similarSignature(new SimilarFont("notoserifjp/a.ttf", "Noto Serif JP", parseSfnt(japanese("あいうえおか"))));
+    const maru = similarSignature(new SimilarFont("mplusrounded1c/a.ttf", "M PLUS Rounded 1c", parseSfnt(japanese("あいうえおか"))));
+    const western = similarSignature(new SimilarFont("arimo/a.ttf", "Arimo", parseSfnt(shapes("ABCDEFGH"))));
+    const index = [gothic, mincho, maru, western];
+    const ranked = (name?: string, glyphs = kana) => rankSimilar(similarSamples(glyphs, name)!, index).sort();
+    // Word が Shift_JIS のまま書いた名前（ＭＳ明朝）
+    expect(ranked("ABCDEF+\x82l\x82r\x96\xbe\x92\xa9")).toEqual([mincho.id]);
+    expect(ranked("MS-PGothic")).toEqual([gothic.id]);
+    expect(ranked("HG丸ｺﾞｼｯｸM-PRO")).toEqual([maru.id]);
+    // 名前が系統を言わなければ、和文の書体のどれも
+    expect(ranked("UDDigiKyokashoN-R")).toEqual([gothic.id, maru.id, mincho.id].sort());
+    expect(ranked(undefined)).toEqual([gothic.id, maru.id, mincho.id].sort());
+    // 欧文の書体には、和文の書体を使わない
+    expect(ranked("Helvetica", latin)).toEqual([western.id]);
+    // 和文の書体の英字・数字は、その書体の英字を手本に欧文の書体から（英字がなければ、かなを手本に和文の書体から）
+    const both = new Map([...kana, ...latin]);
+    expect(rankSimilar(similarSamples(both, "MS-Mincho", "latin")!, index)).toEqual([western.id]);
+    expect(rankSimilar(similarSamples(both, "MS-Mincho", "kana")!, index)).toEqual([mincho.id]);
+    expect(rankSimilar(similarSamples(kana, "MS-Mincho", "latin")!, index)).toEqual([mincho.id]);
+  });
+
+  it("reads Japanese font names written in Shift_JIS, also when they went through Windows-1252", () => {
+    const latin1 = (b: number[]) => String.fromCharCode(...b);
+    const utf8 = (text: string) => latin1([...new TextEncoder().encode(text)]);
+    expect(decodeFontName(`ABCDEF+${latin1([0x82, 0x6c, 0x82, 0x72, 0x96, 0xbe, 0x92, 0xa9])}`)).toBe("ＭＳ明朝");
+    expect(decodeFontName(utf8("‚l‚r‚o–¾’©"))).toBe("ＭＳＰ明朝");
+    expect(decodeFontName(utf8("游明朝Regular"))).toBe("游明朝Regular");
+    expect(decodeFontName("MS-Gothic")).toBe("MS-Gothic");
+    expect(japaneseStyle(latin1([0x82, 0x6c, 0x82, 0x72, 0x83, 0x53, 0x83, 0x56, 0x83, 0x62, 0x83, 0x4e]))).toBe("gothic");
+    expect(["YuMincho-Regular", "KozMinPr6N-Regular", "TsukuMinPro-L", "Batang"].map(japaneseStyle)).toEqual(["mincho", "mincho", "mincho", "mincho"]);
+    expect(["Meiryo", "YuGothic-Bold", "KozGoPr6N-Regular", "SourceHanSansJP-Regular", "BIZ-UDPGothic", "HGPGothicE"].map(japaneseStyle)).toEqual(Array(6).fill("gothic"));
+    expect(["HiraMaruPro-W4", "UDDigiKyokashoN-R", "Century"].map(japaneseStyle)).toEqual(["maru", null, null]);
   });
 });
 

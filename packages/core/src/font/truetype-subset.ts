@@ -186,40 +186,93 @@ function subsetGvar(gvar: Uint8Array, old: readonly number[]): Uint8Array {
 }
 
 /**
- * HVAR：ずれの表（ItemVariationStore）は元のまま残し、送り幅の対応表（DeltaSetIndexMap）を、入れる字形の順に
- * 作り直して後ろに足す（元の字形の番号が指していた [outer, inner] を、新しい番号に）。左右の余白の対応表は持たない
+ * HVAR：送り幅のずれの表（ItemVariationStore）を、入れる字形の使う行だけにして作り直し、送り幅の対応表
+ * （DeltaSetIndexMap）を、入れる字形の順に作る。領域の一覧はそのまま。左右の余白の対応表は持たない。
+ * 元の表をそのまま残すと、和文の書体を 128 字ごとの部分に分けたとき、部分ごとに表の全体（Noto Sans JP で 36 KB）が付く
  */
 function subsetHvar(hvar: Uint8Array, old: readonly number[]): Uint8Array {
   const b = new Bytes(hvar, "HVAR");
+  const storeAt = b.u32(4);
   const mapAt = b.u32(8);
-  const entry = (gid: number): number => {
-    if (mapAt === 0) return gid; // 対応表がなければ、outer 0・inner は字形の番号
+  const entry = (gid: number): [number, number] => {
+    if (mapAt === 0) return [0, gid]; // 対応表がなければ、outer 0・inner は字形の番号
     const format = b.u8(mapAt);
     const entryFormat = b.u8(mapAt + 1);
     const count = format === 0 ? b.u16(mapAt + 2) : b.u32(mapAt + 2);
     const at = mapAt + (format === 0 ? 4 : 6);
     const size = ((entryFormat & 0x30) >> 4) + 1;
     const innerBits = (entryFormat & 0x0f) + 1;
-    if (count === 0) return gid;
+    if (count === 0) return [0, gid];
     const k = Math.min(gid, count - 1);
     let e = 0;
     for (let i = 0; i < size; i++) e = e * 256 + b.u8(at + k * size + i);
-    const [outer, inner] = [Math.floor(e / 2 ** innerBits), e % 2 ** innerBits];
-    if (outer > 0xffff || inner > 0xffff) throw new FontFormatError("HVAR: an index too large to rewrite");
-    return outer * 0x10000 + inner;
+    return [Math.floor(e / 2 ** innerBits), e % 2 ** innerBits];
   };
-  const base = hvar.length + (hvar.length % 4 ? 4 - (hvar.length % 4) : 0);
+  // 元の表：領域の一覧と、ずれのデータ（outer ごと）
+  const regionsAt = storeAt + b.u32(storeAt + 2);
+  const regionsLength = 4 + b.u16(regionsAt + 2) * b.u16(regionsAt) * 6;
+  const dataCount = b.u16(storeAt + 6);
+  const dataOf = (outer: number) => {
+    const at = storeAt + b.u32(storeAt + 8 + outer * 4);
+    const itemCount = b.u16(at);
+    const wordField = b.u16(at + 2);
+    const regionCount = b.u16(at + 4);
+    const wordCount = wordField & 0x7fff;
+    const long = (wordField & 0x8000) !== 0;
+    const rowSize = wordCount * (long ? 4 : 2) + (regionCount - wordCount) * (long ? 2 : 1);
+    const rowsAt = at + 6 + regionCount * 2;
+    return { at, itemCount, regionCount, rowSize, rowsAt };
+  };
+  // 使う行：outer → [元の inner]（初めに使った順）。表の外を指す字形は、ずれなし（新しい表でも表の外を指す）
+  const used = new Map<number, number[]>();
+  const index = new Map<string, [number, number]>();
+  const NONE: [number, number] = [0xffff, 0];
+  const entries = old.map((g): [number, number] => {
+    const [outer, inner] = entry(g);
+    if (outer >= dataCount || inner >= dataOf(outer).itemCount) return NONE;
+    const key = `${outer}/${inner}`;
+    let at = index.get(key);
+    if (!at) {
+      const rows = used.get(outer) ?? (used.set(outer, []), used.get(outer)!);
+      at = [[...used.keys()].indexOf(outer), rows.length];
+      rows.push(inner);
+      index.set(key, at);
+    }
+    return at;
+  });
+  if (used.size > 0xfffe) throw new FontFormatError("HVAR: too many variation data tables");
+  // 書く：見出し（20）・ずれの表（見出し・領域の一覧・データ）・対応表
   const w = new Writer();
-  w.data(hvar);
-  while (w.length < base) w.u8(0);
+  const store = 20;
+  w.u16(1);
+  w.u16(0);
+  w.u32(store);
+  w.u32(0); // 対応表の位置（あとで）
+  w.u32(0);
+  w.u32(0);
+  const head = 8 + used.size * 4;
+  w.u16(1);
+  w.u32(head);
+  w.u16(used.size);
+  let at = head + regionsLength;
+  const datas = [...used].map(([outer, inners]) => ({ d: dataOf(outer), inners }));
+  for (const { d, inners } of datas) {
+    w.u32(at);
+    at += 6 + d.regionCount * 2 + inners.length * d.rowSize;
+  }
+  w.data(hvar.subarray(regionsAt, regionsAt + regionsLength));
+  for (const { d, inners } of datas) {
+    w.u16(inners.length);
+    w.data(hvar.subarray(d.at + 2, d.rowsAt)); // 語の数・領域の数・領域の番号
+    for (const inner of inners) w.data(hvar.subarray(d.rowsAt + inner * d.rowSize, d.rowsAt + (inner + 1) * d.rowSize));
+  }
+  while (w.length % 4) w.u8(0);
+  const mapOffset = w.length;
   w.u8(1); // 形式 1（数は 32 ビット）
   w.u8(0x3f); // 項目は 4 バイト・inner は 16 ビット
   w.u32(old.length);
-  for (const g of old) w.u32(entry(g));
+  for (const [outer, inner] of entries) w.u32(outer * 0x10000 + inner);
   const out = w.done();
-  const view = new DataView(out.buffer);
-  view.setUint32(8, base);
-  view.setUint32(12, 0);
-  view.setUint32(16, 0);
+  new DataView(out.buffer, out.byteOffset).setUint32(8, mapOffset);
   return out;
 }

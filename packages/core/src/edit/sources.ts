@@ -30,7 +30,7 @@ import { cffGlyphOutline, outlineDistance, trueTypeGlyphOutline, type GlyphOutli
 import { cffPresence, glyfPresence, type1Presence } from "../font/presence";
 import type { Type1Program } from "../font/type1";
 import { type1GlyphOutline } from "../font/type1-charstring";
-import { SIMILAR_CANDIDATES, matchSimilar, rankSimilar, similarGlyph, similarSamples, similarSignature, type SimilarFont, type SimilarMatch, type SimilarSamples, type SimilarSignature } from "../font/similar";
+import { SIMILAR_CANDIDATES, isIdeograph, isKanaSample, isSampleCharacter, matchSimilar, similarScript, rankSimilar, similarGlyph, similarSamples, similarSignature, type SimilarFont, type SimilarMatch, type SimilarSamples, type SimilarScript, type SimilarSignature } from "../font/similar";
 import { parseSfnt, sfntFontCount, sfntNames, type Sfnt } from "../font/sfnt";
 import { trueTypeOutline } from "../font/truetype-write";
 import { runType2 } from "../font/type2";
@@ -113,8 +113,9 @@ export class GlyphSources {
   private refs: PdfRef[] | null = null;
   private similarIndex: SimilarSignature[] = [];
   private readonly similarFonts = new Map<string, SimilarFont>();
-  private readonly samples = new WeakMap<PdfFont, SimilarSamples | null>();
-  private readonly matches = new WeakMap<PdfFont, { readonly key: string; readonly match: SimilarMatch | null }>();
+  /** 書体と、補う字の書き方（英字・和文）ごとの手本と合わせ方 */
+  private readonly samples = new WeakMap<PdfFont, Map<SimilarScript, SimilarSamples | null>>();
+  private readonly matches = new WeakMap<PdfFont, Map<SimilarScript, { readonly key: string; readonly match: SimilarMatch | null }>>();
   private readonly verdicts = new Map<Sfnt | Cff | Type1Program, Map<Sfnt | Cff | Type1Program, boolean>>();
   private readonly faces = new WeakMap<PdfFont, Face | null>();
   private readonly externals: External[] = [];
@@ -217,9 +218,9 @@ export class GlyphSources {
     if (!this.similarIndex.some((s) => s.id === font.id)) this.similarIndex.push(similarSignature(font));
   }
 
-  /** フォント fontRef に似た書体の候補（絞ったもの）のうち、まだ加えられていないものの id。手本の字が足りなければ空 */
-  similarWanted(fontRef: PdfRef): string[] {
-    const samples = this.samplesOf(this.loader.load(fontRef));
+  /** フォント fontRef の字 ch に似た書体の候補（絞ったもの）のうち、まだ加えられていないものの id。手本の字が足りなければ空 */
+  similarWanted(fontRef: PdfRef, ch: string): string[] {
+    const samples = this.samplesOf(this.loader.load(fontRef), similarScript(ch));
     return samples ? rankSimilar(samples, this.similarIndex, SIMILAR_CANDIDATES).filter((id) => !this.similarFonts.has(id)) : [];
   }
 
@@ -228,7 +229,7 @@ export class GlyphSources {
    * 縦横の倍率・傾きを合わせる：font/similar.ts）。手本の字が足りない・候補がまだ加えられていない・その字がなければ null
    */
   findSimilar(fontRef: PdfRef, ch: string): GlyphSource | null {
-    const match = this.similarMatch(fontRef);
+    const match = this.similarMatch(fontRef, similarScript(ch));
     const outline = match ? similarGlyph(match, ch) : null;
     if (!match || !outline) return null;
     return { format: "outline", outline, kind: "similar", typeface: match.font.name, difference: match.difference };
@@ -239,36 +240,40 @@ export class GlyphSources {
    * 書体を部分に分けて配るとき：font/similar.ts の similarPart）。要らない・まだ書体を選べていなければ null
    */
   similarPartWanted(fontRef: PdfRef, ch: string): string | null {
-    const match = this.similarMatch(fontRef);
+    const match = this.similarMatch(fontRef, similarScript(ch));
     const part = match?.font.wantedPart(ch) ?? null;
     return match && part !== null ? `${match.font.id}#${part}` : null;
   }
 
-  /** フォント fontRef に最もよく合う似た書体と合わせ方（候補がそろっていなければ null） */
-  private similarMatch(fontRef: PdfRef): SimilarMatch | null {
+  /** フォント fontRef に、書き方 script の字で最もよく合う似た書体と合わせ方（候補がそろっていなければ null） */
+  private similarMatch(fontRef: PdfRef, script: SimilarScript): SimilarMatch | null {
     const target = this.loader.load(fontRef);
-    const samples = this.samplesOf(target);
+    const samples = this.samplesOf(target, script);
     if (!samples) return null;
     const ids = rankSimilar(samples, this.similarIndex, SIMILAR_CANDIDATES);
     if (ids.length === 0 || ids.some((id) => !this.similarFonts.has(id))) return null;
     const key = ids.join("\n");
-    let known = this.matches.get(target);
+    const byScript = this.matches.get(target) ?? (this.matches.set(target, new Map()), this.matches.get(target)!);
+    let known = byScript.get(script);
     if (!known || known.key !== key) {
       known = { key, match: matchSimilar(samples, ids.map((id) => this.similarFonts.get(id)!)) };
-      this.matches.set(target, known);
+      byScript.set(script, known);
     }
     return known.match;
   }
 
-  /** 書体の英字・数字の字形（似た書体の手本） */
-  private samplesOf(font: PdfFont): SimilarSamples | null {
-    const known = this.samples.get(font);
+  /** 書き方 script の字を補う手本：書体の英字・数字・かなの字形と、全角の送り幅を測る漢字（16 字まで） */
+  private samplesOf(font: PdfFont, script: SimilarScript): SimilarSamples | null {
+    const byScript = this.samples.get(font) ?? (this.samples.set(font, new Map()), this.samples.get(font)!);
+    const known = byScript.get(script);
     if (known !== undefined) return known;
     const face = this.faceOf(font);
     const glyphs = new Map<string, GlyphOutline>();
     if (face) {
+      let ideographs = 0;
       for (const ch of this.encoders.of(font).characters()) {
-        if (!/^[A-Za-z0-9]$/.test(ch)) continue;
+        if (isIdeograph(ch) && ideographs < 16) ideographs++;
+        else if (!isSampleCharacter(ch) && !isKanaSample(ch)) continue;
         const gid = face.glyph(ch);
         if (gid <= 0) continue;
         try {
@@ -278,8 +283,8 @@ export class GlyphSources {
         }
       }
     }
-    const samples = similarSamples(glyphs, font.name);
-    this.samples.set(font, samples);
+    const samples = similarSamples(glyphs, font.name, script);
+    byScript.set(script, samples);
     return samples;
   }
 
