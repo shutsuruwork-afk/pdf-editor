@@ -3,7 +3,7 @@
 # CFF の表・TrueType の Mac のグリフ名）と、同梱する書体（scripts/fonts.mts）を、
 # 決まったコミットで取ってくる。フォントの表の元データ（packages/core/scripts/font-data.ts）、CJK の CMap・CID → Unicode の
 # 元データ（packages/core/scripts/cmap-data.ts）、双方向の文字の表の元データと適合テスト（packages/core/scripts/bidi-data.ts）
-# も取る。gate の前に呼ぶ。
+# も取る。対象の文書（官公庁の書類と書式：scripts/documents.mts）も取る。gate の前に呼ぶ。
 # 置き場所は PDF_CORPUS_DIR（既定はリポジトリ直下の .corpus/、git の管理外）。すでに同じものがあれば何もしない。
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -18,6 +18,7 @@ node "$root/packages/core/scripts/font-data.ts" fetch
 node "$root/packages/core/scripts/cmap-data.ts" fetch
 node "$root/packages/core/scripts/bidi-data.ts" fetch
 node "$root/scripts/fonts.mts" fetch
+node "$root/scripts/documents.mts" fetch
 if [ -f "$dest/.commit" ] && [ "$(cat "$dest/.commit")" = "$want" ]; then exit 0; fi
 rm -rf "$dest"
 mkdir -p "$dest"
