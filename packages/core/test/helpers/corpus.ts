@@ -74,6 +74,82 @@ export function passwords(): Map<string, string> {
   return out;
 }
 
+/**
+ * コーパスの集まり：ファイルの置き場と選び方・基準表の名前。読み書き（corpusShard）・行の編集（editCorpusShard）・段落の
+ * 編集（reflowCorpusShard）を、どの集まりにも同じに掛ける
+ */
+export interface CorpusSet {
+  /** 検査の名前に入れる、集まりの名前 */
+  readonly title: string;
+  /** ファイルの置き場 */
+  readonly dir: string;
+  /** 集まりがそろっていることを確かめる（そろっていなければ失敗） */
+  check(): void;
+  /** shard 番目のファイル（名前の順） */
+  files(shard: number, shards: number): string[];
+  /** shard ごとに、少なくともこれより多いファイル */
+  readonly atLeast: number;
+  /** ファイル → パスワード */
+  passwords(): Map<string, string>;
+  /** 基準表のパス（kind は pdfjs・edit・reflow） */
+  baseline(kind: string, shard: number): string;
+  /**
+   * 検査が空回りしていないことの下限：数えたものの名前（edit.changed・reflow.sent など）→ shard ごとに、これより多い。
+   * 書いていないものは、各検査の既定（pdf.js のコーパスの shard 1つ分に合わせたもの）
+   */
+  readonly least?: Readonly<Record<string, number>>;
+}
+
+/** 集まりの下限（least）。書いていなければ fallback */
+export const leastOf = (set: CorpusSet, name: string, fallback: number): number => set.least?.[name] ?? fallback;
+
+/** pdf.js のテスト用PDF（壊れたファイル・1ページのものが多い） */
+export const PDFJS_CORPUS: CorpusSet = {
+  title: "the pdf.js corpus",
+  dir: pdfDir,
+  check() {
+    expect(existsSync(join(pdfjs, ".commit")), "コーパスがない：bash scripts/corpus.sh").toBe(true);
+    expect(readFileSync(join(pdfjs, ".commit"), "utf8").split(" ")[0]!.trim()).toBe(sources.pdfjs.commit);
+  },
+  files: (shard, shards) => readdirSync(pdfDir).filter((f) => f.endsWith(".pdf")).sort().filter((_, i) => i % shards === shard),
+  atLeast: 200,
+  passwords,
+  baseline: (kind, shard) => fileURLToPath(new URL(`../corpus/${kind}-${shard}.tsv`, import.meta.url)),
+};
+
+/** 対象の文書（官公庁が Office・一太郎・InDesign などから書き出した書類と書式。test/corpus/documents.json。scripts/documents.mts で取る） */
+export const documentsDir = join(corpusRoot, "documents");
+const documentList = () => (JSON.parse(readFileSync(new URL("../corpus/documents.json", import.meta.url), "utf8")) as { documents: { file: string; sha256: string }[] }).documents;
+export const DOCUMENTS_CORPUS: CorpusSet = {
+  title: "the target documents",
+  dir: documentsDir,
+  check() {
+    for (const d of documentList()) {
+      const path = join(documentsDir, d.file);
+      expect(existsSync(path) && createHash("sha256").update(readFileSync(path)).digest("hex") === d.sha256, `${d.file} がない：bash scripts/corpus.sh`).toBe(true);
+    }
+  },
+  files: (shard, shards) => documentList().map((d) => d.file).sort().filter((_, i) => i % shards === shard),
+  atLeast: 20,
+  passwords: () => new Map(),
+  baseline: (kind, shard) => fileURLToPath(new URL(`../corpus/documents-${kind}-${shard}.tsv`, import.meta.url)),
+  // 書体のライセンスや作成者の制限で、編集できる行のある文書が少ない（2026-12-08 に 29 のうち 12）：いまの数の半分ほど
+  least: {
+    "edit.changed": 150,
+    "edit.rewritten": 6,
+    "edit.deleted": 5,
+    "edit.inked": 5,
+    "reflow.composed": 90,
+    "reflow.typed": 6,
+    "reflow.back": 1,
+    "reflow.drawn": 6,
+    "reflow.sent": 30,
+    "reflow.shifted": 2,
+    "reflow.returned": 4,
+    "reflow.followed": 8,
+  },
+};
+
 /** 値の比較用。辞書の null の項目は、項目がないのと同じ（§7.3.7）。 */
 function key(o: PdfObject): string {
   return JSON.stringify(o, (_, v) =>
@@ -123,22 +199,23 @@ const sha1 = (b: Uint8Array | string) => createHash("sha1").update(b).digest("he
 type QpdfPage = { ref: [number, number]; count?: number; hash?: string; error?: string };
 
 /** qpdf（pikepdf）で、各ファイルの各ページの命令の列を読む。ファイル名 → ページ（開けなければ null） */
-function qpdfContentOps(files: string[], pw: Map<string, string>): Map<string, QpdfPage[] | null> {
+function qpdfContentOps(dir: string, files: string[], pw: Map<string, string>): Map<string, QpdfPage[] | null> {
   const tool = fileURLToPath(new URL("../tools/content_ops.py", import.meta.url));
-  const input = files.map((f) => `${join(pdfDir, f)}\t${pw.get(f) ?? ""}\n`).join("");
+  const input = files.map((f) => `${join(dir, f)}\t${pw.get(f) ?? ""}\n`).join("");
   const r = spawnSync(process.env.PDF_EDITOR_PYTHON ?? "python3", [tool], { input, maxBuffer: 1 << 30, timeout: 1_200_000 });
   if (r.error) throw r.error;
   if (r.status !== 0) throw new Error(`content_ops.py failed: ${r.stderr.toString().slice(0, 2000)}`);
   const out = new Map<string, QpdfPage[] | null>();
   for (const line of r.stdout.toString().trim().split("\n")) {
     const j = JSON.parse(line) as { file: string; pages?: QpdfPage[]; error?: string };
-    out.set(j.file.slice(pdfDir.length + 1), j.pages ?? null);
+    out.set(j.file.slice(dir.length + 1), j.pages ?? null);
   }
   return out;
 }
 
-export function corpusShard(shard: number, shards: number): void {
-  const baselinePath = fileURLToPath(new URL(`../corpus/pdfjs-${shard}.tsv`, import.meta.url));
+export function corpusShard(shard: number, shards: number, set: CorpusSet = PDFJS_CORPUS): void {
+  const baselinePath = set.baseline("pdfjs", shard);
+  const pdfDir = set.dir;
   const tmp = mkdtempSync(join(tmpdir(), "pdf-editor-corpus-"));
   afterAll(() => rmSync(tmp, { recursive: true, force: true }));
   let counter = 0;
@@ -172,18 +249,17 @@ export function corpusShard(shard: number, shards: number): void {
   };
   const same = (a: Buffer[], b: Buffer[]) => a.length === b.length && a.every((x, i) => x.equals(b[i]!));
 
-  describe(`pdf.js corpus, shard ${shard + 1}/${shards}`, () => {
+  describe(`${set === PDFJS_CORPUS ? "pdf.js corpus" : set.title}, shard ${shard + 1}/${shards}`, () => {
     it("reads, saves and re-saves every file faithfully", async () => {
       await loadPredefined("all"); // CJK の定義済みの CMap と CID → Unicode（アプリでは文書が使う分だけ読み込む）
-      expect(existsSync(join(pdfjs, ".commit")), "コーパスがない：bash scripts/corpus.sh").toBe(true);
-      expect(readFileSync(join(pdfjs, ".commit"), "utf8").split(" ")[0]!.trim()).toBe(sources.pdfjs.commit);
-      const pw = passwords();
-      const files = readdirSync(pdfDir).filter((f) => f.endsWith(".pdf")).sort().filter((_, i) => i % shards === shard);
-      expect(files.length).toBeGreaterThan(200);
+      set.check();
+      const pw = set.passwords();
+      const files = set.files(shard, shards);
+      expect(files.length).toBeGreaterThan(set.atLeast);
 
       const failures: string[] = [];
       const rows: string[] = [];
-      const theirOps = qpdfContentOps(files, pw);
+      const theirOps = qpdfContentOps(pdfDir, files, pw);
       const theirPrograms = fontToolsDump(files.map((f) => join(pdfDir, f)), (p) => pw.get(p.slice(pdfDir.length + 1)) ?? "");
       const theirText = pdfjsText(files.map((f) => join(pdfDir, f)), (p) => pw.get(p.slice(pdfDir.length + 1)) ?? "");
       const textReport: string[] = [];

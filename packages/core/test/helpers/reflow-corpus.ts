@@ -61,7 +61,7 @@ import {
   DocumentEditor, EditError, PageEditor, PdfDocument, PdfError, clipped, inherited, lineText, loadPredefined, textSpacePath,
   type Box, type EditResult, type EditableLine, type LineCell, type MovedBlock, type PageImage, type PageShape, type PageText, type Position, type TextChar,
 } from "../../src";
-import { passwords, pdfDir, pdfjs, sources } from "./corpus";
+import { PDFJS_CORPUS, leastOf, type CorpusSet } from "./corpus";
 import { barsOfShape, cornersOf, coverDiffers, coveredInk, decorSame, decorState, type Ink } from "./decor-corpus";
 import { DPI, externalTools, hash, sameChar, type Image } from "./edit-corpus";
 import { randomBytesFrom, rng } from "./random";
@@ -702,18 +702,18 @@ function firstDifference(got: string, want: string): string {
   return `at ${i}: ${JSON.stringify(got.slice(Math.max(0, i - 12), i + 12))} (${got.length}), expected ${JSON.stringify(want.slice(Math.max(0, i - 12), i + 12))} (${want.length})`;
 }
 
-export function reflowCorpusShard(shard: number, shards: number): void {
-  const baselinePath = fileURLToPath(new URL(`../corpus/reflow-${shard}.tsv`, import.meta.url));
+export function reflowCorpusShard(shard: number, shards: number, set: CorpusSet = PDFJS_CORPUS): void {
+  const baselinePath = set.baseline("reflow", shard);
+  const pdfDir = set.dir;
   const { write, qpdf, render } = externalTools("reflow");
 
-  describe(`editing paragraphs of the pdf.js corpus, shard ${shard + 1}/${shards}`, () => {
+  describe(`editing paragraphs of ${set.title}, shard ${shard + 1}/${shards}`, () => {
     it("rewraps the paragraph that is edited, and changes nothing else", async () => {
       await loadPredefined("all");
-      expect(existsSync(join(pdfjs, ".commit")), "コーパスがない：bash scripts/corpus.sh").toBe(true);
-      expect(readFileSync(join(pdfjs, ".commit"), "utf8").split(" ")[0]!.trim()).toBe(sources.pdfjs.commit);
-      const pw = passwords();
-      const files = readdirSync(pdfDir).filter((f) => f.endsWith(".pdf")).sort().filter((_, i) => i % shards === shard);
-      expect(files.length).toBeGreaterThan(200);
+      set.check();
+      const pw = set.passwords();
+      const files = set.files(shard, shards);
+      expect(files.length).toBeGreaterThan(set.atLeast);
 
       const failures: string[] = [];
       /** 基準に数だけ残るもの（1字ずつ打った組みの違い・消しても戻らない組み）の詳しい記録（CORPUS_REPORT に書く） */
@@ -1312,14 +1312,14 @@ export function reflowCorpusShard(shard: number, shards: number): void {
       if (process.env.UPDATE_CORPUS_BASELINE === "1") writeFileSync(baselinePath, text);
       expect(`${failures.length} 件の失敗\n${failures.slice(0, 30).join("\n")}`).toBe("0 件の失敗\n");
       // 検査が空回りしていないこと
-      expect(total.composed).toBeGreaterThan(300);
-      expect(total.typed).toBeGreaterThan(50);
-      expect(total.back).toBeGreaterThan(20);
-      expect(total.drawn).toBeGreaterThan(50);
-      expect(total.sent).toBeGreaterThan(SENT_AT_LEAST);
-      expect(total.shifted).toBeGreaterThan(SHIFTED_AT_LEAST);
-      expect(total.returned).toBeGreaterThan(RETURNED_AT_LEAST);
-      expect(total.followed).toBeGreaterThan(FOLLOWED_AT_LEAST);
+      expect(total.composed).toBeGreaterThan(leastOf(set, "reflow.composed", 300));
+      expect(total.typed).toBeGreaterThan(leastOf(set, "reflow.typed", 50));
+      expect(total.back).toBeGreaterThan(leastOf(set, "reflow.back", 20));
+      expect(total.drawn).toBeGreaterThan(leastOf(set, "reflow.drawn", 50));
+      expect(total.sent).toBeGreaterThan(leastOf(set, "reflow.sent", SENT_AT_LEAST));
+      expect(total.shifted).toBeGreaterThan(leastOf(set, "reflow.shifted", SHIFTED_AT_LEAST));
+      expect(total.returned).toBeGreaterThan(leastOf(set, "reflow.returned", RETURNED_AT_LEAST));
+      expect(total.followed).toBeGreaterThan(leastOf(set, "reflow.followed", FOLLOWED_AT_LEAST));
       expect(text).toBe(existsSync(baselinePath) ? readFileSync(baselinePath, "utf8") : "");
     }, 1_800_000);
   });
