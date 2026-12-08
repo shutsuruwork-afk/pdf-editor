@@ -1,7 +1,7 @@
 // 画面の流れ（main thread）と、文書を持つ流れ（worker.ts）の間のやりとり。文書の読み込み・解析・編集・書き出しは
 // すべて worker で行い、画面の流れは、ページの写し（PageViewData）と編集の状態（Snapshot）を受け取って描くだけ
 // （画面を固まらせない：docs/decisions.md 2026-12-07）。
-import type { EditableLine, PageViewData } from "@pdf-editor/core";
+import type { CaretPalette, EditableLine, PageViewData } from "@pdf-editor/core";
 import type { Snapshot } from "./session";
 
 /** 開いた文書のこと（App の見出しに出す） */
@@ -68,7 +68,18 @@ export type FromWorker =
    * 編集の状態が変わった。views は、画面に要るページ（キャレット・映しのあるページ）の、新しくなった写し。stale は、
    * 前に送った写しが古くなったページ（文書・読み方・覚えた隙間が変わった）：画面が、要るときに取り直す
    */
-  | { readonly type: "snapshot"; readonly snapshot: Snapshot; readonly views: readonly SentView[]; readonly stale: readonly number[]; readonly seq: number }
+  | {
+      readonly type: "snapshot";
+      readonly snapshot: Snapshot;
+      readonly views: readonly SentView[];
+      readonly stale: readonly number[];
+      readonly seq: number;
+    }
+  /**
+   * 操作 seq までを行った状態の、キャレット（選択が1点）で打つ字の見本（画面が、打った字を先に映すのに使う：
+   * predict.ts）。なければ null。編集の状態（snapshot）を送ったあとで作って送る（作るのに、字の多いページで 0.01 秒ほど）
+   */
+  | { readonly type: "palette"; readonly seq: number; readonly palette: CaretPalette | null }
   /** 操作 seq までを行った（編集の状態は変わらなかった） */
   | { readonly type: "ack"; readonly seq: number }
   | { readonly type: "view"; readonly view: SentView | null; readonly index: number }

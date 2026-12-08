@@ -1,8 +1,8 @@
 // ページの写し（view.ts）：別の流れへ送る、ページの字・行・段落のただのデータ。写しで答える問い合わせが、PageEditor と
 // 同じ答えになり、詰めた字形の輪郭が、元の輪郭に戻ること
 import { describe, expect, it } from "vitest";
-import { OutlineTable, VIEW_LINE_KEYS, locateLine, nearestStop, neighbourLine, pageView, paragraphIndex, sameViewLine, textSpacePath, unpackOutline, withoutChars, type Vector } from "../src";
-import { HELVETICA, open } from "./helpers/edit";
+import { OutlineTable, VIEW_LINE_KEYS, caretPalette, caretRoom, lineText, locateLine, nearestStop, neighbourLine, pageView, paragraphIndex, sameViewLine, textSpacePath, unpackOutline, withoutChars, type Vector } from "../src";
+import { HELVETICA, lineOf, open } from "./helpers/edit";
 import { empty, font as trueTypeFont, simple, square } from "./helpers/truetype";
 
 const str = (b: Uint8Array) => String.fromCharCode(...b);
@@ -102,5 +102,68 @@ describe("page views", () => {
       for (const step of [1, -1] as const) for (const s of [90, 120, 200]) expect(neighbourLine(view.lines, i, step, s)).toEqual(page.neighbour(i, step, s));
       expect(paragraphIndex(view.paragraphs, i)).toBe(page.paragraphOf(i));
     });
+  });
+
+  it("gives the caret's glyphs and advances, and how far the line grows before it reflows", () => {
+    const editor = open(content, objects, resources);
+    const page = editor.page(0);
+    const line = lineOf(page, "ABBA");
+    const view = pageView(page, undefined, new OutlineTable());
+    const table = new OutlineTable();
+    const palette = caretPalette(page, line, page.lines[line]!.elements.length, table, editor.encoders)!;
+    // 書体で書ける字だけ（この書体は A と B）。送りは字幅 × 字の大きさ、字形はページの字と同じ輪郭
+    expect(palette.chars.map(([t]) => t).sort()).toEqual(["A", "B"]);
+    const a = palette.chars.find(([t]) => t === "A")![1];
+    expect(a.advance).toBeCloseTo((667 / 1000) * 12, 9);
+    const first = page.text.chars[page.lines[line]!.line.chars[0]!]!;
+    expect(a.matrix.slice(0, 4)).toEqual(first.matrix.slice(0, 4));
+    expect(unpackOutline(new Map(palette.outlines).get(a.outline)!)).toEqual(textSpacePath(first.font, first.glyph, "glyf"));
+    expect(view.lines.length).toBeGreaterThan(0);
+    // 折り返さない幅は、実際の編集と合う：その幅まで打っても、ほかの行は変わらない。1字多く打つと変わる（上限の
+    // 32 字まで入るなら、確かめない）
+    const two = "BT /F1 12 Tf 100 700 Td [(AB) -500 (BA)] TJ 0 -14 Td (AB) Tj 0 -14 Td [(BA) -500 (AB) -500 (BB)] TJ ET";
+    for (const [c, text, where] of [[content, "ABBA", "end"], [content, "ABBA", "start"], [two, "AB BA", "start"], [two, "AB BA", "end"], [two, "AB", "end"]] as const) {
+      const e = open(c, objects, resources);
+      const p = e.page(0);
+      const l = lineOf(p, text);
+      const index = where === "start" ? 0 : p.lines[l]!.elements.length;
+      const pal = caretPalette(p, l, index, new OutlineTable(), e.encoders)!;
+      const adv = pal.chars.find(([t]) => t === "A")![1].advance;
+      const room = pal.room!;
+      const others = (q: typeof p, skip: number) => q.lines.filter((_, i) => i !== skip).map(lineText);
+      const typed = (k: number) => {
+        const f = open(c, objects, resources);
+        const at = { line: l, index };
+        f.page(0).edit(at, at, "A".repeat(k));
+        const after = f.page(0);
+        return { others: others(after, after.lines.findIndex((x) => lineText(x).includes("A".repeat(k) + (where === "start" ? text.slice(0, 1) : "")) || lineText(x).startsWith(text + "A".repeat(k)))), count: after.lines.length };
+      };
+      const fit = Math.floor(room.limit / adv + 1e-9);
+      const label = `${text} at the ${where}: room ${JSON.stringify(room)}`;
+      if (fit >= 1) expect(typed(fit), label).toEqual({ others: others(p, l), count: p.lines.length });
+      if (fit < 32) expect(typed(fit + 1), label).not.toEqual({ others: others(p, l), count: p.lines.length });
+    }
+    // 組み直す段落（標準の書体：字形は送らないが、幅の決め方は同じ）。いちばん長い行の頭に足すと、終わりの語が次の行へ
+    // 移る（幅 0）。最後の行の頭には、いちばん長い行に届くまで足せる（その先は、終わりの語が次の行へ）
+    const para = "BT /F2 10 Tf 100 600 Td (aaa bbb ccc) Tj 0 -12 Td (ddd eee fff) Tj 0 -12 Td (ggg hhh) Tj ET";
+    const paraResources = "<< /Font << /F2 11 0 R >> >>";
+    for (const [text, where] of [["aaa bbb ccc", "start"], ["ggg hhh", "start"]] as const) {
+      const e = open(para, { 11: HELVETICA }, paraResources);
+      const p = e.page(0);
+      const l = lineOf(p, text);
+      const index = where === "start" ? 0 : p.lines[l]!.elements.length;
+      const adv = (556 / 1000) * 10;
+      const room = caretRoom(p, { line: l, index }, e.encoders, "a", adv)!;
+      const fit = Math.floor(room.limit / adv + 1e-9);
+      expect(fit, `${text} at the ${where}`).toBeLessThan(32);
+      const typed = (k: number) => {
+        const f = open(para, { 11: HELVETICA }, paraResources);
+        f.page(0).edit({ line: l, index }, { line: l, index }, "a".repeat(k));
+        return f.page(0).lines.filter((_, i) => i !== l).map(lineText);
+      };
+      const before = p.lines.filter((_, i) => i !== l).map(lineText);
+      if (fit >= 1) expect(typed(fit)).toEqual(before);
+      expect(typed(fit + 1)).not.toEqual(before);
+    }
   });
 });

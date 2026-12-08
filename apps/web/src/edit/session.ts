@@ -118,6 +118,11 @@ export interface Snapshot {
   readonly dirty: boolean;
   /** 即時の映し（取り消し・やり直しのあとは null：描き直しを待つ） */
   readonly echo: Echo | null;
+  /**
+   * 画面の流れが、worker の答えを待たずに映している打鍵の数（predict.ts。映しと選択は予測のもの）。worker の送る
+   * 状態にはない
+   */
+  readonly predicted?: number;
 }
 
 /** 字のない所のキャレットで、次に打つ字をどこへ入れるか */

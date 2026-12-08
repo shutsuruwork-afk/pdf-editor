@@ -7,7 +7,9 @@ import type { PathSegment } from "../font/type2";
 import type { Color } from "../text/color";
 import type { Matrix } from "../text/extract";
 import type { Vector } from "../text/layout";
+import type { FontEncoders } from "./encode";
 import type { EditableLine } from "./line";
+import { planParagraphEdit, type ParagraphPage, type ParagraphPlan, type Position } from "./paragraph";
 
 /** 写しの字：描くのに要るものだけ */
 export interface ViewChar {
@@ -52,7 +54,20 @@ export interface ViewSource {
   readonly bounds: readonly [number, number, number, number];
   readonly lines: readonly EditableLine[];
   readonly paragraphs: readonly (readonly number[])[];
-  readonly text: { readonly chars: readonly { readonly text: string; readonly matrix: Matrix; readonly renderMode: number; readonly fill: Color; readonly fillAlpha: number; readonly hidden: boolean; readonly font: ViewFont; readonly glyph: ViewGlyph }[] };
+  readonly text: {
+    readonly chars: readonly {
+      readonly text: string;
+      readonly matrix: Matrix;
+      readonly renderMode: number;
+      readonly fill: Color;
+      readonly fillAlpha: number;
+      readonly hidden: boolean;
+      readonly font: ViewFont;
+      readonly glyph: ViewGlyph;
+      /** 字を描いた命令の状態（打つ字の見本の送りを求める：caretPalette） */
+      readonly run: { readonly fontSize: number; readonly charSpacing: number; readonly wordSpacing: number; readonly hScale: number; readonly matrix: Matrix };
+    }[];
+  };
 }
 
 /**
@@ -105,6 +120,162 @@ export function pageView(page: ViewSource, only?: Iterable<number>, table = new 
     if (line) cells.push([l, line.elements.map((e) => (e.kind === "cell" ? e.chars.map(charOf) : []))]);
   }
   return { index: page.index, bounds: page.bounds, lines: page.lines.map(withoutChars), paragraphs: page.paragraphs, cells, outlines };
+}
+
+/**
+ * 打つ字の見本の1つ：キャレットの書体で描かれた字の、字形・描き方と、行の向きの送り。matrix の移し（e・f）は 0：
+ * 置く所は、使う側が決める
+ */
+export interface PaletteChar extends ViewChar {
+  readonly advance: number;
+}
+
+/**
+ * キャレットで打つ字の見本（画面が、worker の編集を待たずに、打った字を先に映すのに使う）。キャレットの書体は、
+ * キャレットの前の字の、なければ後の字の、書体・字の大きさと向き・色・描き方。字ごとに1つ（空白・2字以上のものは
+ * 除く）。core が実際に入れる字（書体の選び方・字詰め・段落の組み直し）とは違いうる：映しは、編集の答えが届けば
+ * 置き換わる
+ */
+export interface CaretPalette {
+  readonly page: number;
+  readonly line: number;
+  readonly index: number;
+  readonly chars: readonly (readonly [string, PaletteChar])[];
+  /** 足しても段落の行の切れ目が変わらない幅と、行の寄せ方（caretRoom）。分からなければ null */
+  readonly room: CaretRoom | null;
+  /** 見本の字形の輪郭（OutlineTable の番号。まだ送っていないものだけ） */
+  readonly outlines: readonly (readonly [number, Float64Array])[];
+}
+
+/** 書体の字を書くコード（DocumentEditor.encoders：既存の字で打つときと同じもの） */
+export interface PaletteEncoders {
+  of(font: ViewFont): { encode(text: string): { readonly glyph: ViewGlyph & { readonly width: number; readonly space: boolean } } | null };
+}
+
+/** 見本にする字：英数字と記号（ASCII）・Latin-1 の字と、ページにその書体で描かれている字 */
+const COMMON = [...Array.from({ length: 0x7e - 0x21 + 1 }, (_, i) => String.fromCharCode(0x21 + i)), ...Array.from({ length: 0xff - 0xa1 + 1 }, (_, i) => String.fromCharCode(0xa1 + i))];
+
+/** ページの編集器ごと、書体の印ごとの見本（字 → 字形と行の向きの送り） */
+const palettes = new WeakMap<object, Map<string, Map<string, { glyph: ViewGlyph; advance: number }>>>();
+
+/**
+ * キャレット（行 line の境目 index）で打つ字の見本。字形と送りは、キャレットの書体の命令の状態（字の大きさ・字間・
+ * 語間・水平の倍率・行列）で、書体の字幅から求める（core が字を入れるときと同じ）。書く字のコードは encoders
+ * （既存の字で打つときと同じ：表示するソフトも同じ字形を描くコードだけ）。キャレットの書体が分からなければ（字の
+ * ない行・編集できない行・Type 3）null
+ */
+export function caretPalette(page: ViewSource & ParagraphPage, line: number, index: number, table: OutlineTable, encoders: PaletteEncoders & FontEncoders): CaretPalette | null {
+  const l = page.lines[line];
+  if (!l || l.locked) return null;
+  const at = (k: number) => {
+    const e = l.elements[k];
+    return e?.kind === "cell" && e.chars.length > 0 && !e.blank ? e.chars[0]! : null;
+  };
+  const styleChar = at(index - 1) ?? at(index);
+  if (styleChar === null) return null;
+  const chars = page.text.chars;
+  const style = chars[styleChar]!;
+  const run = style.run;
+  if (style.font.kind === "Type3" || style.font.vertical) return null;
+  const [a, b, c, d] = style.matrix;
+  const key = `${a} ${b} ${c} ${d}|${run.fontSize} ${run.charSpacing} ${run.wordSpacing} ${run.hScale} ${run.matrix.slice(0, 4).join(" ")}|${l.direction[0]} ${l.direction[1]}`;
+  let byStyle = palettes.get(page);
+  if (!byStyle) palettes.set(page, (byStyle = new Map()));
+  let found = byStyle.get(key);
+  if (!found) {
+    found = new Map();
+    const encoder = encoders.of(style.font);
+    const texts = new Set(COMMON);
+    for (const ch of chars) if (ch.font === style.font && [...ch.text].length === 1) texts.add(ch.text);
+    const [ra, rb] = run.matrix;
+    for (const text of texts) {
+      if (text.trim() === "") continue;
+      const glyph = encoder.encode(text)?.glyph;
+      if (!glyph) continue;
+      // 送り（テキスト空間 → ユーザー空間 → 行の向き）：§9.4.4
+      const tx = ((glyph.width / 1000) * run.fontSize + run.charSpacing + (glyph.space ? run.wordSpacing : 0)) * run.hScale;
+      found.set(text, { glyph, advance: tx * ra * l.direction[0] + tx * rb * l.direction[1] });
+    }
+    byStyle.set(key, found);
+  }
+  const outlines: [number, Float64Array][] = [];
+  const out: [string, PaletteChar][] = [];
+  for (const [text, { glyph, advance }] of found) {
+    const outline = table.id(style.font, glyph);
+    if (outline < 0) continue;
+    const packed = table.take(outline);
+    if (packed) outlines.push([outline, packed]);
+    out.push([text, { text, matrix: [a, b, c, d, 0, 0], renderMode: style.renderMode, fill: style.fill, fillAlpha: style.fillAlpha, hidden: false, outline, advance }]);
+  }
+  // 幅を確かめる字：送りのいちばん大きい英字（足して折り返すかを、控えめに見積もる）
+  const letters = out.filter(([t]) => /\p{L}/u.test(t));
+  const probe = letters.length > 0 ? letters.reduce((a, b) => (b[1].advance > a[1].advance ? b : a)) : null;
+  const room = probe ? caretRoom(page, { line, index }, encoders, probe[0], probe[1].advance) : null;
+  return { page: page.index, line, index, chars: out, outlines, room };
+}
+
+/**
+ * キャレットに字を足しても、段落の行の切れ目が変わらない幅（行の向きの長さ）と、足したときの行の寄せ方。justify は、
+ * 行の両端を保ち、語の間を同じだけ詰める（両端ぞろえの、最後でない行）
+ */
+export interface CaretRoom {
+  readonly limit: number;
+  readonly anchor: "start" | "center" | "end" | "justify";
+}
+
+/** 幅を確かめる、足す字の数の上限（2 のべき） */
+const ROOM_PROBES = 32;
+
+/**
+ * キャレット pos に、字 probe（行の向きの送り advance）を足していったとき、段落のほかの行が変わらず、キャレットの行が
+ * 足した幅だけ伸びる（両端ぞろえの最後でない行は、両端が変わらない）、いちばん大きい幅。段落の組み直しを、文書に
+ * 書かずに試して決める（planParagraphEdit。編集と同じ組み方）。段落として組み直せない行は、行の中の編集（折り返さ
+ * ない。寄せは始まり）として、上限まで。足して1字でも折り返すなら、幅は 0
+ */
+export function caretRoom(page: ParagraphPage, pos: Position, encoders: FontEncoders, probe: string, advance: number): CaretRoom | null {
+  const line = page.lines[pos.line];
+  if (!line || line.locked || !(advance > 0)) return null;
+  const size = line.line.size;
+  const eps = 0.02 * size;
+  const plan = (text: string): ParagraphPlan => planParagraphEdit(page, pos, pos, text, encoders, 0, { flow: false, decor: false });
+  const base = plan("");
+  if (base.problem) return { limit: ROOM_PROBES * advance, anchor: "start" };
+  const at = base.caretAt.line;
+  if (!base.lines[at]) return null;
+  let anchor: CaretRoom["anchor"] | null = null;
+  /** k 字を足しても、キャレットの行が伸びるだけか（寄せ方も決める） */
+  const fits = (k: number): boolean => {
+    const p = plan(probe.repeat(k));
+    if (p.problem || p.rejected.length > 0 || p.lines.length !== base.lines.length || p.added !== 0) return false;
+    const w = k * advance;
+    for (let j = 0; j < p.lines.length; j++) {
+      const [a, b] = [p.lines[j]!, base.lines[j]!];
+      if (Math.abs(a.baseline - b.baseline) > eps) return false;
+      if (j !== at) {
+        if (Math.abs(a.start - b.start) > eps || Math.abs(a.end - b.end) > eps) return false;
+        continue;
+      }
+      let found: CaretRoom["anchor"] | null;
+      if (Math.abs(a.start - b.start) <= eps && Math.abs(a.end - b.end) <= eps) found = "justify";
+      else {
+        if (Math.abs(a.end - a.start - (b.end - b.start + w)) > eps) return false;
+        const moved = (b.start - a.start) / w;
+        found = Math.abs(moved) < 0.05 ? "start" : Math.abs(moved - 0.5) < 0.05 ? "center" : Math.abs(moved - 1) < 0.05 ? "end" : null;
+      }
+      if (!found || (anchor !== null && anchor !== found)) return false;
+      anchor = found;
+    }
+    return true;
+  };
+  let fit = 0;
+  for (let k = 1; k <= ROOM_PROBES; k *= 2) {
+    if (!fits(k)) break;
+    fit = k;
+  }
+  if (fit === 0) return { limit: 0, anchor: "start" };
+  // 2 のべきの間を詰める
+  for (let step = fit / 2; step >= 1 && fit < ROOM_PROBES; step /= 2) if (fits(fit + step)) fit += step;
+  return { limit: fit * advance, anchor: anchor ?? "start" };
 }
 
 const NONE: readonly number[] = [];

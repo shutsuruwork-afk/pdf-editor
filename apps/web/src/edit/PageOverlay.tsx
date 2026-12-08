@@ -45,8 +45,8 @@ export function PageOverlay({ session, page, geometry }: Props) {
     return toUser(ev.clientX - r.left, ev.clientY - r.top);
   };
 
-  // 即時の映し（描き直しが届くまで、編集した行を描いて見せる）
-  const echoEditor = snap.echo?.page === page && geometry.rendered !== null && geometry.rendered < snap.revision ? session.page(page) : null;
+  // 即時の映し（描き直しが届くまで、編集した行を描いて見せる。打った字の予測も：predict.ts）
+  const echoEditor = snap.echo?.page === page && geometry.rendered !== null && (geometry.rendered < snap.revision || !!snap.predicted) ? session.page(page) : null;
   // （同じ版・同じ画・同じ倍率なら、作り直さない：キャレットの点滅やポインターの動きでも、この層は描き直される）
   const echo = useMemo(
     () => (echoEditor && snap.echo ? timed("echo", () => drawEcho(echoEditor, snap.echo!, geometry)) : null),
@@ -281,7 +281,7 @@ export function PageOverlay({ session, page, geometry }: Props) {
       {echo && <canvas ref={echoCanvas} data-echo-picture="" style={{ position: "absolute", display: "none", pointerEvents: "none" }} aria-hidden="true" />}
       <svg width="100%" height="100%" style={{ position: "absolute", inset: 0, pointerEvents: "none" }} aria-hidden="true">
         {echo && (
-          <g data-echo={snap.revision}>
+          <g data-echo={snap.revision} data-predicted={snap.predicted || undefined}>
             {echo.glyphs.map((g, i) => (
               <path key={i} d={g.d} fill={g.fill} />
             ))}

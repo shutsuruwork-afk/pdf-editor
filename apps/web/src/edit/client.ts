@@ -1,9 +1,10 @@
 // 画面の流れの、文書と編集の窓口。文書は worker（worker.ts）が持ち、ここは操作を送り、編集の状態（Snapshot）と
 // ページの写し（PageView）を受け取って、画面に渡す。点から行を探す・選んだ文字列を写すなど、すぐ答えの要るものは、
 // 写しで答える（core の同じ関数。答えは worker と変わらない）。
-import { linePoint, locateLine, nearestStop, neighbourLine, paragraphIndex, textBetween, unpackOutline, type EditableLine, type LineLock, type PageViewData, type PathSegment, type Position, type Vector, type ViewChar } from "@pdf-editor/core";
+import { linePoint, locateLine, nearestStop, neighbourLine, paragraphIndex, textBetween, unpackOutline, type CaretPalette, type EditableLine, type LineLock, type PageViewData, type PathSegment, type Position, type Vector, type ViewChar } from "@pdf-editor/core";
 import { ordered } from "./lines";
 import { navDrag, navLine, navMove, navParagraph, navPress, navToEdge, type Nav } from "./navigate";
+import { predictTyping, type Prediction } from "./predict";
 import type { DocInfo, FromWorker, LocalFontInfo, SentView, SessionCall, ToWorker } from "./protocol";
 import type { Snapshot } from "./session";
 
@@ -40,6 +41,13 @@ export class PageView {
   /** 字の字形の輪郭（文字空間）。分からなければ null */
   outline(char: ViewChar): PathSegment[] | null {
     return this.outlines.get(char.outline);
+  }
+
+  /** 行 line を、字 chars（要素ごと）の行 replaced に置き換えた写し（打った字の予測：predict.ts） */
+  withLine(line: number, replaced: EditableLine, chars: readonly (readonly ViewChar[])[]): PageView {
+    const lines = this.lines.map((l, i) => (i === line ? replaced : l));
+    const cells = new Map(this.cells).set(line, chars);
+    return new PageView({ index: this.index, bounds: this.bounds, lines, paragraphs: this.paragraphs, cells: [...cells], outlines: [] }, this.version, this.outlines);
   }
 
   paragraphOf(line: number): number {
@@ -93,8 +101,8 @@ export class DocWorker {
   private readonly worker = new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });
   private next = 0;
   private readonly replies = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
-  /** 編集の状態・ページの写しを受け取る（SessionClient） */
-  onSession: ((m: Extract<FromWorker, { type: "snapshot" | "view" | "ack" }>) => void) | null = null;
+  /** 編集の状態・ページの写し・打つ字の見本を受け取る（SessionClient） */
+  onSession: ((m: Extract<FromWorker, { type: "snapshot" | "view" | "ack" | "palette" }>) => void) | null = null;
   /** パソコンのフォント（問い合わせで見つかったもの。worker が中身を取り寄せる） */
   private localFonts: { blob(): Promise<Blob> }[] = [];
 
@@ -157,6 +165,7 @@ export class DocWorker {
       case "snapshot":
       case "view":
       case "ack":
+      case "palette":
         this.onSession?.(m);
         return;
       case "measure":
@@ -210,12 +219,23 @@ export class SessionClient {
   private done = 0;
   private predicted = 0;
   private unpredicted = 0;
+  /** worker から届いた、いちばん新しい編集の状態と、キャレットで打つ字の見本（作った状態の操作の番号） */
+  private real: Snapshot;
+  private palette: { seq: number; palette: CaretPalette | null } = { seq: -1, palette: null };
+  /** 見本を作った後に、答えの届いた打鍵の送り（見本の、折り返さない幅のうち使った分） */
+  private used = 0;
+  /** 答えの届いていない打鍵（送った番号と字と、見本の送り）と、それを映した予測（predict.ts） */
+  private readonly typed: { seq: number; text: string; advance: number }[] = [];
+  private prediction: Prediction | null = null;
+  /** 予測を描けなかった：worker がこの番号の操作まで答えるまで、予測しない */
+  private unpredictable = 0;
 
   constructor(
     private readonly link: DocWorker,
     first: Snapshot,
   ) {
     this.snapshot = first;
+    this.real = first;
     link.onSession = (m) => this.receive(m);
   }
 
@@ -239,20 +259,44 @@ export class SessionClient {
     for (const l of this.listeners) l();
   }
 
-  private receive(m: Extract<FromWorker, { type: "snapshot" | "view" | "ack" }>): void {
+  private receive(m: Extract<FromWorker, { type: "snapshot" | "view" | "ack" | "palette" }>): void {
     if (m.type === "ack") {
       this.done = m.seq;
       return;
     }
+    if (m.type === "palette") {
+      // 今の状態の見本だけを使う（後の操作の答えが先に届いていれば、古い）
+      if (m.seq !== this.done) return;
+      this.palette = { seq: m.seq, palette: m.palette };
+      this.used = 0;
+      if (m.palette) this.outlines.add(m.palette.outlines);
+      if (this.typed.length > 0) {
+        if (!this.repredict()) this.dropPrediction();
+        this.changed();
+      }
+      return;
+    }
     if (m.type === "snapshot") {
+      const answered = m.seq - this.done;
       this.done = m.seq;
       for (const index of m.stale) {
         const known = this.views.get(index);
         if (known) known.current = false;
       }
       for (const v of m.views) this.accept(v);
+      this.real = m.snapshot;
       // ここで先に動かしたキャレット・選択に、worker がまだ追いついていなければ、それを残す
       this.snapshot = m.seq >= this.predicted ? m.snapshot : { ...m.snapshot, selection: this.snapshot.selection, ghost: this.snapshot.ghost, notice: this.snapshot.notice };
+      // 答えの届いた打鍵の予測は捨て（その送りは、見本の幅を使った分）、残りを、届いた状態に当て直す（当てられなければ、
+      // 届いた状態を見せる）。見本は、新しいものが届くまで、前の状態のものを使う
+      let typedAnswered = 0;
+      while (this.typed.length > 0 && this.typed[0]!.seq <= m.seq) {
+        this.used += this.typed.shift()!.advance;
+        typedAnswered++;
+      }
+      // ほかの操作（押す・動かす…）の答えも入っていれば、前の見本は、もう今のキャレットのものではない
+      if (answered > typedAnswered) this.palette = { seq: -1, palette: null };
+      if (!this.repredict()) this.typed.length = 0;
     } else {
       this.requested.delete(m.index);
       if (m.view) this.accept(m.view);
@@ -279,6 +323,8 @@ export class SessionClient {
    * 先に置く（predict が undefined を返したら、写しがなく、先には動かせない）
    */
   private call(c: SessionCall, predict?: (() => Nav | undefined) | "neutral"): void {
+    // 打鍵の予測のあとの、ほかの操作（消す・動かす・元に戻す…）：予測の上には当てられない。届いた状態に戻して待つ
+    if (predict !== "neutral") this.dropPrediction();
     const seq = ++this.sent;
     if (predict === "neutral") {
       // キャレット・選択を変えない操作：先に動かすのを妨げない
@@ -312,6 +358,7 @@ export class SessionClient {
    * 中身が同じ）を返す。まだ何も届いていなければ null
    */
   page(index: number): PageView | null {
+    if (this.prediction?.view.index === index) return this.prediction.view;
     const known = this.views.get(index);
     if (!known?.current && !this.requested.has(index)) {
       this.requested.add(index);
@@ -394,8 +441,43 @@ export class SessionClient {
     return page.textBetween(...ordered(sel));
   }
 
+  /**
+   * 字を入れる。1字を打ったのなら、worker の答えを待たずに、キャレットの書体の見本で映す（predict.ts。前の打鍵の
+   * 予測があれば、それに続けて）。予測できなければ、映さずに答えを待つ（それより後の打鍵も：前の字が映らないまま
+   * 後の字だけを映さない）
+   */
   insert(text: string): void {
-    this.call({ method: "insert", args: [text] });
+    const seq = this.sent + 1;
+    const single = [...text].length === 1 && text !== "\n";
+    if (single && this.done >= this.unpredictable && (this.typed.length > 0 ? this.prediction !== null : this.done === this.sent)) {
+      const advance = this.palette.palette?.chars.find(([t]) => t === text)?.[1].advance ?? 0;
+      this.typed.push({ seq, text, advance });
+      if (this.repredict()) this.changed();
+      else this.dropPrediction();
+    } else this.dropPrediction();
+    this.link.send({ type: "call", seq: ++this.sent, method: "insert", args: [text] } as ToWorker);
+    this.unpredicted = this.sent;
+  }
+
+  /**
+   * 届いた状態に、答えの届いていない打鍵を当てた予測を作り直し、編集の状態をそれにする。作れなければ（打鍵がない
+   * ときも）予測をやめて false（編集の状態は変えない）
+   */
+  private repredict(): boolean {
+    const real = this.real;
+    const view = real.selection ? this.views.get(real.selection.page) : undefined;
+    this.prediction = this.typed.length > 0 && view?.current ? predictTyping(real, view.view, this.palette.palette, this.typed.map((t) => t.text), this.used) : null;
+    if (this.prediction) this.snapshot = this.prediction.snapshot;
+    return this.prediction !== null;
+  }
+
+  /** 予測をやめて、届いた状態を見せる */
+  private dropPrediction(): void {
+    this.typed.length = 0;
+    if (!this.prediction) return;
+    this.prediction = null;
+    this.snapshot = this.real;
+    this.changed();
   }
 
   remove(step: 1 | -1, unit: "element" | "word" = "element"): void {
@@ -418,7 +500,13 @@ export class SessionClient {
     this.call({ method: "rendered", args: [page, revision] }, "neutral");
   }
 
+  /** 映しを描けなかった。打った字の予測なら、予測をやめて答えを待つ（worker の映しは、そのまま） */
   unshown(revision: number): void {
+    if (this.snapshot.predicted) {
+      this.dropPrediction();
+      this.unpredictable = this.sent;
+      return;
+    }
     this.call({ method: "unshown", args: [revision] }, "neutral");
   }
 }

@@ -2,9 +2,9 @@
 // 文書を持つ流れ（Web Worker）。文書の読み込み・字と行の解析・編集・書き出しを、すべてここで行う：どれも、大きな
 // 文書・字や図形の多いページでは 0.1〜0.5 秒かかり、画面の流れで行うと、そのあいだ画面が固まる（入力にも応えない）。
 // 編集の状態（EditSession）も、ここに置く。画面の流れ（client.ts）は、操作を送り、編集の状態とページの写しを受け取る。
-import { DocumentEditor, OutlineTable, PdfDocument, PdfError, loadPredefined, pageView, predefinedResources, sameViewLine, type EditableLine, type PageViewData } from "@pdf-editor/core";
+import { DocumentEditor, OutlineTable, PdfDocument, PdfError, caretPalette, loadPredefined, pageView, predefinedResources, sameViewLine, type CaretPalette, type EditableLine, type PageViewData } from "@pdf-editor/core";
 import { setOnMeasure, timed } from "../perf";
-import { lineKey } from "./lines";
+import { lineKey, samePosition } from "./lines";
 import type { DocInfo, FromWorker, LocalFontInfo, SentView, ToWorker } from "./protocol";
 import { EditSession } from "./session";
 
@@ -77,8 +77,9 @@ function info(d: PdfDocument): DocInfo {
 }
 
 /**
- * ページの今の写し（読めないページは null）。字は、映し（Snapshot.echo）で描く行の字だけ：画面が字を使うのは
- * 映しだけで、大きなページ（1万字）の字を編集のたびに送ると、受け取るだけで画面が固まる
+ * ページの今の写し（読めないページは null）。字は、映し（Snapshot.echo）で描く行と、キャレット（選択が1点）の行の
+ * 字だけ：画面が字を使うのは映し（打った字を先に映す予測も：predict.ts）だけで、大きなページ（1万字）の字を編集の
+ * たびに送ると、受け取るだけで画面が固まる
  */
 function viewOf(index: number): PageViewData | null {
   const page = session!.page(index);
@@ -86,15 +87,31 @@ function viewOf(index: number): PageViewData | null {
     sent.delete(index);
     return null;
   }
-  const echo = session!.getSnapshot().echo;
+  const { echo, selection } = session!.getSnapshot();
   const fresh = echo?.page === index ? echo.fresh : null;
   const only = fresh ? page.lines.flatMap((l, i) => (fresh.has(lineKey(l)) ? [i] : [])) : [];
+  const caret = selection?.page === index && samePosition(selection.anchor, selection.focus) ? selection.focus.line : -1;
+  if (caret >= 0 && !only.includes(caret)) only.push(caret);
   const known = sent.get(index);
   // 同じ編集器の写しに、要る行の字が入っていれば、送り直さない
   if (known && known.editor === page && only.every((l) => known.lines.has(l))) return known.view;
   const view = timed("view", () => pageView(page, only, outlines));
   sent.set(index, { editor: page, view, lines: new Set(only) });
   return view;
+}
+
+/** キャレット（選択が1点）で打つ字の見本（画面が、打った字を先に映すのに使う）と、それを作った編集器・キャレット */
+let lastPalette: { editor: object; line: number; index: number; palette: CaretPalette | null } | null = null;
+function paletteOf(snapshot: ReturnType<EditSession["getSnapshot"]>): CaretPalette | null {
+  const sel = snapshot.selection;
+  if (!sel || !samePosition(sel.anchor, sel.focus)) return null;
+  const page = session!.page(sel.page);
+  if (!page) return null;
+  const { line, index } = sel.focus;
+  if (lastPalette?.editor === page && lastPalette.line === line && lastPalette.index === index) return lastPalette.palette;
+  const palette = timed("palette", () => caretPalette(page, line, index, outlines, session!.editor.encoders));
+  lastPalette = { editor: page, line, index, palette };
+  return palette;
 }
 
 /**
@@ -120,6 +137,7 @@ function publish(): void {
   }
   published = true;
   post({ type: "snapshot", snapshot, views: out, stale, seq });
+  post({ type: "palette", seq, palette: paletteOf(snapshot) });
 }
 
 // パソコンのフォント（Local Font Access）は画面の流れにしかない：画面に問い合わせる形を、ここの queryLocalFonts に置く

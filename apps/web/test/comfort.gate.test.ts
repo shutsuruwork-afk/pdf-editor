@@ -224,6 +224,147 @@ describe("comfort", () => {
     expect(over).toEqual([]);
   }, 1_800_000);
 
+  it("shows a typed character at once, as it ends up", async () => {
+    // 打った字が、worker の編集の答えを待たずに見え（打った字の予測：src/edit/predict.ts）、最初に見えた形が、描き直しの
+    // 後の形と同じに見えること。画面の流れのコマを記録して（CDP の screencast）、打った字の所が変わった最初のコマを見る
+    const files = ["tracemonkey.pdf", "issue9262_reduced.pdf", "issue12120_reduced.pdf", "TAMReview.pdf"];
+    const over: string[] = [];
+    const rows: string[] = ["file	key→first change ms (3 keys)	predicted	first shown differs"];
+    for (const file of files) {
+      const data = readFileSync(join(pdfDir, file));
+      const t = await target(new Uint8Array(data));
+      if (!t) continue;
+      const s = await openApp(app, { width: 1100, height: 900 });
+      const page = s.page;
+      await upload(page, file, data);
+      await waitRendered(page, 1);
+      await page.getByText("文字をクリックすると、その行を書き換えられます").waitFor({ timeout: 60_000 });
+      const box = (await slot(page, 1).boundingBox())!;
+      const [x0, , x1, y1] = t.bounds;
+      const scale = box.width / (x1! - x0!);
+      await page.mouse.click(box.x + (t.x - x0! + t.size * 0.2) * scale, box.y + (y1! - t.y - t.size * 0.3) * scale);
+      await page.waitForSelector("[data-caret]", { state: "attached", timeout: 10_000 });
+      // 行の頭に打つ（監査と同じ。行の終わりの語が次の行へ移っても、打った字は、そこに残る）
+      await page.keyboard.press("Home");
+      await page.waitForTimeout(500);
+      // 点滅するキャレットは比べない
+      await page.addStyleTag({ content: "[data-caret] { visibility: hidden !important; }" });
+      const caret = (await page.locator("[data-caret]").boundingBox())!;
+      const size = t.size * scale;
+      // 打った字の所：キャレットから、字の大きさの 3 字ぶん（3 字打つ）。上下は、行の字の高さ
+      const band = { x0: Math.floor(caret.x - 2), x1: Math.ceil(caret.x + 3 * size), y0: Math.floor(caret.y), y1: Math.ceil(caret.y + caret.height) };
+      const before = await page.evaluate(() => Number(document.querySelector("main")!.getAttribute("data-revision")));
+      const cdp = await page.context().newCDPSession(page);
+      const frames: { t: number; data: string }[] = [];
+      cdp.on("Page.screencastFrame", (f: { data: string; metadata: { timestamp?: number }; sessionId: number }) => {
+        frames.push({ t: (f.metadata.timestamp ?? Date.now() / 1000) * 1000, data: f.data });
+        cdp.send("Page.screencastFrameAck", { sessionId: f.sessionId }).catch(() => {});
+      });
+      await cdp.send("Page.startScreencast", { format: "png", everyNthFrame: 1 });
+      await page.waitForTimeout(300);
+      const keys: number[] = [];
+      let predicted = 0;
+      for (let k = 0; k < 3; k++) {
+        keys.push(Date.now());
+        await page.keyboard.type(t.ch);
+        predicted += (await page.locator(`[data-overlay="1"] [data-predicted]`).count()) > 0 ? 1 : 0;
+        await page.waitForTimeout(150);
+      }
+      await page.waitForSelector(`[data-page="1"][data-rendered-revision="${before + 3}"]`, { timeout: 60_000 });
+      await page.waitForSelector(`[data-overlay="1"] [data-echo]`, { state: "detached", timeout: 10_000 });
+      await page.waitForTimeout(500);
+      await cdp.send("Page.stopScreencast");
+      if (process.env.PREDICT_DEBUG_DIR) {
+        const { writeFileSync, mkdirSync } = await import("node:fs");
+        mkdirSync(process.env.PREDICT_DEBUG_DIR, { recursive: true });
+        frames.forEach((f, i) => writeFileSync(join(process.env.PREDICT_DEBUG_DIR!, `${file}-${String(i).padStart(3, "0")}-${Math.round(f.t - keys[0]!)}.png`), Buffer.from(f.data, "base64")));
+        writeFileSync(join(process.env.PREDICT_DEBUG_DIR, `${file}-band.json`), JSON.stringify({ band, keys: keys.map((k) => k - keys[0]!), view: page.viewportSize() }));
+      }
+      // コマの大きさは、表示の大きさと違いうる：割合で切り出す
+      const view = page.viewportSize()!;
+      const result = await page.evaluate(
+        async ({ frames, keys, band, view }) => {
+          const decode = async (src: string) => {
+            const img = new Image();
+            img.src = `data:image/png;base64,${src}`;
+            await img.decode();
+            const c = document.createElement("canvas");
+            [c.width, c.height] = [img.width, img.height];
+            const ctx = c.getContext("2d")!;
+            ctx.drawImage(img, 0, 0);
+            const [sx, sy] = [img.width / view.width, img.height / view.height];
+            const [x0, y0, x1, y1] = [Math.floor(band.x0 * sx), Math.floor(band.y0 * sy), Math.ceil(band.x1 * sx), Math.ceil(band.y1 * sy)];
+            return { d: ctx.getImageData(x0, y0, x1 - x0, y1 - y0).data, w: x1 - x0, h: y1 - y0 };
+          };
+          type Pic = { d: Uint8ClampedArray; w: number; h: number };
+          const pics: Pic[] = [];
+          for (const f of frames) pics.push(await decode(f.data));
+          /** 4 列以上続けて変わった（監査の数え方） */
+          const changed = (a: { d: Uint8ClampedArray; w: number; h: number }, b: { d: Uint8ClampedArray; w: number; h: number }) => {
+            let run = 0;
+            for (let x = 0; x < a.w; x++) {
+              let col = false;
+              for (let y = 0; y < a.h && !col; y++) {
+                const o = (y * a.w + x) * 4;
+                col = a.d[o] !== b.d[o] || a.d[o + 1] !== b.d[o + 1] || a.d[o + 2] !== b.d[o + 2];
+              }
+              run = col ? run + 1 : 0;
+              if (run >= 4) return true;
+            }
+            return false;
+          };
+          /** ぼかして比べ、目に見えて違う画素の割合（上の differing と同じ） */
+          const differs = (p: { d: Uint8ClampedArray; w: number; h: number }, q: { d: Uint8ClampedArray; w: number; h: number }) => {
+            const blur = (d: Uint8ClampedArray, x: number, y: number, k: number) => {
+              let [sum, n] = [0, 0];
+              for (let dy = -2; dy <= 2; dy++)
+                for (let dx = -2; dx <= 2; dx++) {
+                  const [xx, yy] = [x + dx, y + dy];
+                  if (xx < 0 || yy < 0 || xx >= p.w || yy >= p.h) continue;
+                  sum += d[(yy * p.w + xx) * 4 + k]!;
+                  n++;
+                }
+              return sum / n;
+            };
+            let n = 0;
+            for (let y = 0; y < p.h; y++)
+              for (let x = 0; x < p.w; x++) {
+                let diff = 0;
+                for (let k = 0; k < 3; k++) diff += Math.abs(blur(p.d, x, y, k) - blur(q.d, x, y, k));
+                if (diff > 64) n++;
+              }
+            return n / (p.w * p.h);
+          };
+          const latency: (number | null)[] = [];
+          let firstOfLast = -1;
+          keys.forEach((k, i) => {
+            let base = -1;
+            frames.forEach((f, j) => {
+              if (f.t <= k) base = j;
+            });
+            if (base < 0) return latency.push(null);
+            const next = frames.findIndex((f, j) => j > base && f.t > k && changed(pics[base]!, pics[j]!));
+            latency.push(next < 0 ? null : Math.round(frames[next]!.t - k));
+            if (i === keys.length - 1) firstOfLast = next;
+          });
+          return { latency, differs: firstOfLast < 0 ? -1 : differs(pics[firstOfLast]!, pics[pics.length - 1]!) };
+        },
+        { frames, keys, band, view },
+      );
+      rows.push([file, result.latency.map((v) => (v === null ? "-" : v)).join(", "), `${predicted}/3`, result.differs < 0 ? "-" : `${(result.differs * 100).toFixed(1)}%`].join("\t"));
+      expect(s.problems).toEqual([]);
+      over.push(...[
+        result.latency.some((v) => v === null || v > BUDGET.keyToScreen) ? `${file}: a key took ${result.latency.join(", ")} ms to show` : "",
+        result.differs > 0.02 ? `${file}: what was first shown after the last key differs from the page drawn again in ${(result.differs * 100).toFixed(1)}% of its pixels` : "",
+      ].filter(Boolean));
+      await s.context.close();
+    }
+    const report = `### 打った字の予測\n\n${rows.map((r) => `| ${r.split("\t").join(" | ")} |`).join("\n").replace("\n", `\n|${" --- |".repeat(rows[0]!.split("\t").length)}\n`)}\n`;
+    if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, report);
+    else process.stderr.write(report);
+    expect(over).toEqual([]);
+  }, 1_800_000);
+
   it("measures a line break that sends on the lines that follow", async () => {
     // 2段組の論文・1段の本・行の多いページ・注釈（書き込み・蛍光ペン・スタンプ）も一緒に送るもの
     const files = ["tracemonkey.pdf", "pdkids.pdf", "perf_text_type1.pdf", "tracemonkey_with_annotations.pdf"];
