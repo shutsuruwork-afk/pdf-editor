@@ -1,6 +1,6 @@
 // 似た書体で字を補う（src/font/similar.ts と、編集での使い方）。
 import { describe, expect, it } from "vitest";
-import { SimilarFont, matchSimilar, outlineDistance, parseSfnt, rankSimilar, similarGlyph, similarPart, similarSamples, similarSignature, subsetTrueType, textSpacePath, trueTypeGlyphOutline, type GlyphOutline } from "../src";
+import { SimilarFont, isTeXFontName, matchSimilar, outlineDistance, parseSfnt, rankSimilar, similarGlyph, similarPart, similarSamples, similarSignature, subsetTrueType, textSpacePath, trueTypeGlyphOutline, type GlyphOutline } from "../src";
 import { lineOf, lines, open } from "./helpers/edit";
 import { empty, font, simple, type P } from "./helpers/truetype";
 
@@ -68,6 +68,19 @@ describe("matching a similar typeface", () => {
     expect(ranked).toEqual(["same"]);
     // 目録は小さい（字ごとに2つの数）
     expect(JSON.stringify(similarSignature(same)).length).toBeLessThan(400);
+  });
+
+  it("offers the Computer Modern Unicode fonts only for TeX fonts, whose design they share", () => {
+    const own = outlines(shapes("ABCDEFGH"), "ABCDEFGH");
+    const cmu = new SimilarFont("cmuserif/cmu-serif-500-roman.ttf", "CMU Serif", parseSfnt(shapes("ABCDEFGHZ", 1.1, 1.1)));
+    const index = [similarSignature(cmu)];
+    expect(rankSimilar(similarSamples(own, "ABCDEF+CMR10")!, index)).toEqual([cmu.id]);
+    expect(rankSimilar(similarSamples(own, "LMRoman10-Regular")!, index)).toEqual([cmu.id]);
+    expect(rankSimilar(similarSamples(own, "MinionPro-Regular")!, index)).toEqual([]);
+    expect(rankSimilar(similarSamples(own)!, index)).toEqual([]);
+    expect(["CMR10", "CMBX12", "CMTT10", "CMTI9", "ECRM1000", "SFTI1200", "TCRM1000", "LMSans10-Bold", "ABCDEF+CMSL10"].every(isTeXFontName)).toBe(true);
+    // 数式の書体は、本文の書体と字の形が違う
+    expect(["Calibri", "Cambria", "CMYKFont", "Helvetica", "LMNOP", "CMMI9", "ABCDEF+CMSY10", "CMEX10", "CMMIB10"].some(isTeXFontName)).toBe(false);
   });
 
   it("needs at least four sample characters", () => {

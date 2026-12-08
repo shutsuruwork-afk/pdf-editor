@@ -107,8 +107,13 @@
       （違う画素の面積 / 輪郭の長さ：em あたりの輪郭の平均のずれ）の最も小さいものを選ぶ。
       同梱：字幅が同じ書体（Arimo＝Arial・Helvetica、Tinos＝Times、Cousine＝Courier New、Carlito＝Calibri、
       Caladea＝Cambria、Gelasio＝Georgia）、形の近い書体（Courier Prime、Crimson Pro、Source Sans 3・Serif 4、EB Garamond、
-      Didact Gothic、Jost、Barlow）、太さ・幅の軸で広く似せる書体（Noto Sans・Serif・Sans Mono、Roboto、Open Sans）。
-      どれも OFL 1.1。リポジトリには入れず、固定した版とハッシュで取る。
+      Didact Gothic、Jost、Barlow）、太さ・幅の軸で広く似せる書体（Noto Sans・Serif・Sans Mono、Roboto、Open Sans）、
+      TeX の書体と同じ形の書体（CMU：Computer Modern Unicode の Serif・Sans Serif・Typewriter Text。TeX の書体の名前
+      （CMR10・LMRoman10・SFRM1000・ECRM1000 など）の書体にだけ候補にする：`isTeXFontName`）。
+      どれも OFL 1.1。リポジトリには入れず、固定した版とハッシュで取る（CMU は、TrueType を同梱した npm の包み
+      computer-modern 0.1.3 を、包みと中のファイルの両方のハッシュで）。CMU には予約された書体名（Computer Modern
+      Unicode fonts）がある：配る土台と部分は、輪郭と送り幅の表だけを持ち、書体名の表を持たない（予約名の付いた
+      改変版を配らない）。ライセンスの文は一緒に配る。
       順は、同じ書体（自分のプログラム・文書の中・パソコン）が先で、似た書体はそのあと（パソコンのフォントは許可が要り、
       非同期に読むので、core は頼まれたときだけ似た書体を使う：`replace(..., { similar: true })`）。
       画面は、似た書体で補ったら小さく知らせ、道具の行の切り替えで使わないこともできる（既定は使う。ユーザーの判断）。

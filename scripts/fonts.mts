@@ -1,10 +1,12 @@
-// 同梱する書体（似た書体で字を補う：Phase 3）を、固定した版から取ってくる。
+// 同梱する書体（似た書体で字を補う：Phase 3）を、固定した版から取ってくる。npm の包み（tarball）から取る書体は、包みの
+// ハッシュと、中の書体のファイルのハッシュの両方を確かめる。
 //   node scripts/fonts.mts fetch   … ${PDF_CORPUS_DIR:-.corpus}/fonts/<書体>/ に取る（ハッシュを確かめる。あれば取らない）
 // 書体は、埋め込みと改変を許す自由なライセンス（SIL Open Font License 1.1）のものだけ。ライセンスの文も一緒に置き、
 // Web アプリは書体と一緒に配る（apps/web/vite.config.ts）。このリポジトリには書体のファイルを入れない。
 // 選んだ理由と、コーパスでの確かめは docs/fonts.md（字の取り寄せ先：似た書体）。
 
 import { createHash } from "node:crypto";
+import { gunzipSync } from "node:zlib";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,16 +17,27 @@ const TINOS = "https://raw.githubusercontent.com/googlefonts/tinos/3b4482a99b80e
 export interface BundledFamily {
   /** 置き場所の名前（小文字） */
   readonly id: string;
-  /** 書体のファイル：名前 → [URL, sha256] */
+  /** 書体のファイル：名前 → [URL（archive があれば、包みの中のパス）, sha256] */
   readonly files: Readonly<Record<string, readonly [string, string]>>;
-  /** ライセンスの文 [URL, sha256]（OFL.txt として置く） */
+  /** ライセンスの文 [URL か包みの中のパス, sha256]（OFL.txt として置く） */
   readonly license: readonly [string, string];
+  /** ファイルを取り出す包み（npm の tarball）[URL, sha256] */
+  readonly archive?: readonly [string, string];
 }
 
 const google = (id: string, files: Record<string, string>, license: string, licenseUrl = `${GOOGLE}/${id}/OFL.txt`): BundledFamily => ({
   id,
   files: Object.fromEntries(Object.entries(files).map(([name, hash]) => [name, [`${GOOGLE}/${id}/${encodeURIComponent(name)}`, hash] as const])),
   license: [licenseUrl, license],
+});
+
+/** Computer Modern Unicode（TeX の Computer Modern を Unicode に広げた書体。SIL OFL 1.1）の TrueType を同梱した npm の包み */
+const CMU: readonly [string, string] = ["https://registry.npmjs.org/computer-modern/-/computer-modern-0.1.3.tgz", "49dc38b2f90611e565b17b7777bc9fe6a517419d4aaa5296e066f8aef8cc48c4"];
+const cmu = (id: string, files: Record<string, string>): BundledFamily => ({
+  id,
+  files: Object.fromEntries(Object.entries(files).map(([name, hash]) => [name, [`package/fonts/${name}`, hash] as const])),
+  license: ["package/OFL.txt", "73273dffdefe2e5f1e138084d4a4b65b1c50df2ab0179f78484f31beefe30d84"],
+  archive: CMU,
 });
 
 export const FAMILIES: readonly BundledFamily[] = [
@@ -112,6 +125,22 @@ export const FAMILIES: readonly BundledFamily[] = [
   google("sourcesans3", { "SourceSans3[wght].ttf": "042fe2cc0b933e328410d7acbd0aa6a1873dca5aef81875f4bc214b08825c7b9", "SourceSans3-Italic[wght].ttf": "39e3ab05ccd7cb94907c31005bb5bec1d5432f0b096a2b782976e217a540eb6c" }, "09746787287a289323b0ec3cff4d1a4a801331b82b7207c1e186f5d26619a392"),
   google("sourceserif4", { "SourceSerif4[opsz,wght].ttf": "97b2d4da6e3cb494b5a1e66ae176914d852ccabef49e0c02c0df25f3e39aca0b", "SourceSerif4-Italic[opsz,wght].ttf": "15fbc7e4679489a501998c3669272637a6646388ef7e4bd77eebb5bf967a1f42" }, "5f94c3fd3a23131a417ab5a0c8452de57e70c3cfb9f604d88241f7065ebf9fd9"),
   google("ebgaramond", { "EBGaramond[wght].ttf": "ef9512f92f6d579e5dc75af59a5a4b1b8b47d2eda89e00b954d44520e5369027", "EBGaramond-Italic[wght].ttf": "bba2c4499c93c9612b90b9825d32b07da52fce2fe57562a1eb6b833553f93c4e" }, "0985066662eb755ed3683ae5482a81a9195b49ce3f7e165cc2388b3dbece7dd7"),
+  // TeX の書体（Computer Modern・Latin Modern の形。論文に多い）
+  cmu("cmuserif", {
+    "cmu-serif-500-roman.ttf": "cf2b28d1f36b680bc5851196c0da97d32ed564d8a703a9636f094092934babe6",
+    "cmu-serif-500-italic.ttf": "0473b87393141b7ba311e8a590c568e8a82e29dc417574eb748c0093cce0911d",
+    "cmu-serif-700-roman.ttf": "82d500c7092f44de9de332b8ffdc16a6e7ce5b042832b7aa0203a6cea8f4f263",
+    "cmu-serif-700-italic.ttf": "fd4e94d71d778bbd334d7203227f20a9bf3c0ca98e3e58c0b2a0662cb4930972",
+  }),
+  cmu("cmusans", {
+    "cmu-sans-serif-500-roman.ttf": "e0760f13b32ff4ed789ef14badc8995c780e052195c2b57f5661a079d0ab9d52",
+    "cmu-sans-serif-500-italic.ttf": "ebb2bc739e7ab8b4a779f6194003976db1f58bbb2d63245159fc72fdb246e932",
+    "cmu-sans-serif-700-roman.ttf": "ae1647047d75535a48dbcb9bd1346261e786354bd590af9d39340d85ed7097fb",
+  }),
+  cmu("cmutypewriter", {
+    "cmu-typewriter-text-500-roman.ttf": "408c037330446e5f3225add1fcca336e2072c459deb39f5318390004a780de82",
+    "cmu-typewriter-text-500-italic.ttf": "b68ad49974986df848878c75aeb8af7a00d010367adf16381daaa430f8f0f867",
+  }),
 ];
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -119,8 +148,8 @@ export const fontsDir = join(process.env.PDF_CORPUS_DIR ?? join(root, ".corpus")
 
 const sha256 = (data: Uint8Array) => createHash("sha256").update(data).digest("hex");
 
-async function get(url: string, hash: string, path: string): Promise<void> {
-  if (existsSync(path) && sha256(readFileSync(path)) === hash) return;
+/** url から取り、ハッシュを確かめた中身（取れなければ、間をあけて 4 度まで試す） */
+async function download(url: string, hash: string): Promise<Uint8Array> {
   let last: unknown;
   for (let attempt = 0; attempt < 4; attempt++) {
     try {
@@ -128,9 +157,7 @@ async function get(url: string, hash: string, path: string): Promise<void> {
       if (!res.ok) throw new Error(`${url}: ${res.status}`);
       const data = new Uint8Array(await res.arrayBuffer());
       if (sha256(data) !== hash) throw new Error(`${url}: the sha256 is not ${hash}`);
-      mkdirSync(dirname(path), { recursive: true });
-      writeFileSync(path, data);
-      return;
+      return data;
     } catch (e) {
       last = e;
       await new Promise((r) => setTimeout(r, 1000 * 2 ** attempt));
@@ -139,11 +166,52 @@ async function get(url: string, hash: string, path: string): Promise<void> {
   throw last;
 }
 
+async function get(url: string, hash: string, path: string): Promise<void> {
+  if (existsSync(path) && sha256(readFileSync(path)) === hash) return;
+  const data = await download(url, hash);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, data);
+}
+
+/** tar（ustar）の中のファイル：パス → 中身 */
+function untar(data: Uint8Array): Map<string, Uint8Array> {
+  const out = new Map<string, Uint8Array>();
+  const text = (at: number, length: number) => {
+    const bytes = data.subarray(at, at + length);
+    const end = bytes.indexOf(0);
+    return new TextDecoder().decode(end < 0 ? bytes : bytes.subarray(0, end));
+  };
+  for (let at = 0; at + 512 <= data.length; ) {
+    const name = text(at, 100);
+    if (name === "") break;
+    const size = parseInt(text(at + 124, 12).trim() || "0", 8);
+    const prefix = text(at + 345, 155);
+    const type = String.fromCharCode(data[at + 156]!);
+    if (type === "0" || type === "\0") out.set(prefix ? `${prefix}/${name}` : name, data.slice(at + 512, at + 512 + size));
+    at += 512 + Math.ceil(size / 512) * 512;
+  }
+  return out;
+}
+
+const archives = new Map<string, Promise<Map<string, Uint8Array>>>();
+/** 包み（gzip した tar）の中のファイルを、ハッシュを確かめて置く */
+async function getFromArchive(archive: readonly [string, string], inner: string, hash: string, path: string): Promise<void> {
+  if (existsSync(path) && sha256(readFileSync(path)) === hash) return;
+  let files = archives.get(archive[0]);
+  if (!files) archives.set(archive[0], (files = download(archive[0], archive[1]).then((d) => untar(new Uint8Array(gunzipSync(d))))));
+  const data = (await files).get(inner);
+  if (!data) throw new Error(`${archive[0]}: no ${inner}`);
+  if (sha256(data) !== hash) throw new Error(`${archive[0]} ${inner}: the sha256 is not ${hash}`);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, data);
+}
+
 export async function fetchFonts(): Promise<void> {
   const jobs: Promise<void>[] = [];
   for (const family of FAMILIES) {
-    for (const [name, [url, hash]] of Object.entries(family.files)) jobs.push(get(url, hash, join(fontsDir, family.id, name)));
-    jobs.push(get(family.license[0], family.license[1], join(fontsDir, family.id, "OFL.txt")));
+    const take = (source: string, hash: string, path: string) => (family.archive ? getFromArchive(family.archive, source, hash, path) : get(source, hash, path));
+    for (const [name, [source, hash]] of Object.entries(family.files)) jobs.push(take(source, hash, join(fontsDir, family.id, name)));
+    jobs.push(take(family.license[0], family.license[1], join(fontsDir, family.id, "OFL.txt")));
   }
   await Promise.all(jobs);
 }

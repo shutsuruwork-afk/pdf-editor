@@ -110,7 +110,7 @@ describe("similar typefaces for the fonts of the pdf.js corpus", () => {
         const chars = [...glyphs.keys()].sort();
         // 隠す字：字の並びの 1/3 と 2/3 のところ
         for (const hidden of [chars[Math.floor(chars.length / 3)]!, chars[Math.floor((chars.length * 2) / 3)]!]) {
-          const samples = similarSamples(new Map([...glyphs].filter(([ch]) => ch !== hidden)))!;
+          const samples = similarSamples(new Map([...glyphs].filter(([ch]) => ch !== hidden)), font.name)!;
           const match = matchSimilar(samples, rankSimilar(samples, index).map((id) => byId.get(id)!));
           const made = match ? similarGlyph(match, hidden) : null;
           if (!match || !made) {
