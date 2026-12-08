@@ -268,6 +268,15 @@ describe("editing a paragraph: alignment", () => {
     expect(read(editor)[0]).toEqual(["A title centered ", "lines"]);
   });
 
+  it("reads a lone line in the right half that ends at the right edge of the text as right-aligned (pdf-editor#2)", () => {
+    const at = (x: number, y: number, s: string) => `BT /F2 10 Tf ${x} ${y} Td (${s}) Tj ET`;
+    // 本文は 100 から（ページの幅は 600。右の端の見立ては、右の端から同じだけ離れた 500）。日付は 500 で終わる
+    const editor = open(`${at(410, 740, "7 December 2026")} ${stack(100, 700, RAGGED)}`);
+    insert(editor, "7 December", "1");
+    expect(read(editor)[0]).toEqual(["17 December 2026"]);
+    expect(where(editor, "17 December")).toEqual([404, 740]);
+  });
+
   it("keeps the lines of a right-aligned paragraph at their right edge", () => {
     const at = (x: number, y: number, s: string) => `BT /F2 10 Tf ${x} ${y} Td (${s}) Tj ET`;
     // 右端が 500 の3行

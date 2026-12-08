@@ -707,5 +707,13 @@ export function inferAnchor(layout: TextLayout, line: TextLine, bounds?: readonl
     if (Math.abs(center(line) - middle) <= Math.min(tolerance, 1)) return "center";
   }
   if (others.filter((l) => near(l.end, line.end)).length >= 2) return "end";
+  // 段の右の端（見立ての端：ページの左の余白と同じだけ右の端から離れた所）に終わりが届き、段の右半分にある1行
+  // （日付・番号・署名）：終わりぞろえ。始まりぞろえの1行は、段の左の端（ほかの行の始まり）の近くから始まる
+  // （監査役の pdf-editor#2：右寄せの和文の日付を、始まりぞろえと読み、字を足すと折り返していた）
+  const frame = layout.rooms.get(line)?.frame ?? null;
+  if (frame !== null && near(line.end, frame) && others.length > 0) {
+    const left = Math.min(...others.map((l) => l.start));
+    if (line.start - left > (frame - left) / 2) return "end";
+  }
   return "start";
 }
