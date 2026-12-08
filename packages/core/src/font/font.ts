@@ -12,6 +12,7 @@ import { glyphUnicode } from "./glyphs";
 import { collectionUnicode, predefinedCMap, predefinedCMapCollection, systemInfo } from "./predefined";
 import { cffPresence, glyfPresence, type1Presence, type GlyphPresence } from "./presence";
 import type { Type1Program } from "./type1";
+import { programPermission, type EmbeddingPermission } from "./license";
 import { FontProgramCache, cffEncodingNames, sfntUnicodes, symbolicTrueTypeGlyph, trueTypeGlyphOfName, type FontProgram } from "./program";
 import { pdfiumGlyphs, pdfjsGlyphs, popplerGlyphs, type SimpleTrueType } from "./viewers";
 import type { Sfnt } from "./sfnt";
@@ -52,6 +53,8 @@ export interface PdfFont {
   readonly vertical: boolean;
   /** フォントのプログラムが埋め込まれているか */
   readonly embedded: boolean;
+  /** 埋め込まれたプログラムのライセンスの印（fsType）。プログラム・印がなければ null */
+  readonly permission: EmbeddingPermission | null;
   /** 字幅を標準14書体の表から取ったとき、その書体名 */
   readonly standard14: string | null;
   /** 読めなかったこと・推測したこと */
@@ -262,6 +265,7 @@ function simpleFont(doc: PdfDocument, dict: PdfDict, subtype: string | null, pro
     ...(kind === "Type3" ? type3Extent(doc, dict, matrix, widths) : NOMINAL_EXTENT),
     vertical: false,
     embedded,
+    permission: program ? programPermission(program) : null,
     standard14: usedStandard ? std!.name : null,
     problems,
     decode: (bytes) => Array.from(bytes, (b) => glyphs[b]!),
@@ -475,6 +479,7 @@ function compositeFont(doc: PdfDocument, dict: PdfDict, programs: FontProgramCac
     ...NOMINAL_EXTENT,
     vertical: cmap.vertical,
     embedded,
+    permission: program ? programPermission(program) : null,
     standard14: null,
     problems,
     decode(bytes) {
@@ -726,6 +731,7 @@ function makeFallback(problem: string): PdfFont {
     ...NOMINAL_EXTENT,
     vertical: false,
     embedded: false,
+    permission: null,
     standard14: null,
     problems: [problem],
     decode: (bytes) => Array.from(bytes, (b) => ({ code: b, length: 1, unicode: "", width: 0, space: b === 32 })),

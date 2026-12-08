@@ -48,7 +48,7 @@ export type LineLock =
   | "damaged" // 内容のデータが壊れていて、推測で読んだ（書き直すと、ほかの閲覧ソフトでの見え方が変わりうる）
   | "incomplete" // ページの字を最後まで読めなかった
   | "restricted" // 文書の作成者が、内容の変更を禁じている（暗号化の権限。所有者パスワードで開けば編集できる）
-  | "license"; // 文書に、ライセンスで文書の編集を禁じたフォント（表示・印刷のみ・埋め込み禁止）が埋め込まれている
+  | "license"; // 行の字の書体が、ライセンスの印で編集を禁じている（表示・印刷のみ・埋め込み禁止）
 
 export interface EditableLine {
   readonly line: TextLine;
