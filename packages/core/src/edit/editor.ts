@@ -16,7 +16,7 @@ import type { PageEntry, PdfDocument } from "../document";
 import { PdfError } from "../errors";
 import { deflate } from "../filters";
 import { isFallbackFont } from "../font/font";
-import { forbiddingFont, type ForbiddingFont } from "../font/license";
+import { forbidsEditing, forbiddingFont, type ForbiddingFont } from "../font/license";
 import { parseSfnt } from "../font/sfnt";
 import { SimilarFont, type SimilarSignature } from "../font/similar";
 import { PdfDict, PdfName, PdfRef, PdfStream, type PdfObject } from "../objects";
@@ -297,7 +297,10 @@ export class DocumentEditor {
   /** ページ（の辞書）ごとの、行の場所と文：隣のページと比べて、どのページにも同じ所にある行を見分ける。ページが変わるまで使い回す */
   private readonly marks = new WeakMap<PdfDict, PageMarks>();
 
-  /** 文書の編集を禁じるフォント（ライセンスの印が「表示・印刷のみ」か「埋め込み禁止」）。あれば、すべての行を編集させない */
+  /**
+   * 編集を禁じるフォント（ライセンスの印が「表示・印刷のみ」か「埋め込み禁止」）の1つ。あれば、そのフォントの字を含む行は
+   * 編集させず（LineLock "license"）、そのフォントには字形を足さない。文書を開いたときに知らせるのに使う
+   */
   readonly license: ForbiddingFont | null;
 
   constructor(readonly doc: PdfDocument) {
@@ -432,6 +435,8 @@ export class DocumentEditor {
     for (const [font, chars] of missing) {
       const ref = this.extractor.fonts.refOf(font);
       if (!ref) return give("the font is not an indirect object");
+      // 印が編集を禁じる書体には、字形を足さない（その書体の行は編集させないので、ふつうは来ない）
+      if (forbidsEditing(font.permission)) return give("the font's licence forbids editing documents with it");
       const additions: FontAddition[] = [];
       for (const ch of chars) {
         // 同じ書体（文書の中・パソコン）を先に。なければ、頼まれたときだけ似た書体から
@@ -685,7 +690,8 @@ export class PageEditor {
     for (const g of editor.held(index)) (held.get(g.char) ?? held.set(g.char, []).get(g.char)!).push(g);
     const lines = inferred.lines.map((l) => {
       const found = editableLine(this.text, inferred, l);
-      const locked = !doc.mayModify ? "restricted" : editor.license ? "license" : null;
+      // 書体のライセンスの印が編集を禁じる字（表示・印刷のみ・埋め込み禁止の書体）を含む行は、編集させない
+      const locked = !doc.mayModify ? "restricted" : found.line.chars.some((c) => forbidsEditing(this.text.chars[c]!.font.permission)) ? "license" : null;
       const line: EditableLine = locked ? { ...found, locked } : found;
       if (held.size === 0 || line.locked) return line;
       const own = line.elements.flatMap((e) => (e.kind === "cell" ? e.chars.flatMap((c) => held.get(c) ?? []) : []));

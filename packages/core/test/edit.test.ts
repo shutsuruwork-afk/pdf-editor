@@ -750,18 +750,41 @@ describe("documents that embed a font whose license forbids editing", () => {
     14: ["", trueType(fsType)] as [string, string],
   });
   const text = "BT /F1 12 Tf 100 700 Td (Hello World) Tj ET";
+  // 字を描ける、印のある TrueType（A・B）
+  const drawing = (fsType: number) => {
+    const os2 = new Array<number>(78).fill(0);
+    os2.splice(8, 2, (fsType >> 8) & 255, fsType & 255);
+    const program = trueTypeFont({ glyphs: [empty, simple([square(0, 0, 500, 700)]), simple([square(0, 0, 400, 700)])], advances: [500, 600, 600], cmap: [[3, 1, { 65: 1, 66: 2 }]], extra: { "OS/2": os2 } });
+    return {
+      16: "<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+Licensed /FirstChar 65 /LastChar 66 /Widths [600 600] /Encoding /WinAnsiEncoding /FontDescriptor 17 0 R >>",
+      17: "<< /Type /FontDescriptor /FontName /ABCDEF+Licensed /Flags 32 /FontBBox [0 0 1000 1000] /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 /FontFile2 18 0 R >>",
+      18: ["", String.fromCharCode(...program)] as [string, string],
+    };
+  };
 
-  it("locks every line when the font is for preview and print only, or restricted, wherever it is used", () => {
+  it("locks only the lines drawn with a font for preview and print only, or restricted (user's decision)", () => {
     for (const fsType of [0x0004, 0x0002, 0x0104]) {
-      // 文字に使っていなくても、ページの資源にあれば文書に含まれる
-      const e = open(text, font(fsType), "<< /Font << /F1 10 0 R /F9 12 0 R >> >>");
+      const two = `${text} BT /F9 12 Tf 100 600 Td (ABBA) Tj ET`;
+      const e = open(two, { ...font(null), ...drawing(fsType) }, "<< /Font << /F1 10 0 R /F9 16 0 R >> >>");
+      // 開いたときに知らせる書体
       expect(e.license).toMatchObject({ name: "Licensed", permission: { fsType } });
-      expect(e.page(0).lines.map((l) => l.locked)).toEqual(["license"]);
-      expect(() => e.page(0).replace(0, { from: 0, to: 5, text: "Howdy" })).toThrow(EditError);
+      const page = e.page(0);
+      expect(page.lines.map((l) => [lineText(l), l.locked])).toEqual([["Hello World", null], ["ABBA", "license"]]);
+      expect(() => page.replace(lineOf(page, "ABBA"), { from: 0, to: 1, text: "B" })).toThrow(EditError);
+      // ほかの書体の行は直せる
+      expect(page.replace(lineOf(page, "Hello World"), { from: 0, to: 5, text: "Howdy" })).toMatchObject({ changed: true });
     }
-    // フォーム XObject の資源の中でも同じ
-    const inForm = open("/X1 Do " + text, { ...font(4), 15: ["/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << /Font << /F9 12 0 R >> >>", ""] }, "<< /Font << /F1 10 0 R >> /XObject << /X1 15 0 R >> >>");
-    expect(inForm.page(0).lines.map((l) => l.locked)).toEqual(["license"]);
+    // 文字に使っていなければ、どの行も直せる（開いたときには知らせる）
+    const unused = open(text, font(4), "<< /Font << /F1 10 0 R /F9 12 0 R >> >>");
+    expect(unused.license).toMatchObject({ name: "Licensed" });
+    expect(unused.page(0).lines.map((l) => l.locked)).toEqual([null]);
+  });
+
+  it("does not add glyphs to a font whose license forbids editing", () => {
+    const e = open("BT /F9 12 Tf 100 600 Td (ABBA) Tj ET", drawing(4), "<< /Font << /F9 16 0 R >> >>");
+    const missing = new Map([[e.page(0).text.chars[0]!.font, ["C"]]]);
+    expect(e.supplement(missing)).toBeNull();
+    expect(e.supplementProblem).toMatch(/licence forbids/);
   });
 
   it("lets the document be edited when the font allows it, declares nothing, or is not part of the document", () => {

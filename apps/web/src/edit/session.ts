@@ -149,7 +149,7 @@ const LOCKED: Record<LineLock, string> = {
   damaged: "この部分はデータが壊れていて読み方が確かでないため、編集できません（書き換えると、ほかの閲覧ソフトでの見え方が変わるおそれがあります）。",
   incomplete: "このページは文字が多く、最後まで読めなかったため、編集できません。",
   restricted: "この文書は、作成者が変更を禁止しているため編集できません。",
-  license: "この文書には、ライセンスで文書の編集を禁じたフォントが含まれているため、編集できません。",
+  license: "この行の書体は、ライセンスで編集が禁じられているため、直せません。",
 };
 
 /** 段落として組み直せない理由（行の中の文字は、行を伸び縮みさせて書き換えられる） */
@@ -269,12 +269,13 @@ export class EditSession {
   constructor(readonly doc: PdfDocument) {
     this.editor = new DocumentEditor(doc);
     this.editor.setSimilarIndex(similarFonts.fonts);
-    // 変更を禁じた文書は、開いたときに知らせる（字を押してから知るのでなく）
+    // 変更を禁じた文書・編集を禁じた書体を含む文書は、開いたときに知らせる（字を押してから知るのでなく）。書体の
+    // ときは、その書体の字の行だけを直せない（ユーザーの判断。docs/decisions.md 2026-12-08）
     const font = this.editor.license;
     const notice = !doc.mayModify
       ? this.say(LOCKED.restricted)
       : font
-        ? this.say(`この文書には、ライセンスで文書の編集を禁じたフォント（${font.name || "名前のないフォント"}）が含まれているため、編集できません。`)
+        ? this.say(`この文書には、ライセンスで編集を禁じた書体（${font.name || "名前のない書体"}）があります。その書体の字の行は直せません。`, "info")
         : null;
     this.snapshot = { revision: 0, selection: null, ghost: null, notice, canUndo: false, canRedo: false, dirty: false, echo: null };
   }

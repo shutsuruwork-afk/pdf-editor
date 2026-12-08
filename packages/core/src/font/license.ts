@@ -43,7 +43,10 @@ export function programPermission(program: FontProgram): EmbeddingPermission | n
   return fsType === null ? null : embeddingPermission(fsType);
 }
 
-/** 文書を読むだけにさせるフォント：埋め込まれたフォントのうち、印が「表示・印刷のみ」か「埋め込み禁止」のもの */
+/** 印が、そのフォントで文書を編集することを禁じる（「表示・印刷のみ」か「埋め込み禁止」） */
+export const forbidsEditing = (permission: EmbeddingPermission | null): boolean => permission?.usage === "preview" || permission?.usage === "restricted";
+
+/** 編集を禁じるフォント：埋め込まれたフォントのうち、印が「表示・印刷のみ」か「埋め込み禁止」のもの */
 export interface ForbiddingFont {
   /** フォントの名前（/FontName。部分集合の印 "ABCDEF+" は除く） */
   readonly name: string;
@@ -51,8 +54,9 @@ export interface ForbiddingFont {
 }
 
 /**
- * 文書（今の版で辿れるもの）に埋め込まれたフォントのうち、文書の編集を禁じるもの。なければ null。
- * 「表示・印刷のみ」のフォントを含む文書は読むだけで開く、と印が定めるので、使っている場所に限らず文書全体に効く。
+ * 文書（今の版で辿れるもの）に埋め込まれたフォントのうち、編集を禁じるもの（最初に見つけたもの）。なければ null。
+ * 編集器は、そのフォントの字を含む行だけを編集させない（ユーザーの判断。docs/decisions.md 2026-12-08）。これは、
+ * 文書を開いたときに知らせるのに使う
  */
 export function forbiddingFont(doc: PdfDocument): ForbiddingFont | null {
   const programs = new FontProgramCache(doc);
@@ -62,7 +66,7 @@ export function forbiddingFont(doc: PdfDocument): ForbiddingFont | null {
     seen.add(descriptor);
     const program = programs.load(descriptor, []);
     const permission = program ? programPermission(program) : null;
-    if (!permission || (permission.usage !== "preview" && permission.usage !== "restricted")) return null;
+    if (!permission || !forbidsEditing(permission)) return null;
     const name = doc.resolve(descriptor.get("FontName"));
     return { name: name instanceof PdfName ? name.name.replace(/^[A-Z]{6}\+/, "") : "", permission };
   };
