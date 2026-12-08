@@ -817,13 +817,12 @@ describe("editing text in place in a real browser", () => {
     await caretInRow(page, 2, 0, "after Enter");
     expect(await outlined(page, 1)).toBe(2);
     expect((await linesOf((await download(page)).data))[0]).toEqual(["aaaa bbbb cccc dddd eeee", "ffff gggg ", "hhhh iiiiiii kkkk llll ", "mmmm nnnn oo pppppp ", "qqqq.", "Other text."]);
-    // 段落の頭で Backspace：前の段落とつながり、元の組みに戻る（行の中に来たときに空白の字になった行の切れ目は、
-    // 行の終わりに空白の字として残る。見た目は元と同じ）
+    // 段落の頭で Backspace：前の段落とつながる。文が改行の前と同じに戻ったので、改行の前の文書そのものに戻る
+    // （core の DocumentEditor.settle）
     await press(page, 1, "Backspace");
     await caretInRow(page, 1, 10, "after joining");
     expect(await outlined(page, 1)).toBe(3);
-    const JOINED = [RAGGED[0], `${RAGGED[1]} `, `${RAGGED[2]} `, RAGGED[3]];
-    expect((await linesOf((await download(page)).data))[0]).toEqual([...JOINED, "Other text."]);
+    expect((await linesOf((await download(page)).data))[0]).toEqual([...RAGGED, "Other text."]);
     expect(await picture(page, 1)).toBe(original);
     // 段落の終わりで改行：字のない行は文書に書けないので、文書は変わらない。キャレットは次の行の始まりに立つ
     await page.mouse.click(...(await inRow(page, 3, 3)));
@@ -843,7 +842,7 @@ describe("editing text in place in a real browser", () => {
     // 打った字は、新しい段落として、その行に入る
     await type(page, 1, "New");
     await caretInRow(page, 4, 3, "after typing into the new paragraph");
-    expect((await linesOf((await download(page)).data))[0]).toEqual([...JOINED, "New", "Other text."]);
+    expect((await linesOf((await download(page)).data))[0]).toEqual([...RAGGED, "New", "Other text."]);
     // 取り消すと、キャレットは段落の終わりに戻る
     await press(page, 1, `${mod}+z`);
     expect(await picture(page, 1)).toBe(original);

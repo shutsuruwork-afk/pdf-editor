@@ -183,6 +183,22 @@ describe("line and paragraph inference", () => {
     expect(page(columns.join(" ")).layout.lines.map((l) => l.text)).toContain("2 Structures");
   });
 
+  it("splits off what goes on past the right edge of a column after a gap wider than its word spaces", () => {
+    // 段の行（等幅で 30 字：どれも 280 で終わる）の2行目の後ろに、余白の注記。左の片の終わりが、上下の行の終わり（段の
+    // 右の端）とそろい、隙間（12：1.2em）が行の語の間（6）より広い：段の行の続きではない（監査役の pdf-editor#17）
+    const courier = { 11: "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>" };
+    const resources = "<< /Font << /F1 10 0 R /F2 11 0 R >> >>";
+    const body = ["aaaa bbbb cccc dddd eeee fffff", "gggg hhhh iiii jjjj kkkk lllll", "mmmm nnnn oooo pppp qqqq rrrrr", "ssss tttt uuuu."];
+    const column = body.map((l, i) => `BT /F2 10 Tf 100 ${700 - 12 * i} Td (${l}) Tj ET`).join(" ");
+    const note = (x: number) => `BT /F1 12 Tf ${x} 688 Td (note here) Tj ET`;
+    const split = page(`${column} ${note(292)}`, courier, resources).layout;
+    expect(split.lines.map((l) => l.text)).toEqual(expect.arrayContaining([body[1], "note here"]));
+    expect(paragraphs(split)).toContainEqual(body);
+    // 左の片が段の右の端で終わっていなければ（行の途中の広い語の間）、行の続き
+    const short = column.replace("kkkk lllll", "kkkk");
+    expect(page(`${short} ${note(256)}`, courier, resources).layout.lines.map((l) => l.text)).toContain("gggg hhhh iiii jjjj kkkk note here");
+  });
+
   it("splits a line at a gap of three em or more, even when spaces fill it", () => {
     const { layout } = page(`${at(100, 700, `Option 1${" ".repeat(15)}Option 2${" ".repeat(15)}Option 3`)} ${at(100, 688, "One.  Two spaces after a full stop.")}`);
     expect(layout.lines.map((l) => l.text)).toEqual(["Option 1", "Option 2", "Option 3", "One. Two spaces after a full stop."]);

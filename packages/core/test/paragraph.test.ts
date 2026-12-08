@@ -163,6 +163,70 @@ describe("editing a paragraph: rewrapping", () => {
     }
   });
 
+  it("does not take the width of the lines from a line that runs off the page", () => {
+    // 4行目（字の数で折った、幅の広い行）がページの外（600 の先）まで出ている：行の幅の限りは、ほかの行の幅（24 字）。
+    // 合わせると、直した行が段の外へ出る（監査役の pdf-editor#17）
+    const long = Array.from({ length: 18 }, (_, i) => String.fromCharCode(97 + i).repeat(4)).join(" ");
+    const lines = ["aaaa bbbb cccc dddd eeee", "ffff gggg hhhh", "kkkk llll mmmm nnnn oo", long];
+    const editor = open(stack(100, 700, lines));
+    insert(editor, "bbbb", "XX ");
+    // 1行目からあふれた語は、2行目の頭へ（2行目は、次の語が入るのに作者が折った行：その後ろは送らない）
+    expect(read(editor)).toEqual([["aaaa XX bbbb cccc dddd ", "eeee ffff gggg hhhh", ...lines.slice(2)]]);
+  });
+
+  it("uses the room before the column beside it, rather than add a line over what cannot be sent on", () => {
+    // 段落の下に動かせない罫線。右に段がある（行の終わり 244 の先、272 から）：足す行が罫線に重なるなら、右の段の
+    // 1em 手前まで、限りの 1 割まで（158.4pt：26 字）を使って組む（監査役の pdf-editor#17）
+    const below = "/Pattern CS /P1 SCN 100 654 m 244 654 l S";
+    const right = (x: number) => stack(x, 700, ["Right one", "Right two", "Right three", "Right four"]);
+    const editor = open(`${stack(100, 700, RAGGED)} ${right(272)} ${below}`);
+    expect(insert(editor, "qqqq.", " rrrr ssss tt", 5)).toMatchObject({ changed: true, added: 0, overlap: false });
+    expect(read(editor)[0]).toEqual([...RAGGED.slice(0, 3), "pppppp qqqq. rrrr ssss tt"]);
+    // 1 割に入らなければ、行を足す（重なりを知らせる）
+    const more = open(`${stack(100, 700, RAGGED)} ${right(300)} ${below}`);
+    expect(insert(more, "qqqq.", " rrrr ssss tttt", 5)).toMatchObject({ changed: true, added: 1, overlap: true });
+    // 右に段がなければ、広げない（段の幅が分からない）
+    const alone = open(`${stack(100, 700, RAGGED)} ${below}`);
+    expect(insert(alone, "qqqq.", " rrrr ssss tt", 5)).toMatchObject({ changed: true, added: 1, overlap: true });
+  });
+
+  it("goes back to the document as it was when the typed words are deleted again", () => {
+    // 段落が伸びて行を足し、後ろを送った編集でも、打った語を消せば、打つ前の文書そのもの（作者の組み。監査役の
+    // pdf-editor#18）。取り消すと、打った後に戻る
+    const editor = open(`${stack(100, 700, RAGGED)} ${stack(100, 640, ["Next paragraph here."])}`);
+    const content = contentOf(editor);
+    const typed = insert(editor, "qqqq.", " rrrr ssss tttt uuuu", 5);
+    expect(typed).toMatchObject({ changed: true, added: 1 });
+    const after = contentOf(editor);
+    const page = editor.page(0);
+    const r = page.edit(find(page, " rrrr"), typed.position!, "");
+    expect(r).toMatchObject({ changed: true, added: 0, overlap: false, position: { line: 3, index: 12 } });
+    expect(contentOf(editor)).toBe(content);
+    expect(editor.page(0).composition(0)).toBeNull();
+    expect(editor.undo()).toBe(true);
+    expect(contentOf(editor)).toBe(after);
+    // ほかの段落を直した後でも、その段落に打った語を消せば、打つ前に戻る（ほかの段落の直しは残る）
+    expect(editor.redo()).toBe(true);
+    replace(editor, "Next", "First");
+    const edited = contentOf(editor);
+    const again = insert(editor, "qqqq.", " rrrr ssss tttt uuuu", 5);
+    const p2 = editor.page(0);
+    p2.edit(find(p2, " rrrr"), again.position!, "");
+    expect(contentOf(editor)).toBe(edited);
+  });
+
+  it("goes back to the document as it was when what was typed one by one, with spaces at the end of a line, is erased one by one", () => {
+    // 行の終わりに打った空白は、文書に書かずに覚える（次の字で書く）：覚えた直しも、ユーザーが直したとおりの文に数える。
+    // 数えないと、消していく途中で、空白を打つ前の文書に戻ってしまい、残りの後退が元の字を消す
+    const editor = open(stack(100, 700, RAGGED));
+    const content = contentOf(editor);
+    let at = type(editor, "qqqq.", " r. s.", 5);
+    for (let k = 0; k < " r. s.".length; k++) at = editor.page(0).erase(at, -1).position!;
+    expect(read(editor)).toEqual([RAGGED]);
+    expect(contentOf(editor)).toBe(content);
+    expect(at).toEqual({ line: 3, index: 12 });
+  });
+
   it("keeps a line break the author chose, where the next word would have fit", () => {
     // 2行目は短い（次の語が入るのに折ってある）：前の行を直しても、この切れ目は残る
     const lines = ["aaaa bbbb cccc dddd eeee", "ffff gggg", "kkkk llll mmmm nnnn oo", "pppppp qqqq."];
@@ -490,7 +554,8 @@ describe("editing a paragraph: the shape it was composed with", () => {
     replace(once, "XXXX ", "");
     expect(trimmed(once)).toEqual([SET]);
     expect(ink(once)).toEqual(ink(open(set)));
-    expect(once.page(0).composition(0)?.prefer).toEqual([]);
+    // 打った語を消すと、打つ前の文書に戻る：覚えた組みもない（監査役の pdf-editor#18）
+    expect(once.page(0).composition(0)).toBeNull();
     // 取り消すと、覚えも戻る
     expect(once.undo()).toBe(true);
     expect(trimmed(once)).toEqual([pushed]);

@@ -860,6 +860,10 @@ const isBody = (text: string) => /\p{L}/u.test(text) && !isEnumerator(text) && !
  *   近く（5em まで）のほかの行の片の始まりとそろう：そろった欄（見出しと値・線のない表・狭い段の間）。そろう相手は、
  *   行の始まりなら 2 行、行の中の同じような隙間の右も数えるなら 3 行（組みのゆるい文で、語の始まりがたまたま
  *   そろうのを欄にしない）。
+ * - 同じく広い隙間で、その行のほかの語の間のどれよりも 1.5 倍以上広く、その左の片が 10em 以上の段の行で、終わりが
+ *   近くのほかの 2 行の終わりとそろう：段の右の端の外に続く字（余白の注記。両端ぞろえの段の行は、どれも同じ所で
+ *   終わる。その先に、語の間より広く空けて続く字は、段の行の続きではない：監査役の pdf-editor#17）。左の片が短い
+ *   もの（終わりのそろった印・見出しの欄）は、ここでは分けない。
  * 点線の手前（点線は上下でそろう）では、分けない。項目の番号と文の間は、ここでは欄の境目（joinEnumerators がつなぐ）。
  */
 function splitColumns(lines: Building[], chars: readonly TextChar[]): Building[] {
@@ -867,6 +871,13 @@ function splitColumns(lines: Building[], chars: readonly TextChar[]): Building[]
     readonly line: number;
     /** 右の字の始まり */
     readonly at: number;
+    /** 左の字の終わり */
+    readonly after: number;
+    /** 字のない幅（左の字の終わりから右の字の始まりまで）と、その行のほかの字の間で最も広いもの */
+    readonly gap: number;
+    readonly widest: number;
+    /** 左の片の幅（行の始まりから、左の字の終わりまで） */
+    readonly width: number;
     readonly em: number;
     readonly wide: boolean;
   }
@@ -875,6 +886,13 @@ function splitColumns(lines: Building[], chars: readonly TextChar[]): Building[]
     const at = new Map(l.glyphs.map((g) => [g, extent(g, l.dir)] as const));
     const inks = l.glyphs.filter((g) => g.ink && !g.duplicate).sort((x, y) => at.get(x)![0] - at.get(y)![0]);
     let blanks: Glyph[] | null = null;
+    // 字の間の、最も広いものと次に広いもの（隙間ごとに、ほかの字の間で最も広いものを見る）
+    let [top, second] = [0, 0];
+    for (let k = 1; k < inks.length; k++) {
+      const g = at.get(inks[k]!)![0] - at.get(inks[k - 1]!)![1];
+      if (g > top) [top, second] = [g, top];
+      else if (g > second) second = g;
+    }
     for (let k = 1; k < inks.length; k++) {
       const [p, q] = [inks[k - 1]!, inks[k]!];
       // 隙間は、小さいほうの字で測る（本文の行の後ろに、大きな字の見出しが続く所：大きい字で測ると語の間に見える）
@@ -895,7 +913,7 @@ function splitColumns(lines: Building[], chars: readonly TextChar[]): Building[]
         }
         if (b0 - reach < least) continue;
       }
-      cuts.push({ line: li, at: b0, em, wide });
+      cuts.push({ line: li, at: b0, after: a1, gap: b0 - a1, widest: b0 - a1 >= top ? second : top, width: a1 - l.start, em, wide });
     }
   });
   if (cuts.length === 0) return lines;
@@ -915,17 +933,18 @@ function splitColumns(lines: Building[], chars: readonly TextChar[]): Building[]
   };
   const starts = index(lines.map((l, li) => ({ at: l.start, line: li })));
   const inner = index(cuts.map((c) => ({ at: c.at, line: c.line })));
-  /** c の右の字の始まりとそろう片のある、近くのほかの行を found に足す（3 行あれば足りる） */
-  const aligned = (c: Cut, among: ReadonlyMap<number, { at: number; line: number }[]>, found: Set<number>) => {
+  const ends = index(lines.map((l, li) => ({ at: l.end, line: li })));
+  /** c の隙間の右の字の始まり（左の字の終わり）とそろう片のある、近くのほかの行を found に足す（3 行あれば足りる） */
+  const aligned = (c: Cut, among: ReadonlyMap<number, { at: number; line: number }[]>, found: Set<number>, at = c.at) => {
     const l = lines[c.line]!;
     const tolerance = 0.1 * c.em;
-    for (let key = Math.floor((c.at - tolerance) / cell); key <= Math.floor((c.at + tolerance) / cell); key++) {
+    for (let key = Math.floor((at - tolerance) / cell); key <= Math.floor((at + tolerance) / cell); key++) {
       const list = among.get(key);
       if (!list) continue;
       for (let i = lowerBound(list, (piece) => lines[piece.line]!.position, l.position - 5 * c.em); i < list.length && found.size < 3; i++) {
         const o = lines[list[i]!.line]!;
         if (o.position > l.position + 5 * c.em) break;
-        if (list[i]!.line !== c.line && Math.abs(list[i]!.at - c.at) <= tolerance && same(o.dir, l.dir) && Math.abs(o.position - l.position) > 0.5 * c.em) found.add(list[i]!.line);
+        if (list[i]!.line !== c.line && Math.abs(list[i]!.at - at) <= tolerance && same(o.dir, l.dir) && Math.abs(o.position - l.position) > 0.5 * c.em) found.add(list[i]!.line);
       }
     }
   };
@@ -940,6 +959,11 @@ function splitColumns(lines: Building[], chars: readonly TextChar[]): Building[]
         aligned(c, inner, rows);
         cut = rows.size >= 3;
       }
+    }
+    if (!cut && c.gap >= 1.5 * c.widest && c.width >= 10 * c.em) {
+      const rows = new Set<number>();
+      aligned(c, ends, rows, c.after);
+      cut = rows.size >= 2;
     }
     if (!cut) continue;
     const list = chosen.get(c.line);

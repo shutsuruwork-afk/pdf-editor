@@ -412,6 +412,8 @@ const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\u3000-\u303f\
 /** 行の始まりに置かない字（閉じる括弧・句読点・小書きの仮名など）と、行の終わりに置かない字（開く括弧） */
 const NO_START = /^[、。，．・：；？！゛゜ヽヾゝゞ々ー）〕］｝〉》」』】’”ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ,.:;?!)\]}%‰°′″]/u;
 const NO_END = /[（〔［｛〈《「『【‘“([{]$/u;
+/** 重なりを避けて段落の行を広げるときの、限りの倍率の上限 */
+const WIDEN = 1.1;
 const HYPHEN = /^[-\u2010\u00ad]$/u;
 const LETTERS = /^[\p{L}\p{M}]+$/u;
 /** 箇条の印・番号で始まる行（1行だけの段落のぶら下げを読む） */
@@ -541,7 +543,7 @@ function wordSpaces(line: EditableLine): number[] {
  * 行の切れ目・選んだ行の切れ目。何でもない行の切れ目（空白のすぐ後ろで折り返した所・和文の字の間）は、文の中に
  * ないものなので、越えて、その先の1つを消す（行の頭での後退は、前の行の終わりの字を消す）。
  */
-export function planParagraphEdit(page: ParagraphPage, from: Position, to: Position, text: string, encoders: FontEncoders, erase: -1 | 0 | 1 = 0, options: { flow?: boolean; rows?: number; decor?: boolean } = {}): ParagraphPlan {
+export function planParagraphEdit(page: ParagraphPage, from: Position, to: Position, text: string, encoders: FontEncoders, erase: -1 | 0 | 1 = 0, options: { flow?: boolean; rows?: number; decor?: boolean; widen?: boolean } = {}): ParagraphPlan {
   const { chars } = page.text;
   if (from.line > to.line || (from.line === to.line && from.index > to.index)) [from, to] = [to, from];
   const paragraphOf = (line: number) => page.paragraphs.findIndex((p) => p.includes(line));
@@ -693,7 +695,24 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     const lines = linesOf(p);
     const gi0 = group.indexOf(lines[0]!);
     const memo = memos[p];
+    /**
+     * 広げる：足した行がほかのものに重なり、後ろを送れないとき、隣に段のある始まりぞろえの段落は、隣の段の 1em 手前
+     * （段の間の、いちばん狭い見立て）まで、限りの 1 割までを使って組む（行を足して重ねるより、段の内で少し長い行に
+     * するほうが、ほかを損なわない）。隣に段のない行（ページの余白まで空いている）は、広げない：段の幅が分からない。
+     * 元の切れ目の読み方（作者が選んだ切れ目か）は、広げる前の限りで決める
+     */
+    const widen = () => {
+      if (!options.widen || shape.align !== "start" || shape.measure === null) return;
+      const rooms = lines.map((g, k) => {
+        const beside = rowAfter(page, g.line);
+        return beside === null ? null : beside - g.line.line.size - bodyStart(ownSlot(gi0 + k));
+      });
+      if (rooms.some((v) => v === null)) return;
+      const room = Math.min(...(rooms as number[]), WIDEN * shape.measure);
+      if (room > shape.measure) shape.measure = room;
+    };
     if (memo) {
+      widen();
       lines.forEach((_, k) => {
         const soft = softAfter[gi0 + k];
         if (soft) soft[shape.align === "justify" ? "preferred" : "forced"] = memo.chosen[k] === true;
@@ -761,12 +780,24 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
         shape.pull = shape.measure;
         shape.measure = upper;
       }
-    } else if (shape.align !== "justify" && candidate !== null && candidate > shape.measure && reaches.every((v) => v > candidate + eps)) shape.measure = candidate;
+    } else {
+      // 始まりぞろえ：行の幅の限りは、行が実際に使えた幅。同じ高さの先の字に重なる行・ページの外へ出る行は、その幅を
+      // 使えたのではない（はみ出した行：段の幅を字の数で決めて組んだ文書の、幅の広い書体の行など）。その行に合わせると、
+      // 直した行が段の外へ出て隣の段に重なる（監査役の pdf-editor#17）。はみ出していない行が2行以上あり、はみ出した
+      // 行より多いときだけ、それらの行で測る。docs/decisions.md 2026-12-09
+      if (shape.align === "start") {
+        const inside = lines.map((g) => !overruns(page, g.line));
+        const kept = inside.filter(Boolean).length;
+        if (kept >= 2 && kept > lines.length - kept) shape.measure = Math.max(...lines.map((g, k) => inkEnd(g.line) - bodyStart(ownSlot(gi0 + k))).filter((_, k) => inside[k]));
+      }
+      if (shape.align !== "justify" && candidate !== null && candidate > shape.measure && reaches.every((v) => v > candidate + eps)) shape.measure = candidate;
+    }
     lines.forEach((_, k) => {
       const r = reach[gi0 + k];
       const soft = softAfter[gi0 + k];
       if (soft && r !== null && r !== undefined && shape.measure !== null && r <= shape.measure + eps) soft[shape.align === "justify" ? "preferred" : "forced"] = true;
     });
+    widen();
     // 両端ぞろえ：いちばん広げた行の、語の間の倍率（組むときと同じ式で求める：元の行は、どれもこの内に収まる）
     if (shape.align === "justify") {
       lines.forEach((g, k) => {
@@ -1708,7 +1739,7 @@ function planDecor(page: ParagraphPage, decorations: readonly Decoration[], foll
  * 文字列にしたもの。行の切れ目は、空白の代わりなら空白1つ、ほかは何もなし（改行のためだけのハイフン U+00AD は
  * 除く）。段落の切れ目は "\n"
  */
-export function textBetween(page: Pick<ParagraphPage, "lines" | "paragraphs">, from: Position, to: Position): string {
+export function textBetween(page: Pick<ParagraphPage, "lines" | "paragraphs">, from: Position, to: Position, starts?: number[], vocabulary?: ReadonlySet<string>): string {
   if (from.line > to.line || (from.line === to.line && from.index > to.index)) [from, to] = [to, from];
   const old = (line: number, k: number): Item | null => {
     const e = page.lines[line]?.elements[k];
@@ -1718,6 +1749,7 @@ export function textBetween(page: Pick<ParagraphPage, "lines" | "paragraphs">, f
   for (let l = from.line; l <= to.line; l++) {
     const line = page.lines[l];
     if (!line) break;
+    if (starts) starts[l] = out.length;
     const n = line.elements.length;
     out += line.elements
       .slice(l === from.line ? from.index : 0, l === to.line ? to.index : n)
@@ -1733,8 +1765,40 @@ export function textBetween(page: Pick<ParagraphPage, "lines" | "paragraphs">, f
     const join = joinOf(around, around.findIndex((x) => x.kind === "soft"));
     if (join === "space") out += " ";
     else if (join === "hyphen" && out.endsWith("\u00ad")) out = out.slice(0, -1);
+    else if (join === "hyphen" && vocabulary) {
+      // 組み直しと同じく、つないだ語がページのほかの所にあれば、ハイフンは改行のためだけのもの
+      const head = /([\p{L}\p{M}]*)[-\u2010]$/u.exec(out)?.[1] ?? "";
+      const tail = /^[\p{L}\p{M}]*/u.exec(page.lines[l + 1]!.elements.map(elementText).join(""))?.[0] ?? "";
+      if (vocabulary.has((head + tail).toLowerCase())) out = out.slice(0, -1);
+    }
   }
   return out;
+}
+
+/**
+ * ページのすべての行の文（textBetween と同じ読み方。行の終わりのハイフンは、組み直しと同じく、つないだ語がページの
+ * ほかの所にあれば、なかったものとして読む：組み直して行の中に来た語と、同じ文に読む）。starts には、行ごとの、
+ * その行の始まりの字の数を入れる
+ */
+export function pageText(page: Pick<ParagraphPage, "lines" | "paragraphs" | "vocabulary">, starts?: number[]): string {
+  const n = page.lines.length;
+  return n === 0 ? "" : textBetween(page, { line: 0, index: 0 }, { line: n - 1, index: page.lines[n - 1]!.elements.length }, starts, page.vocabulary());
+}
+
+/** ページの文（pageText）の offset 字目の手前の、行の境目。文より先なら、最後の行の終わり。行がなければ null */
+export function positionAt(page: Pick<ParagraphPage, "lines" | "paragraphs" | "vocabulary">, offset: number): Position | null {
+  if (page.lines.length === 0) return null;
+  const starts: number[] = [];
+  pageText(page, starts);
+  let line = 0;
+  while (line + 1 < page.lines.length && starts[line + 1]! <= offset) line++;
+  const els = page.lines[line]!.elements;
+  let at = starts[line]!;
+  for (let k = 0; k < els.length; k++) {
+    if (at >= offset) return { line, index: k };
+    at += elementText(els[k]!).length;
+  }
+  return { line, index: els.length };
 }
 
 /** 改行できる所で分けた、要素のまとまり（語と、その後ろの区切り） */
@@ -2006,6 +2070,34 @@ function shapeOf(page: ParagraphPage, lines: readonly EditableLine[], stretch: n
   }
   const measure = lines.length >= 2 ? (align === "end" || align === "center" ? Math.max(...lines.map((l) => inkEnd(l) - start(l))) : Math.max(...extent)) : null;
   return { align, indent, pitch, measure, space, spaceGlyph, shrink, loose: 1 };
+}
+
+/** 同じ高さ（ベースラインの差が字の大きさの半分まで）で、行の始まりより先に始まるほかの行の、最も近い始まり。なければ null */
+function rowAfter(page: ParagraphPage, line: EditableLine): number | null {
+  const d = line.direction;
+  const start = line.stops[0] ?? 0;
+  const half = 0.5 * line.line.size;
+  let near: number | null = null;
+  for (const o of page.lines) {
+    if (o === line || o.direction[0] * d[0] + o.direction[1] * d[1] < 0.9999 || Math.abs(o.baseline - line.baseline) > half) continue;
+    const s = o.stops[0] ?? 0;
+    if (s > start && (near === null || s < near)) near = s;
+  }
+  return near;
+}
+
+/**
+ * 行が、使える幅の外へ出ているか：インクの終わりが、同じ高さ（ベースラインの差が字の大きさの半分まで）の先に始まる
+ * ほかの行の始まりを越えるか、ページの範囲の先の端を越える
+ */
+function overruns(page: ParagraphPage, line: EditableLine): boolean {
+  const d = line.direction;
+  const [start, end] = [line.stops[0] ?? 0, inkEnd(line)];
+  const [x0, y0, x1, y1] = page.bounds;
+  const hi = Math.max(x0 * d[0] + y0 * d[1], x1 * d[0] + y0 * d[1], x0 * d[0] + y1 * d[1], x1 * d[0] + y1 * d[1]);
+  if (end > hi + 1e-6 * line.line.size) return true;
+  const beside = rowAfter(page, line);
+  return beside !== null && beside < end;
 }
 
 /**
