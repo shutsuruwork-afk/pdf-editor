@@ -38,6 +38,12 @@ const MAX_OBJECT_NUMBER = 8_388_607;
 /** 書き直しで、1つのオブジェクトストリームに入れるオブジェクトの数（qpdf と同じ） */
 const OBJECTS_PER_STREAM = 100;
 
+/** 変更の記録の印（PdfDocument.changeMark） */
+export interface ChangeMark {
+  readonly changes: ReadonlyMap<number, { readonly gen: number; readonly value: PdfObject }>;
+  readonly next: number;
+}
+
 export class PdfDocument {
   /** オブジェクト番号 → xref 項目（新しい節が優先） */
   readonly entries = new Map<number, XrefEntry>();
@@ -268,6 +274,11 @@ export class PdfDocument {
   getObject(num: number, gen: number): PdfObject {
     const changed = this.changes.get(num);
     if (changed) return changed.gen === gen ? changed.value : null;
+    return this.storedObject(num, gen);
+  }
+
+  /** ファイルに書かれている（変える前の）間接オブジェクト。存在しない・読めないものは null */
+  private storedObject(num: number, gen: number): PdfObject {
     const e = this.entries.get(num);
     if (!e || e.type === 0) return null;
     if (e.type === 1 ? e.gen !== gen : gen !== 0) return null;
@@ -287,7 +298,7 @@ export class PdfDocument {
       // xref の位置が誤っている：一度だけ全体を走査して組み立て直す
       if (!this.recovered) {
         this.recover();
-        return this.getObject(num, gen);
+        return this.storedObject(num, gen);
       }
       value = null;
     }
@@ -514,6 +525,22 @@ export class PdfDocument {
     this.changes.set(ref.num, { gen, value });
   }
 
+  /**
+   * 今の変更の記録（置き換えた値と作ったオブジェクト）の印。restoreChanges で、この時の記録に戻せる：編集を
+   * 取り消すと、その編集で置き換えた値だけでなく作ったオブジェクトも記録から消え、すべて取り消して保存すると元の
+   * バイト列そのものになる（何も変えない更新を足すと、xref を作り直して読む読み手で読み方が変わりうる）
+   */
+  changeMark(): ChangeMark {
+    return { changes: new Map(this.changes), next: this.nextNumber };
+  }
+
+  /** 変更の記録を、印 mark の時に戻す */
+  restoreChanges(mark: ChangeMark): void {
+    this.changes.clear();
+    for (const [num, change] of mark.changes) this.changes.set(num, change);
+    this.nextNumber = mark.next;
+  }
+
   /** 新しい間接オブジェクトを作り、その参照を返す。 */
   createObject(value: PdfObject): PdfRef {
     if (this.nextNumber === 0) this.nextNumber = this.firstUnusedNumber();
@@ -547,7 +574,8 @@ export class PdfDocument {
    * 文書そのもの（この PdfDocument）は変えない。続けて編集するなら、返したバイト列を読み直す。
    */
   save(options: SaveOptions = {}): Uint8Array {
-    if (this.changes.size === 0) return this.data.slice();
+    const changes = this.changes;
+    if (changes.size === 0) return this.data.slice();
     if (this.isEncrypted && !this.security) {
       throw new PdfError(this.securityError ?? "password required to save an encrypted document");
     }
@@ -568,8 +596,20 @@ export class PdfDocument {
         else if (e.type === 2) rows.set(num, { type: 2, stream: e.stream, index: e.index });
       }
     }
-    for (const num of [...this.changes.keys()].sort((a, b) => a - b)) {
-      const { gen, value } = this.changes.get(num)!;
+    /**
+     * 元はオブジェクトストリームの中にあった、変えたオブジェクト：新しいオブジェクトストリームに入れて足す（下）。xref を
+     * 作り直して読む読み手（MuPDF）は、ファイルを走査して見つけたオブジェクトより、オブジェクトストリームの中のものを
+     * 採る：普通の間接オブジェクトとして足すと、そうした読み手は古い値を読む。xref が表の文書（ストリームを読まない読み手
+     * のための併用の形も）は、表のまま足す
+     */
+    const streamed = this.recovered ? [...this.entries.values()].some((e) => e.type === 2) : this.xrefKind === "stream";
+    const packed: [number, PdfObject][] = [];
+    for (const num of [...changes.keys()].sort((a, b) => a - b)) {
+      const { gen, value } = changes.get(num)!;
+      if (streamed && this.entries.get(num)?.type === 2 && gen === 0 && !this.encryptionObjects.has(num) && !(value instanceof PdfStream)) {
+        packed.push([num, value]);
+        continue;
+      }
       rows.set(num, { type: 1, offset: w.position, gen });
       writeIndirect(w, num, gen, value, this.encryptionHooks(num, gen, value, random));
     }
@@ -577,9 +617,17 @@ export class PdfDocument {
     if (this.recovered !== wasRecovered) return this.save(options);
 
     const kind = this.recovered
-      ? [...rows.values()].some((r) => r.type === 2) ? "stream" : "table"
-      : this.xrefKind;
+      ? [...rows.values()].some((r) => r.type === 2) || packed.length > 0 ? "stream" : "table"
+      : packed.length > 0 ? "stream" : this.xrefKind;
     let size = this.firstUnusedNumber();
+    for (let k = 0; k < packed.length; k += OBJECTS_PER_STREAM) {
+      const group = packed.slice(k, k + OBJECTS_PER_STREAM);
+      const num = size++;
+      const stream = objectStream(group);
+      group.forEach(([n], index) => rows.set(n, { type: 2, stream: num, index }));
+      rows.set(num, { type: 1, offset: w.position, gen: 0 });
+      writeIndirect(w, num, 0, stream, this.encryptionHooks(num, 0, stream, random));
+    }
     const xrefNum = size;
     if (kind === "stream") size++;
     const trailer = new PdfDict();

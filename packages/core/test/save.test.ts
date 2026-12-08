@@ -242,7 +242,9 @@ describe("save: xref streams and object streams", () => {
   it("appends an xref stream to a file whose last section is a stream (§7.5.8)", () => {
     const data = streamed();
     const doc = PdfDocument.load(data);
-    // 4番はオブジェクトストリームの中にある：追記では普通の間接オブジェクトとして書く
+    // 4番はオブジェクトストリームの中にある：追記でも、新しいオブジェクトストリームに入れて書く（xref を作り直して
+    // 読む読み手（MuPDF）は、ファイルを走査して見つけたオブジェクトより、オブジェクトストリームの中のものを採る：
+    // 普通の間接オブジェクトとして足すと、そうした読み手は古い値を読む）
     doc.setObject(new PdfRef(4, 0), withBox(doc.getPages()[1]!.dict, 400));
     const out = doc.save(deterministic());
     expectPrefix(out, data);
@@ -250,11 +252,12 @@ describe("save: xref streams and object streams", () => {
     expect(section.kind).toBe("stream");
     expect(section.trailer.get("Prev")).toBe(findStartxref(data));
     expect(section.trailer.get("Root")).toEqual(new PdfRef(1, 0));
-    expect(section.entries.get(4)).toMatchObject({ type: 1 });
+    expect(section.entries.get(4)).toEqual({ type: 2, stream: 9, index: 0 });
+    expect(section.entries.get(9)).toMatchObject({ type: 1 });
     // xref ストリーム自身の番号は /Size の内側
-    const self = [...section.entries.entries()].find(([n]) => n !== 4)!;
-    expect(self[0]).toBe(9);
-    expect(section.trailer.get("Size")).toBe(10);
+    const self = [...section.entries.entries()].find(([n]) => n !== 4 && n !== 9)!;
+    expect(self[0]).toBe(10);
+    expect(section.trailer.get("Size")).toBe(11);
 
     const again = PdfDocument.load(out);
     expect(again.recovered).toBe(false);
@@ -272,6 +275,31 @@ describe("save: xref streams and object streams", () => {
     const again = PdfDocument.load(out);
     expect(again.recovered).toBe(false);
     expect(again.getPages().map((p) => mediaWidth(p.dict))).toEqual([300, 595]);
+  });
+});
+
+describe("save: back to a change mark", () => {
+  it("writes nothing after the changes are taken back to an earlier mark, also objects created since (an edit and its undo)", () => {
+    const data = streamed();
+    const doc = PdfDocument.load(data);
+    const mark = doc.changeMark();
+    doc.setObject(new PdfRef(4, 0), withBox(doc.getPages()[1]!.dict, 400));
+    const created = doc.createObject(new PdfDict(new Map([["Note", new PdfString(utf8("undone"), false)]])));
+    expect(doc.save(deterministic()).length).toBeGreaterThan(data.length);
+    doc.restoreChanges(mark);
+    expect(doc.getObject(created.num, created.gen)).toBeNull();
+    expect(mediaWidth(doc.getPages()[1]!.dict)).toBe(595);
+    expect(text(doc.save(deterministic()))).toBe(text(data));
+    // 戻した後に作るオブジェクトは、同じ番号から
+    expect(doc.createObject(1).num).toBe(created.num);
+  });
+
+  it("still writes objects that were set to their own values or created without a reference (the caller asked for them)", () => {
+    const data = classic();
+    const doc = PdfDocument.load(data);
+    const added = doc.createObject(new PdfDict(new Map([["Note", new PdfString(utf8("kept"), false)]])));
+    const again = PdfDocument.load(doc.save(deterministic()));
+    expect(again.getObject(added.num, 0)).toBeInstanceOf(PdfDict);
   });
 });
 

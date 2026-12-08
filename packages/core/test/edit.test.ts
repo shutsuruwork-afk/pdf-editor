@@ -621,6 +621,24 @@ describe("undo and redo", () => {
     edit(e, "def", "d", "");
     expect(e.canRedo).toBe(false);
   });
+
+  it("leaves nothing to save once every edit is undone, not even the objects the edits created", () => {
+    const e = open("BT /F1 10 Tf 100 700 Td (abc) Tj 0 -20 Td (def) Tj ET");
+    const random = () => ({ randomBytes: (n: number) => new Uint8Array(n) });
+    const original = e.doc.save(random());
+    edit(e, "abc", "b", "x");
+    edit(e, "def", "e", "");
+    const edited = e.doc.save(random());
+    expect(edited.length).toBeGreaterThan(original.length);
+    expect(e.undo()).toBe(true);
+    expect(e.undo()).toBe(true);
+    // 増分保存は元のバイト列そのもの（何も変えない更新を足すと、xref を作り直して読む読み手で読み方が変わりうる）
+    expect(Buffer.from(e.doc.save(random())).equals(Buffer.from(original))).toBe(true);
+    // やり直すと、編集したものを同じに保存する
+    expect(e.redo()).toBe(true);
+    expect(e.redo()).toBe(true);
+    expect(Buffer.from(e.doc.save(random())).equals(Buffer.from(edited))).toBe(true);
+  });
 });
 
 describe("undo units", () => {

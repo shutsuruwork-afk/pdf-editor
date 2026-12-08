@@ -12,7 +12,7 @@
 
 import { pageContent } from "../content/page";
 import { parseContent } from "../content/parse";
-import type { PageEntry, PdfDocument } from "../document";
+import type { ChangeMark, PageEntry, PdfDocument } from "../document";
 import { PdfError } from "../errors";
 import { deflate } from "../filters";
 import { isFallbackFont } from "../font/font";
@@ -239,6 +239,8 @@ const RESEND = 4;
 interface Step {
   readonly changes: Change[];
   readonly reading: { readonly page: number; readonly before: Reading; readonly after: Reading }[];
+  /** 文書の変更の記録の、編集の前と後の印（取り消すと、編集で作ったオブジェクトも記録から消える） */
+  readonly marks: { readonly before: ChangeMark; readonly after: ChangeMark };
 }
 
 /** 似た書体から作った字 */
@@ -274,6 +276,8 @@ export class DocumentEditor {
   /** 版：文書が変わる（編集・取り消し・やり直し）たびに増える */
   revision = 0;
   private readonly done: Step[] = [];
+  /** 文書の変更の記録の、最後の編集（取り消し・やり直し）の後の印。次の編集の「前」になる */
+  private mark: ChangeMark;
   private readonly undone: Step[] = [];
   /**
    * ページごとの、覚えた読み方。段落を組み直した・改行で分けた・つないだ結果を、行の位置で覚え、書き戻した後に
@@ -304,6 +308,7 @@ export class DocumentEditor {
   readonly license: ForbiddingFont | null;
 
   constructor(readonly doc: PdfDocument) {
+    this.mark = doc.changeMark();
     this.license = forbiddingFont(doc);
     this.extractor = new TextExtractor(doc);
     this.sources = new GlyphSources(doc, this.extractor.fonts, this.encoders);
@@ -370,6 +375,7 @@ export class DocumentEditor {
     if (!step) return false;
     const changes = step.changes;
     for (let i = changes.length - 1; i >= 0; i--) this.doc.setObject(changes[i]!.ref, changes[i]!.before);
+    this.restoreMark(step.marks.before);
     for (let i = step.reading.length - 1; i >= 0; i--) this.readings.set(step.reading[i]!.page, step.reading[i]!.before);
     this.undone.push(step);
     this.refresh(changes);
@@ -382,6 +388,7 @@ export class DocumentEditor {
     if (!step) return false;
     const changes = step.changes;
     for (const c of changes) this.doc.setObject(c.ref, c.after);
+    this.restoreMark(step.marks.after);
     for (const r of step.reading) this.readings.set(r.page, r.after);
     this.done.push(step);
     this.refresh(changes);
@@ -406,6 +413,13 @@ export class DocumentEditor {
     if (!step) return;
     for (let i = step.reading.length - 1; i >= 0; i--) this.readings.set(step.reading[i]!.page, step.reading[i]!.before);
     this.revert(step.changes);
+    this.restoreMark(step.marks.before);
+  }
+
+  /** 文書の変更の記録を、印の時に戻し、次の編集の前の印にする */
+  private restoreMark(mark: ChangeMark): void {
+    this.doc.restoreChanges(mark);
+    this.mark = mark;
   }
 
   /**
@@ -556,7 +570,9 @@ export class DocumentEditor {
    */
   commit(changes: Change[], reading?: { readonly page: number } & Reading): void {
     const after: Reading | null = reading ? { pins: reading.pins, composed: reading.composed } : null;
-    const step: Step = { changes, reading: reading && after ? [{ page: reading.page, before: this.reading(reading.page), after }] : [] };
+    const marks = { before: this.mark, after: this.doc.changeMark() };
+    this.mark = marks.after;
+    const step: Step = { changes, reading: reading && after ? [{ page: reading.page, before: this.reading(reading.page), after }] : [], marks };
     if (reading && after) {
       this.readings.set(reading.page, after);
       if (changes.length === 0) this.revision++;
@@ -579,7 +595,7 @@ export class DocumentEditor {
     if (this.done.length < 2) return false;
     const last = this.done.pop()!;
     const first = this.done[this.done.length - 1]!;
-    this.done[this.done.length - 1] = { changes: [...first.changes, ...last.changes], reading: [...first.reading, ...last.reading] };
+    this.done[this.done.length - 1] = { changes: [...first.changes, ...last.changes], reading: [...first.reading, ...last.reading], marks: { before: first.marks.before, after: last.marks.after } };
     return true;
   }
 
