@@ -1792,8 +1792,10 @@ const isLetter = (i: Item | null): boolean => !!i && isInk(i);
 /**
  * 行の要素を、行の始まり（0）から並べる。語の間は、ふつうの幅 × scale。own は、行を置く場所の元の行（group の添字。
  * 足した場所は null）。間隔を元のまま保つのは、(1) 元の行の場所に残る、元から隣り合う要素どうし、(2) 行を分けられない
- * 所（語の中の字と字）で元から隣り合う字どうし。ほかは、段落のふつうの間隔：別の行へ動いた語の間は、元の行で
- * 隣り合っていても、ふつうの間隔に戻る（語が1つずつ動いても、まとめて動いても、同じ間隔になる）。
+ * 所（語の中の字と字）で元から隣り合う字どうし。ほかの字と字の間は、行を分けられる所（和文の字の間）なら、置く行の
+ * 字間（行が決まった字間で組んであればその行の、ほかは段落の）：和文の字は1字ずつ行を移るので、どの順で送られても
+ * 同じになる。行を分けられない所（語の中）は、段落のふつうの字間：語は (2) で字間ごと行を移るので、置く行で決めると、
+ * 1字ずつ打った語（打った行の字間で書かれてから送られる）とまとめて入れた語で変わる。
  * 返すのは、要素ごとの位置と、字の終わりまでの幅と、そのうち語の間の（ふつうの）幅の合計。
  */
 function arrange(items: readonly Item[], ctx: Arrange, scale: number, own: number | null): { at: Map<Item, number>; width: number; seps: number } {
@@ -1807,8 +1809,8 @@ function arrange(items: readonly Item[], ctx: Arrange, scale: number, own: numbe
   const lead = (item: Item, before: Item | null): number => {
     if (item.kind === "old" && item.e.kind === "cell" && before?.kind === "old" && before.line === item.line && before.k === item.k - 1 && (item.line === own || !breakable(before, item))) return item.e.lead;
     if (isLetter(item) && isLetter(before)) {
-      const line = lineOf(item as Cell);
-      return (line === own ? ctx.usual[line] : ctx.common[line]) ?? 0;
+      if (own !== null && breakable(before!, item)) return ctx.usual[own] ?? 0;
+      return ctx.common[lineOf(item as Cell)] ?? 0;
     }
     return 0;
   };

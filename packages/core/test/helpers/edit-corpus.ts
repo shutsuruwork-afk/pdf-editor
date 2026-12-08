@@ -33,7 +33,7 @@ import {
   DocumentEditor, EditError, PageEditor, PdfDict, PdfDocument, PdfError, PdfName, PdfStream, deflate, inherited, loadPredefined, originalGlyphs,
   pageContent, parseContent, patchContent, type EditableLine, type LineCell, type PageText, type PdfFont, type PdfObject, type TextChar,
 } from "../../src";
-import { passwords, pdfDir, pdfjs, sources } from "./corpus";
+import { PDFJS_CORPUS, leastOf, type CorpusSet } from "./corpus";
 import { randomBytesFrom, rng } from "./random";
 
 const HEADER = "file\tpages\tlines\tedits\trefused\trewritten\tdeleted\tinserted";
@@ -198,18 +198,18 @@ export function externalTools(name: string): {
   return { write, qpdf, render };
 }
 
-export function editCorpusShard(shard: number, shards: number): void {
-  const baselinePath = fileURLToPath(new URL(`../corpus/edit-${shard}.tsv`, import.meta.url));
+export function editCorpusShard(shard: number, shards: number, set: CorpusSet = PDFJS_CORPUS): void {
+  const baselinePath = set.baseline("edit", shard);
+  const pdfDir = set.dir;
   const { write, qpdf, render } = externalTools("edit");
 
-  describe(`editing lines of the pdf.js corpus, shard ${shard + 1}/${shards}`, () => {
+  describe(`editing lines of ${set.title}, shard ${shard + 1}/${shards}`, () => {
     it("writes every edit back as planned, and changes nothing else", async () => {
       await loadPredefined("all");
-      expect(existsSync(join(pdfjs, ".commit")), "コーパスがない：bash scripts/corpus.sh").toBe(true);
-      expect(readFileSync(join(pdfjs, ".commit"), "utf8").split(" ")[0]!.trim()).toBe(sources.pdfjs.commit);
-      const pw = passwords();
-      const files = readdirSync(pdfDir).filter((f) => f.endsWith(".pdf")).sort().filter((_, i) => i % shards === shard);
-      expect(files.length).toBeGreaterThan(200);
+      set.check();
+      const pw = set.passwords();
+      const files = set.files(shard, shards);
+      expect(files.length).toBeGreaterThan(set.atLeast);
 
       const failures: string[] = [];
       /** 「入れた字に何も描かれなかった」ところの詳しい記録（CORPUS_REPORT に書く。原因を調べるため） */
@@ -505,10 +505,10 @@ export function editCorpusShard(shard: number, shards: number): void {
       if (process.env.UPDATE_CORPUS_BASELINE === "1") writeFileSync(baselinePath, text);
       expect(`${failures.length} 件の失敗\n${failures.slice(0, 30).join("\n")}`).toBe("0 件の失敗\n");
       // 検査が空回りしていないこと
-      expect(total.changed).toBeGreaterThan(1000);
-      expect(total.rewritten).toBeGreaterThan(100);
-      expect(total.deleted).toBeGreaterThan(100);
-      expect(total.inked).toBeGreaterThan(100);
+      expect(total.changed).toBeGreaterThan(leastOf(set, "edit.changed", 1000));
+      expect(total.rewritten).toBeGreaterThan(leastOf(set, "edit.rewritten", 100));
+      expect(total.deleted).toBeGreaterThan(leastOf(set, "edit.deleted", 100));
+      expect(total.inked).toBeGreaterThan(leastOf(set, "edit.inked", 100));
       expect(text).toBe(existsSync(baselinePath) ? readFileSync(baselinePath, "utf8") : "");
     }, 1_800_000);
   });

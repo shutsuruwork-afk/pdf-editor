@@ -81,6 +81,10 @@
 - 実在のPDFのコーパス（pdf.js のテスト用PDF）は `scripts/corpus.sh` で `.corpus/` に取る（git の管理外）。検査は
   `test/helpers/corpus.ts`、ファイルごとの結果の基準は `test/corpus/*.tsv`。結果が変わったら（改善でも）基準を更新し、
   差分をコミットで見せる。
+- 対象の文書（官公庁が Office・一太郎・InDesign などから書き出した書類と書式）は、`test/corpus/documents.json` に
+  出所・ハッシュ・利用条件を並べ、`scripts/documents.mts` で `.corpus/documents/` に取る。読み書き・行の編集・
+  段落の編集の検査を pdf.js のコーパスと同じ関数で掛ける（`CorpusSet`。基準は `test/corpus/documents-*.tsv`）。
+  足すのは、再配布でなく取得で済み、利用条件が検査に使うことを妨げない文書だけ。
 - ストリームの展開は、形式に合わないデータ（Flate の途中の誤りなど）を例外にせず `notes` に残す。データの終わりが
   切れているだけなら残さない（どの実装も同じところまで読む）。抽出はこれを内容ごとの `guessed` として持つ。
 - 編集（`src/edit/`）。書き戻し（`patch.ts`）は、文字を描く命令（Tj・TJ・'・"）のあった場所だけを書き換える。その外の
