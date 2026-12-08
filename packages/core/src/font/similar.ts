@@ -57,12 +57,13 @@ export class SimilarFont {
 
   /** 字 ch を引くのに、まだ足していない部分が要るなら、その番号（要らない・書体にその部分がなければ null） */
   wantedPart(ch: string): number | null {
-    const part = similarPart(ch.codePointAt(0)!);
+    const part = similarPart(canonical(ch).codePointAt(0)!);
     return this.missing.has(part) ? part : null;
   }
 
-  /** 字 ch の字形（軸の位置 location で）。なければ null */
+  /** 字 ch の字形（軸の位置 location で。互換漢字は、統合漢字の字形）。なければ null */
   glyph(ch: string, location?: Readonly<Record<string, number>>): GlyphOutline | null {
+    ch = canonical(ch);
     const key = location ? `${ch}|${this.axes.map((a) => location[a.tag] ?? a.default).join(",")}` : ch;
     const known = this.cache.get(key);
     if (known !== undefined) return known;
@@ -83,11 +84,24 @@ export class SimilarFont {
   }
 }
 
+/**
+ * 似た書体で引く字：CJK 互換漢字（U+F900〜U+FAFF・U+2F800〜U+2FA1F。ToUnicode がこちらを指す文書がある）は、正規化
+ * （NFC）した統合漢字。同梱の書体は互換漢字をほとんど持たないが、正規化した字は同じ字
+ */
+const canonical = (ch: string): string => (/^[\uf900-\ufaff\u{2f800}-\u{2fa1f}]$/u.test(ch) ? ch.normalize("NFC") : ch);
+
 /** 同梱の書体を分けて配るときの、字（Unicode の値）の部分の番号：128 字ごと */
 export const similarPart = (codepoint: number): number => codepoint >> 7;
 
-/** 分けた書体の土台に入れる字：手本の英字・数字と空白 */
-export const SIMILAR_BASE = [..." ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"];
+/**
+ * 和文の手本にする字：ひらがな・カタカナ（小書きの字・濁点のつく字を除く 92 字）。和文の書体の形（明朝・ゴシック・
+ * 丸ゴシック）と太さは、どの文書にもあるかなで見分ける。漢字は字の数が多く、文書ごとに違うので手本にしない
+ */
+export const KANA_SAMPLE = [..."あいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほまみむめもやゆよらりるれろわをんアイウエオカキクケコサシスセソタチツテトナニヌネノハヒフヘホマミムメモヤユヨラリルレロワヲン"];
+const KANA = new Set(KANA_SAMPLE);
+
+/** 分けた書体の土台に入れる字：手本の英字・数字・かなと空白 */
+export const SIMILAR_BASE = [..." ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789", ...KANA_SAMPLE];
 
 /** 合わせ方：書体・軸の位置・縦横の倍率・傾き。difference は手本の字との形の違いの平均（em） */
 export interface SimilarMatch {
@@ -97,12 +111,21 @@ export interface SimilarMatch {
   readonly sy: number;
   readonly shear: number;
   readonly difference: number;
+  /** 和文の書体：全角の字（漢字・全角の記号。かなが等幅ならかなも）の送り幅（em）と、かなが等幅か。分からなければ null */
+  readonly fullWidth: number | null;
+  readonly kanaFixed: boolean;
 }
 
 /** 手本にする字（英字・数字） */
 export const isSampleCharacter = (ch: string) => /^[A-Za-z0-9]$/.test(ch);
+/** 和文の書体の手本にする字（かな） */
+export const isKanaSample = (ch: string) => KANA.has(ch);
 
-const SAMPLE = [..."ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"];
+/** 似た書体で補う字の書き方：和文の字（かな・漢字・和文の記号・全角と半角の形）は "kana"（かなを手本に和文の書体から）、ほかは "latin" */
+export type SimilarScript = "latin" | "kana";
+export const similarScript = (ch: string): SimilarScript => (/^[\u3000-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef\u{20000}-\u{3134f}]$/u.test(ch) ? "kana" : "latin");
+
+const SAMPLE = [..."ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789", ...KANA_SAMPLE];
 
 /** 候補を安く絞るための目録：字ごとの [送り幅, 高さ]（em。既定の位置） */
 export interface SimilarSignature {
@@ -124,25 +147,108 @@ export function similarSignature(font: SimilarFont): SimilarSignature {
 
 const round4 = (v: number) => Math.round(v * 10000) / 10000;
 
-/** 手本の字：送り幅・高さ（em）・輪郭の折れ線と、元の書体の名前（分かれば） */
+/** 手本の字：送り幅・高さ（em）・輪郭の折れ線と、元の書体の名前（分かれば）。kana は、かなを手本にしたか（和文の書体） */
 export interface SimilarSamples {
   readonly chars: readonly string[];
   readonly glyphs: ReadonlyMap<string, SimilarSample>;
   readonly name?: string;
+  /** かなを手本にしたか（和文の書体）と、名前から読んだ和文の書体の系統（分からなければ null） */
+  readonly kana: boolean;
+  readonly style: JapaneseStyle | null;
+  /** 和文の書体の、全角の字の送り幅（em。漢字の送り幅の中央値。漢字がなく、かなが等幅なら、かなの送り幅）と、かなが等幅か */
+  readonly fullWidth: number | null;
+  readonly kanaFixed: boolean;
 }
 
 const MAX_SEGMENTS = 400;
 
 /**
- * 手本の字（元の書体の字形）をまとめる（英字・数字の 24 字まで、字の並びから等間隔に）。name は元の書体の名前（同じ形の
- * 書体だけを候補にする書体があるので：sameDesignOnly）。4字に満たなければ null
+ * 手本の字（元の書体の字形）をまとめる（24 字まで、字の並びから等間隔に）。script は補う字の書き方（similarScript）：
+ * "kana" はかなを手本に（和文の書体の英字・数字は、和文の形を表さない）、"latin" は英字・数字を手本に（和文の書体の
+ * 英字は、和文の同梱の書体の英字より、欧文の書体に近い）。"latin" で英字・数字が足りず、かなが足りれば、かなを手本に
+ * する（和文の同梱の書体の英字を使う）。script を渡さなければ、かなが4字以上あればかな、なければ英字・数字。
+ * name は元の書体の名前（同じ形・同じ系統の書体だけを候補にする書体があるので）。4字に満たなければ null
  */
-export function similarSamples(glyphs: ReadonlyMap<string, GlyphOutline>, name?: string): SimilarSamples | null {
+export function similarSamples(glyphs: ReadonlyMap<string, GlyphOutline>, name?: string, script?: SimilarScript): SimilarSamples | null {
   // 区切りの極端に多い字形（画像をなぞった字など）は、比べるのに時間がかかるので手本にしない
-  const all = [...glyphs.keys()].filter((ch) => isSampleCharacter(ch) && glyphs.get(ch)!.path.length <= MAX_SEGMENTS).sort();
+  const usable = (want: (ch: string) => boolean) => [...glyphs.keys()].filter((ch) => want(ch) && glyphs.get(ch)!.path.length <= MAX_SEGMENTS).sort();
+  const kanaChars = usable(isKanaSample);
+  const latinChars = usable(isSampleCharacter);
+  const kana = script === "kana" || (kanaChars.length >= 4 && (script === undefined || latinChars.length < 4));
+  const all = kana ? kanaChars : latinChars;
   if (all.length < 4) return null;
   const chars = all.filter((_, i) => i % Math.ceil(all.length / 24) === 0);
-  return { chars, glyphs: new Map(chars.map((ch) => [ch, prepare(glyphs.get(ch)!)])), ...(name !== undefined ? { name } : {}) };
+  // 全角の送り幅：漢字（glyphs にあれば）の中央値。なければ、かなが等幅なら、かなの送り幅
+  const em = (ch: string) => glyphs.get(ch)!.advance / glyphs.get(ch)!.em;
+  const kanaAdvances = kanaChars.map(em);
+  const kanaFixed = kana && kanaAdvances.every((a) => Math.abs(a - kanaAdvances[0]!) <= 0.01 * Math.max(a, 1e-9));
+  const ideographs = [...glyphs.keys()].filter(isIdeograph).map(em).filter((a) => a > 0);
+  const fullWidth = !kana ? null : (median(ideographs) ?? (kanaFixed ? kanaAdvances[0]! : null));
+  const style = kana && name !== undefined ? japaneseStyle(name) : null;
+  return { chars, glyphs: new Map(chars.map((ch) => [ch, prepare(glyphs.get(ch)!)])), ...(name !== undefined ? { name } : {}), kana, style, fullWidth, kanaFixed };
+}
+
+/** 漢字（CJK 統合漢字とその拡張・互換漢字） */
+export const isIdeograph = (ch: string): boolean => /^[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u{20000}-\u{3134f}]$/u.test(ch);
+
+/** 和文の書体で、全角の送り幅で置く字：漢字・和文の記号（U+3000〜U+303F）・全角の英数字と記号。かなが等幅ならかなも */
+const isFullWidth = (ch: string, kanaFixed: boolean): boolean => isIdeograph(ch) || /^[\u3000-\u303f\uff01-\uff60\uffe0-\uffe6]$/.test(ch) || (kanaFixed && /^[\u3041-\u309f\u30a0-\u30ff]$/.test(ch));
+
+/** 和文の書体の系統：明朝・ゴシック・丸ゴシック */
+export type JapaneseStyle = "mincho" | "gothic" | "maru";
+
+/**
+ * 書体の名前（PDF の名前。バイト列を1字1バイトで持つ）を読む：部分集合の印（ABCDEF+）を除き、UTF-8 か Shift_JIS として
+ * 読めればそれで（Word などは、和文の書体の名前を Shift_JIS のまま書く：ＭＳ明朝）
+ */
+export function decodeFontName(name: string): string {
+  const base = name.replace(/^[A-Z]{6}\+/, "");
+  if (!/[\u0080-\u00ff]/.test(base) || [...base].some((c) => c.charCodeAt(0) > 0xff)) return base;
+  const bytes = Uint8Array.from([...base].map((c) => c.charCodeAt(0)));
+  const utf8 = decodeStrict("utf-8", bytes);
+  if (utf8 !== null) {
+    // Shift_JIS のバイト列を Windows-1252 として読み、UTF-8 で書いた名前（‚l‚r–¾’© ＝ ＭＳ明朝）は、戻して読む
+    const again = windows1252Bytes(utf8);
+    const sjis = again && decodeStrict("shift_jis", again);
+    return sjis && /[\u3000-\u9fff\uff00-\uffef]/.test(sjis) ? sjis : utf8;
+  }
+  return decodeStrict("shift_jis", bytes) ?? base;
+}
+
+function decodeStrict(encoding: string, bytes: Uint8Array): string | null {
+  try {
+    return new TextDecoder(encoding, { fatal: true }).decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
+/** Windows-1252 の 0x80〜0x9F の字 → バイト（ほかの 0x00〜0xFF は Latin-1 と同じ） */
+const CP1252 = new Map([..."€\u0081‚ƒ„…†‡ˆ‰Š‹Œ\u008dŽ\u008f\u0090‘’“”•–—˜™š›œ\u009džŸ"].map((c, i) => [c, 0x80 + i]));
+/** 文字列を Windows-1252 のバイト列に戻す（戻せない字があれば null） */
+function windows1252Bytes(text: string): Uint8Array | null {
+  const out: number[] = [];
+  for (const c of text) {
+    const code = c.charCodeAt(0);
+    const b = CP1252.get(c) ?? (code < 0x80 || (code >= 0xa0 && code <= 0xff) ? code : undefined);
+    if (b === undefined) return null;
+    out.push(b);
+  }
+  return Uint8Array.from(out);
+}
+
+/**
+ * 和文の書体の名前から、系統を読む（分からなければ null）。画素の違いでは、漢字の明朝とゴシックを見分けきれない
+ * （細い明朝の字が、ゴシックの字に画素で近いことが多い。docs/decisions.md 2026-12-08）ので、名前が言っていれば従う。
+ * 丸ゴシックはゴシックより先に見る（HG丸ｺﾞｼｯｸ）。教科書体・楷書体・ポップ体などは、どれでもない
+ */
+export function japaneseStyle(name: string): JapaneseStyle | null {
+  const n = decodeFontName(name);
+  if (/丸|Maru|Round/i.test(n)) return "maru";
+  if (/教科書|Kyokasho|楷書|Kaisho|ﾎﾟｯﾌﾟ|ポップ|Pop/i.test(n)) return null;
+  if (/明朝|Mincho|Ming|Song|宋|Serif|Batang|Ryumin|Min(Pro|Std|Pr6)/i.test(n)) return "mincho";
+  if (/ゴシック|ｺﾞｼｯｸ|Gothic|Goth|Sans|Kaku|角|Meiryo|メイリオ|Hei|黒体|Gulim|Dotum|KozGo|ShinGo|UDP?Go/i.test(n)) return "gothic";
+  return null;
 }
 
 /**
@@ -162,6 +268,12 @@ export const isTeXFontName = (name: string): boolean => {
 const sameDesignOnly = (signature: SimilarSignature, samples: SimilarSamples) => !/^cmu[a-z]*\//.test(signature.id) || (samples.name !== undefined && isTeXFontName(samples.name));
 
 /**
+ * 和文の書体（目録にかながある）は、和文の書体（かなを手本にしたもの）にだけ使う。和文の書体の英字・数字は和文に合わせた
+ * 形なので、欧文の書体の候補にしない（欧文の書体は、かながないので、和文の書体の候補にならない）
+ */
+const sameScript = (signature: SimilarSignature, samples: SimilarSamples) => KANA_SAMPLE.some((ch) => ch in signature.glyphs) === samples.kana;
+
+/**
  * 目録で絞る候補の数（そのぶんの書体のファイルを読んで合わせる）。安い比べ方は太さを見ないので、少なすぎると、合わせれば
  * 最もよく合う書体を落とす（コーパスで、4 から 8 にすると本物との違いの平均が 11.3 から 11.1/1000 em に）
  */
@@ -170,7 +282,7 @@ export const SIMILAR_CANDIDATES = 8;
 /** 目録で候補を安く絞る：骨組みの近い順に count 個の id */
 export function rankSimilar(samples: SimilarSamples, signatures: readonly SimilarSignature[], count = SIMILAR_CANDIDATES): string[] {
   return signatures
-    .filter((s) => sameDesignOnly(s, samples))
+    .filter((s) => sameDesignOnly(s, samples) && sameScript(s, samples) && (samples.style === null || japaneseStyle(s.name) === samples.style))
     .map((s) => ({ id: s.id, score: proportionScore(samples, s.glyphs) }))
     .filter((r) => Number.isFinite(r.score))
     .sort((a, b) => a.score - b.score)
@@ -182,7 +294,7 @@ export function rankSimilar(samples: SimilarSamples, signatures: readonly Simila
 export function matchSimilar(samples: SimilarSamples, fonts: readonly SimilarFont[]): SimilarMatch | null {
   let best: SimilarMatch | null = null;
   for (const font of fonts) {
-    const m = fit(samples.glyphs, font);
+    const m = fit(samples, font);
     if (m && (!best || m.difference < best.difference)) best = m;
   }
   return best;
@@ -210,7 +322,14 @@ export function similarGlyph(match: SimilarMatch, ch: string): GlyphOutline | nu
     return { op: s.op, x, y };
   });
   // 倍率が負になることはない（比の中央値）ので、輪郭の向きは変わらない
-  return { path, advance: g.advance * sx, em: g.em, clockwise: g.clockwise };
+  const advance = g.advance * sx;
+  if (match.fullWidth === null || !isFullWidth(ch, match.kanaFixed)) return { path, advance, em: g.em, clockwise: g.clockwise };
+  // 和文の全角の字：元の書体の全角の送り幅で、字を真ん中に置く（かなの字幅から求めた倍率を、漢字の送り幅に掛けない：
+  // かなの詰まったプロポーショナルの書体では、漢字が細くなる）
+  const width = match.fullWidth * g.em;
+  const dx = (width - advance) / 2;
+  const moved = dx === 0 ? path : path.map((p) => (p.op === "curve" ? { ...p, x1: p.x1 + dx, x2: p.x2 + dx, x: p.x + dx } : p.op === "quad" ? { ...p, x1: p.x1 + dx, x: p.x + dx } : { ...p, x: p.x + dx }));
+  return { path: moved, advance: width, em: g.em, clockwise: g.clockwise };
 }
 
 // ---- 形の比べ方 ---------------------------------------------------------------------
@@ -243,8 +362,12 @@ function proportionScore(samples: SimilarSamples, glyphs: Readonly<Record<string
   return spread(adv) + spread(hgt);
 }
 
-/** 候補を手本に合わせる */
-function fit(target: ReadonlyMap<string, SimilarSample>, font: SimilarFont): SimilarMatch | null {
+/**
+ * 候補を手本に合わせる。和文の書体（かなが手本）は、縦横を同じ倍率（高さの比の中央値）にし、傾けない：和文の書体は
+ * 傾かず、かなの送り幅は等幅とプロポーショナルで違う（送り幅の比で横を縮めると、字の形が変わる）
+ */
+function fit(samples: SimilarSamples, font: SimilarFont): SimilarMatch | null {
+  const target = samples.glyphs;
   const chars = [...target.keys()].filter((ch) => font.glyph(ch));
   if (chars.length < 4) return null;
   const sample = chars.filter((_, i) => i % Math.ceil(chars.length / 8) === 0);
@@ -258,7 +381,8 @@ function fit(target: ReadonlyMap<string, SimilarSample>, font: SimilarFont): Sim
       const box = bounds(polylines(g, 1, 1, 0));
       if (box && t.height > 0.05 && box[3] - box[1] > 0.05) hgt.push(t.height / (box[3] - box[1]));
     }
-    return { sx: median(adv) ?? 1, sy: median(hgt) ?? 1 };
+    const sy = median(hgt) ?? 1;
+    return { sx: samples.kana ? sy : (median(adv) ?? 1), sy };
   };
   const ink = (polys: Pt[][]) => area(raster(polys, FIT_RESOLUTION));
   const targetInk = sample.reduce((s, ch) => s + ink(target.get(ch)!.polys), 0);
@@ -294,7 +418,7 @@ function fit(target: ReadonlyMap<string, SimilarSample>, font: SimilarFont): Sim
   const cost = (k: number) => sample.reduce((s, ch) => s + outlineDifference(target.get(ch)!.polys, polylines(font.glyph(ch, location)!, sx, sy, k), FIT_RESOLUTION), 0);
   let shear = 0;
   let best = cost(0);
-  for (const step of [0.1, 0.04, 0.015]) {
+  for (const step of samples.kana ? [] : [0.1, 0.04, 0.015]) {
     for (const dir of [-1, 1]) {
       for (let k = shear + dir * step, c = cost(k); c < best && Math.abs(k) <= 0.6; k += dir * step, c = cost(k)) {
         best = c;
@@ -303,7 +427,7 @@ function fit(target: ReadonlyMap<string, SimilarSample>, font: SimilarFont): Sim
     }
   }
   const difference = chars.reduce((s, ch) => s + outlineDifference(target.get(ch)!.polys, polylines(font.glyph(ch, location)!, sx, sy, shear), RESOLUTION), 0) / chars.length;
-  return { font, location, sx, sy, shear, difference };
+  return { font, location, sx, sy, shear, difference, fullWidth: samples.fullWidth, kanaFixed: samples.kanaFixed };
 }
 
 const RESOLUTION = 64;

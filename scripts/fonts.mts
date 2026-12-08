@@ -13,6 +13,8 @@ import { fileURLToPath } from "node:url";
 
 const GOOGLE = "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl";
 const TINOS = "https://raw.githubusercontent.com/googlefonts/tinos/3b4482a99b80ea5fc75f187b1be3120a3f5905b3";
+/** M+ の書体の元のリポジトリ（google/fonts のこの版の mplusrounded1c には、ライセンスの文がない） */
+const MPLUS = "https://raw.githubusercontent.com/coz-m/MPLUS_FONTS/ff13dd647c30aff65a7d01877925604ae6011201";
 
 export interface BundledFamily {
   /** 置き場所の名前（小文字） */
@@ -125,6 +127,26 @@ export const FAMILIES: readonly BundledFamily[] = [
   google("sourcesans3", { "SourceSans3[wght].ttf": "042fe2cc0b933e328410d7acbd0aa6a1873dca5aef81875f4bc214b08825c7b9", "SourceSans3-Italic[wght].ttf": "39e3ab05ccd7cb94907c31005bb5bec1d5432f0b096a2b782976e217a540eb6c" }, "09746787287a289323b0ec3cff4d1a4a801331b82b7207c1e186f5d26619a392"),
   google("sourceserif4", { "SourceSerif4[opsz,wght].ttf": "97b2d4da6e3cb494b5a1e66ae176914d852ccabef49e0c02c0df25f3e39aca0b", "SourceSerif4-Italic[opsz,wght].ttf": "15fbc7e4679489a501998c3669272637a6646388ef7e4bd77eebb5bf967a1f42" }, "5f94c3fd3a23131a417ab5a0c8452de57e70c3cfb9f604d88241f7065ebf9fd9"),
   google("ebgaramond", { "EBGaramond[wght].ttf": "ef9512f92f6d579e5dc75af59a5a4b1b8b47d2eda89e00b954d44520e5369027", "EBGaramond-Italic[wght].ttf": "bba2c4499c93c9612b90b9825d32b07da52fce2fe57562a1eb6b833553f93c4e" }, "0985066662eb755ed3683ae5482a81a9195b49ce3f7e165cc2388b3dbece7dd7"),
+  // 和文の書体（明朝・ゴシック・丸ゴシック）。かなを手本に、名前の系統の中で太さを合わせる（src/font/similar.ts）。
+  // BIZ UD の2つは、字幅が MS ゴシック・MS Pゴシックと同じ（プロポーショナルのかなの字幅も）
+  google("bizudgothic", { "BIZUDGothic-Regular.ttf": "709fcd41e3209fb765da750472f55ccdf925653e9fa7e1eb007cb65c8f749c75", "BIZUDGothic-Bold.ttf": "98a528b6b638463041968783cc0f63adaf4cdc26f5398afed68bab712d1113f3" }, "e753d7155d53c747d037a445e584c8ecfca6dd79846db610417e282a736b28bc"),
+  google("bizudpgothic", { "BIZUDPGothic-Regular.ttf": "258d7156c165f2ff774b6efee637c22c3b950de0d8a10e501137061bc8085d01", "BIZUDPGothic-Bold.ttf": "30eba52fc837e8b62c97d4b82e6706583149fb7294e3712dd71a655eaea80a90" }, "e753d7155d53c747d037a445e584c8ecfca6dd79846db610417e282a736b28bc"),
+  google("notosansjp", { "NotoSansJP[wght].ttf": "c2f3b4d463500a2ddcd3849cded1fceeb9fd6d1c32e6cbecd568453ba50fc68f" }, "1c05c68c34f9708415aada51f17e1b0092d2cea709bf4a94cd38114f9e73d7d9"),
+  google("notoserifjp", { "NotoSerifJP[wght].ttf": "2fd527ba12b6a44ec30d796d633360da0aeba6c5d4af1304ce12bb4dc15a7dfc" }, "5e0da210fb04058a8c0087985d2d456b931c2579811a49655721d3cf0c36b6d6"),
+  // プロポーショナルの明朝（MS P明朝）のかなの字幅に
+  google("bizudpmincho", { "BIZUDPMincho-Regular.ttf": "dbcea04578ac1e9d3484525e870ce491bd04361768f4d2ba4b827d96e20f891d", "BIZUDPMincho-Bold.ttf": "99618e39b881597efc03d58706bd194757c968c1bf7a7017a893efead6b1b260" }, "ef0ed524b3bd012f37015e986809eed6f67905456ebfc1ebd7fcc2765282ee01"),
+  // 角ばった丸ゴシック（HG丸ゴシック・ヒラギノ丸ゴの形）
+  google(
+    "mplusrounded1c",
+    {
+      "MPLUSRounded1c-Light.ttf": "8a05422c6ab85ade0fde15e294249f474dd9f78b90f367cc75253e3c9aec9335",
+      "MPLUSRounded1c-Regular.ttf": "fd003ca21668b7f1ab5665accd1a785587b75e18b8edff65c663fa6facefd882",
+      "MPLUSRounded1c-Medium.ttf": "8c4bf1b2b3ec7eb1956b0603197a95dafa5981e4b17053f7948d149ecc37972d",
+      "MPLUSRounded1c-Bold.ttf": "c698330e24aadd0da80cab1f321eee9c052d41b66ef84e7e5379e81fb084a890",
+    },
+    "04971e3fcee60b247395150d93b3616f6a0b092572332c96187b472976553abc",
+    `${MPLUS}/OFL.txt`,
+  ),
   // TeX の書体（Computer Modern・Latin Modern の形。論文に多い）
   cmu("cmuserif", {
     "cmu-serif-500-roman.ttf": "cf2b28d1f36b680bc5851196c0da97d32ed564d8a703a9636f094092934babe6",

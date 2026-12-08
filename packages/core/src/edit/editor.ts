@@ -439,7 +439,7 @@ export class DocumentEditor {
         if (!source && options.similar) {
           source = this.sources.findSimilar(ref, ch);
           if (!source) {
-            const wanted = this.sources.similarWanted(ref);
+            const wanted = this.sources.similarWanted(ref, ch);
             if (wanted.length > 0) {
               this.wantedSimilar = wanted;
               return give("the similar typefaces are not given yet");
