@@ -37,23 +37,23 @@ bug1771477.pdf	1	AAAAAF+GoogleSans-Medium	TrueType	A	added	Roboto[wdth,wght]	11.
 bug1795263.pdf	1	WSTNSL+Calibri-Bold	TrueType	w	added	Carlito-Bold	5.3
 bug1820909.1.pdf	1	MUZMYQ+MinionPro-Regular	CFF	o	added	CrimsonPro[wght]	8.3
 bug1868759.pdf	1	UOPWON+Metropolis-Bold	CFF	6	added	Barlow-Bold	11.3
-bug1873345.pdf	1	KPZMCB+CMR10	CFF	S	added	EBGaramond[wght]	14.8
+bug1873345.pdf	1	KPZMCB+CMR10	CFF	S	added	cmu-serif-500-roman	0.2
 bug1883609.pdf	1	BAAAAA+Arial-BoldMT	TrueType	i	added	Roboto[wdth,wght]	9.2
 bug1885505.pdf	1	TACTGM+NimbusRomNo9L-Medi	Type1	Z	added	Tinos-Bold	11.6
 bug1918115.pdf	1	XPQBHY+MinionPro-Regular	CFF	m	added	SourceSerif4[opsz,wght]	9.5
 bug1937438_af_from_latex.pdf	1	CVHPXV+STIXTwoText-Regular	CFF	j	added	SourceSerif4[opsz,wght]	10.0
-bug1937438_mml_from_latex.pdf	1	ZCRCUK+LMRoman10-Regular	CFF	w	added	SourceSerif4[opsz,wght]	13.1
+bug1937438_mml_from_latex.pdf	1	ZCRCUK+LMRoman10-Regular	CFF	w	added	cmu-serif-500-roman	0.7
 bug1947248_forms.pdf	1	WKJDTW+MinionPro-Regular	CFF	2	added	Tinos-Regular	10.0
 bug1947248_text.pdf	1	WKJDTW+MinionPro-Regular	CFF	V	added	Tinos-Regular	10.0
 bug1953099.pdf	1	GMAIMB+BookAntiqua	TrueType	X	added	Tinos-Regular	14.1
 bug1974436.pdf	1	AAAAAA+TimesNewRomanPSMT	TrueType	T	added	Tinos-Regular	8.8
 bug1978317.pdf	1	IIIVGX+TimesNewRomanPSMT	TrueType	T	added	Tinos-Regular	10.6
 bug1992868.pdf	2	RBFYGC+Helvetica	TrueType	V	added	Arimo[wght]	10.7
-bug1997343.pdf	1	NOPSQB+LMRoman10-Bold	CFF	V	added	SourceSerif4[opsz,wght]	14.0
-bug2009627.pdf	1	AMGULQ+LMRoman10-Regular	CFF	0	added	SourceSerif4[opsz,wght]	9.5
+bug1997343.pdf	1	NOPSQB+LMRoman10-Bold	CFF	V	added	cmu-serif-700-roman	0.6
+bug2009627.pdf	1	AMGULQ+LMRoman10-Regular	CFF	0	added	cmu-serif-500-roman	0.8
 bug2013793.pdf	1	BCDGEE+ArialMT	TrueType	J	added	Arimo[wght]	8.3
 bug2014080.pdf	1	BCDGEE+Aptos	TrueType	j	added	Roboto[wdth,wght]	9.6
-bug2021583.pdf	1	AAAAAB+CMR17	CFF	V	added	NotoSansMono[wdth,wght]	33.9
+bug2021583.pdf	1	AAAAAB+CMR17	CFF	V	added	cmu-typewriter-text-500-roman	33.8
 bug793632.pdf	1	SPKSPI+Calibri	TrueType	P	added	Carlito-Regular	6.3
 bug854315.pdf	1	RXNQOL+Calibri	TrueType	8	added	OpenSans[wdth,wght]	5.9
 bug868745.pdf	1	AAAAAA+ArialMT	TrueType	I	rejected:the glyph cannot be added: TrueType: loca is shorter than the glyphs
@@ -85,14 +85,14 @@ issue10529.pdf	1	FNJGNT+SourceSansPro-Regular	CFF	M	added	SourceSans3[wght]	1.4
 issue10640.pdf	1	KUEKMM+OpenSans	Type1	I	added	from the same typeface
 issue10900.pdf	1	BHFBVG+ArialMT	TrueType	K	added	Arimo[wght]	8.9
 issue11016_reduced.pdf	1	TLXDOP+Calibre-Medium	CFF	q	added	Roboto[wdth,wght]	11.4
-issue11045.pdf	1	ZHNKXM+CMTI12	Type1	P	added	SourceSerif4-Italic[opsz,wght]	21.0
-issue11473.pdf	1	NVAGUW+CMR10	Type1	2	added	SourceSerif4[opsz,wght]	8.9
+issue11045.pdf	1	ZHNKXM+CMTI12	Type1	P	added	cmu-serif-500-italic	2.1
+issue11473.pdf	1	NVAGUW+CMR10	Type1	2	added	cmu-serif-500-roman	0.3
 issue11477_reduced.pdf	1	RBSQRS+URWPalladioL-Bold	Type1	v	added	SourceSerif4[opsz,wght]	14.1
-issue11718_reduced.pdf	1	ZQIDRK+CMR9	CFF	7	added	Tinos-Regular	16.2
+issue11718_reduced.pdf	1	ZQIDRK+CMR9	CFF	7	added	cmu-serif-500-roman	1.2
 issue11768_reduced.pdf	1	IPOJEB+MTOc3m-UniJIS-UTF8-H	TrueType	X	rejected:only fonts with the Identity encodings are extended
 issue11913.pdf	1	VerdanaRegular	TrueType	X	added	Roboto[wdth,wght]	9.4
 issue12120_reduced.pdf	1	Arial,Bold	TrueType	w	added	Barlow-Bold	11.7
-issue12337.pdf	1	RRLDLB+CMTT9	Type1	Y	added	CourierPrime-Regular	15.5
+issue12337.pdf	1	RRLDLB+CMTT9	Type1	Y	added	cmu-typewriter-text-500-roman	2.3
 issue12399_reduced.pdf	1	AZFXBF+Times New Roman	CFF	X	added	Tinos-Regular	9.2
 issue1249.pdf	1	FAAABC+ArialMT	TrueType	U	rejected:the glyph cannot be added: TrueType: loca does not fit glyf
 issue13107_reduced.pdf	1	AAAAAA+DejaVuSans	TrueType	q	added	OpenSans[wdth,wght]	10.0
@@ -106,13 +106,13 @@ issue14297.pdf	1	BNDXUP+MS-Mincho	TrueType	A	added	NotoSansMono[wdth,wght]	18.2
 issue14438.pdf	1	FCXRUF+NimbusRomNo9L-ReguItal	Type1	Z	added	Tinos-Italic	15.1
 issue14462_reduced.pdf	1	MPDFAA+DejaVuSansMono	Type1	Y	added; fontTools cannot read the original program either	NotoSansMono[wdth,wght]	7.7
 issue1453.pdf	1	EWTSNC+AvantGarde-Book	Type1	p	added	Roboto[wdth,wght]	18.9
-issue14565.pdf	1	SMTHUS+CMR10	Type1	W	added	SourceSerif4[opsz,wght]	9.7
+issue14565.pdf	1	SMTHUS+CMR10	Type1	W	added	cmu-serif-500-roman	0.2
 issue14618.pdf	1	Tahoma,Bold	TrueType	B	added	from the same typeface
 issue14821.pdf	1	ABCDEE+Arial	TrueType	M	added	from the same typeface
 issue14847.pdf	1	EAAAAB+ArialMT	TrueType	Z	added	Arimo[wght]	5.4
 issue14862.pdf	1	ORDYHM+MinionPro-Regular	CFF	H	added	SourceSerif4[opsz,wght]	8.1
 issue14881.pdf	1	Arial-BoldMT	TrueType	K	added	Roboto[wdth,wght]	10.5
-issue15012.pdf	1	RRLDLB+CMTT9	Type1	Q	added	CourierPrime-Regular	15.5
+issue15012.pdf	1	RRLDLB+CMTT9	Type1	Q	added	cmu-typewriter-text-500-roman	2.3
 issue15096.pdf	1	QOCBXC+MinionPro-Regular	CFF	2	added	from the same typeface
 issue1512r.pdf	1	VUJCIU+Palatino-Bold	TrueType	q	added	SourceSerif4[opsz,wght]	34.0
 issue15629.pdf	1	XIOCEU+OpenSans-Bold	TrueType	V	added	OpenSans[wdth,wght]	0.6
@@ -120,7 +120,7 @@ issue15910.pdf	1	UIYZDX+TimesNewRoman	TrueType	b	added	Tinos-Regular	8.5
 issue16316.pdf	1	TACTGM+NimbusRomNo9L-Medi	Type1	U	added	Tinos-Bold	11.6
 issue16500.pdf	1	Calibri	CFF	P	added	Carlito-Regular	0.1
 issue16553.pdf	1	BAAAAA+LiberationSerif	TrueType	U	added	Tinos-Regular	0.0
-issue1655r.pdf	1	OCSTMT+SFTT1200	Type1	2	added	CourierPrime-Regular	13.3
+issue1655r.pdf	1	OCSTMT+SFTT1200	Type1	2	added	cmu-typewriter-text-500-roman	1.8
 issue17056.pdf	1	QINLGY+TeXGyreHeros-Regular	CFF	M	added	Arimo[wght]	8.4
 issue17492.pdf	1	BAAAAA+Arial-BoldMT	TrueType	y	added	Roboto[wdth,wght]	8.8
 issue17730.pdf	1	RXZZEC+Arial-BoldMT	TrueType	8	added	Roboto[wdth,wght]	8.2
@@ -128,7 +128,7 @@ issue17846.pdf	1	BSPAGB+MinionPro-Regular	CFF	1	added	SourceSerif4[opsz,wght]	8.
 issue18036.pdf	1	DEVEXP+Arial	TrueType	K	added	Arimo[wght]	7.0
 issue18117.pdf	1	AAAAAA+SourceHanSansTC-Regular	TrueType	D	rejected:only fonts with the Identity encodings are extended
 issue18645.pdf	1	BAAAAA+DejaVuSansMono	TrueType	y	added	NotoSansMono[wdth,wght]	7.3
-issue18823.pdf	1	BGAJRU+CMR17	Type1	s	added	SourceSerif4[opsz,wght]	13.5
+issue18823.pdf	1	BGAJRU+CMR17	Type1	s	added	cmu-serif-500-roman	5.1
 issue18911.pdf	2	TIVRUK+Helvetica-Bold	TrueType	F	added	Arimo[wght]	8.6
 issue1905.pdf	1	GAAAAA+VegurBold	Type1	Z	added	Cousine-Italic	52.1
 issue19120.pdf	1	CIDFont+F1	TrueType	C	added	NotoSans[wdth,wght]	7.6
@@ -145,7 +145,7 @@ issue2931.pdf	1	MBFYMM+TimesNewRoman	TrueType	R	rejected:only fonts with the Ide
 issue2948.pdf	1	TWPWAV+Verdana	TrueType	V	added	Roboto[wdth,wght]	10.8
 issue3061.pdf	1	VHWPKL+ACaslonPro-Italic-Identity-H	CFF	5	added	EBGaramond-Italic[wght]	19.2
 issue3205r.pdf	1	SEZODE+TimesNewRomanPS-ItalicMT	TrueType	9	added	Tinos-Italic	17.3
-issue3566.pdf	1	VAPDOY+CMR9	CFF	Y	added	EBGaramond[wght]	16.6
+issue3566.pdf	1	VAPDOY+CMR9	CFF	Y	added	cmu-serif-500-roman	1.3
 issue3694_reduced.pdf	1	AUQMOX+RosewoodStd-Regular	CFF	b	added	CourierPrime-Regular	40.7
 issue3928.pdf	1	MZBJZT+NimbusRomNo9L-Medi	Type1	z	added	Tinos-Bold	12.1
 issue4398.pdf	1	FAAAAH+Calibri	TrueType	X	rejected:the glyph cannot be added: TrueType: loca does not fit glyf
@@ -179,7 +179,7 @@ issue8229.pdf	1	KDGXKF+TTE1A07870t00	TrueType	x	added	Roboto[wdth,wght]	12.5
 issue840.pdf	1	MPDFAA+DejaVuSansBold	TrueType	q	rejected:no free CID for the added glyph
 issue8480.pdf	1	Courier New	TrueType	7	added	NotoSansMono[wdth,wght]	27.3
 issue8707.pdf	1	AAAAAA+Roboto-Regular	TrueType	k	added	Roboto[wdth,wght]	3.9
-issue8844.pdf	1	IGCDXC+CMR10	Type1	3	added	SourceSerif4[opsz,wght]	7.7
+issue8844.pdf	1	IGCDXC+CMR10	Type1	3	added	cmu-serif-500-roman	0.2
 issue8960_reduced.pdf	1	Embedded_Subset_Lucida Console	Type1	Z	added	Cousine-Regular	15.1
 issue925.pdf	1	OWBFME+Book-Antiqua,Italic	CFF	Y	added	Tinos-Italic	19.4
 issue9278.pdf	1	DYTNSQ+NotoSerifCJKjp-Bold-Identity-H	CFF	f	rejected:the glyph cannot be added: CFF: too many glyphs
@@ -199,7 +199,7 @@ quadpoints.pdf	1	BAAAAA+Calibri	TrueType	Q	added	Carlito-Regular	7.0
 sizes.pdf	1	BAAAAA+ArialMT	TrueType	i	added	Arimo[wght]	6.3
 tracemonkey.pdf	1	TACTGM+NimbusRomNo9L-Medi	Type1	U	added	Tinos-Bold	11.6
 tracemonkey_a11y.pdf	1	FCXRUF+NimbusRomNo9L-ReguItal	Type1	K	added	Tinos-Italic	15.1
-tracemonkey_annotation_on_page_8.pdf	1	RRLDLB+CMTT9	Type1	D	added	CourierPrime-Regular	15.5
+tracemonkey_annotation_on_page_8.pdf	1	RRLDLB+CMTT9	Type1	D	added	cmu-typewriter-text-500-roman	2.3
 tracemonkey_freetext.pdf	1	TACTGM+NimbusRomNo9L-Medi	Type1	q	added	Tinos-Bold	11.6
 tracemonkey_with_annotations.pdf	2	TIVRUK+Helvetica-Bold	TrueType	V	added	Arimo[wght]	8.6
 tracemonkey_with_editable_annotations.pdf	2	RBFYGC+Helvetica	TrueType	6	added	Arimo[wght]	10.7

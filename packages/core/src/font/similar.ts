@@ -124,22 +124,42 @@ export function similarSignature(font: SimilarFont): SimilarSignature {
 
 const round4 = (v: number) => Math.round(v * 10000) / 10000;
 
-/** 手本の字：送り幅・高さ（em）・輪郭の折れ線 */
+/** 手本の字：送り幅・高さ（em）・輪郭の折れ線と、元の書体の名前（分かれば） */
 export interface SimilarSamples {
   readonly chars: readonly string[];
   readonly glyphs: ReadonlyMap<string, SimilarSample>;
+  readonly name?: string;
 }
 
 const MAX_SEGMENTS = 400;
 
-/** 手本の字（元の書体の字形）をまとめる（英字・数字の 24 字まで、字の並びから等間隔に）。4字に満たなければ null */
-export function similarSamples(glyphs: ReadonlyMap<string, GlyphOutline>): SimilarSamples | null {
+/**
+ * 手本の字（元の書体の字形）をまとめる（英字・数字の 24 字まで、字の並びから等間隔に）。name は元の書体の名前（同じ形の
+ * 書体だけを候補にする書体があるので：sameDesignOnly）。4字に満たなければ null
+ */
+export function similarSamples(glyphs: ReadonlyMap<string, GlyphOutline>, name?: string): SimilarSamples | null {
   // 区切りの極端に多い字形（画像をなぞった字など）は、比べるのに時間がかかるので手本にしない
   const all = [...glyphs.keys()].filter((ch) => isSampleCharacter(ch) && glyphs.get(ch)!.path.length <= MAX_SEGMENTS).sort();
   if (all.length < 4) return null;
   const chars = all.filter((_, i) => i % Math.ceil(all.length / 24) === 0);
-  return { chars, glyphs: new Map(chars.map((ch) => [ch, prepare(glyphs.get(ch)!)])) };
+  return { chars, glyphs: new Map(chars.map((ch) => [ch, prepare(glyphs.get(ch)!)])), ...(name !== undefined ? { name } : {}) };
 }
+
+/**
+ * TeX の本文の書体の名前（Computer Modern：CMR10・CMBX12… と、その広げた版 EC・TC・cm-super の SF…、Latin Modern、CMU）。
+ * 数式の書体（CMMI・CMSY・CMEX など。数式の斜体は、本文の斜体と字の形が違う）は除く。部分集合の印（ABCDEF+）は除いて見る
+ */
+export const isTeXFontName = (name: string): boolean => {
+  const base = name.replace(/^[A-Z]{6}\+/, "");
+  return /^(CM[A-Z]{1,5}\d+|EC[A-Z]{2}\d{3,4}|TC[A-Z]{2}\d{3,4}|SF[A-Z]{2}\d{3,4}|LM(Roman|Sans|Mono|Typewriter)|CMU)/.test(base) && !/^(CM(MI|MIB|SY|BSY|EX)\d|LMMath)/.test(base);
+};
+
+/**
+ * 同じ形の書体にだけ使う同梱の書体（置き場所が cmu…/ のもの）：CMU（Computer Modern Unicode）は TeX の書体と同じ形。ほかの書体の候補にすると、
+ * 合わせた残り（手本の字）では選ばれるのに、隠した字では本物から遠いことが多かった（コーパスで、TeX でない書体の
+ * 21 字の選び方が変わり、14 字が悪くなった。docs/decisions.md 2026-12-08）
+ */
+const sameDesignOnly = (signature: SimilarSignature, samples: SimilarSamples) => !/^cmu[a-z]*\//.test(signature.id) || (samples.name !== undefined && isTeXFontName(samples.name));
 
 /**
  * 目録で絞る候補の数（そのぶんの書体のファイルを読んで合わせる）。安い比べ方は太さを見ないので、少なすぎると、合わせれば
@@ -150,6 +170,7 @@ export const SIMILAR_CANDIDATES = 8;
 /** 目録で候補を安く絞る：骨組みの近い順に count 個の id */
 export function rankSimilar(samples: SimilarSamples, signatures: readonly SimilarSignature[], count = SIMILAR_CANDIDATES): string[] {
   return signatures
+    .filter((s) => sameDesignOnly(s, samples))
     .map((s) => ({ id: s.id, score: proportionScore(samples, s.glyphs) }))
     .filter((r) => Number.isFinite(r.score))
     .sort((a, b) => a.score - b.score)

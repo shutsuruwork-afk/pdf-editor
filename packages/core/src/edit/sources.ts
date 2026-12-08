@@ -278,7 +278,7 @@ export class GlyphSources {
         }
       }
     }
-    const samples = similarSamples(glyphs);
+    const samples = similarSamples(glyphs, font.name);
     this.samples.set(font, samples);
     return samples;
   }
