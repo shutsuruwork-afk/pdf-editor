@@ -236,10 +236,36 @@ describe("editing a paragraph: alignment", () => {
     expect(read(editor)[0]).toEqual(["A title set in two", "centered lines"]);
     replace(editor, "lines", "rows");
     expect(where(editor, "centered")).toEqual([255, 688]);
-    // 幅の限り（いちばん長い行の幅 108）を超えると、中央にそろえたまま折り返す
-    insert(editor, "set", "now ");
-    expect(read(editor)[0]).toEqual(["A title now set in ", "two centered rows"]);
-    expect([where(editor, "A title"), where(editor, "two")]).toEqual([[240, 700], [243, 688]]);
+    // 幅の限り（1行目に次の語 centered まで入れた幅 162 の手前）を超えると、中央にそろえたまま折り返す
+    insert(editor, "set", "now and again ");
+    expect(read(editor)[0]).toEqual(["A title now and again set ", "in two centered rows"]);
+    // 1行目は 25 字（150）、2行目は 20 字（120）：どちらも中央が 294
+    expect([where(editor, "A title"), where(editor, "in two")]).toEqual([[219, 700], [234, 688]]);
+  });
+
+  it("does not wrap a centered line that only grows a little: a title alone, or the longest line of a centered block (pdf-editor#12)", () => {
+    const at = (x: number, y: number, s: string) => `BT /F2 10 Tf ${x} ${y} Td (${s}) Tj ET`;
+    // ページにこの1行だけ：余白を自分の行から測ると、限りが今の行の幅そのものになり、1字で折り返していた
+    const alone = open(at(240, 700, "A title set in two"));
+    insert(alone, "title", "s", 5);
+    expect(read(alone)).toEqual([["A titles set in two"]]);
+    // 2行のうち長い行（108）：限りは、1行目に次の語 centered まで入れた幅（162）の手前
+    const block = open(`${at(240, 700, "A title set in two")} ${at(252, 688, "centered lines")} ${stack(100, 600, RAGGED)}`);
+    insert(block, "title", "s", 5);
+    expect(read(block)[0]).toEqual(["A titles set in two", "centered lines"]);
+    expect([where(block, "A titles"), where(block, "centered")]).toEqual([[237, 700], [252, 688]]);
+  });
+
+  it("does not pull the next word up into a centered line that only shrinks a little (1-3)", () => {
+    const at = (x: number, y: number, s: string) => `BT /F2 10 Tf ${x} ${y} Td (${s}) Tj ET`;
+    const editor = open(`${at(240, 700, "A title set in two")} ${at(252, 688, "centered lines")} ${stack(100, 600, RAGGED)}`);
+    // 1字消すと、centered は広げた限り（162）には入るが、いちばん長い行の幅（108）には入らない：上げない
+    replace(editor, "set", "st");
+    expect(read(editor)[0]).toEqual(["A title st in two", "centered lines"]);
+    expect(where(editor, "centered")).toEqual([252, 688]);
+    // いちばん長い行の幅の内に入るなら、上げる
+    replace(editor, " st in two", "");
+    expect(read(editor)[0]).toEqual(["A title centered ", "lines"]);
   });
 
   it("keeps the lines of a right-aligned paragraph at their right edge", () => {
@@ -249,11 +275,12 @@ describe("editing a paragraph: alignment", () => {
     expect(read(editor)[0]).toEqual(["Total of the invoice", "including taxes,", "in euros."]);
     replace(editor, "taxes", "all taxes");
     expect(where(editor, "including")).toEqual([380, 688]);
-    // 2行目の後ろの切れ目は、作者が選んだもの（"in" は入るのに折ってある）：あふれた語は、自分の行に折り返す
-    const r = insert(editor, "taxes", "the ");
+    // 2行目の後ろの切れ目は、作者が選んだもの（"in" は入るのに折ってある）：あふれた語は、自分の行に折り返す。
+    // 幅の限りは、1行目に次の語 including まで入れた幅（30 字）の手前
+    const r = insert(editor, "taxes", "the applicable ");
     expect(r).toMatchObject({ changed: true, added: 1 });
-    expect(read(editor)[0]).toEqual(["Total of the invoice", "including all the ", "taxes,", "in euros."]);
-    expect(["including", "taxes", "in euros"].map((w) => where(editor, w))).toEqual([[398, 688], [464, 676], [446, 664]]);
+    expect(read(editor)[0]).toEqual(["Total of the invoice", "including all the applicable ", "taxes,", "in euros."]);
+    expect(["including", "taxes", "in euros"].map((w) => where(editor, w))).toEqual([[332, 688], [464, 676], [446, 664]]);
   });
 });
 

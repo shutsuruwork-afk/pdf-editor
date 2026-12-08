@@ -78,6 +78,12 @@ export interface ParagraphShape {
    * 行の幅。分からなければ null（折り返さない）
    */
   readonly measure: number | null;
+  /**
+   * 次の行の語を引き上げてよい幅の限り（measure と同じ測り方）。元の組みと食い違わない限りが1つに決まらないとき
+   * （中央・終わりぞろえ）、measure はその上の端（行が広がっても、ここまでは折り返さない）で、これは下の端（いちばん
+   * 長い行の幅：行が縮んでも、この内に入る語だけを上げる）。どちらも、迷う範囲では組みを動かさない向き。null なら measure
+   */
+  readonly pull?: number | null;
   /** 語の間の、ふつうの幅（両端ぞろえでは、広げる前の幅） */
   readonly space: number;
   /** 段落が、語の間に空白の字を描いているか（描いていなければ、隙間で空ける） */
@@ -701,7 +707,17 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
       }
       continue;
     }
-    const items = stream.slice(base[gi0]!, base[gi0 + lines.length - 1]! + lines[lines.length - 1]!.line.elements.length);
+    const whole = stream.slice(base[gi0]!, base[gi0 + lines.length - 1]! + lines[lines.length - 1]!.line.elements.length);
+    // 行の終わりの覚えた隙間（打ったが、まだ文書に書けていない空白：DocumentEditor.hold）は、元の組みの形を読む幅に
+    // 数えない。数えると、行の終わりに空白を打っただけで、次の語まで入れた幅（reach）と行の幅の限りが変わり、
+    // 1字ずつ打ったときとまとめて入れたときで組みが変わる。行の切れ目は、隙間を除いた前後で意味を決め直す
+    const trailing = new Set<Item>();
+    lines.forEach((g, k) => {
+      const els = g.line.elements;
+      for (let j = els.length - 1; j >= 0 && els[j]!.kind === "gap"; j--) trailing.add(stream[base[gi0 + k]! + j]!);
+    });
+    const items = trailing.size === 0 ? whole : whole.filter((x) => !trailing.has(x)).map((x) => (x.kind === "soft" ? { ...x } : x));
+    if (items !== whole) items.forEach((x, i) => x.kind === "soft" && soften(items, i));
     const resolved = resolve(items);
     const units = unitsOf(items, preferred);
     // 行ごとの、最初の単位の番号
@@ -730,7 +746,22 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
       const slot = ownSlot(gi0);
       const extent = shape.align === "end" || shape.align === "center" ? inkEnd(g.line) - (g.line.stops[0] ?? 0) : inkEnd(g.line) - bodyStart(slot);
       shape.measure = lines.length === 1 && candidate !== null && candidate >= extent - eps ? candidate : null;
-    } else if (candidate !== null && candidate > shape.measure && reaches.every((v) => v > candidate + eps)) shape.measure = candidate;
+    } else if (shape.align === "center" || shape.align === "end") {
+      // 中央・終わりぞろえの行の幅の限り：元の行の切れ目と食い違わない、いちばん広い限り。こうした段落（題・著者・
+      // 宛先）の行は作者が折ったものが多く、いちばん長い行の幅（今の measure）は限りの下の端でしかない：その行の字が
+      // 少し広がっただけ（2字を入れ替えて詰めが変わった）で折り返してはいけない（監査役の pdf-editor#12）。上の端は、
+      // 手がかりの限り（candidate）と、次の語が入らなかった切れ目の、次の語まで入れた幅（それより手前なら、その切れ目は
+      // 「入らなかった」ままの読み方になる）。次の語が今の限りの内に入るのに折った切れ目は、作者が選んだ切れ目で、限りを
+      // 決めない。始まりぞろえ（左揃え）は、行を埋めて折るので、いちばん長い行の終わりが限りに近い：今は前のまま
+      // （手がかりの限りまで、どの切れ目も入らなかったままなら、そこまで）。docs/decisions.md 2026-12-08
+      const natural = reaches.filter((v) => v > shape.measure! + eps);
+      const upper = Math.min(candidate !== null && candidate > shape.measure ? candidate : Infinity, ...natural.map((v) => v - 2 * eps));
+      if (Number.isFinite(upper) && upper > shape.measure) {
+        // 引き上げは、いちばん長い行の幅の内だけ（1字を消して短くなった行に、次の行の語を上げない：監査役の条件 1-3）
+        shape.pull = shape.measure;
+        shape.measure = upper;
+      }
+    } else if (shape.align !== "justify" && candidate !== null && candidate > shape.measure && reaches.every((v) => v > candidate + eps)) shape.measure = candidate;
     lines.forEach((_, k) => {
       const r = reach[gi0 + k];
       const soft = softAfter[gi0 + k];
@@ -969,8 +1000,16 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
           const { width, seps } = arrange(rowItems(units, u, b, resolved).items, ctx, 1, slot.own);
           return !(seps > 0) || room - (width - seps) > shape.loose * seps + eps;
         };
+        /** 次の行の語を引き上げてよい幅（ParagraphShape.pull） */
+        const pullRoom = room !== null && shape.measure !== null && shape.pull != null ? room - (shape.measure - shape.pull) : room;
+        /** 単位 k が、この行の元の行より後ろの元の行から来たか（上げる語か） */
+        const lifted = (k: number) => {
+          const head = units[k]!.items.find((x): x is OldItem => x.kind === "old");
+          return head !== undefined && slot.own !== null && head.line > slot.own && !units[k]!.items.some((x) => x.kind === "new");
+        };
         while (u + m < units.length && !units[u + m - 1]!.forced && !(units[u + m - 1]!.preferred && !loose(u + m))) {
-          if (room !== null && inked && fitWidth(rowItems(units, u, u + m + 1, resolved).items, ctx, shape.shrink, slot.own) > room + eps) break;
+          const limit = lifted(u + m) ? pullRoom : room;
+          if (limit !== null && inked && fitWidth(rowItems(units, u, u + m + 1, resolved).items, ctx, shape.shrink, slot.own) > limit + eps) break;
           inked ||= units[u + m]!.items.some(isInk);
           m++;
         }
@@ -2025,9 +2064,11 @@ function roomOf(page: ParagraphPage, lines: readonly EditableLine[], shape: Shap
   const [x0, y0, x1, y1] = page.bounds;
   const along = [x0 * d[0] + y0 * d[1], x1 * d[0] + y0 * d[1], x0 * d[0] + y1 * d[1], x1 * d[0] + y1 * d[1]];
   const [lo, hi] = [Math.min(...along), Math.max(...along)];
+  // 段落の自分の行は数えない：自分の行から測ると、限りが今の行の幅そのものになる（1行の題は、字が少し広がっただけで
+  // 折り返す）。ほかに行がなければ、ページの端まで
   let margin = Infinity;
   for (const l of page.lines) {
-    if (l.direction[0] * d[0] + l.direction[1] * d[1] < 0.9999) continue;
+    if (l.direction[0] * d[0] + l.direction[1] * d[1] < 0.9999 || lines.includes(l)) continue;
     margin = Math.min(margin, (l.stops[0] ?? 0) - lo, hi - inkEnd(l));
   }
   if (!(margin >= 0) || !Number.isFinite(margin)) margin = 0;
