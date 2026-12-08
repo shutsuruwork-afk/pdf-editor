@@ -328,10 +328,10 @@ perf_paths_hairlines.pdf	1	0/0	0/0/0	-	-	-	-	-	-	-	-
 perf_paths_polygons.pdf	1	0/0	0/0/0	-	-	-	-	-	-	-	-
 perf_patterns_tiling_uncolored.pdf	1	0/0	0/0/0	-	-	-	-	-	-	-	-
 perf_shadings_function_based.pdf	1	0/0	0/0/0	-	-	-	-	-	-	-	-
-perf_structure_annotations.pdf	1	7/48	12/12/12	-	same	back	same	annotation:7	-	-	-
+perf_structure_annotations.pdf	1	7/48	12/12/12	-	same	back	same	annotation:6	-	-	-
 perf_structure_content_array.pdf	1	2/2	11/11/11	-	same	back	same	sent:4	same	-	-
 perf_structure_optional_content.pdf	1	0/0	0/0/0	-	-	-	-	-	-	-	-
-perf_text_cff.pdf	1	14/16	12/12/12	-	same	differs	same	held:8	-	-	-
+perf_text_cff.pdf	1	14/16	12/12/12	-	same	back	same	held:8	-	-	-
 perf_text_cjk_nonembedded.pdf	1	1/1	4/4/5	font:1	same	back	same	-	-	-	-
 perf_text_office_nonembedded.pdf	1	6/8	12/12/12	-	same	back	same	sent:8	same	-	-
 perf_text_transformed.pdf	1	32/850	0/4/12	direction:8	-	-	-	-	-	-	-

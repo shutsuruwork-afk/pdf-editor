@@ -144,7 +144,7 @@ issue11718_reduced.pdf	1	0/1	0/0/3	font:2,unchanged:1	-	-	-	-	-	-	-
 issue11878_reduced.pdf	2	0/0	0/0/0	-	-	-	-	-	-	-	-
 issue11922_reduced.pdf	1	0/0	0/0/0	-	-	-	-	-	-	-	-
 issue12010_reduced.pdf	1	0/0	0/0/0	-	-	-	-	-	-	-	-
-issue12295.pdf	1	1/43	6/6/6	-	same	back	same	page:4	-	-	-
+issue12295.pdf	1	1/43	6/6/6	-	same	back	same	page:2	-	-	-
 issue12418_reduced.pdf	1	0/1	2/2/3	unchanged:1	same	back	same	page:2	-	-	-
 issue12705.pdf	1	0/1	0/0/0	-	-	-	-	-	-	-	-
 issue12798_page1_reduced.pdf	1	0/0	0/0/0	-	-	-	-	-	-	-	-
@@ -333,7 +333,7 @@ perf_structure_colorspace_images.pdf	1	0/0	0/0/0	-	-	-	-	-	-	-	-
 perf_structure_graphics_states.pdf	1	0/0	0/0/0	-	-	-	-	-	-	-	-
 perf_structure_transfer_functions.pdf	1	0/0	0/0/0	-	-	-	-	-	-	-	-
 perf_text_cid_truetype.pdf	1	5/5	11/11/11	-	same	back	same	-	-	-	-
-perf_text_labels.pdf	1	64/2051	12/12/12	-	same	back	same	held:4	-	-	-
+perf_text_labels.pdf	1	64/2051	12/12/12	-	same	back	same	held:3	-	-	-
 perf_text_standard14.pdf	1	19/22	12/12/12	-	same	back	same	held:2	-	-	-
 perf_text_type1.pdf	1	12/13	12/12/12	-	same	back	same	sent:11,page:1	same	-	-
 perf_transparency_alpha.pdf	1	0/0	0/0/0	-	-	-	-	-	-	-	-

@@ -32,7 +32,7 @@ import type { PdfFont } from "../font/font";
 import { editableLine, elementText, inferAnchor, lineText, planLineEdit, withGaps, withHeld, type Anchor, type EditableLine, type HeldGap, type LineChange } from "./line";
 import { clipped, flowBelow, flowShifts, glyphBox, graphicMarks, lineMarks, pinnedGraphics, pinnedLines, type FlowOrigin, type FlowStop, type PageMarks } from "./flow";
 import { carrierShift, moveGraphics, readGraphics, redrawPath, stretchPath, type PageGraphics } from "./graphics";
-import { attachedDecor, flowHomeOf, flowMatches, pageText, planParagraphEdit, positionAt, steadied, textBetween, type ComposedLine, type Composition, type DecorMemory, type FlowMemory, type MovedBlock, type ParagraphPlan, type PlannedDecor, type Position, type ReflowProblem } from "./paragraph";
+import { attachedDecor, flowHomeOf, flowMatches, offsetOf, pageText, planParagraphEdit, positionAt, steadied, textBetween, type ComposedLine, type Composition, type DecorMemory, type FlowMemory, type MovedBlock, type ParagraphPlan, type PlannedDecor, type Position, type ReflowProblem } from "./paragraph";
 import { EditError, originalGlyphs, patchContent, type PlacedGlyph } from "./patch";
 import { linePoint, locateLine, nearestStop, neighbourLine, paragraphIndex } from "./view";
 
@@ -279,8 +279,14 @@ export interface TextEdit {
   readonly inserted: string;
 }
 
-/** 字の並びが同じか（空白と段落の切れ目を除いて）：読み方の違いのほかに、文が違わないこと */
-const sameInk = (a: string, b: string) => a.replace(/\s+/gu, "") === b.replace(/\s+/gu, "");
+/**
+ * 字が同じか（空白と段落の切れ目を除いた字の、数ごと。並びは見ない：組みが変わると、読む順も変わる。行が隣の字と
+ * 1行に読まれるなど）：ユーザーが直してきたとおりの文の数え違いで、字の違う文書に戻さないための確かめ
+ */
+const sameInk = (a: string, b: string) => {
+  const ink = (s: string) => [...s.replace(/\s+/gu, "")].sort().join("");
+  return a.length === b.length ? a.replace(/\s+/gu, "") === b.replace(/\s+/gu, "") || ink(a) === ink(b) : ink(a) === ink(b);
+};
 
 /**
  * ユーザーが直してきたとおりの文 base に、今読んだ文 real での直し edit を当てる。real と base が違う所（読み方の変化）は、
@@ -692,25 +698,27 @@ export class DocumentEditor {
   }
 
   /**
-   * ページ page の文が text になった（直前の編集の後）。続けてこのページの文を直してきた編集（取り消しの単位。ほかの
+   * ページ page の文が read() になった（直前の編集の後）。続けてこのページの文を直してきた編集（取り消しの単位。ほかの
    * 編集をはさまないもの）のどれかの前の文と同じなら、そのうち最も前のものの前の文書に戻し、直前の編集とまとめて
    * 1つの取り消しの単位にする。文が同じなら、そのときの組み（作者の組みか、そこまでの編集で組んだもの）が正しい
    * 組み：打った語を消すと、元の組みに戻る（監査役の pdf-editor#18）。戻したら、戻した先の足した行の様子。戻さなければ null
    */
-  settle(page: number, text: string): SettledState | null {
+  settle(page: number, read: () => string): SettledState | null {
     const top = this.done[this.done.length - 1]?.text;
     // 今の文：直前の編集の後の文（文書に書かずに覚えた直しがあれば、それも当てたもの）
     const pending = this.unwritten?.page === page ? this.unwritten : null;
     const current = pending ? pending.text : top?.page === page ? top.after : null;
     if (current === null) return null;
+    /** 読み直した文（戻す先の候補があるときだけ読む） */
+    let text: string | undefined;
     let target = -1;
     for (let i = this.done.length - 1; i >= 0; i--) {
       const t = this.done[i]!.text;
       if (!t || t.page !== page) break;
-      // ユーザーが直してきたとおりの文が、編集の前の文書の文と同じで、字の並びも読んだ文と同じ（読み方のほかは違わない）。
+      // ユーザーが直してきたとおりの文が、編集の前の文書の文と同じで、字も読んだ文と同じ（読み方のほかは違わない）。
       // 読んだ文が同じだけでは足りない：文を変えずに組みだけを変える編集もある（作者が選んだ行の切れ目を、行の頭での
       // 後退で消す）
-      if (t.from !== null && t.from === current && sameInk(t.real, text)) target = i;
+      if (t.from !== null && t.from === current && sameInk(t.real, (text ??= read()))) target = i;
       // 続けて直してきた文が、ここで途切れる（前の編集の後の文から、この編集の前の文書の文を辿れなかった）
       const prev = this.done[i - 1]?.text;
       if (!prev || prev.page !== page || t.from !== prev.after) break;
@@ -741,7 +749,7 @@ export class DocumentEditor {
     // 戻した先の、足した行の様子：その前の編集の後のもの（このページの文を直した編集でなければ、足した行はない）
     const prior = this.done[target - 1]?.text;
     const state: SettledState = prior?.page === page ? prior.state : { overlap: false, outside: false };
-    this.done.push({ changes, reading, marks, text: { page, from: top?.page === page ? top.after : null, before: current, after: steps[0]!.text!.from!, real: text, state } });
+    this.done.push({ changes, reading, marks, text: { page, from: top?.page === page ? top.after : null, before: current, after: steps[0]!.text!.from!, real: text!, state } });
     this.undone.length = 0;
     this.unwritten = null;
     // 字形を足したフォントが戻る（作ったフォントのオブジェクトだけが消えても）：読んだフォントを作り直す。版は、直前の
@@ -833,6 +841,8 @@ export class PageEditor {
   private readonly placed: readonly PlacedAnnotation[];
   /** 段落（paragraphs の番号）ごとの、覚えた組みの形と、その項目（覚えた読み方の composed の番号） */
   private readonly compositions = new Map<number, Composition>();
+  /** ページの文（fullText） */
+  private wholeText: { readonly text: string; readonly starts: readonly number[] } | null = null;
   private readonly entries = new Map<number, number>();
 
   constructor(
@@ -1217,7 +1227,7 @@ export class PageEditor {
     // 文書が変わらないなら、段落の分かれ方が変わるときだけ覚える（今と同じ読み方を覚えても、取り消しの単位が増えるだけ）
     if (!written && this.sameParagraphs(plan, rows, from.line, to.line)) {
       // 文書も読み方も変わらない：変わるのは、文書に書けない隙間だけ
-      editor.noteUnwritten(this.index, pageText(this), this.textEdit(from, to, text, options.erase ?? 0), holding);
+      editor.noteUnwritten(this.index, this.fullText().text, this.textEdit(from, to, text, options.erase ?? 0), holding);
       editor.hold(this.index, gaps);
       const page = editor.page(this.index);
       return { changed: false, rejected: [], caret: plan.caret, index: from.index, position: plan.open > 0 ? null : page.caretOf(plan, rows), added: 0, overlap: false, open: plan.open, anchor: page.locate(plan.anchor, Infinity) };
@@ -1232,7 +1242,7 @@ export class PageEditor {
       annotations: plan.decor.kept.annotations,
       beyond: plan.decor.kept.beyond.map((x) => ({ kind: x.kind, index: x.index, chars: x.chars.map(charOf).filter((i) => i >= 0) })).filter((x) => x.chars.length > 0),
     };
-    editor.commit(written?.changes ?? [], { page: this.index, ...unlisted(this.readingFor(plan, rows, prefer, moved, from.line, to.line, gaps, decor), gone(plan.decor.shapes), gone(plan.decor.annotations)) }, { page: this.index, real: pageText(this), edit: this.textEdit(from, to, text, options.erase ?? 0), held: holding, state: { overlap: plan.overlap, outside: plan.outside, ...(stopped ? { held: stopped } : {}) } });
+    editor.commit(written?.changes ?? [], { page: this.index, ...unlisted(this.readingFor(plan, rows, prefer, moved, from.line, to.line, gaps, decor), gone(plan.decor.shapes), gone(plan.decor.annotations)) }, { page: this.index, real: this.fullText().text, edit: this.textEdit(from, to, text, options.erase ?? 0), held: holding, state: { overlap: plan.overlap, outside: plan.outside, ...(stopped ? { held: stopped } : {}) } });
     editor.hold(this.index, gaps);
     const page = editor.page(this.index);
     // 送ったものは、次の編集でも、同じ流れとして読めること（打って消すと、元の位置に戻る）。流れは、送ってある
@@ -1255,7 +1265,7 @@ export class PageEditor {
     // 文が、続けて直してきたこのページの編集のどれかの前と同じに戻った（打った語を消した）：その前の文書に戻す。
     // 文が同じなら、そのときの組みが正しい組み（監査役の pdf-editor#18）。キャレットは、文の同じ所。覚えた隙間
     // （文書に書けない空白）は、文書が変わると忘れる：戻す先も、覚えた隙間のなかった時だけ
-    const back = plan.open === 0 ? editor.settle(this.index, pageText(page)) : null;
+    const back = plan.open === 0 ? editor.settle(this.index, () => page.fullText().text) : null;
     if (back) return this.settled(page, position, plan.caret, plan.sent, plan.moved, back);
     const emptied = plan.lines.every((l) => l.empty);
     const held = stopped;
@@ -1315,7 +1325,7 @@ export class PageEditor {
    */
   private settled(page: PageEditor, position: Position | null, fallback: Vector, sent: number, moved: readonly MovedBlock[], state: SettledState): EditResult {
     const back = this.editor.page(this.index);
-    const at = position ? positionAt(back, textBetween(page, { line: 0, index: 0 }, position, undefined, page.vocabulary()).length) : null;
+    const at = position ? positionAt(back, back.fullText().starts, offsetOf(page, page.fullText().starts, position)) : null;
     const line = at ? back.lines[at.line] : undefined;
     const caret = line && at ? PageEditor.point(line, line.stops[at.index] ?? 0, line.baseline) : fallback;
     return {
@@ -1368,14 +1378,22 @@ export class PageEditor {
     return textBetween(this, from, to);
   }
 
+  /** ページの文（pageText）と、行ごとの始まりの字の数。この編集器のページで一度だけ読む */
+  fullText(): { readonly text: string; readonly starts: readonly number[] } {
+    if (!this.wholeText) {
+      const starts: number[] = [];
+      this.wholeText = { text: pageText(this, starts), starts };
+    }
+    return this.wholeText;
+  }
+
   /** 編集（from 〜 to を text で置き換え。erase は1つ分を消す）を、ページの文（pageText）の直しとして */
   private textEdit(from: Position, to: Position, text: string, erase: -1 | 0 | 1): TextEdit {
     if (from.line > to.line || (from.line === to.line && from.index > to.index)) [from, to] = [to, from];
-    const vocabulary = this.vocabulary();
-    let at = textBetween(this, { line: 0, index: 0 }, from, undefined, vocabulary).length;
-    let removed = textBetween(this, from, to, undefined, vocabulary);
+    const { text: real, starts } = this.fullText();
+    let at = offsetOf(this, starts, from);
+    let removed = real.slice(at, Math.max(at, offsetOf(this, starts, to)));
     if (erase !== 0 && removed === "" && text === "") {
-      const real = pageText(this);
       const els = this.lines[from.line]?.elements ?? [];
       const one = erase < 0 ? (from.index > 0 ? elementText(els[from.index - 1]!) : real.slice(Math.max(0, at - 1), at)) : from.index < els.length ? elementText(els[from.index]!) : real.slice(at, at + 1);
       if (erase < 0) at -= one.length;

@@ -609,6 +609,11 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
   const shapes: Shape[] = [];
   /** 両端ぞろえの行の、語の間の広げ方（ふつうの幅の何倍か） */
   const stretch: number[] = group.map(() => 1);
+  /**
+   * 重なりを避けて広げた（options.widen）組みの形の、広げる前の限り。覚える形は、広げる前のもの：広げるかは、編集の
+   * たびに決め直す（覚えると、1字ずつ打った途中で広げたかで、まとめて入れたときと組みが変わる）
+   */
+  const narrow = new Map<Shape, number | null>();
   /** 前に組み直した段落は、そのときの形で（行から読み直さない） */
   const memos: (Composition | null)[] = [];
   for (let p = 0; p < count; p++) {
@@ -703,8 +708,10 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
      */
     const widen = () => {
       if (!options.widen || shape.align !== "start" || shape.measure === null) return;
+      narrow.set(shape, shape.measure);
+      const typical = median(lines.map((g) => inkEnd(g.line))) ?? 0;
       const rooms = lines.map((g, k) => {
-        const beside = rowAfter(page, g.line);
+        const beside = rowAfter(page, g.line, typical);
         return beside === null ? null : beside - g.line.line.size - bodyStart(ownSlot(gi0 + k));
       });
       if (rooms.some((v) => v === null)) return;
@@ -786,7 +793,8 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
       // 直した行が段の外へ出て隣の段に重なる（監査役の pdf-editor#17）。はみ出していない行が2行以上あり、はみ出した
       // 行より多いときだけ、それらの行で測る。docs/decisions.md 2026-12-09
       if (shape.align === "start") {
-        const inside = lines.map((g) => !overruns(page, g.line));
+        const typical = median(lines.map((g) => inkEnd(g.line))) ?? 0;
+        const inside = lines.map((g) => !overruns(page, g.line, typical));
         const kept = inside.filter(Boolean).length;
         if (kept >= 2 && kept > lines.length - kept) shape.measure = Math.max(...lines.map((g, k) => inkEnd(g.line) - bodyStart(ownSlot(gi0 + k))).filter((_, k) => inside[k]));
       }
@@ -991,7 +999,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     const head = items.find((x): x is OldItem | NewItem => x.kind === "old" || x.kind === "new");
     const shape = head ? shapes[group[lineOf(head)]!.para]! : previous;
     previous = shape;
-    composedShapes.push({ ...shape });
+    composedShapes.push(narrow.has(shape) ? { ...shape, measure: narrow.get(shape)! } : { ...shape });
     const ctx = context(shape);
     const resolved = resolve(items);
     const units = unitsOf(items, preferred);
@@ -1785,11 +1793,20 @@ export function pageText(page: Pick<ParagraphPage, "lines" | "paragraphs" | "voc
   return n === 0 ? "" : textBetween(page, { line: 0, index: 0 }, { line: n - 1, index: page.lines[n - 1]!.elements.length }, starts, page.vocabulary());
 }
 
-/** ページの文（pageText）の offset 字目の手前の、行の境目。文より先なら、最後の行の終わり。行がなければ null */
-export function positionAt(page: Pick<ParagraphPage, "lines" | "paragraphs" | "vocabulary">, offset: number): Position | null {
+/** ページの文（pageText。starts は、その行ごとの始まり）での、行の境目 at の字の数 */
+export function offsetOf(page: Pick<ParagraphPage, "lines">, starts: readonly number[], at: Position): number {
+  const els = page.lines[at.line]?.elements ?? [];
+  let n = starts[at.line] ?? 0;
+  for (let k = 0; k < at.index && k < els.length; k++) n += elementText(els[k]!).length;
+  return n;
+}
+
+/**
+ * ページの文（pageText。starts は、その行ごとの始まり）の offset 字目の手前の、行の境目。文より先なら、最後の行の
+ * 終わり。行がなければ null
+ */
+export function positionAt(page: Pick<ParagraphPage, "lines">, starts: readonly number[], offset: number): Position | null {
   if (page.lines.length === 0) return null;
-  const starts: number[] = [];
-  pageText(page, starts);
   let line = 0;
   while (line + 1 < page.lines.length && starts[line + 1]! <= offset) line++;
   const els = page.lines[line]!.elements;
@@ -2072,31 +2089,33 @@ function shapeOf(page: ParagraphPage, lines: readonly EditableLine[], stretch: n
   return { align, indent, pitch, measure, space, spaceGlyph, shrink, loose: 1 };
 }
 
-/** 同じ高さ（ベースラインの差が字の大きさの半分まで）で、行の始まりより先に始まるほかの行の、最も近い始まり。なければ null */
-function rowAfter(page: ParagraphPage, line: EditableLine): number | null {
+/**
+ * 隣の段の行：同じ高さ（ベースラインの差が字の大きさの半分まで）で、from（段落の行のふつうの終わり）から先に始まる
+ * ほかの行の、最も近い始まり。なければ null。行の途中から始まる行（行に重ねて描いた字）は、隣の段ではない
+ */
+function rowAfter(page: ParagraphPage, line: EditableLine, from: number): number | null {
   const d = line.direction;
-  const start = line.stops[0] ?? 0;
   const half = 0.5 * line.line.size;
   let near: number | null = null;
   for (const o of page.lines) {
     if (o === line || o.direction[0] * d[0] + o.direction[1] * d[1] < 0.9999 || Math.abs(o.baseline - line.baseline) > half) continue;
     const s = o.stops[0] ?? 0;
-    if (s > start && (near === null || s < near)) near = s;
+    if (s >= from && (near === null || s < near)) near = s;
   }
   return near;
 }
 
 /**
- * 行が、使える幅の外へ出ているか：インクの終わりが、同じ高さ（ベースラインの差が字の大きさの半分まで）の先に始まる
- * ほかの行の始まりを越えるか、ページの範囲の先の端を越える
+ * 行が、使える幅の外へ出ているか：インクの終わりが、隣の段の行（rowAfter。from は段落の行のふつうの終わり）の始まりを
+ * 越えるか、ページの範囲の先の端を越える
  */
-function overruns(page: ParagraphPage, line: EditableLine): boolean {
+function overruns(page: ParagraphPage, line: EditableLine, from: number): boolean {
   const d = line.direction;
   const [start, end] = [line.stops[0] ?? 0, inkEnd(line)];
   const [x0, y0, x1, y1] = page.bounds;
   const hi = Math.max(x0 * d[0] + y0 * d[1], x1 * d[0] + y0 * d[1], x0 * d[0] + y1 * d[1], x1 * d[0] + y1 * d[1]);
   if (end > hi + 1e-6 * line.line.size) return true;
-  const beside = rowAfter(page, line);
+  const beside = rowAfter(page, line, from);
   return beside !== null && beside < end;
 }
 
