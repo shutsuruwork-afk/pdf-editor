@@ -1151,8 +1151,12 @@ function scan(b: Building, chars: readonly TextChar[], mirror: boolean): Scanned
   const sorted = [...b.glyphs].sort((p, q) => at.get(p)![0] - at.get(q)![0] || p.order - q.order);
   const inks = sorted.filter((g) => g.ink && !g.duplicate);
   // 空白の字のない行では、字の間の隙間から語の区切りを推定する。字間のふつうの隙間（中央値）より 0.1em 以上広く、
-  // 0.15em 以上なら区切り。空白の字を書く行では、それより広い隙間（タブなど）だけ
-  const explicit = sorted.some((g) => !g.ink);
+  // 0.15em 以上なら区切り。空白の字を字と字の間に書く行では、それより広い隙間（タブなど）だけ。行の端（初めの字の前・
+  // 終わりの字の後ろ）にだけ空白の字のある行は、語の間を字の位置で空けている（#23）
+  const firstInk = sorted.findIndex((g) => g.ink);
+  let lastInk = -1;
+  for (let k = sorted.length - 1; k >= 0 && lastInk < 0; k--) if (sorted[k]!.ink) lastInk = k;
+  const explicit = sorted.some((g, k) => !g.ink && k > firstInk && k < lastInk);
   // 結合する印（幅がなく、台の字の枠の中に置かれる）は、隙間に数えない
   const letters = inks.filter((g) => g.bidi !== BIDI_NSM);
   const gaps: number[] = [];

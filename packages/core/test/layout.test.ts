@@ -93,6 +93,13 @@ describe("line and paragraph inference", () => {
     expect(layout.lines.map((l) => l.text)).toEqual(["Spaced out", "abc de"]);
   });
 
+  it("finds word breaks in the gaps of a line that writes a space only at its end", () => {
+    // 語の間を TJ の 0.36em で空け、行の終わりにだけ空白の字を書く（両端揃えで、空白の字は行の終わりにだけある文書。#23）。
+    // 字と字の間に空白の字を書く行では、それくらいの隙間は語の区切りでない
+    const { layout } = page(`BT /F1 10 Tf 100 700 Td [(We) -360 (need) -360 (some ) ] TJ ET BT /F1 10 Tf 100 650 Td [(Kern) -360 (ed and spaced)] TJ ET`);
+    expect(layout.lines.map((l) => l.text)).toEqual(["We need some", "Kerned and spaced"]);
+  });
+
   it("keeps columns apart, even when they are drawn row by row", () => {
     // 語の間に空白の字を書く文書で、段の間は 1.2em（行の終わりの空白の後ろに 0.92em）。右の段の行の始まりがそろう
     const left = "one two three four five six seven ";
