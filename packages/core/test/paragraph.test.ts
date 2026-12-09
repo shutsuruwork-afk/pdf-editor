@@ -238,6 +238,20 @@ describe("editing a paragraph: rewrapping", () => {
     expect(ink(editor).filter(([c]) => /[:\d]/.test(c as string))).toEqual(before.filter(([c]) => /[:\d]/.test(c as string)));
   });
 
+  it("keeps the width of a word space that stays in its line, when a letter next to it changes", () => {
+    // 語の間を字の位置で空けた段落（空白の字なし）。いちばん長い1行目の語の間は 4、2行目は 7（段落のふつうの語の間は
+    // 7）。右に段があり、1行目は行の幅の限り（段の 2em 手前）いっぱい。1行目の語の頭の2字を入れ替えても、その前の
+    // 隙間は 4 のまま：行は伸びず、後ろの語は折り返されない（監査役の検査で見つけた：issue6132 の題の行）
+    const lines = ["[(abcd) -400 (efgh) -400 (ijkl) -400 (mnop)] TJ", "[(qr) -700 (st) -700 (uv) -700 (wx) -700 (yz)] TJ", "[(ab) -700 (cd)] TJ"];
+    const editor = open(`BT /F2 10 Tf 100 700 Td ${lines.join(" 0 -12 Td ")} ET ${stack(229, 712, ["Other column", "with more", "lines of text", "below", "and more"], "F2", 7)}`);
+    const before = read(editor);
+    expect(before[0]).toEqual(["abcd efgh ijkl mnop", "qr st uv wx yz", "ab cd"]);
+    const r = replace(editor, "ij", "ji");
+    expect(r).toMatchObject({ changed: true, added: 0, sent: 0 });
+    expect(read(editor)).toEqual([["abcd efgh jikl mnop", "qr st uv wx yz", "ab cd"], ...before.slice(1)]);
+    expect(where(editor, "mnop")).toEqual([184, 700]);
+  });
+
   it("keeps a line break the author chose, where the next word would have fit", () => {
     // 2行目は短い（次の語が入るのに折ってある）：前の行を直しても、この切れ目は残る
     const lines = ["aaaa bbbb cccc dddd eeee", "ffff gggg", "kkkk llll mmmm nnnn oo", "pppppp qqqq."];

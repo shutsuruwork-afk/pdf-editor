@@ -1054,6 +1054,8 @@ export class PageEditor {
     if (!line) throw new EditError("no such line");
     const { editor, text } = this;
     const doc = editor.doc;
+    // 編集の前に、文書に書かずに覚えた隙間があったか（書き戻すと忘れる）
+    const holding = editor.held(this.index).length > 0;
     const anchor = options.anchor ?? inferAnchor(this.layout, line.line, this.bounds);
     const plan = planLineEdit(text.chars, line, change, editor.encoders, anchor);
     // 書体にない字：同じ書体の別の埋め込みから字形を足し、足したフォントで書き換え直す（1つの取り消しの単位に）
@@ -1102,17 +1104,29 @@ export class PageEditor {
     // 覚えた組みの字の番号を、書き換えた後のものに付け直す。1行だけを伸び縮みさせた行は、組み直したときの形では
     // ない：その段落の組みは忘れる（次は、行から読む）
     const current = editor.reading(this.index);
+    // ページの文の直し（DocumentEditor.settle が辿る）
+    const textEdit = { page: this.index, real: this.fullText().text, edit: this.textEdit({ line: lineIndex, index: change.from }, { line: lineIndex, index: change.to }, change.text, 0), held: holding, state: { overlap: false, outside: false } };
     if (current.composed.length > 0) {
       const to = charsAfter(this.text, plan.patches, written.placedAt);
       const edited = new Set(line.elements.flatMap((e) => (e.kind === "cell" ? e.chars : [])));
-      editor.commit(written.changes, { page: this.index, pins: current.pins, composed: carried(current.composed, edited, to, false, false) });
-    } else editor.commit(written.changes);
+      editor.commit(written.changes, { page: this.index, pins: current.pins, composed: carried(current.composed, edited, to, false, false) }, textEdit);
+    } else editor.commit(written.changes, undefined, textEdit);
     // 文書に書けない隙間：行の終わりに残った隙間は、書き戻した行の最後の字につけて、並んだ隙間は、後ろの字につけて覚える
     const gaps: HeldGap[] = [];
     const last = plan.last && written.placedAt.get(plan.patches.get(plan.last.run)![plan.last.index]!);
     if (last !== null && last !== undefined) gaps.push({ char: last, side: "after", widths: plan.trailing });
     for (const s of plan.splits) gaps.push({ char: written.placedAt.get(s.glyph) ?? -1, side: "before", widths: s.widths });
     editor.hold(this.index, gaps);
+    // 文が、続けて直してきたこのページの編集のどれかの前と同じに戻った：その前の文書に戻す（段落の編集と同じ。
+    // 行の中の編集にしかできない段落で、打った語を消したとき）
+    const page = editor.page(this.index);
+    const position = page.locate(caret, 0.05) ?? page.locate(caret, 0.5 * line.line.size);
+    if (editor.settle(this.index, () => page.fullText().text)) {
+      const back = editor.page(this.index);
+      const at = position ? positionAt(back, back.fullText().starts, offsetOf(page, page.fullText().starts, position)) : null;
+      const moved = at ? back.lines[at.line] : undefined;
+      return { changed: true, rejected: plan.rejected, caret: moved && at ? PageEditor.point(moved, moved.stops[at.index] ?? 0, moved.baseline) : caret, index: at?.index ?? index };
+    }
     return { changed: true, rejected: plan.rejected, caret, index };
   }
 

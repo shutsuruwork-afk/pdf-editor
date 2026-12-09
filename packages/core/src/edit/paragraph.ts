@@ -41,7 +41,8 @@ export type ReflowProblem =
   | "locked" // 段落に、編集できない行がある
   | "container" // 段落の字が、複数のコンテンツ（ページとフォームなど）にまたがる
   | "direction" // 段落の行の向きがそろっていない
-  | "clip"; // 動かした先で、字が切り抜かれる（行ごとに切り抜いて描いた文書など）
+  | "clip" // 動かした先で、字が切り抜かれる（行ごとに切り抜いて描いた文書など）
+  | "size"; // 字の大きさの違う段落（柱・見出しと本文）どうしを、段落の切れ目を消してつなぐことになる
 
 /** 組み直した後の行 */
 export interface ComposedLine {
@@ -84,6 +85,12 @@ export interface ParagraphShape {
    * 長い行の幅：行が縮んでも、この内に入る語だけを上げる）。どちらも、迷う範囲では組みを動かさない向き。null なら measure
    */
   readonly pull?: number | null;
+  /**
+   * 始まりぞろえ：限り（measure）の外へはみ出していた元の行の、場所（ベースライン）と終わり（インクの終わり）。その
+   * 場所の行は、元の行の終わりまで使ってよい（元の文書がそう組んでいた幅：そこを段の幅に詰めると、段落が伸びて、
+   * 後ろのものを送ることになる）。ほかの行の限りは measure
+   */
+  readonly overrun?: readonly (readonly [baseline: number, end: number])[];
   /** 語の間の、ふつうの幅（両端ぞろえでは、広げる前の幅） */
   readonly space: number;
   /** 段落が、語の間に空白の字を描いているか（描いていなければ、隙間で空ける） */
@@ -640,7 +647,10 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
   /** 行に使える幅。限りが分からなければ null */
   const available = (slot: Slot, first: boolean, shape: Shape): number | null => {
     if (shape.measure === null) return null;
-    return shape.align === "end" || shape.align === "center" ? shape.measure : bodyStart(slot) + shape.measure - startOf(slot, first, shape);
+    if (shape.align === "end" || shape.align === "center") return shape.measure;
+    const room = bodyStart(slot) + shape.measure - startOf(slot, first, shape);
+    const over = shape.overrun?.find(([b]) => Math.abs(b - slot.baseline) <= 0.25 * Math.abs(shape.pitch));
+    return over ? Math.max(room, over[1] - startOf(slot, first, shape)) : room;
   };
 
   const words = new Map<LineElement, number>();
@@ -712,10 +722,8 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
       if (!options.widen || shape.align !== "start" || shape.measure === null) return;
       narrow.set(shape, shape.measure);
       const typical = median(lines.map((g) => inkEnd(g.line))) ?? 0;
-      const rooms = lines.map((g, k) => {
-        const beside = rowAfter(page, g.line, typical);
-        return beside === null ? null : beside - g.line.line.size - bodyStart(ownSlot(gi0 + k));
-      });
+      const beside = besideStart(page, lines.map((g) => g.line), typical);
+      const rooms = lines.map((g, k) => (beside === null ? null : beside - g.line.line.size - bodyStart(ownSlot(gi0 + k))));
       if (rooms.some((v) => v === null)) return;
       const room = Math.min(...(rooms as number[]), WIDEN * shape.measure);
       if (room > shape.measure) shape.measure = room;
@@ -796,9 +804,14 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
       // 行より多いときだけ、それらの行で測る。docs/decisions.md 2026-12-09
       if (shape.align === "start") {
         const typical = median(lines.map((g) => inkEnd(g.line))) ?? 0;
-        const inside = lines.map((g) => !overruns(page, g.line, typical));
+        const beside = besideStart(page, lines.map((g) => g.line), typical);
+        const inside = lines.map((g) => !overruns(page, g.line, beside));
         const kept = inside.filter(Boolean).length;
-        if (kept >= 2 && kept > lines.length - kept) shape.measure = Math.max(...lines.map((g, k) => inkEnd(g.line) - bodyStart(ownSlot(gi0 + k))).filter((_, k) => inside[k]));
+        if (kept >= 2 && kept > lines.length - kept) {
+          shape.measure = Math.max(...lines.map((g, k) => inkEnd(g.line) - bodyStart(ownSlot(gi0 + k))).filter((_, k) => inside[k]));
+          const over = lines.filter((_, k) => !inside[k]).map((g) => [g.line.baseline, inkEnd(g.line)] as const);
+          if (over.length > 0) shape.overrun = over;
+        }
       }
       if (shape.align !== "justify" && candidate !== null && candidate > shape.measure && reaches.every((v) => v > candidate + eps)) shape.measure = candidate;
     }
@@ -854,6 +867,23 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     suffix++;
   }
   const removed = stream.slice(lo, hi);
+  // 段落の切れ目を消して、字の大きさの違う段落（1.15 倍より違う：柱・見出しと本文）をつなぐことはしない。つなぐと、
+  // 前の段落の形（柱の幅・見出しの寄せ）で本文が組まれる（#14）。段をまたぐ続きの読み方と同じ割合
+  const sizeOf = (para: number) => median(group.filter((g) => g.para === para).map((g) => g.line.line.size)) ?? 0;
+  const paraAt = (from: number, step: -1 | 1): number | null => {
+    for (let i = from; i >= 0 && i < stream.length; i += step) {
+      const x = stream[i]!;
+      if (x.kind === "old") return group[x.line]!.para;
+    }
+    return null;
+  };
+  for (let i = lo; i < hi; i++) {
+    if (stream[i]!.kind !== "para") continue;
+    const [a, b] = [paraAt(i - 1, -1), paraAt(i + 1, 1)];
+    if (a === null || b === null) continue;
+    const [sa, sb] = [sizeOf(a), sizeOf(b)];
+    if (Math.max(sa, sb) > 1.15 * Math.min(sa, sb)) return failed("size");
+  }
   let fresh: Item[] = [];
   const rejected: string[] = [];
   const missing = new Map<PdfFont, string[]>();
@@ -877,7 +907,6 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     for (let i = hi; i < stream.length && !model; i++) if (cell(stream[i])) [model, side] = [stream[i] as OldCell, "before"];
     if (!model) throw new EditError("the paragraph has no glyph to take the font from");
     const g = group[model.line]!;
-    const widths = g.line.elements.filter((e) => e.kind === "gap").map((e) => (e as { width: number }).width);
     for (const ch of insert) {
       if (ch === "\n") {
         fresh.push({ kind: "para" });
@@ -886,8 +915,9 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
       const item = encode(ch, model, side);
       if (item) fresh.push(item);
       else if (ch === " " || ch === "\u00a0" || ch === "\u3000") {
-        // 空白の字のない書体：字を置かずに、隙間を空ける（行にある語の間隔の中央値。なければ字の大きさから）
-        fresh.push({ kind: "gap", width: ch === "\u3000" ? g.line.line.size : (median(widths) ?? 0.28 * g.line.line.size) });
+        // 空白の字のない書体：字を置かずに、隙間を空ける。幅は段落の、広げる前の語の間（組みの形の space）：手本の字の
+        // 行の語の間（両端ぞろえで広げた行のもの）にすると、手本の字がどの行にあるか（打つ順）で幅が変わる（#14）
+        fresh.push({ kind: "gap", width: ch === "\u3000" ? g.line.line.size : shapes[g.para]!.space });
       } else if (!rejected.includes(ch)) {
         rejected.push(ch);
         model.e.chars.forEach((i) => {
@@ -1557,7 +1587,8 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
         run.push(x);
         continue;
       }
-      if (isCell(x) && run.length > 0) splits.push({ ...refOf(x), widths: run.map(advanceOf) });
+      // 幅は、組んで置いたとおり（両端ぞろえで分け合った幅：読み直して分けるときの割合）
+      if (isCell(x) && run.length > 0) splits.push({ ...refOf(x), widths: run.map((g, i) => (row.at.get(run[i + 1] ?? x) ?? 0) - (row.at.get(g) ?? 0)) });
       run = [];
     }
   }
@@ -1947,13 +1978,18 @@ function arrange(items: readonly Item[], ctx: Arrange, scale: number, own: numbe
    * 区切りを、from から順に置く。room は、語の間の幅（前の語の終わりから次の語の始まりまで）：隙間は、空白の字が
    * 残した幅を、元の幅の割合で分け合う（描かれないので、幅は前後の字で決まる。書いてから読み直すと、こう読める）
    */
+  /**
+   * 隙間の、分け合う割合：元の隙間は、広げる前の幅（両端ぞろえで広げた行の隙間は、その行の広げ方で割る）。新しい隙間は、
+   * 広げる前の幅で入る：広げた行の隙間と並ぶと、どちらも1つの語の間として同じだけ分け合う（#14）
+   */
+  const weight = (s: Item): number => (s.kind === "old" && ctx.justify ? advanceOf(s) / (ctx.stretch[s.line] || 1) : advanceOf(s));
   const settle = (from: number, room?: number): number => {
-    let share = 1;
+    let share: number | null = null;
     if (room !== undefined) {
       let [glyphs, gaps] = [0, 0];
       let before: Item | null = word;
       for (const s of group) {
-        if (isGap(s)) gaps += advanceOf(s);
+        if (isGap(s)) gaps += weight(s);
         else glyphs += lead(s, before) + advanceOf(s);
         before = s;
       }
@@ -1964,7 +2000,7 @@ function arrange(items: readonly Item[], ctx: Arrange, scale: number, own: numbe
     for (const s of group) {
       const l = lead(s, before);
       at.set(s, cursor + l);
-      cursor += l + advanceOf(s) * (isGap(s) ? share : 1);
+      cursor += l + (isGap(s) && share !== null ? weight(s) * share : advanceOf(s));
       before = s;
     }
     return cursor;
@@ -2003,8 +2039,12 @@ function between(group: readonly Item[], a: Cell, b: Cell, ctx: Arrange, own: nu
   if (a.kind === "old" && b.kind === "old" && a.line === own && a.line === b.line && b.k - a.k - 1 === group.length && group.every((s, i) => s.kind === "old" && s.line === a.line && s.k === a.k + 1 + i)) {
     return (b.e.start - (a.e.start + a.e.advance)) / (ctx.stretch[a.line] ?? 1);
   }
+  // そのほかの語の間：元の行の場所を離れた隙間（行の終わりを経て、行の切れ目から作り直した隙間も）は、段落のふつうの
+  // 語の間（元の隙間の幅は、行ごとに少しずつ違う：作り直した隙間と同じ幅にする。そうしないと、1字ずつ打ったときと、
+  // まとめて入れたときで組みが変わる：#14）。元の行の場所に残る隙間（隣の語の字を直した：2字の入れ替えなど）と空白の
+  // 字は、その送り（両端ぞろえでは、ふつうの語の間）
   let sum = 0;
-  for (const s of group) sum += ctx.justify ? ctx.space : advanceOf(s);
+  for (const s of group) sum += ctx.justify || (isGap(s) && !(s.kind === "old" && s.line === own)) ? ctx.space : advanceOf(s);
   return sum;
 }
 
@@ -2099,33 +2139,31 @@ function shapeOf(page: ParagraphPage, lines: readonly EditableLine[], stretch: n
 }
 
 /**
- * 隣の段の行：同じ高さ（ベースラインの差が字の大きさの半分まで）で、from（段落の行のふつうの終わり）から先に始まる
- * ほかの行の、最も近い始まり。なければ null。行の途中から始まる行（行に重ねて描いた字）は、隣の段ではない
+ * 隣の段の始まり：段落の行の高さの範囲（上下に字の大きさ1つ分まで）で、from（段落の行のふつうの終わり）から先に始まる
+ * ほかの行の、最も近い始まり。なければ null。行の途中から始まる行（行に重ねて描いた字）は、隣の段ではない。隣の段の
+ * 行と同じ高さでなくても（隣の段の行の間の高さでも）、段の範囲に掛かれば、段の外
  */
-function rowAfter(page: ParagraphPage, line: EditableLine, from: number): number | null {
-  const d = line.direction;
-  const half = 0.5 * line.line.size;
+function besideStart(page: ParagraphPage, lines: readonly EditableLine[], from: number): number | null {
+  const d = lines[0]!.direction;
+  const size = Math.max(...lines.map((l) => l.line.size));
+  const top = Math.min(...lines.map((l) => l.baseline)) - size;
+  const bottom = Math.max(...lines.map((l) => l.baseline)) + size;
   let near: number | null = null;
   for (const o of page.lines) {
-    if (o === line || o.direction[0] * d[0] + o.direction[1] * d[1] < 0.9999 || Math.abs(o.baseline - line.baseline) > half) continue;
+    if (lines.includes(o) || o.direction[0] * d[0] + o.direction[1] * d[1] < 0.9999 || o.baseline < top || o.baseline > bottom) continue;
     const s = o.stops[0] ?? 0;
     if (s >= from && (near === null || s < near)) near = s;
   }
   return near;
 }
 
-/**
- * 行が、使える幅の外へ出ているか：インクの終わりが、隣の段の行（rowAfter。from は段落の行のふつうの終わり）の始まりを
- * 越えるか、ページの範囲の先の端を越える
- */
-function overruns(page: ParagraphPage, line: EditableLine, from: number): boolean {
+/** 行が、使える幅の外へ出ているか：インクの終わりが、隣の段の始まり（besideStart）か、ページの範囲の先の端を越える */
+function overruns(page: ParagraphPage, line: EditableLine, beside: number | null): boolean {
   const d = line.direction;
-  const [start, end] = [line.stops[0] ?? 0, inkEnd(line)];
+  const end = inkEnd(line);
   const [x0, y0, x1, y1] = page.bounds;
   const hi = Math.max(x0 * d[0] + y0 * d[1], x1 * d[0] + y0 * d[1], x0 * d[0] + y1 * d[1], x1 * d[0] + y1 * d[1]);
-  if (end > hi + 1e-6 * line.line.size) return true;
-  const beside = rowAfter(page, line, from);
-  return beside !== null && beside < end;
+  return end > hi + 1e-6 * line.line.size || (beside !== null && beside < end);
 }
 
 /**

@@ -158,6 +158,7 @@ const REFUSED: Record<ReflowProblem, string> = {
   container: "この段落は文書の中の複数の部品にまたがっているため",
   direction: "この段落は行の向きがそろっていないため",
   clip: "この段落は行ごとに切り抜いて描かれているため",
+  size: "字の大きさの違う段落（見出し・柱と本文など）どうしはつなげないため",
 };
 const refused = (problem: ReflowProblem) => `${REFUSED[problem]}、改行や行をまたぐ編集はできません（行の中の文字は書き換えられます）。`;
 

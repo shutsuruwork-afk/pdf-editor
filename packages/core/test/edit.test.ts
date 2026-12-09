@@ -50,8 +50,8 @@ describe("editing a line in place", () => {
     // A–V と A–T の字詰めは残り、V–x・x–A にはない
     expect(contentOf(e)).toBe("BT /F1 10 Tf 100 700 Td [(A)80(VxA)60(Tabcdef)] TJ ET");
     edit(e, "AVxATabcdef", "x", "");
-    // V と A はまた隣になるが、元の字詰めは分からないので詰めない
-    expect(contentOf(e)).toBe("BT /F1 10 Tf 100 700 Td [(A)80(VA)60(Tabcdef)] TJ ET");
+    // 打った字を消すと、文が打つ前と同じに戻るので、打つ前の文書に戻る（V と A の字詰めも元のまま：DocumentEditor.settle）
+    expect(contentOf(e)).toBe("BT /F1 10 Tf 100 700 Td [(A) 80 (V) 70 (A) 60 (Tabcdef)] TJ ET");
   });
 
   it("gives new neighbours the usual gap of a line that is letter-spaced by TJ numbers", () => {
