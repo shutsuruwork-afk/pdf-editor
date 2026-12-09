@@ -1820,18 +1820,28 @@ export function textBetween(page: Pick<ParagraphPage, "lines" | "paragraphs">, f
     const e = page.lines[line]?.elements[k];
     return e ? { kind: "old", e, line, k } : null;
   };
+  // 行の段落（行ごとに段落を探すと、行の数の2乗の手間：ページ全体の文を、編集のたびに読む）
+  const paragraphOf = new Int32Array(page.lines.length).fill(-1);
+  page.paragraphs.forEach((p, i) => {
+    for (const l of p) if (l >= 0 && l < paragraphOf.length && paragraphOf[l] === -1) paragraphOf[l] = i;
+  });
+  const together = (a: number, b: number) => {
+    const pa = paragraphOf[a] ?? -1;
+    return pa >= 0 && pa === paragraphOf[b] ? true : pa >= 0 && page.paragraphs.some((p) => p.includes(a) && p.includes(b));
+  };
   let out = "";
   for (let l = from.line; l <= to.line; l++) {
     const line = page.lines[l];
     if (!line) break;
     if (starts) starts[l] = out.length;
     const n = line.elements.length;
-    out += line.elements
+    const piece = line.elements
       .slice(l === from.line ? from.index : 0, l === to.line ? to.index : n)
       .map(elementText)
       .join("");
+    out += piece;
     if (l === to.line) break;
-    if (!page.paragraphs.some((p) => p.includes(l) && p.includes(l + 1))) {
+    if (!together(l, l + 1)) {
       out += "\n";
       continue;
     }
@@ -1842,7 +1852,8 @@ export function textBetween(page: Pick<ParagraphPage, "lines" | "paragraphs">, f
     else if (join === "hyphen" && out.endsWith("\u00ad")) out = out.slice(0, -1);
     else if (join === "hyphen" && vocabulary) {
       // 組み直しと同じく、つないだ語がページのほかの所にあれば、ハイフンは改行のためだけのもの
-      const head = /([\p{L}\p{M}]*)[-\u2010]$/u.exec(out)?.[1] ?? "";
+      // 行の終わりの語は、この行の中だけで探す（読んだ文の全体に掛けると、行の数の2乗の手間）
+      const head = /([\p{L}\p{M}]*)[-\u2010]$/u.exec(piece)?.[1] ?? "";
       const tail = /^[\p{L}\p{M}]*/u.exec(page.lines[l + 1]!.elements.map(elementText).join(""))?.[0] ?? "";
       if (vocabulary.has((head + tail).toLowerCase())) out = out.slice(0, -1);
     }
