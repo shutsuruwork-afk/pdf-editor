@@ -170,7 +170,7 @@ describe("sending what follows a paragraph", () => {
     expect(where(editor, "Following")).toEqual([40, 640]);
     // 5行目は、見出しの下の端より1行ぶん下：その分だけ送る
     expect(insert(editor, "qqqq", " rrrr ssss tttt uuuu vvvv", 4)).toMatchObject({ changed: true, added: 1, overlap: false, sent: 12 });
-    expect(where(editor, "tttt")).toEqual([100, 652]);
+    expect(where(editor, "uuuu")).toEqual([100, 652]);
     expect(where(editor, "Following")).toEqual([40, 628]);
   });
 
@@ -330,13 +330,13 @@ describe("sending what follows a paragraph", () => {
     // 次の行（0）は、下の端から出る：重なるものはないが、描いても切れる
     const two = insert(editor, "nnnn oo", " pppp qqqq rrrr ssss", 7);
     expect(two).toMatchObject({ changed: true, added: 1, overlap: false, outside: true, sent: 0, held: "page" });
-    expect(where(editor, "pppp")).toEqual([100, 0]);
+    expect(where(editor, "rrrr")).toEqual([100, 0]);
     // ほかの所を直しても、出ている間は知らせ続ける。行が戻れば、知らせない
     expect(insert(editor, "oo", "X", 2)).toMatchObject({ changed: true, added: 0, outside: true });
     const back = remove(editor, "pppp", "ssss");
     expect(back).toMatchObject({ changed: true, overlap: false });
     expect(back.outside).toBeUndefined();
-    expect(read(editor).map((p) => p.map((l) => l.trimEnd()))).toEqual([["aaaa bbbb cccc dddd eeee", "ffff gggg hhhh iiiiiii", "kkkk llll mmmm nnnn ooX"]]);
+    expect(read(editor).map((p) => p.map((l) => l.trimEnd()))).toEqual([["aaaa bbbb cccc dddd eeee", "ffff gggg hhhh iiiiiii kkkk", "llll mmmm nnnn ooX"]]);
   });
 
   it("stretches the frame drawn around a paragraph: its lower edge goes down with what follows", () => {
@@ -526,18 +526,18 @@ describe("sending what follows a paragraph", () => {
     const before = ink(editor);
     const places = () => [where(editor, "Second"), where(editor, "Heading")];
     // 行の途中で改行：行が1つ増え、後ろが1行ぶん下がる。すぐにつなげば、元の位置
-    expect(insert(editor, "hhhh", "\n")).toMatchObject({ changed: true, added: 1, overlap: false, sent: 12 });
+    expect(insert(editor, "gggg", "\n")).toMatchObject({ changed: true, added: 1, overlap: false, sent: 12 });
     expect(read(editor).slice(0, 2).map((p) => p.length)).toEqual([2, 3]);
     expect(places()).toEqual([[100, 628], [100, 588]]);
-    expect(editor.page(0).erase(find(editor.page(0), "hhhh"), -1)).toMatchObject({ changed: true, sent: -12 });
+    expect(editor.page(0).erase(find(editor.page(0), "gggg"), -1)).toMatchObject({ changed: true, sent: -12 });
     expect(ink(editor)).toEqual(before);
     // 分けた前の段落に打って行を増やす（後ろの段落ごと、もう1行ぶん下がる）。つなぐと、1行ぶんが残り、消せば元の位置
-    insert(editor, "hhhh", "\n");
-    expect(insert(editor, "gggg", ONE, 4)).toMatchObject({ changed: true, added: 1, overlap: false, sent: 12 });
-    expect([where(editor, "hhhh"), ...places()]).toEqual([[100, 664], [100, 616], [100, 576]]);
-    expect(editor.page(0).erase(find(editor.page(0), "hhhh"), -1)).toMatchObject({ changed: true, sent: -12 });
+    insert(editor, "gggg", "\n");
+    expect(insert(editor, "ffff", " rrrr ssss tttt uuuu vvvv", 4)).toMatchObject({ changed: true, added: 1, overlap: false, sent: 12 });
+    expect([where(editor, "gggg"), ...places()]).toEqual([[100, 664], [100, 616], [100, 576]]);
+    expect(editor.page(0).erase(find(editor.page(0), "gggg"), -1)).toMatchObject({ changed: true, sent: -12 });
     expect(places()).toEqual([[100, 628], [100, 588]]);
-    expect(remove(editor, " rrrr", "uuuu")).toMatchObject({ changed: true, sent: -12 });
+    expect(remove(editor, " rrrr", "vvvv")).toMatchObject({ changed: true, sent: -12 });
     expect(ink(editor)).toEqual(before);
   });
 

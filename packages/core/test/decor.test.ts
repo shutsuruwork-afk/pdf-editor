@@ -58,10 +58,11 @@ const quads = (q: NonNullable<EditResult["decorated"]>[number]["from"]) => q.map
 //   1行目："aaaa" 100、"bbbb" 130、"cccc" 160、"dddd" 190、"eeee" 220〜244
 const BODY = ["aaaa bbbb cccc dddd eeee", "ffff gggg hhhh iiiiiii", "kkkk llll mmmm nnnn oo", "pppppp qqqq."];
 const body = stack(100, 700, BODY);
-// "bbbb" の前に2字入れると、"eeee" が2行目へ送られ、後ろの行も語を1つずつ送る（行の数は同じ）
-const PUSHED = ["aaaa xxbbbb cccc dddd", "eeee ffff gggg hhhh", "iiiiiii kkkk llll mmmm", "nnnn oo pppppp qqqq."];
-const push = (editor: DocumentEditor) => insert(editor, "bbbb", "xx");
-const pull = (editor: DocumentEditor) => erase(editor, "xxbbbb", 2);
+// "bbbb" の前に3字入れると、"eeee" が2行目へ送られ、後ろの行も語を1つずつ送る（行の数は同じ）。行の幅の限りは、
+// 元の行の切れ目と食い違わない、いちばん広い幅（2行目の後ろに次の語「kkkk」が入らない 162＝27 字の手前）
+const PUSHED = ["aaaa xxxbbbb cccc dddd", "eeee ffff gggg hhhh", "iiiiiii kkkk llll mmmm", "nnnn oo pppppp qqqq."];
+const push = (editor: DocumentEditor) => insert(editor, "bbbb", "xxx");
+const pull = (editor: DocumentEditor) => erase(editor, "xxxbbbb", 3);
 // 1行空けて続く段落（640）
 const next = "BT /F2 10 Tf 100 640 Td (Caption) Tj ET";
 
@@ -73,13 +74,13 @@ describe("decorations attached to characters", () => {
       const r = push(editor);
       expect(r).toMatchObject({ changed: true, added: 0, overlap: false });
       expect(read(editor)).toEqual(PUSHED);
-      expect(tail(editor)).toBe("0.5 w 172 698.5 m 196 698.5 l S");
+      expect(tail(editor)).toBe("0.5 w 178 698.5 m 202 698.5 l S");
       // 画面に返すもの：前の所と後の所（線の太さを含む）・色・字の上に描かれるか
       expect(r.left).toBeUndefined();
       expect(r.decorated).toHaveLength(1);
       const shown = r.decorated![0]!;
       expect(quads(shown.from)).toEqual([[[160, 698.75], [184, 698.75], [184, 698.25], [160, 698.25]]]);
-      expect(quads(shown.to)).toEqual([[[172, 698.75], [196, 698.75], [196, 698.25], [172, 698.25]]]);
+      expect(quads(shown.to)).toEqual([[[178, 698.75], [202, 698.75], [202, 698.25], [178, 698.25]]]);
       expect(shown).toMatchObject({ alpha: 1, dashed: false, over: true, line: true, annotation: false, plain: true });
       // 消せば、元の数に戻る。取り消しても
       expect(pull(editor)).toMatchObject({ changed: true });
@@ -88,7 +89,7 @@ describe("decorations attached to characters", () => {
       expect(editor.undo() && editor.undo()).toBe(true);
       expect(tail(editor)).toBe("0.5 w 160 698.5 m 184 698.5 l S");
       expect(editor.redo()).toBe(true);
-      expect(tail(editor)).toBe("0.5 w 172 698.5 m 196 698.5 l S");
+      expect(tail(editor)).toBe("0.5 w 178 698.5 m 202 698.5 l S");
     });
 
     it("takes the underline to the next line with the word", () => {
@@ -104,7 +105,7 @@ describe("decorations attached to characters", () => {
       // "dddd eeee"（190〜244）の下線：行の切れ目で、2つの部分に。行の端の空白には掛けない
       const editor = open(`${body} 0.5 w 190 698.5 m 244 698.5 l S`);
       const r = push(editor);
-      expect(tail(editor)).toBe("0.5 w 202 698.5 m 226 698.5 l 100 686.5 m 124 686.5 l S");
+      expect(tail(editor)).toBe("0.5 w 208 698.5 m 232 698.5 l 100 686.5 m 124 686.5 l S");
       expect(r.decorated![0]!.to).toHaveLength(2);
       expect(editor.page(0).text.shapes).toHaveLength(1);
       // 同じ行に戻れば、1つの部分に（間の空白にも掛かる）
@@ -135,13 +136,13 @@ describe("decorations attached to characters", () => {
       const typed = open(content);
       const spaced = insert(typed, "eeee", " ", 4);
       expect(tail(typed)).toBe("0.5 w 220 698.5 m 250 698.5 l S");
-      // 続けて打った字は、次の行へ：飾りを受け継ぐ。間の空白は、行の端の空白になる（掛けない）
-      expect(typed.page(0).edit(spaced.position!, spaced.position!, "x")).toMatchObject({ changed: true });
-      expect(read(typed).slice(0, 2)).toEqual(["aaaa bbbb cccc dddd eeee", "x ffff gggg hhhh iiiiiii"]);
-      expect(tail(typed)).toBe("0.5 w 220 698.5 m 244 698.5 l 100 686.5 m 106 686.5 l S");
+      // 続けて打った語は、次の行へ：飾りを受け継ぐ。間の空白は、行の端の空白になる（掛けない）
+      expect(typed.page(0).edit(spaced.position!, spaced.position!, "xxx")).toMatchObject({ changed: true });
+      expect(read(typed).slice(0, 2)).toEqual(["aaaa bbbb cccc dddd eeee", "xxx ffff gggg hhhh iiiiiii"]);
+      expect(tail(typed)).toBe("0.5 w 220 698.5 m 244 698.5 l 100 686.5 m 118 686.5 l S");
       // まとめて入れても、同じ
       const pasted = open(content);
-      insert(pasted, "eeee", " x", 4);
+      insert(pasted, "eeee", " xxx", 4);
       expect(read(pasted)).toEqual(read(typed));
       expect(tail(pasted)).toBe(tail(typed));
     });
@@ -213,9 +214,9 @@ describe("decorations attached to characters", () => {
       // 白いページの下線。ページの地（先に描いた、一色の矩形）の上の下線
       expect(plain(`${body} ${underline}`)).toBe(true);
       expect(plain(`0.9 1 0.9 rg 0 0 600 800 re f 0 g ${body} ${underline}`)).toBe(true);
-      // 動いた先（172〜196）のすぐそば（197〜）に、ほかの図形。地の矩形の縁が、すぐそば
-      expect(plain(`${body} ${underline} 1 0 0 rg 197 697 3 3 re f`)).toBe(false);
-      expect(plain(`0.9 1 0.9 rg 0 0 197 800 re f 0 g ${body} ${underline}`)).toBe(false);
+      // 動いた先（178〜202）のすぐそば（203〜）に、ほかの図形。地の矩形の縁が、すぐそば
+      expect(plain(`${body} ${underline} 1 0 0 rg 203 697 3 3 re f`)).toBe(false);
+      expect(plain(`0.9 1 0.9 rg 0 0 203 800 re f 0 g ${body} ${underline}`)).toBe(false);
       // 後から描いた地（飾りを隠す）
       expect(plain(`${body} ${underline} 0.9 1 0.9 rg 0 0 600 800 re f`)).toBe(false);
       // 地の色：不透明な一色。半透明・色を混ぜる重ね方・塗りと線の両方は、塗っただけでは同じにならない
@@ -226,7 +227,7 @@ describe("decorations attached to characters", () => {
       expect(plain(`q 1 1 0 rg 0 0 1 RG 220 673 12 11 re B Q ${body}`)).toBe(false);
       // 切り抜き：動く前も後も、周りごと中にあれば、切り抜かれない
       expect(plain(`${body} q 150 690 100 20 re W n ${underline} Q`)).toBe(true);
-      expect(plain(`${body} q 150 690 47 20 re W n ${underline} Q`)).toBe(false);
+      expect(plain(`${body} q 150 690 53 20 re W n ${underline} Q`)).toBe(false);
       // 一緒に動く飾り：端の続いた下線（語ごとに描いた下線）は、それぞれ塗れる。重なる飾り（地の色の上の下線）は、
       // 前の範囲の周りの色が、紙の色ではない
       const both = (content: string) => push(open(content)).decorated!.map((x) => x.plain);
@@ -282,12 +283,12 @@ describe("decorations attached to characters", () => {
     it("does not stretch the ground of a word of the last line when the paragraph grows, and takes it to a line it adds", () => {
       // "qqqq."（最後の行の 142〜172）の地の色。下に、続く段落
       const editor = open(`q 1 1 0 rg 142 661 30 11 re f Q ${body} ${next}`);
-      const r = insert(editor, "pppppp", " rrrr ssss tt", 6);
+      const r = insert(editor, "pppppp", " rrrr ssss tttttt", 6);
       expect(r).toMatchObject({ changed: true, added: 1, overlap: false, sent: 12 });
-      expect(read(editor).slice(3)).toEqual(["pppppp rrrr ssss tt", "qqqq.", "Caption"]);
+      expect(read(editor).slice(3)).toEqual(["pppppp rrrr ssss tttttt", "qqqq.", "Caption"]);
       expect(where(editor, "Caption")).toEqual([100, 628]);
       expect(head(editor)).toBe("q 1 1 0 rg 100 649 30 11 re f Q ");
-      expect(erase(editor, " rrrr ssss tt", 13)).toMatchObject({ changed: true, sent: -12 });
+      expect(erase(editor, " rrrr ssss tttttt", 17)).toMatchObject({ changed: true, sent: -12 });
       expect(head(editor)).toBe("q 1 1 0 rg 142 661 30 11 re f Q ");
       expect(where(editor, "Caption")).toEqual([100, 640]);
     });
@@ -432,7 +433,7 @@ describe("decorations attached to characters", () => {
       expect(r.left).toBeUndefined();
       // リンクは見えない：画面に返す飾りは、ない
       expect(r.decorated).toBeUndefined();
-      expect(numbers(editor, 30, "Rect")).toEqual([170, 697, 198, 710]);
+      expect(numbers(editor, 30, "Rect")).toEqual([176, 697, 204, 710]);
       expect(numbers(editor, 30, "QuadPoints")).toBeNull();
       pull(editor);
       expect(numbers(editor, 30, "Rect")).toEqual([158, 697, 186, 710]);
@@ -445,12 +446,12 @@ describe("decorations attached to characters", () => {
       const editor = withAnnotations(body, "30 0 R", { 30: `<< /Type /Annot /Subtype /Link /Rect [188 697 246 710] /Border [0 0 0] ${URI} >>` });
       push(editor);
       // 四角は、左上・右上・左下・右下の順。範囲は、四角の全体
-      expect(numbers(editor, 30, "QuadPoints")).toEqual([200, 710, 228, 710, 200, 697, 228, 697, 98, 698, 126, 698, 98, 685, 126, 685]);
-      expect(numbers(editor, 30, "Rect")).toEqual([98, 685, 228, 710]);
-      // 次の編集でも、同じ字に付いている
-      insert(editor, "xxbbbb", "x");
       expect(numbers(editor, 30, "QuadPoints")).toEqual([206, 710, 234, 710, 206, 697, 234, 697, 98, 698, 126, 698, 98, 685, 126, 685]);
-      erase(editor, "xxxbbbb", 3);
+      expect(numbers(editor, 30, "Rect")).toEqual([98, 685, 234, 710]);
+      // 次の編集でも、同じ字に付いている
+      insert(editor, "xxxbbbb", "x");
+      expect(numbers(editor, 30, "QuadPoints")).toEqual([212, 710, 240, 710, 212, 697, 240, 697, 98, 698, 126, 698, 98, 685, 126, 685]);
+      erase(editor, "xxxxbbbb", 4);
       expect(read(editor)).toEqual(BODY);
       expect(numbers(editor, 30, "Rect")).toEqual([188, 697, 246, 710]);
       expect(numbers(editor, 30, "QuadPoints")).toBeNull();
@@ -553,43 +554,43 @@ describe("decorations attached to characters", () => {
       // "cccc"（160〜184）の蛍光ペン（外観なし：表示するソフトが描く）と、その下の下線（図形）
       const editor = withAnnotations(`${body} 0.5 w 160 698.5 m 184 698.5 l S`, "30 0 R", { 30: "<< /Type /Annot /Subtype /Highlight /Rect [160 697 184 708] /QuadPoints [160 708 184 708 160 697 184 697] /C [1 1 0] >>" });
       const r = push(editor);
-      expect(numbers(editor, 30, "Rect")).toEqual([172, 697, 196, 708]);
+      expect(numbers(editor, 30, "Rect")).toEqual([178, 697, 202, 708]);
       expect(r.decorated).toHaveLength(2);
       // 下線は、蛍光ペンのすぐそば：一色の周りではない
       expect(r.decorated![0]).toMatchObject({ annotation: false, plain: false });
       expect(r.decorated![1]).toMatchObject({ annotation: true, plain: false });
       expect(quads(r.decorated![1]!.from)).toEqual([[[160, 697], [184, 697], [184, 708], [160, 708]]]);
-      expect(quads(r.decorated![1]!.to)).toEqual([[[172, 697], [196, 697], [196, 708], [172, 708]]]);
+      expect(quads(r.decorated![1]!.to)).toEqual([[[178, 697], [202, 697], [202, 708], [178, 708]]]);
     });
 
     it("keeps the range of an annotation that is narrower than its quadrilaterals as narrow", () => {
       // "cccc" の下線の注釈：範囲（/Rect）が、四角（/QuadPoints）より狭い（作った側の丸め）
       const editor = withAnnotations(body, "30 0 R", { 30: "<< /Type /Annot /Subtype /Underline /Rect [160.5 698 183.5 707] /QuadPoints [160 708 184 708 160 697.5 184 697.5] /C [1 0 0] >>" });
       push(editor);
-      expect(numbers(editor, 30, "QuadPoints")).toEqual([172, 708, 196, 708, 172, 697.5, 196, 697.5]);
-      expect(numbers(editor, 30, "Rect")).toEqual([172.5, 698, 195.5, 707]);
+      expect(numbers(editor, 30, "QuadPoints")).toEqual([178, 708, 202, 708, 178, 697.5, 202, 697.5]);
+      expect(numbers(editor, 30, "Rect")).toEqual([178.5, 698, 201.5, 707]);
       pull(editor);
       expect(numbers(editor, 30, "QuadPoints")).toEqual([160, 708, 184, 708, 160, 697.5, 184, 697.5]);
       expect(numbers(editor, 30, "Rect")).toEqual([160.5, 698, 183.5, 707]);
     });
 
     it("joins a link over the blank of a line break again when the character typed at the end of the line is erased", () => {
-      // "dddd eeee" のリンク。1字消して、1行目に1字分の空きを作る
+      // "dddd eeee" のリンク。1字足して、1行目の空きを1字分とする（行の幅の限りは 27 字の手前：1行目は 25 字）
       const editor = withAnnotations(body, "30 0 R", { 30: `<< /Type /Annot /Subtype /Link /Rect [188 697 246 710] /Border [0 0 0] ${URI} >>` });
-      erase(editor, "aaaa", 1);
-      expect(numbers(editor, 30, "Rect")).toEqual([182, 697, 240, 710]);
+      insert(editor, "aaaa", "a");
+      expect(numbers(editor, 30, "Rect")).toEqual([194, 697, 252, 710]);
       // 句の中に空白を打つ（行に収まる）。続けて1字打つと、"eeee" が次の行へ
       const at = find(editor.page(0), "dddd", 4);
       const spaced = editor.page(0).edit(at, at, " ");
-      expect(numbers(editor, 30, "Rect")).toEqual([182, 697, 246, 710]);
+      expect(numbers(editor, 30, "Rect")).toEqual([194, 697, 258, 710]);
       const typed = editor.page(0).edit(spaced.position!, spaced.position!, "x");
-      expect(read(editor).slice(0, 2)).toEqual(["aaa bbbb cccc dddd x", "eeee ffff gggg hhhh"]);
-      expect(numbers(editor, 30, "QuadPoints")).toEqual([182, 710, 222, 710, 182, 697, 222, 697, 98, 698, 126, 698, 98, 685, 126, 685]);
+      expect(read(editor).slice(0, 2)).toEqual(["aaaaa bbbb cccc dddd x", "eeee ffff gggg hhhh"]);
+      expect(numbers(editor, 30, "QuadPoints")).toEqual([194, 710, 234, 710, 194, 697, 234, 697, 98, 698, 126, 698, 98, 685, 126, 685]);
       // 打った字を消すと、"eeee" が戻る：リンクは、間の空白ごと、1つの範囲に
       editor.page(0).erase(typed.position!, -1);
-      expect(read(editor)[0]).toBe("aaa bbbb cccc dddd  eeee");
+      expect(read(editor)[0]).toBe("aaaaa bbbb cccc dddd  eeee");
       expect(numbers(editor, 30, "QuadPoints")).toBeNull();
-      expect(numbers(editor, 30, "Rect")).toEqual([182, 697, 246, 710]);
+      expect(numbers(editor, 30, "Rect")).toEqual([194, 697, 258, 710]);
     });
 
     it("joins a link over the line breaks on both sides of a line that is erased", () => {
@@ -625,27 +626,27 @@ describe("decorations attached to characters", () => {
       };
       const editor = make();
       // 2行に分かれる（"dddd" は1行目、"eeee" は2行目）：いちばん長い部分（同じ長さなら、前の部分）へ動かし、数を返す
-      const split = insert(editor, "bb", "xxxx");
+      const split = insert(editor, "bb", "xxxxxx");
       expect(split).toMatchObject({ changed: true, left: 1 });
-      expect(read(editor).slice(0, 2)).toEqual(["aaaa xxxxbb cccc dddd", "eeee ffff gggg hhhh"]);
-      expect(numbers(editor, 30, "Rect")).toEqual([202, 697.5, 226, 708]);
-      expect(numbers(editor, 30, "QuadPoints")).toEqual([202, 708, 226, 708, 202, 697.5, 226, 697.5]);
+      expect(read(editor).slice(0, 2)).toEqual(["aaaa xxxxxxbb cccc dddd", "eeee ffff gggg hhhh"]);
+      expect(numbers(editor, 30, "Rect")).toEqual([214, 697.5, 238, 708]);
+      expect(numbers(editor, 30, "QuadPoints")).toEqual([214, 708, 238, 708, 214, 697.5, 238, 697.5]);
       // 1字ずつ打っても、同じ
       const typed = make();
-      type(typed, "bb", "xxxx");
-      expect(numbers(typed, 30, "Rect")).toEqual([202, 697.5, 226, 708]);
+      type(typed, "bb", "xxxxxx");
+      expect(numbers(typed, 30, "Rect")).toEqual([214, 697.5, 238, 708]);
       // 分かれている間に、覆っていない字（"eeee"）の中に打った字も、飾りの字
       insert(editor, "eeee", "y", 2);
       expect(numbers(editor, 30, "Rect")).toEqual([100, 685.5, 130, 696]);
       erase(editor, "eeyee", 1, 2);
-      expect(numbers(editor, 30, "Rect")).toEqual([202, 697.5, 226, 708]);
+      expect(numbers(editor, 30, "Rect")).toEqual([214, 697.5, 238, 708]);
       // 句が、また1つの行に入れば、すべてを覆う（覆えなかった字を、覚えている）
-      const whole = insert(editor, "xxxxbb", "xxxx");
+      const whole = insert(editor, "xxxxxxbb", "xxxx");
       expect(whole.left).toBeUndefined();
-      expect(read(editor).slice(0, 2)).toEqual(["aaaa xxxxxxxxbb cccc", "dddd eeee ffff gggg hhhh"]);
+      expect(read(editor).slice(0, 2)).toEqual(["aaaa xxxxxxxxxxbb cccc", "dddd eeee ffff gggg hhhh"]);
       expect(numbers(editor, 30, "Rect")).toEqual([100, 685.5, 154, 696]);
       // 消して戻せば、元の所
-      erase(editor, "xxxxxxxxbb", 8);
+      erase(editor, "xxxxxxxxxxbb", 10);
       expect(numbers(editor, 30, "Rect")).toEqual([178, 697.5, 232, 708]);
       expect(numbers(editor, 30, "QuadPoints")).toEqual([178, 708, 232, 708, 178, 697.5, 232, 697.5]);
     });

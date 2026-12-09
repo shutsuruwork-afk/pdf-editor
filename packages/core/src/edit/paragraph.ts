@@ -122,6 +122,13 @@ export interface Composition {
    * （1字ずつ打っても、まとめて入れても、同じ組みになる）
    */
   readonly prefer: readonly number[];
+  /**
+   * 元の行（この段落を続けて直す前の文書の行）でない行にある字と、その元の行のベースライン。次の行の語を引き上げてよい
+   * 幅（ParagraphShape.pull）は、元の行より後ろの行から上げる語に掛かる：その語が、前の編集で今の行へ上がっていても
+   * （行が短くなったときに上げて、その後に行が伸びた）、元の行で見る。今の文書の行で見ると、1字ずつ打ったときと、
+   * まとめて入れたときで組みが変わる（#15）。字は、覚えたときのページの chars の番号
+   */
+  readonly origins?: readonly (readonly [char: number, baseline: number])[];
 }
 
 /**
@@ -305,6 +312,8 @@ export interface ParagraphPlan {
   readonly shapes: readonly ParagraphShape[];
   /** 組み直した後の段落ごとの、行の中にある「組みが選んだ切れ目」のすぐ前の字（Composition.prefer。last と同じ表し方） */
   readonly prefer: readonly (readonly { readonly placed?: PlacedGlyph; readonly char?: number }[])[];
+  /** 組み直した後の段落ごとの、元の行でない行にある字と、その元の行のベースライン（Composition.origins。prefer と同じ表し方） */
+  readonly origins: readonly (readonly { readonly ref: { readonly placed?: PlacedGlyph; readonly char?: number }; readonly baseline: number }[])[];
   /**
    * 終わりに続く、空の段落の数：文書には書けない（字のない行は描けない）。呼ぶ側が覚えておき、続けて入れる文字列の
    * 前に、その数の "\n" を付けて、anchor の位置に入れる
@@ -563,7 +572,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     const lines = page.paragraphs[p]!;
     lines.forEach((index, k) => group.push({ line: page.lines[index]!, index, para: p - pa, first: k === 0, last: k === lines.length - 1 }));
   }
-  const failed = (problem: ReflowProblem): ParagraphPlan => ({ problem, patches: new Map(), rejected: [], missing: new Map(), caret: [0, 0], caretAt: { line: 0, index: 0 }, lines: [], shapes: [], prefer: [], open: 0, anchor: [0, 0], added: 0, overlap: false, outside: false, sent: 0, carried: new Map(), annotations: new Map(), graphics: new Map(), borne: new Map(), stretched: new Map(), moved: [], stop: null, decor: NO_DECOR, flow: null, trailing: [], last: null, splits: [] });
+  const failed = (problem: ReflowProblem): ParagraphPlan => ({ problem, patches: new Map(), rejected: [], missing: new Map(), caret: [0, 0], caretAt: { line: 0, index: 0 }, lines: [], shapes: [], prefer: [], origins: [], open: 0, anchor: [0, 0], added: 0, overlap: false, outside: false, sent: 0, carried: new Map(), annotations: new Map(), graphics: new Map(), borne: new Map(), stretched: new Map(), moved: [], stop: null, decor: NO_DECOR, flow: null, trailing: [], last: null, splits: [] });
   if (group.some((g) => g.line.locked)) return failed("locked");
   const d = group[0]!.line.direction;
   const n = group[0]!.line.normal;
@@ -705,6 +714,10 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
   // 行 i に、次の行の最初の語まで入れたときの幅（reach）が、限りを超えていれば、幅で決まった切れ目
   /** 行の中にある、組みが選んだ切れ目（両端ぞろえ）：この要素の後ろで折った行が、広がりすぎなければ、改行する */
   const preferred = new Set<Item>();
+  /** 覚えた、元の行（Composition.origins）：今の行と違う字の、元の行のベースライン */
+  const origin = new Map<Item, number>();
+  /** 字の元の行のベースライン（覚えていなければ、今の行） */
+  const originOf = (x: OldItem): number => origin.get(x) ?? group[x.line]!.line.baseline;
   const slots: Slot[] = [];
   const reach: (number | null)[] = group.map(() => null);
   for (let p = 0; p < count; p++) {
@@ -740,6 +753,10 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
         if (at < 0) continue;
         while (stream[at + 1] && isGap(stream[at + 1]!)) at++;
         preferred.add(stream[at]!);
+      }
+      for (const [c, b] of memo.origins ?? []) {
+        const at = stream.findIndex((x, i) => i >= base[gi0]! && x.kind === "old" && x.e.kind === "cell" && x.e.chars.includes(c) && group[x.line]!.para === p);
+        if (at >= 0) origin.set(stream[at]!, b);
       }
       continue;
     }
@@ -782,22 +799,8 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
       const slot = ownSlot(gi0);
       const extent = shape.align === "end" || shape.align === "center" ? inkEnd(g.line) - (g.line.stops[0] ?? 0) : inkEnd(g.line) - bodyStart(slot);
       shape.measure = lines.length === 1 && candidate !== null && candidate >= extent - eps ? candidate : null;
-    } else if (shape.align === "center" || shape.align === "end") {
-      // 中央・終わりぞろえの行の幅の限り：元の行の切れ目と食い違わない、いちばん広い限り。こうした段落（題・著者・
-      // 宛先）の行は作者が折ったものが多く、いちばん長い行の幅（今の measure）は限りの下の端でしかない：その行の字が
-      // 少し広がっただけ（2字を入れ替えて詰めが変わった）で折り返してはいけない（監査役の pdf-editor#12）。上の端は、
-      // 手がかりの限り（candidate）と、次の語が入らなかった切れ目の、次の語まで入れた幅（それより手前なら、その切れ目は
-      // 「入らなかった」ままの読み方になる）。次の語が今の限りの内に入るのに折った切れ目は、作者が選んだ切れ目で、限りを
-      // 決めない。始まりぞろえ（左揃え）は、行を埋めて折るので、いちばん長い行の終わりが限りに近い：今は前のまま
-      // （手がかりの限りまで、どの切れ目も入らなかったままなら、そこまで）。docs/decisions.md 2026-12-08
-      const natural = reaches.filter((v) => v > shape.measure! + eps);
-      const upper = Math.min(candidate !== null && candidate > shape.measure ? candidate : Infinity, ...natural.map((v) => v - 2 * eps));
-      if (Number.isFinite(upper) && upper > shape.measure) {
-        // 引き上げは、いちばん長い行の幅の内だけ（1字を消して短くなった行に、次の行の語を上げない：監査役の条件 1-3）
-        shape.pull = shape.measure;
-        shape.measure = upper;
-      }
-    } else {
+    } else if (shape.align === "center" || shape.align === "end") raise(shape, reaches, candidate, eps);
+    else {
       // 始まりぞろえ：行の幅の限りは、行が実際に使えた幅。同じ高さの先の字に重なる行・ページの外へ出る行は、その幅を
       // 使えたのではない（はみ出した行：段の幅を字の数で決めて組んだ文書の、幅の広い書体の行など）。その行に合わせると、
       // 直した行が段の外へ出て隣の段に重なる（監査役の pdf-editor#17）。はみ出していない行が2行以上あり、はみ出した
@@ -813,7 +816,8 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
           if (over.length > 0) shape.overrun = over;
         }
       }
-      if (shape.align !== "justify" && candidate !== null && candidate > shape.measure && reaches.every((v) => v > candidate + eps)) shape.measure = candidate;
+      // 行ごとに切り抜いて描いた段落は、切り抜きの内まで（その先へ動かした字は、切り抜かれる）
+      if (shape.align === "start") raise(shape, reaches, candidate, eps, clipRoom(page, lines.map((g) => g.line), lines.map((_, k) => bodyStart(ownSlot(gi0 + k)))));
     }
     lines.forEach((_, k) => {
       const r = reach[gi0 + k];
@@ -1073,10 +1077,12 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
         };
         /** 次の行の語を引き上げてよい幅（ParagraphShape.pull） */
         const pullRoom = room !== null && shape.measure !== null && shape.pull != null ? room - (shape.measure - shape.pull) : room;
-        /** 単位 k が、この行の元の行より後ろの元の行から来たか（上げる語か） */
+        /** 単位 k が、この行より後ろの元の行から来たか（上げる語か）。元の行は、覚えたもの（Composition.origins） */
         const lifted = (k: number) => {
-          const head = units[k]!.items.find((x): x is OldItem => x.kind === "old");
-          return head !== undefined && slot.own !== null && head.line > slot.own && !units[k]!.items.some((x) => x.kind === "new");
+          const items = units[k]!.items;
+          if (slot.own === null || items.some((x) => x.kind === "new")) return false;
+          const head = items.find((x): x is OldItem => x.kind === "old" && x.e.kind === "cell") ?? items.find((x): x is OldItem => x.kind === "old");
+          return head !== undefined && originOf(head) > slot.baseline + 0.5 * group[0]!.line.line.size;
         };
         while (u + m < units.length && !units[u + m - 1]!.forced && !(units[u + m - 1]!.preferred && !loose(u + m))) {
           const limit = lifted(u + m) ? pullRoom : room;
@@ -1441,22 +1447,36 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     const pen: [number, number] = c.font.vertical ? [c.pen[0], c.pen[1] + along / k] : [c.pen[0] + along / k, c.pen[1]];
     return across !== 0 ? lift(c, pen, across) : pen;
   };
-  // 動かした先で切り抜かれないこと：字の枠の、切り抜きからのはみ出しが、元より増えない
+  // 動かした先で切り抜かれないこと：字の枠の、切り抜きからのはみ出しが、元より増えない。元の段落の字が、すでに切り抜きの
+  // 縁から少しはみ出して描かれている（行の頭の字の枠が、縁の 0.03pt 外：issue11913）なら、その分までは、動かした字にも
+  // 許す（行の頭へ送った字が、元の行の頭の字と同じだけはみ出す）
   let clipped = false;
+  const cornersOf = (c: TextChar): [number, number][] => {
+    const m = c.matrix;
+    return (c.font.vertical ? [[-0.5, 0], [0.5, 0]] : [[0, c.font.descent], [0, c.font.ascent]]).flatMap(([x, y]) => {
+      const px = x! * m[0] + y! * m[2] + m[4];
+      const py = x! * m[1] + y! * m[3] + m[5];
+      return [[px, py], [px + c.advance[0], py + c.advance[1]]] as [number, number][];
+    });
+  };
+  const outOf = (clip: Box, px: number, py: number) => Math.max(0, clip[0] - px, px - clip[2], clip[1] - py, py - clip[3]);
+  let slack: number | null = null;
+  const edgeSlack = () =>
+    (slack ??= Math.max(
+      0,
+      ...group.flatMap((g) => g.line.elements.flatMap((e) => (e.kind === "cell" ? e.chars : []))).map((i) => {
+        const ch = page.text.chars[i]!;
+        const clip = ch.run.clip;
+        return clip && ch.run.clipExact ? Math.max(...cornersOf(ch).map(([x, y]) => outOf(clip, x, y))) : 0;
+      }),
+    ));
   const visible = (c: TextChar, along: number, across: number) => {
     const clip = c.run.clip;
     if (!clip || (along === 0 && across === 0)) return;
     if (!c.run.clipExact) return void (clipped = true);
-    const m = c.matrix;
     const [dx, dy] = [along * d[0] + across * n[0], along * d[1] + across * n[1]];
-    const corners = (c.font.vertical ? [[-0.5, 0], [0.5, 0]] : [[0, c.font.descent], [0, c.font.ascent]]).flatMap(([x, y]) => {
-      const px = x! * m[0] + y! * m[2] + m[4];
-      const py = x! * m[1] + y! * m[3] + m[5];
-      return [[px, py], [px + c.advance[0], py + c.advance[1]]];
-    });
-    const out = (px: number, py: number) => Math.max(0, clip[0] - px, px - clip[2], clip[1] - py, py - clip[3]);
     const tolerance = 1e-6 * Math.max(1, Math.abs(clip[2] - clip[0]), Math.abs(clip[3] - clip[1]));
-    for (const [px, py] of corners) if (out(px! + dx, py! + dy) > out(px!, py!) + tolerance) clipped = true;
+    for (const [px, py] of cornersOf(c)) if (outOf(clip, px + dx, py + dy) > Math.max(outOf(clip, px, py), edgeSlack()) + tolerance) clipped = true;
   };
   const inserts = new Map<number, { before: PlacedGlyph[]; after: PlacedGlyph[] }>();
   const placedNew = new Map<NewItem, PlacedGlyph>();
@@ -1610,9 +1630,23 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     }
     return [...cells].map(refOf);
   });
+  // 元の行でない行にある字と、その元の行（覚えたもの・今の編集の前の行）：次の編集でも、上げる語を元の行で見る
+  const origins = composedShapes.map((_, q) => {
+    const out: { ref: { placed?: PlacedGlyph; char?: number }; baseline: number }[] = [];
+    const tol = 0.5 * group[0]!.line.line.size;
+    for (const row of rows) {
+      if (row.paragraph !== q) continue;
+      for (const x of row.items) {
+        if (x.kind !== "old" || x.e.kind !== "cell") continue;
+        const b = originOf(x);
+        if (Math.abs(b - row.slot.baseline) > tol) out.push({ ref: refOf(x as Cell), baseline: b });
+      }
+    }
+    return out;
+  });
   // 覚える飾り：覆えなかった字は、書き戻した後の探し方で
   const decor: PlannedDecor = { ...redone.plan, kept: { shapes: redone.shapes, annotations: redone.annotations, beyond: redone.beyond.map((x) => ({ kind: x.kind, index: x.index, chars: x.items.filter(isCell).map(refOf) })) } };
-  return { problem: null, patches, rejected, missing: new Map(), caret, caretAt: caretRowAt, lines: composed, shapes: composedShapes, prefer, open, anchor, added: rows.filter((r) => r.slot.own === null).length, overlap, outside, sent, carried: carriedLines, annotations: carriedAnnotations, graphics: carriedGraphics, borne: borneLines, stretched: stretchedShapes, moved: movedBlocks, stop, decor, flow: flowed, trailing: last ? trailing : [], last, splits };
+  return { problem: null, patches, rejected, missing: new Map(), caret, caretAt: caretRowAt, lines: composed, shapes: composedShapes, prefer, origins, open, anchor, added: rows.filter((r) => r.slot.own === null).length, overlap, outside, sent, carried: carriedLines, annotations: carriedAnnotations, graphics: carriedGraphics, borne: borneLines, stretched: stretchedShapes, moved: movedBlocks, stop, decor, flow: flowed, trailing: last ? trailing : [], last, splits };
 }
 
 /**
@@ -2136,6 +2170,48 @@ function shapeOf(page: ParagraphPage, lines: readonly EditableLine[], stretch: n
   }
   const measure = lines.length >= 2 ? (align === "end" || align === "center" ? Math.max(...lines.map((l) => inkEnd(l) - start(l))) : Math.max(...extent)) : null;
   return { align, indent, pitch, measure, space, spaceGlyph, shrink, loose: 1 };
+}
+
+/**
+ * 行の幅の限りを、元の行の切れ目と食い違わない、いちばん広い限りまで上げる（中央・終わりぞろえと始まりぞろえ）。いちばん
+ * 長い行の幅（今の measure）は限りの下の端でしかない：その行の字が少し広がっただけ（2字を入れ替えて詰めが変わった・
+ * 1字を足した）で折り返してはいけない（監査役の pdf-editor#12、#15）。上の端は、手がかりの限り（candidate）と、次の語が
+ * 入らなかった切れ目の、次の語まで入れた幅（それより手前なら、その切れ目は「入らなかった」ままの読み方になる）。次の語が
+ * 今の限りの内に入るのに折った切れ目は、作者が選んだ切れ目で、限りを決めない。次の行の語の引き上げは、いちばん長い行の
+ * 幅の内だけ（pull：1字を消して短くなった行に、次の行の語を上げない：監査役の条件 1-3）。docs/decisions.md 2026-12-08・
+ * 2026-12-09
+ */
+function raise(shape: Shape, reaches: readonly number[], candidate: number | null, eps: number, cap: number | null = null): void {
+  if (shape.measure === null) return;
+  const natural = reaches.filter((v) => v > shape.measure! + eps);
+  const upper = Math.min(candidate !== null && candidate > shape.measure ? candidate : Infinity, cap ?? Infinity, ...natural.map((v) => v - 2 * eps));
+  if (Number.isFinite(upper) && upper > shape.measure) {
+    shape.pull = shape.measure;
+    shape.measure = upper;
+  }
+}
+
+/**
+ * 段落の行の字の切り抜きの、行の向きの先の端まで（行の幅の限りと同じ測り方：bodies からの幅。字1つぶんの余白を
+ * 除く）。切り抜きのない段落は null。切り抜きの形が矩形でなければ、限りを上げない（-Infinity）
+ */
+function clipRoom(page: ParagraphPage, lines: readonly EditableLine[], bodies: readonly number[]): number | null {
+  let room: number | null = null;
+  lines.forEach((l, k) => {
+    const d = l.direction;
+    for (const e of l.elements) {
+      if (e.kind !== "cell") continue;
+      for (const i of e.chars) {
+        const run = page.text.chars[i]!.run;
+        if (!run.clip) continue;
+        const [x0, y0, x1, y1] = run.clip;
+        const end = run.clipExact ? Math.max(x0 * d[0] + y0 * d[1], x1 * d[0] + y0 * d[1], x0 * d[0] + y1 * d[1], x1 * d[0] + y1 * d[1]) : -Infinity;
+        const v = end - bodies[k]! - 0.5 * l.line.size;
+        room = room === null ? v : Math.min(room, v);
+      }
+    }
+  });
+  return room;
 }
 
 /**
