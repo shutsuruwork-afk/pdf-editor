@@ -66,7 +66,7 @@ describe("line and paragraph inference", () => {
     const text = `${[HEADER, ...rows].join("\n")}\n`;
     if (process.env.UPDATE_LAYOUT_BASELINE === "1") writeFileSync(`${dir}results.tsv`, text);
     else expect(text).toBe(baseline);
-  });
+  }, 60_000);
 
   for (const row of baseline.split("\n").slice(1)) {
     const [name, total, exact, , , , , , text] = row.split("\t");

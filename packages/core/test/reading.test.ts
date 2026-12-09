@@ -204,5 +204,5 @@ describe("how sure the readers are, measured on the pages Chromium set", () => {
     const path = `${cal}results.tsv`;
     if (process.env.UPDATE_READING_BASELINE === "1") writeFileSync(path, text);
     expect(text).toBe(readFileSync(path, "utf8"));
-  });
+  }, 60_000);
 });

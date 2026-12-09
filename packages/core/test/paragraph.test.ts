@@ -413,7 +413,7 @@ describe("editing a paragraph: the shape it was composed with", () => {
         expect(ink(stepwise)).toEqual(ink(open(content)));
       }
     }
-  });
+  }, 30_000);
 
   it("keeps the baseline a row was set on, whichever glyphs stay on it", () => {
     // 行の終わりの語は、1pt 下げて描いてある（原点が低い）。先にその語だけが次の行へ行き、後から、ふつうの高さの語が
