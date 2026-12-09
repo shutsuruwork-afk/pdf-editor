@@ -27,7 +27,7 @@ import { findDecorations, redecorate, type DecorCandidate, type DecorChange, typ
 import { codeBytes, type FontEncoders } from "./encode";
 import { flowBelow, flowExceeds, flowShifts, type Flow, type FlowAnnotation, type FlowHome, type FlowOrigin, type FlowStop } from "./flow";
 import { subpaths, type PageGraphics } from "./graphics";
-import { elementText, encodeIn, inferAnchor, penScale, steadyLead, usualLead, type EditableLine, type LineCell, type LineElement } from "./line";
+import { UNSPACED, elementText, encodeIn, inferAnchor, penScale, runLeads, steadyLead, usualLead, wordLeads, type EditableLine, type LineCell, type LineElement } from "./line";
 import { EditError, type PlacedGlyph } from "./patch";
 
 /** 行の中の位置：行（PageEditor.lines の番号）と、その行の境目（stops の番号） */
@@ -643,7 +643,9 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     return shape.align === "end" || shape.align === "center" ? shape.measure : bodyStart(slot) + shape.measure - startOf(slot, first, shape);
   };
 
-  const context = (shape: Shape): Arrange => ({ justify: shape.align === "justify", space: shape.space, stretch, usual, common });
+  const words = new Map<LineElement, number>();
+  for (const g of group) for (const [e, v] of wordLeads(g.line.elements)) words.set(e, v);
+  const context = (shape: Shape): Arrange => ({ justify: shape.align === "justify", space: shape.space, stretch, usual, common, words });
   /** 行の切れ目を、空白として描くときの形（put）と、つなぐときに消すハイフン（drop） */
   const resolve = (items: readonly Item[]): Map<SoftItem, { put: Item[]; drop: Item | null }> => {
     const out = new Map<SoftItem, { put: Item[]; drop: Item | null }>();
@@ -1905,6 +1907,8 @@ interface Arrange {
   /** 元の行ごとの、字と字の間のふつうの間隔：その行の（決まった字間で組んだ行。ほかは段落の）ものと、段落のもの */
   readonly usual: readonly number[];
   readonly common: readonly number[];
+  /** 元の行の語の字 → その語の字間（line.ts の wordLeads） */
+  readonly words: ReadonlyMap<LineElement, number>;
 }
 
 const isLetter = (i: Item | null): boolean => !!i && isInk(i);
@@ -1926,11 +1930,16 @@ function arrange(items: readonly Item[], ctx: Arrange, scale: number, own: numbe
   let wordEnd = 0;
   let group: Item[] = [];
   let seps = 0;
+  /** 字の続く所の、新しく隣り合う2字の間に使う語の字間（いちばん近い元の字の語の） */
+  const runs = runLeads(items, (x) => isLetter(x) && !UNSPACED.test(textOf(x)), (x) => (x.kind === "old" ? ctx.words.get(x.e) : undefined));
   const lead = (item: Item, before: Item | null): number => {
     if (item.kind === "old" && item.e.kind === "cell" && before?.kind === "old" && before.line === item.line && before.k === item.k - 1 && (item.line === own || !breakable(before, item))) return item.e.lead;
     if (isLetter(item) && isLetter(before)) {
       if (own !== null && breakable(before!, item)) return ctx.usual[own] ?? 0;
-      return ctx.common[lineOf(item as Cell)] ?? 0;
+      // 語の中：字の続く所の中のいちばん近い元の字の、語の字間（打つ順によらない。元の字詰めは、隣が変われば使わない）。
+      // 分からなければ、段落のふつうの字間（監査役の pdf-editor#20：字間を空けて並べた数の多い行で、語の中に入れた字が、
+      // 数の間と同じ広さで並んだ）
+      return runs.get(item) ?? ctx.common[lineOf(item as Cell)] ?? 0;
     }
     return 0;
   };

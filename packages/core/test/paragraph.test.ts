@@ -227,6 +227,17 @@ describe("editing a paragraph: rewrapping", () => {
     expect(at).toEqual({ line: 3, index: 12 });
   });
 
+  it("sets letters put into a word with the spacing of that word, not of the letter-spaced figures on the line", () => {
+    // 語「Toggle」の字は詰めて、数（1〜9）は字間 7 で並べた行：行のふつうの字間（中央値）は、数の字間になる。語の中で
+    // 2字を入れ替えても、語の字間（0）で並び、後ろの字は動かない（監査役の pdf-editor#20）
+    const figures = Array.from({ length: 9 }, (_, i) => `(${i + 1})`).join(" -700 ");
+    const editor = open(`BT /F2 10 Tf 100 700 Td [(Toggle:) -700 ${figures}] TJ ET`);
+    const before = ink(editor);
+    replace(editor, "le", "el");
+    expect(where(editor, "el:")).toEqual([124, 700]);
+    expect(ink(editor).filter(([c]) => /[:\d]/.test(c as string))).toEqual(before.filter(([c]) => /[:\d]/.test(c as string)));
+  });
+
   it("keeps a line break the author chose, where the next word would have fit", () => {
     // 2行目は短い（次の語が入るのに折ってある）：前の行を直しても、この切れ目は残る
     const lines = ["aaaa bbbb cccc dddd eeee", "ffff gggg", "kkkk llll mmmm nnnn oo", "pppppp qqqq."];

@@ -447,6 +447,10 @@ const isLetter = (e: Planned | null | undefined): boolean => !!e && e.kind !== "
 
 /** 語の字（文字・数字）。点線（目次の、見出しとページ番号の間に並べた点）などの記号は、語の字ではない */
 const WORD = /[\p{L}\p{N}\p{M}]/u;
+/** 和文などの、語の間を空けずに組む字（語ごとの字間はない：行のふつうの字間で組む） */
+export const UNSPACED = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u3000-\u303f\uff00-\uffef]/u;
+/** 語ごとの字間を持つ字の並びに入る字（和文の字でない、空白でない字） */
+const spacedLetter = (e: Planned | null | undefined): boolean => isLetter(e) && !UNSPACED.test((e as LineCell | NewCell).text);
 
 /** 行（複数なら、その全部）の、隣り合う字と字の間隔を小さい順に。語の字どうしの間があればそれだけ、なければすべての字の間 */
 function letterLeads(lines: readonly (readonly LineElement[])[]): number[] {
@@ -472,6 +476,74 @@ function letterLeads(lines: readonly (readonly LineElement[])[]): number[] {
 export function usualLead(...lines: readonly (readonly LineElement[])[]): number {
   const leads = letterLeads(lines);
   return leads[leads.length >> 1] ?? 0;
+}
+
+/**
+ * 語ごとの字間：行の、字（文字・数字。和文の字は除く：語の間を空けない）が隙間・空白の字・記号をはさまずに2つ以上
+ * 並ぶ所（語）の、字と字の間の中央値
+ * （字詰めのばらつきを除いた、語の字間）。語の字 → その値。語に続く記号（「:」「,」）は、隣の語のうち、その語の字間に
+ * 近い間で並んでいるほうの語の字。語の中に新しく隣り合う字の間は、その語の字間で組む：行のふつうの字間（中央値）は、
+ * 字間を空けて並べた数（「1 2 3」）の多い行では、その数の間になる（監査役の pdf-editor#20）。元の字詰め（隣の字との
+ * 組み合わせで決まる詰め）は、隣が変われば使わない
+ */
+export function wordLeads(elements: readonly LineElement[]): Map<LineElement, number> {
+  const out = new Map<LineElement, number>();
+  let run: LineCell[] = [];
+  const flush = () => {
+    if (run.length >= 2) {
+      const leads = run.slice(1).map((e) => e.lead).sort((a, b) => a - b);
+      const middle = leads[leads.length >> 1]!;
+      for (const e of run) out.set(e, middle);
+    }
+    run = [];
+  };
+  for (const e of elements) {
+    if (e.kind === "cell" && spacedLetter(e) && WORD.test(e.text)) run.push(e);
+    else flush();
+  }
+  flush();
+  elements.forEach((e, i) => {
+    if (e.kind !== "cell" || !spacedLetter(e) || WORD.test(e.text)) return;
+    const [prev, next] = [elements[i - 1], elements[i + 1]];
+    const before = prev && spacedLetter(prev) ? out.get(prev) : undefined;
+    const after = next && next.kind === "cell" && spacedLetter(next) ? out.get(next) : undefined;
+    const off = (w: number | undefined, lead: number) => (w === undefined ? Infinity : Math.abs(lead - w));
+    const [a, b] = [off(before, e.lead), off(after, next?.kind === "cell" ? next.lead : 0)];
+    if (a !== Infinity || b !== Infinity) out.set(e, a <= b ? before! : after!);
+  });
+  return out;
+}
+
+/**
+ * 字の続く所（区切りのない字の並び）ごとに、隣り合う2字の間に使う語の字間：その並びの中で、2字にいちばん近い（同じ
+ * 近さなら前の）字のうち、語の字間の分かるもの（known）の値。2字のうち後ろの字 → 値。分かる字がなければ、入れない。
+ * 新しく並んだ字の字間を、手本の選び方（打つ順）によらず、並びの中の元の字から決める
+ */
+export function runLeads<T>(items: readonly T[], letter: (x: T) => boolean, known: (x: T) => number | undefined): Map<T, number> {
+  const out = new Map<T, number>();
+  for (let i = 0; i < items.length; ) {
+    if (!letter(items[i]!)) {
+      i++;
+      continue;
+    }
+    let j = i;
+    while (j < items.length && letter(items[j]!)) j++;
+    const found: number[] = [];
+    for (let k = i; k < j; k++) if (known(items[k]!) !== undefined) found.push(k);
+    if (found.length > 0) {
+      for (let k = i + 1; k < j; k++) {
+        let best = found[0]!;
+        let distance = Infinity;
+        for (const q of found) {
+          const d = q <= k - 1 ? k - 1 - q : q - k;
+          if (d < distance) [best, distance] = [q, d];
+        }
+        out.set(items[k]!, known(items[best]!)!);
+      }
+    }
+    i = j;
+  }
+  return out;
 }
 
 /**
@@ -580,7 +652,11 @@ export function planLineEdit(chars: readonly TextChar[], line: EditableLine, cha
   // 行のふつうの間隔（字詰めのない行では 0）
   const before = new Map<Planned, Planned | null>();
   elements.forEach((e, i) => before.set(e, elements[i - 1] ?? null));
+  // 新しく隣り合う字と字の間：字の続く所の中のいちばん近い元の字の、語の字間。分からなければ、行のふつうの字間
+  // （監査役の pdf-editor#20）
   const usual = usualLead(elements);
+  const words = wordLeads(elements);
+  const leadsInRuns = runLeads(next, spacedLetter, (e) => (e.kind === "new" ? undefined : words.get(e)));
   const position = new Map<Planned, number>();
   const origin = elements[0]?.start ?? 0;
   let cursor = origin;
@@ -588,7 +664,7 @@ export function planLineEdit(chars: readonly TextChar[], line: EditableLine, cha
     const previous = next[i - 1] ?? null;
     let lead = 0;
     if (e.kind === "cell" && previous && before.get(e) === previous) lead = e.lead;
-    else if (previous && isLetter(e) && isLetter(previous)) lead = usual;
+    else if (previous && isLetter(e) && isLetter(previous)) lead = leadsInRuns.get(e) ?? usual;
     position.set(e, cursor + lead);
     cursor += lead + (e.kind === "gap" ? e.width : e.advance);
   });
