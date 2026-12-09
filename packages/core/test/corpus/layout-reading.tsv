@@ -1,6 +1,6 @@
 file	page	read	paragraphs	open-breaks	exact	open	split	merged	lines	line-exact	breaks	wrong	flagged	flagged-wrong	reach	reach-all
 TAMReview.pdf	1	1468/1468	12	0	12	0	0	0	27	27	22	0	1	0	12	12
-bigboundingbox.pdf	1	842/842	51	1	48	0	0	3	52	52	36	2	11	2	51	51
+bigboundingbox.pdf	1	842/842	51	1	49	0	0	2	52	52	36	1	10	1	51	51
 bug1019475_1.pdf	1	1372/1372	12	0	12	0	0	0	22	22	19	0	0	0	12	12
 bug1669099.pdf	1	1128/1128	43	1	40	0	1	2	46	46	26	2	8	2	43	43
 bug1815476.pdf	1	1422/1444	19	1	18	0	1	0	28	28	24	1	1	0	18	19
@@ -22,4 +22,4 @@ pdfjs_wikipedia.pdf	1	1799/1799	33	0	32	0	1	0	65	65	57	1	5	1	33	33
 pr12564.pdf	1	3874/3874	38	0	27	0	1	10	65	63	61	5	10	4	34	36
 prefilled_f1040.pdf	1	3577/3577	177	47	154	6	8	11	214	196	163	5	6	2	161	165
 tracemonkey.pdf	1	4282/4282	24	4	13	8	3	0	85	84	81	1	7	1	22	22
-tracemonkey.pdf	2	5252/5252	43	5	31	0	10	4	137	137	122	9	9	6	37	40
+tracemonkey.pdf	2	5252/5252	43	5	32	0	10	2	137	137	122	8	8	5	37	40

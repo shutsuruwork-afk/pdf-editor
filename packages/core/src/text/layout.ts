@@ -55,9 +55,9 @@ export interface TextParagraph {
  * チェックの枠・箇条の点から始まる）・branches（行ごとの枠）・room（次の行の最初の語が、この行に収まった）・
  * column（表の欄）・leader（点線で終わる行）・word（改行できる所のない行）・indent（字下げが変わる）。
  * つないだ：full（行が埋まっていて、分ける理由がない）・sentence（次の語が収まった・表の欄に見えるが、文が続いている）・
- * continued（段をまたいで続く）。
+ * continued（段をまたいで続く）。段をまたぐ所で分けた：typeface（2つの段落の、いちばん多くの字の書体の系統が違う）。
  */
-export type BreakReason = "size" | "spacing" | "rule" | "marker" | "branches" | "room" | "column" | "leader" | "word" | "indent" | "full" | "sentence" | "continued";
+export type BreakReason = "size" | "spacing" | "rule" | "marker" | "branches" | "room" | "column" | "leader" | "word" | "indent" | "full" | "sentence" | "continued" | "typeface";
 
 /**
  * 行の幅の限り（次の語が収まるかを測る相手）を、何から決めたか：lines（近くの行の終わり）・block（同じ組みの長い行の
@@ -611,6 +611,17 @@ function measure(glyphs: Glyph[], dir: Vector): Building {
   for (const [s, c] of counts) if (c > most || (c === most && s > size)) [size, most] = [s, c];
   return { glyphs, dir, size, start, end, reachStart, reachEnd, position: positions[positions.length >> 1] ?? 0 };
 }
+
+/**
+ * 書体の系統を比べる形：部分の印（ABCDEF+）・太さや傾きの後ろ付け（-Bold・,Italic）・PostScript の後ろ付け（MT・PS）を
+ * 除いた、小文字（"TimesNewRomanPS-BoldMT" と "TimesNewRomanPSMT" は同じ）
+ */
+const typefaceKey = (name: string): string =>
+  name
+    .replace(/^[A-Z]{6}\+/u, "")
+    .split(/[-,]/u)[0]!
+    .replace(/(?:PS)?MT$|PS$/u, "")
+    .toLowerCase();
 
 /** リーダー（目次・書式の点線）の字 */
 const LEADER = /^[.\u00b7\u2024\u2025\u2026\u22ef_\-]$/u;
@@ -1802,6 +1813,22 @@ export function layoutText(chars: readonly TextChar[], options: LayoutOptions = 
     found.sort((a, b) => a.first - b.first);
     // （間にある大きさの違う段落、たとえば脚注・ページ番号は飛ばす）
     const similar = (a: Line, b: Line) => Math.max(a.size, b.size) <= 1.15 * Math.min(a.size, b.size);
+    // 段落の書体：いちばん多くの字を描く書体の系統（太さ・傾きの違いは同じ系統）。段をまたいで続く段落は、書体が
+    // 変わらない（右の段が別の書体の別の文章なら、続きではない：監査役の pdf-editor#3）
+    const faceOf = (ls: readonly Line[]): string => {
+      const count = new Map<string, number>();
+      for (const l of ls) {
+        for (const i of l.chars) {
+          const c = chars[i];
+          if (!c || /^\s*$/u.test(c.text)) continue;
+          const key = typefaceKey(c.font.name);
+          count.set(key, (count.get(key) ?? 0) + 1);
+        }
+      }
+      let [best, most] = ["", 0];
+      for (const [key, n] of count) if (n > most) [best, most] = [key, n];
+      return best;
+    };
     for (let i = 0; i < found.length; i++) {
       const p = found[i]!;
       for (;;) {
@@ -1822,6 +1849,11 @@ export function layoutText(chars: readonly TextChar[], options: LayoutOptions = 
         // 罫線で閉じたマス（両脇と、行の先に線があり、線までに字がない）の中の字は、マスの外へ続かない
         if (closed(a, true) || closed(b, false)) {
           decide(true, "rule");
+          break;
+        }
+        const [fa, fb] = [faceOf(p.lines), faceOf(q.lines)];
+        if (fa !== "" && fb !== "" && fa !== fb) {
+          decide(true, "typeface");
           break;
         }
         if (need(a, b) + 0.1 * em <= p.end - a.end) {

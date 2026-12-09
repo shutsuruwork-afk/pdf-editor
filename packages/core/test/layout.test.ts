@@ -397,6 +397,11 @@ describe("breaks that could be read either way", () => {
     const columns = page(`${stack(100, 700, left)} ${stack(320, 700, right)}`).layout;
     expect(paragraphs(columns)).toEqual([[...left, ...right]]);
     expect(columns.breaks.map((b) => `${b.reason}${b.open ? ", open" : ""}`)).toEqual(["full", "full", "continued, open", "full", "sentence"]);
+    // 右の段が別の書体（Courier）なら、続きではない：段をまたいで続く段落は、書体が変わらない（監査役の pdf-editor#3）
+    const courier = { 11: "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>" };
+    const other = page(`${stack(100, 700, left)} ${stack(320, 700, right).replaceAll("/F1", "/F2")}`, courier, "<< /Font << /F1 10 0 R /F2 11 0 R >> >>").layout;
+    expect(paragraphs(other)).toEqual([left, right]);
+    expect(other.breaks.filter((b) => b.reason === "typeface")).toHaveLength(1);
   });
 
   it("marks a join after a colon open: what follows may be the value, or the next heading", () => {
