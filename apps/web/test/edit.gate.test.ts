@@ -717,18 +717,19 @@ describe("editing text in place in a real browser", () => {
     await caretInRow(page, 1, 5, "clicked before gggg");
     // 段落のほかの行（打つと一緒に組み直される範囲）に、枠が付く
     expect(await outlined(page, 1)).toBe(3);
-    // 入らなくなった語は、次の行の頭へ送られる。キャレットは、入れた字の後ろ
-    await type(page, 1, "XX ");
-    await caretInRow(page, 1, 8, "after typing");
-    expect((await linesOf((await download(page)).data))[0]).toEqual(["aaaa bbbb cccc dddd eeee", "ffff XX gggg hhhh ", "iiiiiii kkkk llll mmmm ", "nnnn oo pppppp qqqq.", "Other text."]);
-    // 打っている語が行に入らなくなると、語ごと次の行へ移り、キャレットもついていく（13 字目で 25 字になる）
-    await type(page, 1, "WWWWWWWWWWWW");
-    await caretInRow(page, 1, 20, "the word still fits");
+    // 入らなくなった語は、次の行の頭へ送られる。キャレットは、入れた字の後ろ。行の幅の限りは、元の行の切れ目と
+    // 食い違わない、いちばん広い幅（2行目の後ろに次の語「kkkk」が入らない 27 字の手前：pdf-editor#15）
+    await type(page, 1, "XXXXXXXX ");
+    await caretInRow(page, 1, 14, "after typing");
+    expect((await linesOf((await download(page)).data))[0]).toEqual(["aaaa bbbb cccc dddd eeee", "ffff XXXXXXXX gggg hhhh ", "iiiiiii kkkk llll mmmm ", "nnnn oo pppppp qqqq.", "Other text."]);
+    // 打っている語が行に入らなくなると、語ごと次の行へ移り、キャレットもついていく（9 字目で 27 字になる）
+    await type(page, 1, "WWWWWWWW");
+    await caretInRow(page, 1, 22, "the word still fits");
     await type(page, 1, "W");
-    await caretInRow(page, 2, 13, "the word went to the next line");
+    await caretInRow(page, 2, 9, "the word went to the next line");
     // 行が1つ増えた（下には何もないので、重ならない）。画面は、保存されるバイト列と同じ画
     const saved = (await download(page)).data;
-    expect((await linesOf(saved))[0]).toEqual(["aaaa bbbb cccc dddd eeee", "ffff XX ", "WWWWWWWWWWWWWgggg hhhh ", "iiiiiii kkkk llll mmmm ", "nnnn oo pppppp qqqq.", "Other text."]);
+    expect((await linesOf(saved))[0]).toEqual(["aaaa bbbb cccc dddd eeee", "ffff XXXXXXXX ", "WWWWWWWWWgggg hhhh iiiiiii ", "kkkk llll mmmm nnnn oo ", "pppppp qqqq.", "Other text."]);
     expect(await notice(page).filter({ hasText: "重なりました" }).count()).toBe(0);
     const edited = await picture(page, 1);
     const again = await openEditor({}, saved, 1);
@@ -736,7 +737,7 @@ describe("editing text in place in a real browser", () => {
     await again.context.close();
     // 取り消し：語ごと。2回で、元の画に戻る
     await press(page, 1, `${mod}+z`);
-    await caretInRow(page, 1, 8, "after undoing the word");
+    await caretInRow(page, 1, 14, "after undoing the word");
     await press(page, 1, `${mod}+z`);
     expect(await picture(page, 1)).toBe(original);
     await caretInRow(page, 1, 5, "after undoing everything");
@@ -811,16 +812,16 @@ describe("editing text in place in a real browser", () => {
     const s = await openEditor({ init: NO_PICKER }, paragraphs(), 1);
     const { page } = s;
     const original = await picture(page, 1);
-    // 2行目の hhhh の前で改行：そこから後ろが、次の行から始まる新しい段落になる
-    await page.mouse.click(...(await inRow(page, 1, 10)));
+    // 2行目の gggg の前で改行：そこから後ろが、次の行から始まる新しい段落になる（3行。行の幅の限りは 27 字の手前）
+    await page.mouse.click(...(await inRow(page, 1, 5)));
     await press(page, 1, "Enter");
     await caretInRow(page, 2, 0, "after Enter");
     expect(await outlined(page, 1)).toBe(2);
-    expect((await linesOf((await download(page)).data))[0]).toEqual(["aaaa bbbb cccc dddd eeee", "ffff gggg ", "hhhh iiiiiii kkkk llll ", "mmmm nnnn oo pppppp ", "qqqq.", "Other text."]);
+    expect((await linesOf((await download(page)).data))[0]).toEqual(["aaaa bbbb cccc dddd eeee", "ffff ", "gggg hhhh iiiiiii kkkk ", "llll mmmm nnnn oo pppppp ", "qqqq.", "Other text."]);
     // 段落の頭で Backspace：前の段落とつながる。文が改行の前と同じに戻ったので、改行の前の文書そのものに戻る
     // （core の DocumentEditor.settle）
     await press(page, 1, "Backspace");
-    await caretInRow(page, 1, 10, "after joining");
+    await caretInRow(page, 1, 5, "after joining");
     expect(await outlined(page, 1)).toBe(3);
     expect((await linesOf((await download(page)).data))[0]).toEqual([...RAGGED, "Other text."]);
     expect(await picture(page, 1)).toBe(original);
@@ -1075,7 +1076,8 @@ describe("editing text in place in a real browser", () => {
 
   it("moves the underline and the ground of a word with the word, and shows them before the page is drawn again", async () => {
     // 字形の分かる書体（a・b の幅 6.67、空白 3）の段落（170・158・146）と、下の行（110）。1行目の2つ目の語 "ba" は
-    // 36.34〜49.68。その前に1字打つと、語は 6.67 右へ動き、行の最後の語が次の行へ送られる
+    // 36.34〜49.68。その前に1字打つと、語は 6.67 右へ動く（行の幅の限りは、1行目の後ろに次の語の入らない 111.38 の
+    // 手前：1行目は 101.71 で、折り返さない。pdf-editor#15）
     const A = simple([square(10, 0, 600, 700)]);
     const B = simple([square(20, 0, 560, 700)]);
     const squares = trueTypeFont({ revision: 0x00050000, glyphs: [empty, empty, A, B], advances: [500, 300, 667, 667], cmap: [[3, 1, { 32: 1, 97: 2, 98: 3 }]], post: [".notdef", "space", "a", "b"] });
@@ -1159,7 +1161,7 @@ describe("editing text in place in a real browser", () => {
       expect(shown.apart, `the underline (${width}): the echo shows the underline where the page drawn again has it`).toBeLessThanOrEqual(NEAR);
       const moved = (await download(u.page)).data;
       expect(shapesOf(moved)).toEqual([[43, 169, 56, 169]]);
-      expect((await linesOf(moved))[0]!.map((l) => l.trimEnd())).toEqual(["ab aba ab ba ab", "ba ba ab ba ab ba", "ab ba ab", "ba ab"]);
+      expect((await linesOf(moved))[0]!.map((l) => l.trimEnd())).toEqual(["ab aba ab ba ab ba", "ba ab ba ab ba", "ab ba ab", "ba ab"]);
       // 続けて打つ（前の編集の映しが残っている間でも）：下線は、また動く
       const again = await revision(u.page);
       await u.page.keyboard.type("aa");
