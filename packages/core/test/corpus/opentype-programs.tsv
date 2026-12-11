@@ -1,0 +1,21 @@
+file	descriptor	font	cff	result
+Embedded_font.pdf	14 0	AAAAAA+NotoSansTC-DemiLight	CID-keyed	2→4	ok
+annotation-choice-widget.pdf	61 0	MyriadPro-Regular	name-keyed	846→848	ok
+bug1186827.pdf	4 0	Another	name-keyed	198→200	ok
+doc:arxiv-0ad31fffc534.pdf	603 0	PGDHMC+NimbusRoman-Regular	CID-keyed	27→29	ok
+doc:arxiv-17c921126dd9.pdf	444 0	UBXRSH+NimbusRoman-Regular	CID-keyed	24→26	ok
+doc:arxiv-271c808accf6.pdf	636 0	KKBZXW+NimbusRoman-Regular	CID-keyed	23→25	ok
+doc:arxiv-4b175a9ba7b1.pdf	354 0	JYBGAA+NimbusRoman-Regular	CID-keyed	25→27	ok
+doc:arxiv-77f6688e793a.pdf	677 0	HZPXTL+NimbusRoman-Regular	CID-keyed	25→27	ok
+doc:arxiv-d06b1d747a38.pdf	912 0	MTIYXQ+NimbusRoman-Regular	CID-keyed	24→26	ok
+doc:arxiv-d781df03e4df.pdf	408 0	OJXOIE+NimbusRoman-Regular	CID-keyed	23→25	ok
+doc:arxiv-d868fde8c36f.pdf	281 0	CIYDRF+NimbusRoman-Regular	CID-keyed	24→26	ok
+issue14130.pdf	16 0	MyriadPro-Regular	name-keyed	848→850	ok
+issue215.pdf	371 0	TeXGyrePagella-Regular	name-keyed	1090→1092	ok
+issue5084.pdf	3 0	Generic0-Regular	name-keyed	80→82	ok
+issue5334.pdf	9 0	MyriadPro,Bold	name-keyed	848→850	ok
+issue6782.pdf	11 0	FAAAAJ+FedraSerifAStdMedium	name-keyed	1201→1203	ok
+issue7598.pdf	1 0	Gotham-Bold	name-keyed	491→493	ok
+issue7901.pdf	2 0	TravelingTypewriter	name-keyed	231→233	ok
+issue8480.pdf	12 0	GE Inspira Sans	name-keyed	refused: OpenType: maxp and CFF count the glyphs differently
+issue9915_reduced.pdf	1 0	OCRB--UTS00085OCRB	name-keyed	129→131	ok
