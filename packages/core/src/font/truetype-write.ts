@@ -378,7 +378,92 @@ export function appendTrueTypeGlyphs(data: Uint8Array, glyphs: readonly GlyphToA
     else newLoca.u16(o / 2);
   }
 
+  const metrics = extendMetrics(target, n, written);
+
+  // maxp：字形の数と、輪郭・点・部品の最大
+  const newMaxp = maxp.slice();
+  const mv = new DataView(newMaxp.buffer);
+  mv.setUint16(4, total);
+  if (newMaxp.length >= 32 && mv.getUint32(0) === 0x00010000) {
+    const stats = new Map<Outline, { points: number; contours: number; depth: number }>();
+    const of = (a: (typeof added)[number]): { points: number; contours: number; depth: number } => {
+      const known = stats.get(a.outline);
+      if (known) return known;
+      let r = { points: 0, contours: 0, depth: 0 };
+      if (a.outline.kind === "simple") r = { points: a.outline.contours.reduce((k, c) => k + c.length, 0), contours: a.outline.contours.length, depth: 0 };
+      else if (a.outline.kind === "composite") {
+        for (const c of a.outline.components) {
+          const part = added.find((x) => x.source === a.source && x.gid === c.glyph)!;
+          const s = of(part);
+          r = { points: r.points + s.points, contours: r.contours + s.contours, depth: Math.max(r.depth, s.depth + 1) };
+        }
+        mv.setUint16(28, Math.max(mv.getUint16(28), a.outline.components.length));
+      }
+      stats.set(a.outline, r);
+      return r;
+    };
+    for (const a of added) {
+      const s = of(a);
+      if (a.outline.kind === "simple") {
+        mv.setUint16(6, Math.max(mv.getUint16(6), s.points));
+        mv.setUint16(8, Math.max(mv.getUint16(8), s.contours));
+      } else if (a.outline.kind === "composite") {
+        mv.setUint16(10, Math.max(mv.getUint16(10), s.points));
+        mv.setUint16(12, Math.max(mv.getUint16(12), s.contours));
+        mv.setUint16(30, Math.max(mv.getUint16(30), s.depth));
+      }
+    }
+  }
+
+  // head：字形の範囲・loca の形式
+  const newHead = head.slice();
+  const dv = new DataView(newHead.buffer);
+  for (const w of written) {
+    if (!w.bbox) continue;
+    dv.setInt16(36, Math.min(dv.getInt16(36), w.bbox[0]!));
+    dv.setInt16(38, Math.min(dv.getInt16(38), w.bbox[1]!));
+    dv.setInt16(40, Math.max(dv.getInt16(40), w.bbox[2]!));
+    dv.setInt16(42, Math.max(dv.getInt16(42), w.bbox[3]!));
+  }
+  dv.setInt16(50, useLong ? 1 : 0);
+
+  const tables = new Map<string, Uint8Array>();
+  for (const tag of tableTags(data)) {
+    const t = target.table(tag);
+    if (t) tables.set(tag, t);
+  }
+  for (const tag of ["hdmx", "LTSH", "DSIG"]) tables.delete(tag);
+  tables.set("glyf", newGlyf.done());
+  tables.set("loca", newLoca.done());
+  for (const [tag, table] of metrics) tables.set(tag, table);
+  tables.set("maxp", newMaxp);
+  tables.set("head", newHead);
+  const post = target.table("post");
+  // 名前：頼まれた名前、なければ取り寄せ元の名前、それもなければ "glyph<番号>"（同じ名前の .notdef を増やさない）
+  if (post) {
+    const names = new Map<number, string>();
+    added.forEach((a, i) => {
+      const own = a.source?.glyphNames?.[a.gid];
+      names.set(n + i, own && own !== ".notdef" ? own : `glyph${n + i}`);
+    });
+    glyphs.forEach((g, i) => g.name && names.set(gids[i]!, g.name));
+    tables.set("post", extendPost(post, n, [...names], total));
+  }
+  const additions = glyphs.flatMap((g, i) => (g.codes ?? []).map((c) => ({ ...c, gid: gids[i]! })));
+  if (additions.length > 0) tables.set("cmap", extendCmap(target.table("cmap"), target, additions));
+  return { data: writeSfnt(data, tables), gids, advances: gids.map((g) => written[g - n]!.advance), unitsPerEm };
+}
+
+/**
+ * hmtx・hhea（とあれば vhea・vmtx）に、書き足す字形 written（n 番から順に）の寸法を足した表。前からの字形の値は同じで、
+ * すべての字形を送り幅つきにする（TrueType と、CFF の OpenType で同じ）
+ */
+export function extendMetrics(target: Sfnt, n: number, written: readonly { readonly advance: number; readonly lsb: number; readonly bbox: readonly number[] | null }[]): Map<string, Uint8Array> {
   // hmtx・hhea：書き足す字形には送り幅が要るので、すべての字形を送り幅つきにする（前からの値は同じ）
+  const hhea = target.table("hhea");
+  const hmtx = target.table("hmtx");
+  if (!hhea || hhea.length < 36 || !hmtx) throw new FontFormatError("sfnt: hhea or hmtx is missing");
+  const total = n + written.length;
   const hb = new Bytes(hhea, "TrueType hhea");
   const numberOfHMetrics = hb.u16(34);
   const mb = new Bytes(hmtx, "TrueType hmtx");
@@ -439,95 +524,27 @@ export function appendTrueTypeGlyphs(data: Uint8Array, glyphs: readonly GlyphToA
     newVhea = vhea.slice();
     new DataView(newVhea.buffer).setUint16(34, total);
   }
-
-  // maxp：字形の数と、輪郭・点・部品の最大
-  const newMaxp = maxp.slice();
-  const mv = new DataView(newMaxp.buffer);
-  mv.setUint16(4, total);
-  if (newMaxp.length >= 32 && mv.getUint32(0) === 0x00010000) {
-    const stats = new Map<Outline, { points: number; contours: number; depth: number }>();
-    const of = (a: (typeof added)[number]): { points: number; contours: number; depth: number } => {
-      const known = stats.get(a.outline);
-      if (known) return known;
-      let r = { points: 0, contours: 0, depth: 0 };
-      if (a.outline.kind === "simple") r = { points: a.outline.contours.reduce((k, c) => k + c.length, 0), contours: a.outline.contours.length, depth: 0 };
-      else if (a.outline.kind === "composite") {
-        for (const c of a.outline.components) {
-          const part = added.find((x) => x.source === a.source && x.gid === c.glyph)!;
-          const s = of(part);
-          r = { points: r.points + s.points, contours: r.contours + s.contours, depth: Math.max(r.depth, s.depth + 1) };
-        }
-        mv.setUint16(28, Math.max(mv.getUint16(28), a.outline.components.length));
-      }
-      stats.set(a.outline, r);
-      return r;
-    };
-    for (const a of added) {
-      const s = of(a);
-      if (a.outline.kind === "simple") {
-        mv.setUint16(6, Math.max(mv.getUint16(6), s.points));
-        mv.setUint16(8, Math.max(mv.getUint16(8), s.contours));
-      } else if (a.outline.kind === "composite") {
-        mv.setUint16(10, Math.max(mv.getUint16(10), s.points));
-        mv.setUint16(12, Math.max(mv.getUint16(12), s.contours));
-        mv.setUint16(30, Math.max(mv.getUint16(30), s.depth));
-      }
-    }
-  }
-
-  // head：字形の範囲・loca の形式
-  const newHead = head.slice();
-  const dv = new DataView(newHead.buffer);
-  for (const w of written) {
-    if (!w.bbox) continue;
-    dv.setInt16(36, Math.min(dv.getInt16(36), w.bbox[0]!));
-    dv.setInt16(38, Math.min(dv.getInt16(38), w.bbox[1]!));
-    dv.setInt16(40, Math.max(dv.getInt16(40), w.bbox[2]!));
-    dv.setInt16(42, Math.max(dv.getInt16(42), w.bbox[3]!));
-  }
-  dv.setInt16(50, useLong ? 1 : 0);
-
-  const tables = new Map<string, Uint8Array>();
-  for (const tag of tableTags(data)) {
-    const t = target.table(tag);
-    if (t) tables.set(tag, t);
-  }
-  for (const tag of ["hdmx", "LTSH", "DSIG"]) tables.delete(tag);
-  tables.set("glyf", newGlyf.done());
-  tables.set("loca", newLoca.done());
-  tables.set("hmtx", newHmtx.done());
-  tables.set("hhea", newHhea);
-  tables.set("maxp", newMaxp);
-  tables.set("head", newHead);
+  const out = new Map<string, Uint8Array>([
+    ["hmtx", newHmtx.done()],
+    ["hhea", newHhea],
+  ]);
   if (newVhea && newVmtx) {
-    tables.set("vhea", newVhea);
-    tables.set("vmtx", newVmtx);
+    out.set("vhea", newVhea);
+    out.set("vmtx", newVmtx);
   }
-  const post = target.table("post");
-  // 名前：頼まれた名前、なければ取り寄せ元の名前、それもなければ "glyph<番号>"（同じ名前の .notdef を増やさない）
-  if (post) {
-    const names = new Map<number, string>();
-    added.forEach((a, i) => {
-      const own = a.source?.glyphNames?.[a.gid];
-      names.set(n + i, own && own !== ".notdef" ? own : `glyph${n + i}`);
-    });
-    glyphs.forEach((g, i) => g.name && names.set(gids[i]!, g.name));
-    tables.set("post", extendPost(post, n, [...names], total));
-  }
-  const additions = glyphs.flatMap((g, i) => (g.codes ?? []).map((c) => ({ ...c, gid: gids[i]! })));
-  if (additions.length > 0) tables.set("cmap", extendCmap(target.table("cmap"), target, additions));
-  return { data: writeSfnt(data, tables), gids, advances: gids.map((g) => written[g - n]!.advance), unitsPerEm };
+  return out;
+
 }
 
 /** 目次にある表の名前（目次の順） */
-function tableTags(data: Uint8Array): string[] {
+export function tableTags(data: Uint8Array): string[] {
   const b = new Bytes(data, "TrueType");
   const count = b.u16(4);
   return Array.from({ length: count }, (_, i) => b.tag(12 + i * 16));
 }
 
 /** post に、書き足した字形の名前を足す。形式 1 は形式 2 にする（名前は同じ）。形式 3（名前なし）はそのまま */
-function extendPost(post: Uint8Array, n: number, names: readonly (readonly [number, string | undefined])[], total: number): Uint8Array {
+export function extendPost(post: Uint8Array, n: number, names: readonly (readonly [number, string | undefined])[], total: number): Uint8Array {
   const b = new Bytes(post, "TrueType post");
   const version = b.u32(0);
   if (version !== 0x00010000 && version !== 0x00020000) return post;

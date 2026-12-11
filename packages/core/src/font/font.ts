@@ -508,7 +508,8 @@ function compositeFont(doc: PdfDocument, dict: PdfDict, programs: FontProgramCac
     drawnAlike: () => true,
     trueType:
       sfnt && program?.format === "TrueType" && gidOf && glyfPresence(sfnt) ? { sfnt, glyph: (g: FontGlyph) => (g.cid === undefined ? 0 : gidOf(g.cid)) } : null,
-    cff: program?.format === "CFF" && program.cff.cids && gidOf ? { cff: program.cff, glyph: (g: FontGlyph) => (g.cid === undefined ? 0 : gidOf(g.cid)) } : null,
+    // CFF の字形（CID-keyed は文字集合で、名前で引く CFF は CID がそのままグリフ番号で引く。OpenType の中の CFF も）
+    cff: (program?.format === "CFF" || program?.format === "OpenType") && program.cff && gidOf ? { cff: program.cff, glyph: (g: FontGlyph) => (g.cid === undefined ? 0 : gidOf(g.cid)) } : null,
     type1: null,
   };
 }

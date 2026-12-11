@@ -56,6 +56,9 @@
       fontTools との突き合わせの道具は、/Type を書いていないフォント記述子（古い pdfTeX の出力）も見るようにした（前は
       見落とし、その Type 1 は突き合わせから漏れていた）。
 - [ ] 同：Type 3・OpenType（FontFile3 の OpenType）・Identity でない CMap の合成フォント
+      CFF の輪郭の OpenType の合成フォント（CIDFontType0。CIDFontType0C と名乗るものも）は済んだ（`opentype-write.ts`。
+      docs/decisions.md 2026-12-11）。残りは、単純フォントの OpenType・CIDFontType2 の OpenType・Type 3・Identity でない
+      CMap（コーパスでは、Identity でない CMap の書体はどれも埋め込まれていない）
 - [x] 字の取り寄せ先：同じ文書の同じ書体の別の埋め込み（`src/edit/sources.ts`）
       同じ書体とみなすのは、名前・unitsPerEm・head の版と日時が同じで、どちらにもある字の輪郭と送り幅がすべて同じもの
       （コーパスには、同じ名前で太さ・傾きの違うもの、版の違うものがある）。字形は、表示するソフトがそのコードで描く

@@ -23,6 +23,7 @@ import { parseCMap } from "../font/cmap";
 import { parseSfnt, type Sfnt } from "../font/sfnt";
 import { appendTrueTypeGlyphs, type GlyphToAdd } from "../font/truetype-write";
 import { appendCffGlyphs, type CffGlyphToAdd } from "../font/cff-write";
+import { appendOpenTypeGlyphs } from "../font/opentype-write";
 import { cffGlyphOutline, trueTypeGlyphOutline, type GlyphOutline } from "../font/outline";
 import { parseType1, type Type1Program } from "../font/type1";
 import { macRomanCode, pdfiumCmap, pdfiumGlyphs, pdfjsCmap, pdfjsGlyphs, popplerCmap, popplerGlyphs, type SimpleTrueType } from "../font/viewers";
@@ -202,10 +203,15 @@ function compareViewers(before: SimpleTrueType, after: SimpleTrueType, used: Rea
   return null;
 }
 
-/** フォントのプログラム：FontFile2（TrueType の輪郭）か、FontFile3 の Type1C・CIDFontType0C（CFF）か、FontFile（Type 1） */
+/**
+ * フォントのプログラム：FontFile2（TrueType の輪郭）か、FontFile3 の Type1C・CIDFontType0C（CFF）か、CFF の輪郭の
+ * OpenType（FontFile3 の OpenType、CIDFontType0C などと名乗る OpenType、FontFile2 の OpenType）か、FontFile（Type 1）
+ */
 type Program =
   | { readonly kind: "TrueType"; readonly key: "FontFile2"; readonly stream: PdfStream; readonly data: Uint8Array; readonly sfnt: Sfnt }
   | { readonly kind: "CFF"; readonly key: "FontFile3"; readonly stream: PdfStream; readonly data: Uint8Array; readonly cff: Cff }
+  /** cff は、sfnt の CFF の表 */
+  | { readonly kind: "OpenType"; readonly key: "FontFile2" | "FontFile3"; readonly stream: PdfStream; readonly data: Uint8Array; readonly sfnt: Sfnt; readonly cff: Cff }
   | {
       readonly kind: "Type1";
       readonly key: "FontFile";
@@ -227,17 +233,29 @@ function program(doc: PdfDocument, descriptor: PdfDict): Program {
       throw new EditError(`the font program cannot be read: ${e.message}`);
     }
   };
+  /** CFF の輪郭の OpenType（sfnt の版が OTTO で、CFF の表がある） */
+  const openType = (key: "FontFile2" | "FontFile3", stream: PdfStream, data: Uint8Array): Program | null => {
+    if (String.fromCharCode(...data.subarray(0, 4)) !== "OTTO") return null;
+    const sfnt = parseSfnt(data);
+    const table = sfnt.table("CFF ");
+    if (!table) throw new EditError("the OpenType program has no CFF outlines");
+    return { kind: "OpenType", key, stream, data, sfnt, cff: parseCff(table) };
+  };
   const ff2 = doc.resolve(descriptor.get("FontFile2"));
   if (ff2 instanceof PdfStream) {
     const data = read(ff2);
+    const ot = openType("FontFile2", ff2, data);
+    if (ot) return ot;
     const sfnt = parseSfnt(data);
-    if (sfnt.version === "OTTO" || !sfnt.table("glyf")) throw new EditError("the font program has no TrueType outlines");
+    if (!sfnt.table("glyf")) throw new EditError("the font program has no TrueType outlines");
     return { kind: "TrueType", key: "FontFile2", stream: ff2, data, sfnt };
   }
   const ff3 = doc.resolve(descriptor.get("FontFile3"));
   const subtype = ff3 instanceof PdfStream ? nameOf(doc.resolve(ff3.dict.get("Subtype"))) : null;
-  if (ff3 instanceof PdfStream && (subtype === "Type1C" || subtype === "CIDFontType0C")) {
+  if (ff3 instanceof PdfStream && (subtype === "Type1C" || subtype === "CIDFontType0C" || subtype === "OpenType")) {
     const data = read(ff3);
+    const ot = openType("FontFile3", ff3, data);
+    if (ot) return ot;
     if (data[0] !== 1) throw new EditError("the font program is not a CFF program");
     return { kind: "CFF", key: "FontFile3", stream: ff3, data, cff: parseCff(data) };
   }
@@ -269,7 +287,7 @@ function newDescriptor(doc: PdfDocument, descriptor: PdfDict, prog: Program, dat
   const map = new Map(prog.stream.dict.map);
   for (const key of ["Filter", "DecodeParms", "Length", "DL", "F", "FFilter", "FDecodeParms"]) map.delete(key);
   map.set("Filter", new PdfName("FlateDecode"));
-  if (prog.kind === "TrueType") map.set("Length1", data.length);
+  if (prog.key === "FontFile2") map.set("Length1", data.length);
   if (prog.kind === "Type1") {
     if (!lengths) throw new EditError("the Type 1 program has no lengths");
     map.set("Length1", lengths.length1);
@@ -393,7 +411,7 @@ function appendGlyphs(prog: Program, additions: readonly { readonly glyph: Sourc
       ...(a.glyph.format === "CFF" ? { source: a.glyph.cff, gid: a.glyph.gid } : { outline: glyphOutline(a.glyph) }),
       ...(prog.cff.ros ? { cid: a.cid! } : { name: a.name }),
     }));
-    const r = appendCffGlyphs(prog.data, glyphs);
+    const r = prog.kind === "OpenType" ? appendOpenTypeGlyphs(prog.data, glyphs) : appendCffGlyphs(prog.data, glyphs);
     // 書き足した字形は Font DICT 0 の単位
     const unit = (prog.cff.fontMatrices[0] ?? prog.cff.fontMatrix)[0]!;
     return { data: r.data, gids: r.gids, widths: r.advances.map((w) => Math.round(w * unit * 1000 * 1000) / 1000) };
@@ -442,6 +460,9 @@ function extendSimple(doc: PdfDocument, fontRef: PdfRef, dict: PdfDict, addition
   const descriptor = asDict(doc.resolve(dict.get("FontDescriptor")));
   if (!descriptor) throw new EditError("the font has no descriptor");
   const prog = program(doc, descriptor);
+  // 単純フォントの OpenType は、コードから字形を引く表（cmap か、CFF の組み込みのエンコーディングか）が表示するソフトで
+  // 違うので、まだ書き足さない
+  if (prog.kind === "OpenType") throw new EditError("simple fonts with OpenType programs are not extended yet");
   const flags = numberOf(doc.resolve(descriptor.get("Flags"))) ?? 0;
   const symbolic = (flags & 4) !== 0 && (flags & 32) === 0;
   if ((prog.kind === "TrueType") !== (nameOf(doc.resolve(dict.get("Subtype"))) === "TrueType")) throw new EditError("the font type and its program do not match");
@@ -636,10 +657,12 @@ function extendComposite(doc: PdfDocument, fontRef: PdfRef, dict: PdfDict, addit
   const descriptor = asDict(doc.resolve(cidFont.get("FontDescriptor")));
   if (!descriptor) throw new EditError("the font has no descriptor");
   const prog = program(doc, descriptor);
-  if (prog.kind === "Type1" || (prog.kind === "TrueType") !== (cidType === "CIDFontType2") || (prog.kind === "CFF" && !prog.cff.ros)) throw new EditError("the CID font and its program do not match");
+  // CIDFontType0 は CFF（OpenType の中の CFF も）。名前で引く CFF は、CID がそのままグリフ番号（§9.7.4.2）
+  if (prog.kind === "Type1" || (prog.kind === "TrueType") !== (cidType === "CIDFontType2")) throw new EditError("the CID font and its program do not match");
+  const cidKeyed = prog.kind !== "TrueType" && prog.cff.ros !== null;
 
   const map = doc.resolve(cidFont.get("CIDToGIDMap"));
-  const identity = prog.kind === "CFF" || map === undefined || map === null || nameOf(map) === "Identity";
+  const identity = prog.kind !== "TrueType" || map === undefined || map === null || nameOf(map) === "Identity";
   let gidMap: Uint8Array | null = null;
   if (!identity) {
     if (!(map instanceof PdfStream)) throw new EditError("the /CIDToGIDMap cannot be read");
@@ -654,13 +677,13 @@ function extendComposite(doc: PdfDocument, fontRef: PdfRef, dict: PdfDict, addit
   // Identity ならグリフ番号、CIDToGIDMap があればその表の終わりの後ろ
   const dw = numberOf(doc.resolve(cidFont.get("DW"))) ?? 1000;
   const ownCid = (gid: number): number => {
-    if (prog.kind === "CFF") return prog.cff.cids![gid] ?? -1;
+    if (cidKeyed) return prog.cff.cids![gid] ?? -1;
     if (identity) return gid;
     for (let c = 0; c * 2 + 1 < gidMap!.length; c++) if (((gidMap![c * 2]! << 8) | gidMap![c * 2 + 1]!) === gid) return c;
     return -1;
   };
   const fresh = additions.filter((a) => !a.glyph.own);
-  let cfNext = prog.kind === "CFF" ? Math.max(0, ...prog.cff.cids!) + 1 : 0;
+  let cfNext = cidKeyed ? Math.max(0, ...prog.cff.cids!) + 1 : 0;
   const cffCids = fresh.map(() => {
     while (used.has(cfNext)) cfNext++;
     return cfNext++;
@@ -688,7 +711,7 @@ function extendComposite(doc: PdfDocument, fontRef: PdfRef, dict: PdfDict, addit
     const gid = appendedFresh.gids[k]!;
     gidsOf.push(gid);
     widths.push(appendedFresh.widths[k]!);
-    if (prog.kind === "CFF") cids.push(cffCids[k]!);
+    if (cidKeyed) cids.push(cffCids[k]!);
     else if (identity) cids.push(gid);
     else {
       while (used.has(next)) next++;
