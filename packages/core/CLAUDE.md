@@ -149,6 +149,14 @@
   （`moved`）で言い表せない結果は `scattered`：`moved` を返さない（画面は、映さずに描き直す）。
   単体は `test/flow.test.ts` の「the flows of a page, decided together」、コーパスは `ledger-corpus.gate.test.ts`
   （2つの段落を直す順によらないか。基準 `test/corpus/ledger-0.tsv`）。
+- ページごとの写し（`sheets.ts`。設計は `docs/decisions.md` の「ページをまたぐ流れの設計」）。ページに収まらない分を
+  続きのページに載せるための道具：どのページの内容も、原本（1つ）から、載らないものを消して作る（`deriveSheet`）。
+  守ること：描く命令を、別のコンテンツへ写して作り直さない（残したものは、元と同じ状態の中で、元と同じ命令が描く）。
+  消したものは、文書に残さない（隠すだけにしない）。消すと残したものの描かれ方が変わる組（字の形での切り抜きと、
+  その中に描くもの）は、分けない。作ったら、読み直して確かめる（`verifySheet`：載せたものが、同じ並び・1ビットも
+  違わない位置。ほかのものはない）。単体は `test/sheets.test.ts`、コーパスは `sheets-corpus.external.gate.test.ts`
+  （ページを2つに分けて、読み直し・qpdf・poppler の画で確かめる。基準 `test/corpus/sheets-0.tsv`。画の比べ方を
+  変えたら、「わざと間違えた画を見つけられる数」（`caught`・`noticed`）が落ちないことを見る）。
 - 組んだ段落は、`DocumentEditor` が字の番号で覚える（`Reading.composed`：行ごとの字・組みの形・選んだ切れ目・広げ方・
   足した行・行の中に溶けた「組みが選んだ切れ目」・ベースライン・隙間の場所）。読み直すたびに推定へ当て直す
   （`relineText`・`withGaps`）：推定が組んだ後の行を別に読んでも、直している段落は組んだとおりに読む。組みで決めた

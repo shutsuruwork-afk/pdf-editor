@@ -27,9 +27,10 @@
 
 import type { ContentOp } from "../content/parse";
 import { PdfError } from "../errors";
+import { deflate } from "../filters";
 import type { FontGlyph } from "../font/font";
 import { isDelimiter, isWhitespace } from "../lexer";
-import { PdfString, type PdfObject } from "../objects";
+import { PdfDict, PdfName, PdfStream, PdfString, type PdfObject } from "../objects";
 import { adjustAdvance, glyphAdvance, type TextChar, type TextRun } from "../text/extract";
 import { sameColor, type Color } from "../text/color";
 import { formatName, formatNumber, formatString } from "../writer";
@@ -75,6 +76,15 @@ export interface PlacedGlyph {
 export type RunPatches = ReadonlyMap<TextRun, readonly PlacedGlyph[]>;
 
 type Item = Uint8Array | number;
+
+/** 書き換えたコンテンツのストリーム。辞書は元のものから、符号化に関わる項目を除いて Flate にする */
+export function contentStream(dict: PdfDict, data: Uint8Array): PdfStream {
+  const map = new Map(dict.map);
+  for (const key of ["Filter", "DecodeParms", "Length", "DL", "F", "FFilter", "FDecodeParms"]) map.delete(key);
+  map.set("Filter", new PdfName("FlateDecode"));
+  // 速い圧縮：字を打つたびに作り直すので（図形の多いページでは、ふつうの圧縮が編集1回の半分を占めた）
+  return new PdfStream(new PdfDict(map), deflate(data, { fast: true }), 0);
+}
 
 /** 元の字を、そのままの位置に置く */
 export function originalGlyphs(run: TextRun, chars: readonly TextChar[]): PlacedGlyph[] {
