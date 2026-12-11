@@ -160,11 +160,9 @@ const REFUSED: Record<ReflowProblem, string> = {
   clip: "この段落は行ごとに切り抜いて描かれているため",
   size: "字の大きさの違う段落（見出し・柱と本文など）どうしはつなげないため",
 };
-const refused = (problem: ReflowProblem) => `${REFUSED[problem]}、改行や行をまたぐ編集はできません（行の中の文字は書き換えられます）。`;
 
 const CANNOT = "この箇所は、ほかを変えずに書き換えることができないため、編集しませんでした。";
-const OVERLAP = "行が増えて、下にある文字や図に重なりました";
-/** 後ろに続くものを、送りきれなかった理由（足した行が、下のものに重なったとき） */
+/** 後ろに続くものを、送りきれない理由（足した行が、下のものに重なるとき） */
 const HELD: Record<NonNullable<EditResult["held"]>, string> = {
   page: "後ろに続くものを、ページの下の端より先へは送れません",
   container: "後ろに続くものを、伸ばせない囲み（曲線の枠・画像）や切り抜きの外へは送れません",
@@ -175,12 +173,14 @@ const HELD: Record<NonNullable<EditResult["held"]>, string> = {
   unwritable: "この文書の文字の描き方では、後ろに続く行を送れません",
 };
 /**
- * 足した行が収まらなかったときの知らせ（収まっていれば null）：下のものに重なった（送りきれなかった理由を添える）か、
- * ページの外に出た（描いても見えない）。送りきれなくても、空いた所に収まっていれば、知らせない
+ * 断った編集の知らせ（EditResult.refused）。"room" は、行が増えて、足した行が収まらない：下のものに重なる（後ろを
+ * 送りきれない理由を添える）か、ページの外に出る。収まらない編集は、文書を変えずに断る（ユーザーの決定：
+ * docs/decisions.md の「収まらない編集は断る」）。ほかは、段落として組み直せない理由
  */
-const crowded = (result: EditResult): string | null => {
-  if (result.overlap) return `${OVERLAP}${result.held ? `（${HELD[result.held]}）` : ""}。${result.outside ? "ページの外にはみ出した行もあります。" : ""}`;
-  return result.outside ? "行が増えて、ページの外にはみ出しました。" : null;
+const refused = (result: EditResult): string => {
+  if (result.refused !== "room") return `${REFUSED[result.refused!]}、改行や行をまたぐ編集はできません（行の中の文字は書き換えられます）。`;
+  if (result.overlap) return `行が増えると、下にある文字や図に重なるため、編集しませんでした${result.held ? `（${HELD[result.held]}）` : ""}。`;
+  return "行が増えると、ページの外にはみ出すため、編集しませんでした。";
 };
 
 /** 字に付いた飾りを、字と一緒に動かしきれなかったときの知らせ（EditResult.left） */
@@ -330,12 +330,11 @@ export class EditSession {
   }
 
   /**
-   * 編集の後の知らせ：足した行が収まらなかったこと（重なり・はみ出しと、その理由）、字に付いた飾りを動かしきれ
-   * なかったことと、似た書体で補った字（小さく）
+   * 編集の後の知らせ：字に付いた飾りを動かしきれなかったことと、似た書体で補った字（小さく）
    */
   private told(result: EditResult): Notice | null {
     const used = result.similar ?? [];
-    const full = [crowded(result), (result.left ?? 0) > 0 ? LEFT : null].filter((x) => x !== null).join("");
+    const full = (result.left ?? 0) > 0 ? LEFT : "";
     if (full) return this.say(used.length > 0 ? `${full}${similarNotice(used)}` : full);
     return used.length > 0 ? this.say(similarNotice(used), "info") : null;
   }
@@ -522,7 +521,7 @@ export class EditSession {
       const locked = origin.locked ?? page.lines[to.line]!.locked;
       return this.set({ notice: this.say(locked ? LOCKED[locked] : CANNOT) });
     }
-    if (result.refused) return this.set({ notice: this.say(refused(result.refused)) });
+    if (result.refused) return this.set({ notice: this.say(refused(result)) });
     if (result.rejected.length > 0) {
       return this.supply(result, similar, () => this.snapshot.selection === sel && this.pending === pending, (allow) => this.apply(pageIndex, change, kind, allow));
     }
@@ -688,7 +687,7 @@ export class EditSession {
       // 入れられなかった：消したままに戻す。書体にない字なら、字形を取り寄せて、もう一度
       this.editor.redo();
       if (result && !result.refused) return this.supply(result, similar, () => this.pending === pending, (allow) => this.refill(pending, text, allow));
-      return this.set({ notice: this.say(!result ? CANNOT : refused(result.refused!)) });
+      return this.set({ notice: this.say(!result ? CANNOT : refused(result)) });
     }
     this.done.pop();
     const after = this.page(pending.page);

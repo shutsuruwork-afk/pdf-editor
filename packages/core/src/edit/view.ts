@@ -9,7 +9,7 @@ import type { Matrix } from "../text/extract";
 import type { Vector } from "../text/layout";
 import type { FontEncoders } from "./encode";
 import type { EditableLine } from "./line";
-import { planParagraphEdit, type ParagraphPage, type ParagraphPlan, type Position } from "./paragraph";
+import { lacksRoom, planParagraphEdit, widestPlan, type ParagraphPage, type ParagraphPlan, type Position } from "./paragraph";
 
 /** 写しの字：描くのに要るものだけ */
 export interface ViewChar {
@@ -221,6 +221,11 @@ export function caretPalette(page: ViewSource & ParagraphPage, line: number, ind
 export interface CaretRoom {
   readonly limit: number;
   readonly anchor: "start" | "center" | "end" | "justify";
+  /**
+   * 幅を越えて足す字は、断られる：行が増え、足す行が収まらない（ほかのものに重なる・ページの外へ出る。
+   * EditResult.refused の "room"）。画面は、その字を先に映さない（映すと、断られて消える）
+   */
+  readonly full?: boolean;
 }
 
 /** 幅を確かめる、足す字の数の上限（2 のべき） */
@@ -230,7 +235,8 @@ const ROOM_PROBES = 32;
  * キャレット pos に、字 probe（行の向きの送り advance）を足していったとき、段落のほかの行が変わらず、キャレットの行が
  * 足した幅だけ伸びる（両端ぞろえの最後でない行は、両端が変わらない）、いちばん大きい幅。段落の組み直しを、文書に
  * 書かずに試して決める（planParagraphEdit。編集と同じ組み方）。段落として組み直せない行は、行の中の編集（折り返さ
- * ない。寄せは始まり）として、上限まで。足して1字でも折り返すなら、幅は 0
+ * ない。寄せは始まり）として、上限まで。足して1字でも折り返すなら、幅は 0。
+ * 幅を1字越えた編集が断られるか（full）は、編集と同じ計画（後ろを送る。重なれば広げて組む：widestPlan）で確かめる
  */
 export function caretRoom(page: ParagraphPage, pos: Position, encoders: FontEncoders, probe: string, advance: number): CaretRoom | null {
   const line = page.lines[pos.line];
@@ -272,10 +278,11 @@ export function caretRoom(page: ParagraphPage, pos: Position, encoders: FontEnco
     if (!fits(k)) break;
     fit = k;
   }
-  if (fit === 0) return { limit: 0, anchor: "start" };
   // 2 のべきの間を詰める
   for (let step = fit / 2; step >= 1 && fit < ROOM_PROBES; step /= 2) if (fits(fit + step)) fit += step;
-  return { limit: fit * advance, anchor: anchor ?? "start" };
+  /** 幅を1字越えた編集は、足す行が収まらずに断られるか */
+  const full = fit < ROOM_PROBES && lacksRoom(widestPlan((widen) => planParagraphEdit(page, pos, pos, probe.repeat(fit + 1), encoders, 0, widen ? { widen: true } : {})).plan);
+  return { limit: fit * advance, anchor: fit === 0 ? "start" : (anchor ?? "start"), ...(full ? { full: true } : {}) };
 }
 
 const NONE: readonly number[] = [];

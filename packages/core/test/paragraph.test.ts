@@ -55,6 +55,17 @@ const type = (editor: DocumentEditor, before: string, text: string, offset = 0):
 /** 字（空白でないもの）と位置 */
 const ink = (editor: DocumentEditor) => editor.page(0).text.chars.filter((c) => c.text.trim() !== "").map((c) => [c.text, Math.round(c.matrix[4] * 1e6) / 1e6, Math.round(c.matrix[5] * 1e6) / 1e6]);
 
+/**
+ * 足した行が収まらない編集は、文書を変えずに断る（refused "room"。docs/decisions.md の「収まらない編集は断る」）：
+ * 収まらない様子（why）を返し、内容・版は、元のまま
+ */
+const refuses = (editor: DocumentEditor, edit: () => EditResult, why: Partial<EditResult>, message?: string): void => {
+  const state = () => [contentOf(editor), editor.revision, editor.canUndo];
+  const before = state();
+  expect(edit(), message).toMatchObject({ changed: false, refused: "room", ...why });
+  expect(state(), message).toEqual(before);
+};
+
 // 幅 24 字（144pt。100〜244）の、右をそろえない段落。どの行も、次の行の最初の語は入らない
 const RAGGED = ["aaaa bbbb cccc dddd eeee", "ffff gggg hhhh iiiiiii", "kkkk llll mmmm nnnn oo", "pppppp qqqq."];
 
@@ -162,29 +173,34 @@ describe("editing a paragraph: rewrapping", () => {
     expect(editor.canUndo).toBe(false);
   });
 
-  it("adds lines below the paragraph when it grows, and tells when they run into what cannot be sent on", () => {
+  it("adds lines below the paragraph when it grows, and refuses when they would run into what cannot be sent on", () => {
     // 下に続くものを送る・送らない（test/flow.test.ts）は別に確かめる。ここでは、動かせないもの（パターンで引いた
     // 罫線：パターンは、線を動かしても動かない）に当たる行
     const below = "/Pattern CS /P1 SCN 100 654 m 244 654 l S";
-    for (const [rest, overlap] of [["", false], [below, true]] as const) {
-      const editor = open(`${stack(100, 700, RAGGED)} ${rest}`);
-      const r = insert(editor, "qqqq.", " rrrr ssss tttt uuuu", 5);
-      expect(r).toMatchObject({ changed: true, added: 1, overlap, sent: 0 });
-      expect(r.held).toBe(rest ? "fixed" : undefined);
-      expect(read(editor)[0]).toEqual([...RAGGED.slice(0, 3), "pppppp qqqq. rrrr ssss ", "tttt uuuu"]);
-      // 足した行は、最後の行の下に、同じ行送りで
-      expect(where(editor, "tttt")).toEqual([100, 652]);
-      // 足した行は覚えている：行を足さない次の編集でも、重なっている間は知らせる
-      expect(replace(editor, "aaaa", "aaa")).toMatchObject({ changed: true, added: 0, overlap });
-      expect(type(editor, "bbbb", "b")).toEqual({ line: 0, index: 5 });
-      // 足した行がなくなれば、知らせない
-      const page = editor.page(0);
-      expect(page.edit(find(page, " rrrr"), find(page, "uuuu", 4), "")).toMatchObject({ changed: true, added: 0, overlap: false });
-      expect(read(editor)[0]).toEqual(["aaa bbbbb cccc dddd eeee", ...RAGGED.slice(1)]);
-    }
+    const editor = open(stack(100, 700, RAGGED));
+    const r = insert(editor, "qqqq.", " rrrr ssss tttt uuuu", 5);
+    expect(r).toMatchObject({ changed: true, added: 1, overlap: false, sent: 0 });
+    expect(r.held).toBeUndefined();
+    expect(read(editor)[0]).toEqual([...RAGGED.slice(0, 3), "pppppp qqqq. rrrr ssss ", "tttt uuuu"]);
+    // 足した行は、最後の行の下に、同じ行送りで
+    expect(where(editor, "tttt")).toEqual([100, 652]);
+    expect(replace(editor, "aaaa", "aaa")).toMatchObject({ changed: true, added: 0, overlap: false });
+    expect(type(editor, "bbbb", "b")).toEqual({ line: 0, index: 5 });
+    const page = editor.page(0);
+    expect(page.edit(find(page, " rrrr"), find(page, "uuuu", 4), "")).toMatchObject({ changed: true, added: 0, overlap: false });
+    expect(read(editor)[0]).toEqual(["aaa bbbbb cccc dddd eeee", ...RAGGED.slice(1)]);
+    // 足す行が、動かせない罫線に重なる：何も変えずに断る。行が増えない編集は、できる
+    const held = open(`${stack(100, 700, RAGGED)} ${below}`);
+    refuses(held, () => insert(held, "qqqq.", " rrrr ssss tttt uuuu", 5), { overlap: true, held: "fixed" });
+    expect(insert(held, "qqqq.", " rrrr ssss", 5)).toMatchObject({ changed: true, added: 0, overlap: false });
+    // 1字ずつ打つと、収まる字までは入り（行を足すと重なるなら、段の内の限りまで行を広げる：下の検査）、行が
+    // 増える字で断る
+    const at = type(held, "ssss", " ttt", 4);
+    refuses(held, () => held.page(0).edit(at, at, "t"), { overlap: true, held: "fixed" });
+    expect(read(held)[0]).toEqual([...RAGGED.slice(0, 3), "pppppp qqqq. rrrr ssss ttt"]);
   });
 
-  it("tells when an added line runs into an image, but not when the image lies under the whole line", () => {
+  it("refuses when an added line would run into an image, but not when the image lies under the whole line", () => {
     const IMAGE: [string, string] = ["/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8", "x"];
     const resources = "<< /Font << /F1 10 0 R /F2 11 0 R >> /XObject << /Im 20 0 R >> >>";
     // 足す行（ベースライン 652、100〜154）に掛かる、動かせない画像（外で設定したソフトマスクを通して描いたもの）・
@@ -200,8 +216,11 @@ describe("editing a paragraph: rewrapping", () => {
     ] as const;
     for (const [image, overlap, sent] of cases) {
       const editor = open(`${image} ${stack(100, 700, RAGGED)}`, { 20: IMAGE }, `${resources.slice(0, -2)} /ExtGState << /G << /ca 0 >> /Soft << /SMask << /Type /Mask /S /Alpha /G 20 0 R >> >> >> >>`);
-      expect(insert(editor, "qqqq.", " rrrr ssss tttt uuuu", 5), image).toMatchObject({ changed: true, added: 1, overlap, sent });
-      expect(where(editor, "tttt")).toEqual([100, 652]);
+      if (overlap) refuses(editor, () => insert(editor, "qqqq.", " rrrr ssss tttt uuuu", 5), { overlap: true, held: "fixed" }, image);
+      else {
+        expect(insert(editor, "qqqq.", " rrrr ssss tttt uuuu", 5), image).toMatchObject({ changed: true, added: 1, overlap: false, sent });
+        expect(where(editor, "tttt")).toEqual([100, 652]);
+      }
       expect(editor.page(0).text.images).toHaveLength(1);
     }
   });
@@ -217,7 +236,7 @@ describe("editing a paragraph: rewrapping", () => {
     expect(read(editor)).toEqual([["aaaa XX bbbb cccc dddd ", "eeee ffff gggg hhhh", ...lines.slice(2)]]);
   });
 
-  it("uses the room before the column beside it, rather than add a line over what cannot be sent on", () => {
+  it("uses the room before the column beside it, rather than refuse a line over what cannot be sent on", () => {
     // 段落の下に動かせない罫線。右に段がある（行の終わり 244 の先、300 から）：足す行が罫線に重なるなら、右の段の
     // 1em 手前まで、限り（2行目の後ろに次の語の入らない 162 の手前）の 1 割まで（178.2pt：29 字）を使って組む
     // （監査役の pdf-editor#17）
@@ -226,12 +245,12 @@ describe("editing a paragraph: rewrapping", () => {
     const editor = open(`${stack(100, 700, RAGGED)} ${right(300)} ${below}`);
     expect(insert(editor, "qqqq.", " rrrr ssss ttttt", 5)).toMatchObject({ changed: true, added: 0, overlap: false });
     expect(read(editor)[0]).toEqual([...RAGGED.slice(0, 3), "pppppp qqqq. rrrr ssss ttttt"]);
-    // 1 割に入らなければ、行を足す（重なりを知らせる）
+    // 1 割に入らなければ、行が要る（足す行は、罫線に重なる：断る）
     const more = open(`${stack(100, 700, RAGGED)} ${right(300)} ${below}`);
-    expect(insert(more, "qqqq.", " rrrr ssss tttttttt", 5)).toMatchObject({ changed: true, added: 1, overlap: true });
+    refuses(more, () => insert(more, "qqqq.", " rrrr ssss tttttttt", 5), { overlap: true });
     // 右に段がなければ、広げない（段の幅が分からない）
     const alone = open(`${stack(100, 700, RAGGED)} ${below}`);
-    expect(insert(alone, "qqqq.", " rrrr ssss ttttt", 5)).toMatchObject({ changed: true, added: 1, overlap: true });
+    refuses(alone, () => insert(alone, "qqqq.", " rrrr ssss ttttt", 5), { overlap: true });
   });
 
   it("goes back to the document as it was when the typed words are deleted again", () => {

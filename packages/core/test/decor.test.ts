@@ -534,20 +534,20 @@ describe("decorations attached to characters", () => {
       expect(numbers(plain, 30, "Rect")).toEqual([98, 698, 117, 709]);
     });
 
-    it("keeps a link it knows on its characters while the row added for them lies over another line", () => {
-      // ページの下の端：段落（58〜22）のすぐ下（10）に、次の行。足した行は、後ろを送れずに、次の行に重なる
+    it("leaves a link as it is when the row its words would need is refused", () => {
+      // ページの下の端：段落（58〜22）のすぐ下（10）に、次の行。足す行は、後ろを送れずに、次の行に重なる：編集を断る
       const editor = withAnnotations(`${stack(100, 58, BODY)} BT /F2 10 Tf 100 10 Td (Caption) Tj ET`, "30 0 R", { 30: `<< /Type /Annot /Subtype /Link /Rect [140 19 174 32] /Border [0 0 0] ${URI} >>` });
-      // "qqqq."（142〜172）のリンクの後ろに打った語は、リンクの字："tttt" は、足した行へ
-      const r = insert(editor, "qqqq.", " rrrr ssss tttt", 5);
-      expect(r).toMatchObject({ changed: true, added: 1, overlap: true });
-      expect(read(editor).slice(3)).toEqual(["pppppp qqqq. rrrr ssss", "tttt", "Caption"]);
-      expect(numbers(editor, 30, "Rect")).toEqual([98, 7, 234, 32]);
-      expect(numbers(editor, 30, "QuadPoints")).toEqual([140, 32, 234, 32, 140, 19, 234, 19, 98, 20, 126, 20, 98, 7, 126, 7]);
-      // 重なった行の字（"Capt"）まで覆っていても、リンクは、覚えたとおり、打った字のもの：消すと、元の範囲
-      remove(editor, " rrrr", "tttt");
+      // "qqqq."（142〜172）のリンクの後ろに打つ語は、リンクの字："tttt" は、足す行へ。文書も、リンクも変えない
+      expect(insert(editor, "qqqq.", " rrrr ssss tttt", 5)).toMatchObject({ changed: false, refused: "room", overlap: true, held: "page" });
       expect(read(editor).slice(3)).toEqual(["pppppp qqqq.", "Caption"]);
       expect(numbers(editor, 30, "Rect")).toEqual([140, 19, 174, 32]);
       expect(numbers(editor, 30, "QuadPoints")).toBeNull();
+      // 行が増えない語は入り、リンクは、打った字まで伸びる。消すと、元の範囲
+      expect(insert(editor, "qqqq.", " rrrr ssss", 5)).toMatchObject({ changed: true, added: 0, overlap: false });
+      expect(numbers(editor, 30, "Rect")).toEqual([140, 19, 234, 32]);
+      remove(editor, " rrrr", "ssss");
+      expect(read(editor).slice(3)).toEqual(["pppppp qqqq.", "Caption"]);
+      expect(numbers(editor, 30, "Rect")).toEqual([140, 19, 174, 32]);
     });
 
     it("tells the screen that a highlight moved, and that it cannot be painted as a plain colour", () => {

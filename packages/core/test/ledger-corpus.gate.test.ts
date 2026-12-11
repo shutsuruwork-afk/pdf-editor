@@ -7,9 +7,12 @@
 // になるかを、ファイルごとに基準（test/corpus/ledger-0.tsv）に残す。描画は見ない（どの機械でも同じ結果）。場所は、
 // 数で比べる（SAME まで。丸めた文字列で比べると、丸めの境目の字が「違う」ことになる）。
 //
-// 送る場所の足りないページでは、先に伸ばした段落が場所を取る（order は differs）：決めたとおり。ほかの differs は、
-// 分かっている限り（docs/decisions.md：送られた段落が切り抜きの窓で組み直せなくなる・ほかの段落を間で直すと、
-// 消した段落が元の命令でなく組み直した行になる）。結果が変わったら（よくなっても）、基準を更新して差分を見せる：
+// 送る場所の足りないページでは、先に伸ばした段落が場所を取り、後の段落を伸ばす編集は断られる（order は refused。
+// docs/decisions.md「収まらない編集は断る」）：断った編集は、ページを変えない（変えたら失敗）。そのときは、
+// 先に足した字を消すと、元のページに戻るか（back）だけを見る（minusA・minusB は "-"）。1つだけでも伸ばせない
+// （断られる）段落のある組は、ページが変わらないことだけを確かめて、数える（終わりの行の full）。differs は、分かっている限り
+// （docs/decisions.md：送られた段落が切り抜きの窓で組み直せなくなる・ほかの段落を間で直すと、消した段落が元の命令で
+// なく組み直した行になる）。結果が変わったら（よくなっても）、基準を更新して差分を見せる：
 //   UPDATE_CORPUS_BASELINE=1 GATE=1 pnpm --filter @pdf-editor/core test ledger-corpus
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -20,8 +23,8 @@ import { PDFJS_CORPUS } from "./helpers/corpus";
 
 const QUIET = { supplement: false } as const;
 const HEADER = "file\tpage\tA\tB\tsent\torder\tminusA\tminusB\tback";
-/** 見るページ（ファイルの初めから）と、ページごとの段落の組の数の限り */
-const PAGES = 2;
+/** 見るページの数（ファイルの初めから）。ページごとに、隣り合う段落の2組と、最初と最後の段落の組 */
+const PAGES = 4;
 const strip = (s: string) => s.replace(/[\s­‐‑-]/gu, "");
 const whole = (page: PageEditor, lines: readonly number[]) => strip(lines.map((i) => lineText(page.lines[i]!)).join("\n"));
 
@@ -80,7 +83,7 @@ describe("editing two paragraphs of a page of the pdf.js corpus", () => {
     const files = PDFJS_CORPUS.files(0, 1);
     const failures: string[] = [];
     const rows: string[] = [];
-    const total = { pairs: 0, sent: 0, order: 0, minusA: 0, minusB: 0, back: 0 };
+    const total = { pairs: 0, full: 0, sent: 0, refused: 0, order: 0, minusA: 0, minusB: 0, back: 0 };
     for (const file of files) {
       let bytes: Uint8Array;
       const open = () => new DocumentEditor(PdfDocument.load(bytes, { password: pw.get(file) ?? "" }));
@@ -165,27 +168,38 @@ describe("editing two paragraphs of a page of the pdf.js corpus", () => {
           const [ea, eb] = [open(), open()];
           const ra1 = grow(ea, "a", ta, ca);
           const rb1 = grow(eb, "b", tb, cb);
+          // 1つだけでも場所がなくて断られる段落（full に数える）：ページは変わらない。組にはしない
+          if (ra1?.refused === "room" || rb1?.refused === "room") {
+            if (ra1?.refused === "room" && !same(at(ea), s0)) failures.push(`${where}: the refused edit of A alone changed the page`);
+            if (rb1?.refused === "room" && !same(at(eb), s0)) failures.push(`${where}: the refused edit of B alone changed the page`);
+            total.full++;
+            continue;
+          }
           if (!ra1 || !rb1 || !((ra1.added ?? 0) > 0) || !((rb1.added ?? 0) > 0)) continue;
           const [sA, sB] = [at(ea), at(eb)];
-          // A → B と、B → A
+          // A → B と、B → A。後の編集が、場所がなくて断られたら（refused "room"）、ページは変わらない
           const rb2 = grow(ea, "a", tb, cb);
           const ra2 = rb2 && grow(eb, "b", ta, ca);
           if (!rb2 || !ra2) continue;
-          const order = same(at(ea), at(eb));
+          const [noB, noA] = [rb2.refused === "room", ra2.refused === "room"];
+          if (noB && !same(at(ea), sA)) failures.push(`${where}: the refused edit of B changed the page`);
+          if (noA && !same(at(eb), sB)) failures.push(`${where}: the refused edit of A changed the page`);
+          const order = noA || noB ? null : same(at(ea), at(eb));
           const sent = [ra1, rb1, rb2, ra2].some((r) => (r.sent ?? 0) !== 0 || r.scattered === true);
-          // 足した字を消す
-          const minusA = shrink(ea, "a", ta, ca) ? same(at(ea), sB) : null;
-          const backA = minusA !== null && shrink(ea, "a", tb, cb) ? same(at(ea), s0) : null;
-          const minusB = shrink(eb, "b", tb, cb) ? same(at(eb), sA) : null;
-          const backB = minusB !== null && shrink(eb, "b", ta, ca) ? same(at(eb), s0) : null;
-          const word = (v: boolean | null) => (v === null ? "refused" : v ? "ok" : "differs");
+          // 足した字を消す（後の編集が断られていれば、先に足した字だけ）
+          const minusA = noB ? undefined : shrink(ea, "a", ta, ca) ? same(at(ea), sB) : null;
+          const backA = minusA !== null && shrink(ea, "a", noB ? ta : tb, noB ? ca : cb) ? same(at(ea), s0) : null;
+          const minusB = noA ? undefined : shrink(eb, "b", tb, cb) ? same(at(eb), sA) : null;
+          const backB = minusB !== null && shrink(eb, "b", noA ? tb : ta, noA ? cb : ca) ? same(at(eb), s0) : null;
+          const word = (v: boolean | null | undefined) => (v === undefined ? "-" : v === null ? "refused" : v ? "ok" : "differs");
           total.pairs++;
           if (sent) total.sent++;
+          if (noA || noB) total.refused++;
           if (order) total.order++;
           if (minusA) total.minusA++;
           if (minusB) total.minusB++;
           if (backA && backB) total.back++;
-          rows.push([file, p + 1, multi[ia]!.k, multi[ib]!.k, sent ? "sent" : "-", order ? "same" : "differs", word(minusA), word(minusB), backA === null || backB === null ? "refused" : backA && backB ? "ok" : "differs"].join("\t"));
+          rows.push([file, p + 1, multi[ia]!.k, multi[ib]!.k, sent ? "sent" : "-", order === null ? "refused" : order ? "same" : "differs", word(minusA), word(minusB), backA === null || backB === null ? "refused" : backA && backB ? "ok" : "differs"].join("\t"));
         }
       }
     }

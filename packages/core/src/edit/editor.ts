@@ -32,7 +32,7 @@ import type { PdfFont } from "../font/font";
 import { editableLine, elementText, inferAnchor, lineText, planLineEdit, withGaps, withHeld, type Anchor, type EditableLine, type HeldGap, type LineChange } from "./line";
 import { clipped, flowBelow, glyphBox, graphicMarks, jointShifts, lineMarks, pinnedGraphics, pinnedLines, type FlowOrigin, type FlowProp, type FlowRef, type FlowStop, type PageMarks } from "./flow";
 import { carrierShift, moveGraphics, readGraphics, redrawPath, stretchPath, type PageGraphics } from "./graphics";
-import { attachedDecor, flowMatches, jointHome, jointOf, offsetOf, pageText, planParagraphEdit, positionAt, textBetween, waitingExtent, type FlowEntry, type WaitingParagraph, type ComposedLine, type Composition, type DecorMemory, type FlowMemory, type MovedBlock, type ParagraphPlan, type PlannedDecor, type Position, type ReflowProblem } from "./paragraph";
+import { attachedDecor, flowMatches, jointHome, jointOf, lacksRoom, offsetOf, pageText, planParagraphEdit, positionAt, textBetween, waitingExtent, widestPlan, type FlowEntry, type WaitingParagraph, type ComposedLine, type Composition, type DecorMemory, type FlowMemory, type MovedBlock, type ParagraphPlan, type PlannedDecor, type Position, type ReflowProblem } from "./paragraph";
 import { EditError, originalGlyphs, patchContent, type PlacedGlyph } from "./patch";
 import { linePoint, locateLine, nearestStop, neighbourLine, paragraphIndex } from "./view";
 
@@ -75,19 +75,20 @@ export interface EditResult {
    * 呼ぶ側が、この編集を取り消して、消した範囲を置き換えて入れる（手本になる字が、文書に残っていない）
    */
   readonly emptied?: boolean;
-  /**
-   * 段落として組み直したとき：この編集で足した行の数と、足した行（文書の元の行の場所でない行。前の編集で足した
-   * ものも）が、ほかの字や図形に重なっているか（重なりがなくなるまで、編集のたびに true）
-   */
+  /** 段落として組み直したとき：この編集で足した行（文書の元の行の場所でない行）の数 */
   readonly added?: number;
+  /**
+   * 足した行が収まらないので、編集を断った（refused が "room"。何も変えていない）：足した行（文書の元の行の場所で
+   * ない行。前の編集で足して、後ろを送れていないものも）が、ほかの字や図形に重なる（overlap）・ページの範囲に
+   * 収まらない（outside）。後ろに続くものを送れなかった理由は held。書き戻した編集では、どちらも立たない
+   */
   readonly overlap?: boolean;
-  /** 足した行（前の編集で足したものも）が、ページの範囲に収まっていない（収まるまで、編集のたびに true） */
   readonly outside?: boolean;
   /**
    * 後ろに続くもの（同じ流れの、段落より下の行）を送った長さ（行送りの向き。下へが正。送っていなければ 0。層ごとに
    * 違うときは、いちばん大きいもの）。足した行の後ろを送りきれなかったときは、held に、流れを止めたもの（送れた分
-   * だけ送り、残りの行は overlap で見る）。"unwritable" は、送る行を描いている命令が、行ごと運ぶ書き戻しに合わず、
-   * 何も送れなかった
+   * だけ送り、残りの行は、空いた所に収まっている：収まらなければ、編集を断る）。"unwritable" は、送る行を描いて
+   * いる命令が、行ごと運ぶ書き戻しに合わず、何も送れなかった
    */
   readonly sent?: number;
   readonly held?: FlowStop | "unwritable";
@@ -121,8 +122,13 @@ export interface EditResult {
    */
   readonly open?: number;
   readonly anchor?: Position | null;
-  /** 段落として編集できなかった理由（行をまたぐ編集・改行を断ったとき） */
-  readonly refused?: ReflowProblem;
+  /**
+   * 断った理由（何も変えていない）。段落として編集できない（行をまたぐ編集・改行を断ったとき）か、"room"：行が
+   * 増えて、足した行が収まらない（overlap・outside・held に、収まらない様子）。ページをまたぐ流れができるまで、
+   * 送ると物がページの外へ出る編集・足した行がほかのものに重なる編集は、断って理由を出す（ユーザーの決定、
+   * 2026-12-11。docs/decisions.md の「収まらない編集は断る」）
+   */
+  readonly refused?: ReflowProblem | "room";
 }
 
 /** 字と一緒に動かした飾り（図形・見える注釈）の、編集の前後の範囲と見た目 */
@@ -1252,7 +1258,8 @@ export class PageEditor {
   /**
    * 段落の要素の範囲（from 〜 to。行をまたいでよい）を文字列で置き換え、段落を組み直して、文書に書き戻す。
    * "\n" は段落の切れ目（後ろの字は、次の行から新しい段落として始まる）。段落の切れ目だけを消すと、2つの段落が
-   * 1つになる。行が足りなければ、段落の下に行を足す（後ろに続くものは動かさない。重なれば overlap で知らせる）。
+   * 1つになる。行が足りなければ、段落の下に行を足し、後ろに続くものを送る。足した行が、ほかのものに重なる・
+   * ページの外へ出るなら、何も変えずに refused "room" を返す。
    * 段落として組み直せない（行ごとに切り抜いて描いた文書など）ときは、1行の中の編集なら replace と同じに直し、
    * 行をまたぐ編集・改行は、何も変えずに refused を返す。書き戻した後、この PageEditor は古い。
    * 書体にない字の補い方（supplement・similar）は、replace と同じ。
@@ -1273,16 +1280,23 @@ export class PageEditor {
     let widen = false;
     const planned = (extra: { flow?: boolean; decor?: boolean } = {}) =>
       planParagraphEdit(this, from, to, text, editor.encoders, options.erase ?? 0, { ...(options.unsent ? { flow: false } : options.rows !== undefined ? { rows: options.rows } : {}), ...(options.plain ? { decor: false } : {}), ...(widen ? { widen: true } : {}), ...(options.follow ? { follow: true } : {}), ...extra });
-    let plan = planned();
-    // 足した行がほかのものに重なる（後ろを送れない）：始まりぞろえの段落は、段の内の手がかりの限りまで広げて組み直し、
-    // 重ならなければ、そちらにする（監査役の pdf-editor#17）
-    if (!plan.problem && plan.overlap && plan.added > 0) {
-      widen = true;
-      const wide = planned();
-      if (!wide.problem && !wide.overlap && wide.rejected.length === plan.rejected.length) plan = wide;
-      else widen = false;
-    }
+    // 足した行がほかのものに重なる（後ろを送れない）なら、広げて組み直したものを試す（widestPlan）
+    const chosen = widestPlan((wide) => ((widen = wide), planned()));
+    let plan = chosen.plan;
+    widen = chosen.widen;
     const here = PageEditor.point(origin, origin.stops[Math.min(from.index, origin.stops.length - 1)] ?? 0, origin.baseline);
+    /** 後ろを送る書き戻しができなかった */
+    let unsent = false;
+    /**
+     * 足した行が収まらない（ほかのものに重なる・ページの外へ出る）計画は、書き戻さずに断る（文書に書く前に呼ぶ）。
+     * ほかの段落を落ち着かせる組み直し（follow）なら、何もしない
+     */
+    const noRoom = (): EditResult | null => {
+      if (!lacksRoom(plan)) return null;
+      if (options.follow) return { changed: false, rejected: [], caret: here, index: from.index, position: from };
+      const stopped = options.unsent ?? (unsent ? "unwritable" : plan.stop);
+      return { changed: false, rejected: [], caret: here, index: from.index, position: from, added: 0, overlap: plan.overlap, ...(plan.outside ? { outside: true } : {}), sent: 0, ...(stopped ? { held: stopped } : {}), refused: "room" };
+    };
     // 落ち着かせるのは、行を残したときと同じ流れが読めたときだけ（今の配置から読み直した流れでは、動かさない）
     if (options.follow && (plan.problem || plan.rejected.length > 0 || !plan.flow?.resumed)) return { changed: false, rejected: [], caret: here, index: from.index, position: from };
     if (plan.problem) {
@@ -1313,7 +1327,8 @@ export class PageEditor {
         }
         if (!result.changed) {
           editor.discardLast();
-          return { ...result, rejected: plan.rejected };
+          // 字形は足せたが、足した行が収まらない：字は書ける。断る理由は、収まらないこと
+          return result.refused === "room" ? result : { ...result, rejected: plan.rejected };
         }
         editor.joinLast();
         return { ...result, supplied: supplied.supplied, ...(supplied.similar.length > 0 ? { similar: supplied.similar } : {}) };
@@ -1324,9 +1339,9 @@ export class PageEditor {
       const wanted = [...plan.missing.keys()].filter((f) => f.trueType || f.cff).map((f) => familyOf(f.name));
       return { changed: false, rejected: plan.rejected, caret: here, index: from.index, position: from, ...(wanted.length > 0 ? { wantedFonts: [...new Set(wanted)] } : {}) };
     }
+    const crowded = noRoom();
+    if (crowded) return crowded;
     let written: ReturnType<PageEditor["write"]>;
-    /** 後ろを送る書き戻しができなかった */
-    let unsent = false;
     const sending = () => plan.carried.size > 0 || plan.annotations.size > 0 || plan.graphics.size > 0 || plan.stretched.size > 0;
     const decorating = () => plan.decor.shapes.size > 0 || plan.decor.annotations.size > 0;
     const attempt = () => (plan.patches.size > 0 ? this.write(plan.patches, plan.annotations, plan.graphics, { shapes: plan.stretched, normal: origin.normal }, plan.decor) : null);
@@ -1339,6 +1354,8 @@ export class PageEditor {
       if (decorating()) {
         // 飾りを字の所へ作り直す書き戻しが、決めたとおりにならなかった：飾りは、元の所に残す（left で知らせる）
         plan = planned({ decor: false });
+        const plain = noRoom();
+        if (plain) return plain;
         try {
           written = attempt();
           done = true;
@@ -1349,8 +1366,10 @@ export class PageEditor {
       if (!done) {
         // 後ろに続くものを運ぶ書き戻しが、決めたとおりにならなかった：送らずに組み直す（足した行は、下に重なりうる）
         plan = planned({ flow: false, decor: false });
-        written = plan.patches.size > 0 ? this.write(plan.patches) : null;
         unsent = true;
+        const still = noRoom();
+        if (still) return still;
+        written = plan.patches.size > 0 ? this.write(plan.patches) : null;
       }
     }
     // 組んだ行の字の、書き戻した後の番号（元からある字は付け直し、新しい字は書き戻して読んだ番号）

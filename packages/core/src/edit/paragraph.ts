@@ -678,6 +678,24 @@ function wordSpaces(line: EditableLine): number[] {
 }
 
 /**
+ * 編集の計画を選ぶ（PageEditor.edit が書き戻すものと、caretRoom が先に確かめるものを、同じにする）：足した行が
+ * ほかのものに重なる（後ろを送れない）なら、始まりぞろえの段落は、段の内の手がかりの限りまで広げて組み直し、
+ * 重ならなければ、そちらにする（監査役の pdf-editor#17）。plan は、広げるかどうかを受けて計画を作る
+ */
+export function widestPlan(plan: (widen: boolean) => ParagraphPlan): { readonly plan: ParagraphPlan; readonly widen: boolean } {
+  const first = plan(false);
+  if (first.problem || !first.overlap || !(first.added > 0)) return { plan: first, widen: false };
+  const wide = plan(true);
+  return !wide.problem && !wide.overlap && wide.rejected.length === first.rejected.length ? { plan: wide, widen: true } : { plan: first, widen: false };
+}
+
+/**
+ * 足した行が収まらない計画か：ほかのものに重なる（後ろを送れない）・ページの外へ出る。編集は、書き戻さずに断る
+ * （EditResult.refused の "room"。docs/decisions.md の「収まらない編集は断る」）
+ */
+export const lacksRoom = (plan: ParagraphPlan): boolean => !plan.problem && (plan.overlap || plan.outside);
+
+/**
  * 段落の要素の列の範囲 [from, to) を text で置き換え、組み直す。from・to は、同じ段落でなくてもよい（間の段落も、
  * 1つの列として扱う）。段落の切れ目だけを消したとき（段落の最初の行の頭での後退・最後の行の終わりでの削除）は、
  * 切れ目を行の切れ目に替える（2つの段落が、1つの段落として流れる）。選んだ行の切れ目だけを消したときは、ふつうの

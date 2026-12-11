@@ -53,6 +53,19 @@ const type = (editor: DocumentEditor, before: string, text: string, offset = 0):
 /** 字（空白でないもの）と位置 */
 const ink = (editor: DocumentEditor, page = 0) =>
   editor.page(page).text.chars.filter((c) => c.text.trim() !== "").map((c) => [c.text, Math.round(c.matrix[4] * 1e6) / 1e6, Math.round(c.matrix[5] * 1e6) / 1e6]);
+/**
+ * 足した行が収まらない編集は、文書を変えずに断る（refused "room"。docs/decisions.md の「収まらない編集は断る」）：
+ * 収まらない様子（why：重なる・ページの外へ出る・後ろを送れなかった理由）を返し、内容・字・版は、元のまま
+ */
+const refuses = (editor: DocumentEditor, edit: () => EditResult, why: Partial<EditResult>, page = 0): EditResult => {
+  const state = () => [contentOf(editor, page), ink(editor, page), editor.revision, editor.canUndo];
+  const before = state();
+  const r = edit();
+  expect(r).toMatchObject({ changed: false, refused: "room", ...why });
+  expect(r.moved).toBeUndefined();
+  expect(state()).toEqual(before);
+  return r;
+};
 /** 段落ごとの行の文字列 */
 const read = (editor: DocumentEditor) => {
   const page = editor.page(0);
@@ -151,12 +164,13 @@ describe("sending what follows a paragraph", () => {
     const editor = open(`${body} ${rows}`);
     expect(insert(editor, "qqqq.", ONE, 5)).toMatchObject({ changed: true, added: 1, overlap: false, sent: 12 });
     expect([where(editor, "Name:"), where(editor, "Alice"), where(editor, "Age:"), where(editor, "30")]).toEqual([[100, 628], [280, 628], [100, 616], [280, 616]]);
-    // 値の上に、段落の横から続く別の段がある：行は、その段のものでもある。送らない
+    // 値の上に、段落の横から続く別の段がある：行は、その段のものでもある。送らない。足す行は、その行に重なる：断る
     const column = stack(280, 700, ["Right", "column", "going", "down", "to"]);
     const held = open(`${body} ${rows} ${column}`);
-    const r = insert(held, "qqqq.", TWO, 5);
-    expect(r).toMatchObject({ changed: true, added: 2, overlap: true, sent: 0, held: "held" });
+    refuses(held, () => insert(held, "qqqq.", TWO, 5), { overlap: true, held: "held" });
     expect([where(held, "Name:"), where(held, "Alice"), where(held, "Age:"), where(held, "30"), where(held, "to")]).toEqual([[100, 640], [280, 640], [100, 628], [280, 628], [280, 652]]);
+    // 1行ぶん（652）は、行（640）の上の空きに収まる：送らずに足す
+    expect(insert(held, "qqqq.", ONE, 5)).toMatchObject({ changed: true, added: 1, overlap: false, sent: 0 });
   });
 
   it("sends nothing while the paragraph grows beside a taller item of its own row", () => {
@@ -262,7 +276,8 @@ describe("sending what follows a paragraph", () => {
     const right = stack(360, 700, ["Right column begins", "beside the paragraph", "and goes on beside", "it and below it, on", "and on, line by line,", "down to this line."]);
     const row = (y: number) => `BT /F2 10 Tf 200 ${y} Td (Label) Tj 300 0 Td (value) Tj ET`;
     const editor = open(`${title} ${right} ${row(640)}`);
-    expect(insert(editor, "qqqq.", THREE, 5)).toMatchObject({ changed: true, added: 3, sent: 0, held: "held" });
+    // 足す行（652・640・628）は、送れない行（640）に重なる：断る
+    refuses(editor, () => insert(editor, "qqqq.", THREE, 5), { overlap: true, held: "held" });
     expect([where(editor, "Label"), where(editor, "value"), where(editor, "Right column"), where(editor, "down to")]).toEqual([[200, 640], [500, 640], [360, 700], [360, 640]]);
     // 行が、右の段の下の端（638.43）より下にあれば、別のもの：段の下の端に支えられた行として、足りない分だけ送る
     // （段落の下の端は 662.43 → 626.43。段の下の端を 12 越える）
@@ -319,25 +334,35 @@ describe("sending what follows a paragraph", () => {
     expect(r.outside).toBeUndefined();
     expect(r.moved).toBeUndefined();
     expect(where(editor, "Last")).toEqual([100, 12]);
+    // 足した行（24）は、空いた所に収まっている。次の行（12）は、送れない最後の行に重なる：断って、理由を返す
+    // （ページをまたぐ流れができるまで。ユーザーの決定、2026-12-11）
+    refuses(editor, () => insert(editor, "ssss", " tttt uuuu vvvv wwww xxxx", 4), { overlap: true, held: "page" });
+    expect(where(editor, "Last")).toEqual([100, 12]);
+    // 断った後も、行が増えない編集・行が減る編集は、できる
+    expect(insert(editor, "ssss", " tt", 4)).toMatchObject({ changed: true, added: 0, overlap: false });
+    expect(remove(editor, "pppp", "tt")).toMatchObject({ changed: true, overlap: false });
+    expect(ink(editor)).toEqual(ink(open(`${low} BT /F2 10 Tf 100 12 Td (Last line) Tj ET`)));
   });
 
-  it("tells when the lines it adds leave the page", () => {
+  it("refuses an edit whose added lines would leave the page", () => {
     // ページの下の端の近くの段落（36・24）。下に続くものはない
     const editor = open(stack(100, 36, BODY.slice(0, 2)));
     // 1行ぶん（12）は、ページの中
     const one = insert(editor, "iiiiiii", " kkkk llll mmmm nnnn oo", 7);
     expect(one).toMatchObject({ changed: true, added: 1, overlap: false, sent: 0 });
     expect(one.outside).toBeUndefined();
-    // 次の行（0）は、下の端から出る：重なるものはないが、描いても切れる
-    const two = insert(editor, "nnnn oo", " pppp qqqq rrrr ssss", 7);
-    expect(two).toMatchObject({ changed: true, added: 1, overlap: false, outside: true, sent: 0, held: "page" });
-    expect(where(editor, "rrrr")).toEqual([100, 0]);
-    // ほかの所を直しても、出ている間は知らせ続ける。行が戻れば、知らせない
-    expect(insert(editor, "oo", "X", 2)).toMatchObject({ changed: true, added: 0, outside: true });
-    const back = remove(editor, "pppp", "ssss");
-    expect(back).toMatchObject({ changed: true, overlap: false });
-    expect(back.outside).toBeUndefined();
-    expect(read(editor).map((p) => p.map((l) => l.trimEnd()))).toEqual([["aaaa bbbb cccc dddd eeee", "ffff gggg hhhh iiiiiii kkkk", "llll mmmm nnnn ooX"]]);
+    // 次の行（0）は、下の端から出る：重なるものはないが、描いても切れる。断る
+    refuses(editor, () => insert(editor, "nnnn oo", " pppp qqqq rrrr ssss", 7), { overlap: false, outside: true, held: "page" });
+    // 1字ずつ打っても、行が増える字で断る（そこまでは入る）
+    const typed = type(editor, "nnnn oo", " pppp", 7);
+    expect(typed.every((r) => r.changed)).toBe(true);
+    const at = typed[typed.length - 1]!.position!;
+    refuses(editor, () => editor.page(0).edit(at, at, " qqqq rrrr ssss"), { outside: true });
+    // 行が増えない編集は、できる。取り消しも、断った編集を数えない
+    expect(insert(editor, "oo", "X", 2)).toMatchObject({ changed: true, added: 0, overlap: false });
+    expect(read(editor).map((p) => p.map((l) => l.trimEnd()))).toEqual([["aaaa bbbb cccc dddd eeee", "ffff gggg hhhh iiiiiii kkkk", "llll mmmm nnnn ooX pppp"]]);
+    expect(editor.undo()).toBe(true);
+    expect(read(editor).map((p) => p.map((l) => l.trimEnd()))).toEqual([["aaaa bbbb cccc dddd eeee", "ffff gggg hhhh iiiiiii kkkk", "llll mmmm nnnn oo pppp"]]);
   });
 
   it("stretches the frame drawn around a paragraph: its lower edge goes down with what follows", () => {
@@ -432,9 +457,8 @@ describe("sending what follows a paragraph", () => {
     const before = editor.page(0).text.shapes.map((x) => x.box.map(round));
     // 1行ぶん（652）は、枠の中に収まる
     expect(insert(editor, "qqqq.", ONE, 5)).toMatchObject({ changed: true, added: 1, overlap: false, sent: 0 });
-    // 次の行は、枠の外へ出る：枠の下の文は送らない
-    const r = insert(editor, "uuuu", " vvvv wwww xxxx yyyy zzzz", 4);
-    expect(r).toMatchObject({ changed: true, added: 1, overlap: true, sent: 0, held: "container" });
+    // 次の行は、枠の外へ出る：枠の下の文は送らない。足す行は、枠に重なる：断る
+    refuses(editor, () => insert(editor, "uuuu", " vvvv wwww xxxx yyyy zzzz", 4), { overlap: true, held: "container" });
     expect(where(editor, "Outside")).toEqual([100, 620]);
     expect(editor.page(0).text.shapes.map((x) => x.box.map(round))).toEqual(before);
   });
@@ -457,10 +481,8 @@ describe("sending what follows a paragraph", () => {
     // 2行ぶん（652・640。下の端 638.43）は、枠の中の空きに収まる。伸ばせる枠なら、2行目で伸びる（上の空きを保つ）
     expect(insert(editor, "qqqq.", ONE, 5)).toMatchObject({ changed: true, added: 1, overlap: false, sent: 0 });
     expect(insert(editor, "uuuu", TWO.slice(ONE.length), 4)).toMatchObject({ changed: true, added: 1, overlap: false, sent: 0, held: "pinned" });
-    // 次の行は、枠の下の辺に重なる：枠も、その下の行も動かさない
-    const r = insert(editor, "zzzz", THREE.slice(TWO.length), 4);
-    expect(r).toMatchObject({ changed: true, added: 1, overlap: true, sent: 0, held: "pinned" });
-    expect(r.moved).toBeUndefined();
+    // 次の行は、枠の下の辺に重なる：枠も、その下の行も動かさない。断る
+    refuses(editor, () => insert(editor, "zzzz", THREE.slice(TWO.length), 4), { overlap: true, held: "pinned" });
     expect(box()).toEqual([[90, 638, 260, 720]]);
     expect(where(editor, "Below")).toEqual([100, 624]);
   });
@@ -492,8 +514,8 @@ describe("sending what follows a paragraph", () => {
     expect(editor.page(0).pinned().size).toBe(2);
     expect(editor.page(0).pinnedGraphics(0).size).toBe(1);
     expect(insert(editor, "qqqq.", ONE, 5)).toMatchObject({ changed: true, added: 1, overlap: false, sent: 0 });
-    const r = insert(editor, "uuuu", " vvvv wwww xxxx yyyy zzzz", 4);
-    expect(r).toMatchObject({ changed: true, added: 1, overlap: true, sent: 0, held: "pinned" });
+    // 次の行は、柱の上の罫線に重なる：断る
+    refuses(editor, () => insert(editor, "uuuu", " vvvv wwww xxxx yyyy zzzz", 4), { overlap: true, held: "pinned" });
     expect([where(editor, "Report"), where(editor, "Page 1")]).toEqual([[100, 72], [400, 72]]);
     expect(rule(editor)).toEqual([[100, 80.5, 500, 80.5]]);
   });
@@ -1013,12 +1035,10 @@ describe("sending what follows a paragraph", () => {
 
       it("does not stretch what would change its shape: stops at an edge that crosses the cut at a slant", () => {
         // 欄の下の罫線（658）と、段落の脇を斜めに上がる辺（1つの経路）。斜めの辺は、伸ばせない：罫線の一部だけを
-        // 送ると、図がちぎれる。何も送らない
+        // 送ると、図がちぎれる。何も送らない。足す行は、罫線に重なる：断る
         const editor = open(`${body} 0.5 w 90 658 m 260 658 l S 260 658 m 300 720 l S ${cell(642)}`);
         const before = boxes(editor);
-        const r = grow(editor);
-        expect(r).toMatchObject({ changed: true, added: 1, overlap: true, sent: 0, held: "fixed" });
-        expect(r.moved).toBeUndefined();
+        refuses(editor, () => grow(editor), { overlap: true, held: "fixed" });
         expect(boxes(editor)).toEqual(before);
         expect(where(editor, "Next")).toEqual([100, 642]);
       });
@@ -1169,8 +1189,8 @@ describe("sending what follows a paragraph", () => {
       expect(r.moved).toBeUndefined();
       expect([where(editor, "Second"), where(editor, "Heading")]).toEqual([[100, 640], [100, 600]]);
       expect(boxes(editor)).toEqual([[98, 637, 228, 674]]);
-      // もう1行足すと、次の段落に重なる
-      expect(insert(editor, "uuuu", ` vvvv wwww xxxx yyyy zzzz`, 4)).toMatchObject({ changed: true, overlap: true, sent: 0, held: "annotation" });
+      // もう1行足すと、次の段落に重なる：断る
+      refuses(editor, () => insert(editor, "uuuu", ` vvvv wwww xxxx yyyy zzzz`, 4), { overlap: true, held: "annotation" });
       expect(boxes(editor)).toEqual([[98, 637, 228, 674]]);
     });
 
