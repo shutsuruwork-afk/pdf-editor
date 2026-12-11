@@ -1419,5 +1419,13 @@
     DSIG（署名）は合わなくなるので除く。
   - 単純フォント（Type1・TrueType の辞書）の OpenType は、まだ書き足さない：コードから字形を引く表（cmap か CFF の
     組み込みのエンコーディングか）が、表示するソフトで違う。コーパスで 4 書体。CIDFontType2 の OpenType（3 書体）も。
-  - 確かめ：arXiv の論文の書体に、文書にない Q・Z・q を似た書体（Tinos）から足し、poppler・pdf.js で描かれること、
-    fontTools で読めて書き直せること、qpdf で壊れていないこと。
+  - 名前で引く CFF の合成フォント（FontFile3 の Type1C・CIDFontType0C で、ROS のないもの）も、CID をグリフ番号として
+    読み、書き足す（前は CID-keyed の CFF だけを読んでいた）。基準 similar.tsv に 22 行（こうした書体の、隠した字を似た
+    書体で作るもの）、supplement-similar.tsv に 4 行の変化（選べる書体が増えて、1つの文書で選ぶ書体が変わったもの・
+    名前で引く CFF の書体に足したもの・Identity でない CMap で断ったもの）。
+  - 確かめ（gate、`opentype-corpus.external.gate.test.ts`、基準 `test/corpus/opentype-programs.tsv`・
+    `opentype-documents.tsv`）：コーパスの OpenType のプログラム 20 のすべてに字を2つ書き足し、fontTools
+    （`test/tools/opentype_check.py`）で、前からの字形の輪郭と送り幅が同じこと、字形の数と表がそろうこと、書き足した
+    字形の送り幅と範囲がこちらの読みと同じこと、書き直せることを確かめる（19 が合い、1 は maxp と CFF の字形の数が
+    食い違う壊れたプログラムで、断る）。対象の文書の 8 の論文では、本文の書体の行に、書体にない英字を2つ打ち、読み
+    直せること、書き足したプログラムが同じ確かめを通ることを確かめる。手で、poppler・pdf.js で描かれることも見た。

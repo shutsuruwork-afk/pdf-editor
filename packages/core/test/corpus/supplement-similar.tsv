@@ -30,7 +30,7 @@ bug1057544.pdf	1	ERGOKS+HelveticaNeue-Light	TrueType	G	added	Roboto[wdth,wght]	1
 bug1200096.pdf	1	KVIQXV+Times New Roman	TrueType	Q	added	Tinos-Regular	10.0
 bug1308536.pdf	1	BAFOKE+UltraCondensedSansTwo	CFF	k	rejected:the glyph cannot be added: CFF DICT: DICT: reserved byte N
 bug1392647.pdf	1	OpenSans-Bold	TrueType	H	added	OpenSans[wdth,wght]	0.2
-bug1669099.pdf	1	ZJTFWU+OpenSans-SemiBold	TrueType	p	added	OpenSans[wdth,wght]	0.3
+bug1669099.pdf	1	JYPYPE+OpenSans-Italic	TrueType	q	added	NotoSans-Italic[wdth,wght]	0.7
 bug1708040.pdf	1	CCIVXT+Aptos	TrueType	j	added	Roboto[wdth,wght]	8.3
 bug1755507.pdf	1	YSGAAA+Myriad-Roman	CFF	S	added	NotoSans[wdth,wght]	6.9
 bug1771477.pdf	1	AAAAAF+GoogleSans-Medium	TrueType	A	added	Roboto[wdth,wght]	11.9
@@ -55,6 +55,7 @@ bug2013793.pdf	1	BCDGEE+ArialMT	TrueType	J	added	Arimo[wght]	8.3
 bug2014080.pdf	1	BCDGEE+Aptos	TrueType	j	added	Roboto[wdth,wght]	9.6
 bug2021583.pdf	1	AAAAAB+CMR17	CFF	V	added	cmu-typewriter-text-500-roman	33.8
 bug793632.pdf	1	SPKSPI+Calibri	TrueType	P	added	Carlito-Regular	6.3
+bug816075.pdf	1	PATOLIN+Alegreya	CFF	K	added	SourceSerif4[opsz,wght]	14.3
 bug854315.pdf	1	RXNQOL+Calibri	TrueType	8	added	OpenSans[wdth,wght]	5.9
 bug868745.pdf	1	AAAAAA+ArialMT	TrueType	I	rejected:the glyph cannot be added: TrueType: loca is shorter than the glyphs
 bug886717.pdf	1	UYVXJI+NimbusSanL-Regu	Type1	Q	added	Arimo[wght]	9.1
@@ -157,6 +158,7 @@ issue4801.pdf	1	MOKLKA+DIN-Bold	CFF	6	added	SourceSans3[wght]	12.3
 issue4881.pdf	1	QHRVGS+Code2000	TrueType	I	added	Caladea-Regular	19.9
 issue4909.pdf	1	Arial??????????	TrueType	G	added	Roboto[wdth,wght]	6.7
 issue5256.pdf	1	YVPKYX+ArialMT	CFF	V	added	Arimo[wght]	8.4
+issue5334.pdf	1	MyriadPro,Bold	CFF	2	added	from the same typeface
 issue5540.pdf	1	RVGBRN+Brill-Bold	CFF	Z	added	Gelasio[wght]	10.5
 issue5686.pdf	1	AAAAAB+LetterGothic-Bold-Bold	Type1	j	added	Cousine-Bold	16.8
 issue5734.pdf	1	DCGCDJ+GuardianTextEgypGR-Regular	CFF	K	rejected:extending the font would change it: code N would be written with a wid
@@ -184,6 +186,7 @@ issue8844.pdf	1	IGCDXC+CMR10	Type1	3	added	cmu-serif-500-roman	0.2
 issue8960_reduced.pdf	1	Embedded_Subset_Lucida Console	Type1	Z	added	Cousine-Regular	15.1
 issue925.pdf	1	OWBFME+Book-Antiqua,Italic	CFF	Y	added	Tinos-Italic	19.4
 issue9278.pdf	1	DYTNSQ+NotoSerifCJKjp-Bold-Identity-H	CFF	f	rejected:the glyph cannot be added: CFF: too many glyphs
+issue9534_reduced.pdf	1	EugenioSerif-Regular-F2043+0	CFF	X	rejected:only fonts with the Identity encodings are extended
 issue9940.pdf	1	OLHJIN+HelveticaNeue-CondensedObl	CFF	Z	added	Roboto[wdth,wght]	9.0
 issue9972-2.pdf	1	QEHFWP+Helvetica-Bold	TrueType	j	added	Roboto[wdth,wght]	8.0
 issue9972-3.pdf	1	EXBUYP+Helvetica	TrueType	K	added	Arimo[wght]	10.5
