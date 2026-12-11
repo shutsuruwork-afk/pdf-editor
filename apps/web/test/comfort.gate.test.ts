@@ -29,12 +29,17 @@ const LONG_TASKS = `
     .observe({ type: "longtask", buffered: true });
 `;
 
-/** 1ページ目の、編集できる行の終わりの字の原点（PDF の座標）・字の大きさ・字 */
-async function target(data: Uint8Array): Promise<{ x: number; y: number; size: number; bounds: readonly number[]; ch: string } | null> {
+/**
+ * 1ページ目の、編集できる行の終わりの字の原点（PDF の座標）・字の大きさ・字。その行の where（終わり・頭）に、その字を
+ * count 字打つ。clear は、打つ前に、打つ所の字を消して空ける数：そのまま打つと断られる行（行が増え、足す行が
+ * 収まらない：小さなページの1行など。docs/decisions.md の「収まらない編集は断る」）では count、そうでなければ 0。
+ * 消してから打てば断られないことも、ここで確かめる（どちらでも打てない行は、選ばない）
+ */
+async function target(data: Uint8Array, where: "end" | "start", count: number): Promise<{ x: number; y: number; size: number; bounds: readonly number[]; ch: string; clear: number } | null> {
   await loadPredefined("all");
   const editor = new DocumentEditor(PdfDocument.load(data));
   const page = editor.page(0);
-  for (const line of page.lines) {
+  for (const [li, line] of page.lines.entries()) {
     if (line.locked || line.direction[0] !== 1 || line.direction[1] !== 0) continue;
     const cells = line.elements.filter((e) => e.kind === "cell");
     const last = cells[cells.length - 1];
@@ -42,9 +47,37 @@ async function target(data: Uint8Array): Promise<{ x: number; y: number; size: n
     const c = page.text.chars[last.chars[0]!]!;
     // 打つ字：行の最後の字と同じ字（書体にある字。書体にない字を補う時間は別に測る）
     if ([...c.text].length !== 1 || c.text.trim() === "") continue;
-    return { x: c.matrix[4], y: c.matrix[5], size: Math.hypot(c.matrix[2], c.matrix[3]), bounds: page.bounds, ch: c.text };
+    /** clear 字を消してから count 字を打って、どれも断られないか（別の編集器で試す） */
+    const typable = (clear: number): boolean => {
+      const tried = new DocumentEditor(PdfDocument.load(data));
+      let at = { line: li, index: where === "end" ? line.elements.length : 0 };
+      for (let k = 0; k < clear + count; k++) {
+        const r = k < clear ? tried.page(0).erase(at, where === "end" ? -1 : 1) : tried.page(0).edit(at, at, c.text);
+        if (!r.changed || !r.position) return false;
+        at = r.position;
+      }
+      return true;
+    };
+    const clear = typable(0) ? 0 : count;
+    if (clear > 0 && !typable(clear)) continue;
+    return { x: c.matrix[4], y: c.matrix[5], size: Math.hypot(c.matrix[2], c.matrix[3]), bounds: page.bounds, ch: c.text, clear };
   }
   return null;
+}
+
+/**
+ * 打つ前に空ける：キャレットの所の字を n 字、消す（key は Backspace か Delete）。消した版の画が届き、映しが外れる
+ * まで待つ（測る打鍵に、消した分の描き直しを混ぜない）
+ */
+async function makeRoom(page: Page, key: "Backspace" | "Delete", n: number): Promise<void> {
+  if (n === 0) return;
+  let revision = await page.evaluate(() => Number(document.querySelector("main")!.getAttribute("data-revision")));
+  for (let k = 0; k < n; k++) {
+    await page.keyboard.press(key);
+    await page.waitForSelector(`main[data-revision="${++revision}"]`, { timeout: 30_000 });
+  }
+  await page.waitForSelector(`[data-page="1"][data-rendered-revision="${revision}"]`, { timeout: 60_000 });
+  await page.waitForSelector(`[data-overlay="1"] [data-echo]`, { state: "detached", timeout: 10_000 });
 }
 
 const median = (v: number[]) => [...v].sort((a, b) => a - b)[Math.floor(v.length / 2)]!;
@@ -141,7 +174,7 @@ describe("comfort", () => {
     const rows: string[] = ["file\tMB\tpages\topen ms\tready ms\tkey→revision ms\tkey→visible ms\techoed\techo differs\tlong tasks while open (max/total ms)\tlong tasks while typing (max/total ms)"];
     for (const file of files) {
       const data = readFileSync(join(pdfDir, file));
-      const t = await target(new Uint8Array(data));
+      const t = await target(new Uint8Array(data), "end", 6);
       const s = await openApp(app, { width: 1100, height: 900, init: LONG_TASKS });
       const page = s.page;
       const start = Date.now();
@@ -163,6 +196,8 @@ describe("comfort", () => {
         await page.mouse.click(box.x + (t.x - x0! + t.size * 0.2) * scale, box.y + (y1! - t.y - t.size * 0.3) * scale);
         await page.waitForSelector("[data-caret]", { state: "attached", timeout: 10_000 });
         await page.keyboard.press("End");
+        // 6 字を打つと断られる行（小さなページの1行）では、先に 6 字を消して空ける
+        await makeRoom(page, "Backspace", t.clear);
         await page.evaluate(() => performance.clearMeasures());
         for (let k = 0; k < 6; k++) {
           const before = await page.evaluate(() => Number(document.querySelector("main")!.getAttribute("data-revision")));
@@ -232,7 +267,7 @@ describe("comfort", () => {
     const rows: string[] = ["file	key→first change ms (3 keys)	predicted	first shown differs"];
     for (const file of files) {
       const data = readFileSync(join(pdfDir, file));
-      const t = await target(new Uint8Array(data));
+      const t = await target(new Uint8Array(data), "start", 3);
       if (!t) continue;
       const s = await openApp(app, { width: 1100, height: 900 });
       const page = s.page;
@@ -246,6 +281,8 @@ describe("comfort", () => {
       await page.waitForSelector("[data-caret]", { state: "attached", timeout: 10_000 });
       // 行の頭に打つ（監査と同じ。行の終わりの語が次の行へ移っても、打った字は、そこに残る）
       await page.keyboard.press("Home");
+      // 3 字を打つと断られる行（小さなページの1行）では、先に 3 字を消して空ける
+      await makeRoom(page, "Delete", t.clear);
       await page.waitForTimeout(500);
       // 点滅するキャレットは比べない
       await page.addStyleTag({ content: "[data-caret] { visibility: hidden !important; }" });
@@ -364,6 +401,67 @@ describe("comfort", () => {
     else process.stderr.write(report);
     expect(over).toEqual([]);
   }, 1_800_000);
+
+  it("does not show ahead a typed character that is refused for want of room", async () => {
+    // 小さなページ（200 × 50pt）の1行の頭に打っていくと、終わりの語が折り返す所で、足す行がページの外へ出る：編集は
+    // 断られる（docs/decisions.md の「収まらない編集は断る」）。断られる字は、予測の映しに出さない（出すと、打った字が
+    // 見えてから消える。core の caretRoom の full）。それまでの字は、予測で映る。行の頭に打つ：折り返すのが終わりの語
+    // なので、断られなければ、打った字は予測で映る所（行の終わりに打つと、打った字の語ごと折り返すので、予測しない）
+    const file = "issue2931.pdf";
+    const NOTICE = "行が増えると、ページの外にはみ出すため、編集しませんでした。";
+    const data = readFileSync(join(pdfDir, file));
+    const t = (await target(new Uint8Array(data), "start", 1))!;
+    expect(t.clear).toBe(0);
+    const s = await openApp(app, { width: 1100, height: 900 });
+    const page = s.page;
+    await upload(page, file, data);
+    await waitRendered(page, 1);
+    await page.getByText("文字をクリックすると、その行を書き換えられます").waitFor({ timeout: 60_000 });
+    const box = (await slot(page, 1).boundingBox())!;
+    const [x0, , x1, y1] = t.bounds;
+    const scale = box.width / (x1! - x0!);
+    await page.mouse.click(box.x + (t.x - x0! + t.size * 0.2) * scale, box.y + (y1! - t.y - t.size * 0.3) * scale);
+    await page.waitForSelector("[data-caret]", { state: "attached", timeout: 10_000 });
+    await page.keyboard.press("Home");
+    // 予測の映しが出たかを、画面の変化のたびに見る（打鍵ごとに数え直す）
+    await page.evaluate(() => {
+      const w = window as unknown as { __ahead: number };
+      w.__ahead = 0;
+      new MutationObserver(() => {
+        if (document.querySelector('[data-overlay="1"] [data-predicted]')) w.__ahead++;
+      }).observe(document.body, { subtree: true, childList: true, attributes: true });
+    });
+    const revision = () => page.evaluate(() => Number(document.querySelector("main")!.getAttribute("data-revision")));
+    let [typed, ahead] = [0, 0];
+    let refused: { ahead: number; revision: number; before: number } | null = null;
+    for (let k = 0; k < 16 && !refused; k++) {
+      // 見本（キャレットの書体の字と、折り返さない幅）が届くのを待つ
+      await page.waitForTimeout(300);
+      const before = await revision();
+      await page.evaluate(() => ((window as unknown as { __ahead: number }).__ahead = 0));
+      await page.keyboard.type(t.ch);
+      const outcome = await (
+        await page.waitForFunction(
+          ([rev, text]) => (Number(document.querySelector("main")!.getAttribute("data-revision")) > rev! ? "typed" : document.body.innerText.includes(text as string) ? "refused" : false),
+          [before, NOTICE] as const,
+          { timeout: 30_000 },
+        )
+      ).jsonValue();
+      const shown = await page.evaluate(() => (window as unknown as { __ahead: number }).__ahead);
+      if (outcome === "typed") {
+        typed++;
+        ahead += shown > 0 ? 1 : 0;
+        await page.waitForSelector(`[data-page="1"][data-rendered-revision="${before + 1}"]`, { timeout: 60_000 });
+        await page.waitForSelector(`[data-overlay="1"] [data-echo]`, { state: "detached", timeout: 10_000 });
+      } else refused = { ahead: shown, revision: await revision(), before };
+    }
+    expect(s.problems).toEqual([]);
+    await s.context.close();
+    // 入る字は、予測で映った（この文書で、予測が働いている）。断られた字は、映らず、文書も変わらない
+    expect(typed).toBeGreaterThan(0);
+    expect(ahead).toBe(typed);
+    expect(refused).toEqual({ ahead: 0, revision: refused?.before, before: refused?.before });
+  }, 600_000);
 
   it("measures a line break that sends on the lines that follow", async () => {
     // 2段組の論文・1段の本・行の多いページ・注釈（書き込み・蛍光ペン・スタンプ）も一緒に送るもの

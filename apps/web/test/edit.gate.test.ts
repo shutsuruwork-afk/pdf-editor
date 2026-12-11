@@ -1006,39 +1006,42 @@ describe("editing text in place in a real browser", () => {
     await t.context.close();
 
     // 段落の下の罫線（126）から、段落の脇を斜めに上がる線：斜めの線は伸ばせず、罫線だけを送ると、図がちぎれる。
-    // 送らない。足した行は罫線に重なり、送れない理由と一緒に知らせる
+    // 送らない。足す行は罫線に重なる：編集を断り、送れない理由と一緒に知らせる（文書も画も変えない。
+    // docs/decisions.md の「収まらない編集は断る」）
     const slant = "0.5 w 16 126 m 168 126 l S 168 126 m 200 180 l S";
     const r = await openEditor({ init: NO_PICKER }, paragraphs(false, slant), 1);
+    const slanted = await picture(r.page, 1);
     await r.page.mouse.click(...(await inRow(r.page, 3, 6)));
-    await press(r.page, 1, "Enter");
-    const overlapping = notice(r.page).filter({ hasText: "行が増えて、下にある文字や図に重なりました（段落の脇から下へ続く、伸ばせない図（斜めの線・曲線）や、位置を変えられない図があるため、送れません）" });
+    await r.page.keyboard.press("Enter");
+    const overlapping = notice(r.page).filter({ hasText: "行が増えると、下にある文字や図に重なるため、編集しませんでした（段落の脇から下へ続く、伸ばせない図（斜めの線・曲線）や、位置を変えられない図があるため、送れません）。" });
     await overlapping.waitFor();
-    // 足した行に打ち続けても、重なっている間は知らせる。段落をつなぎ直して、足した行がなくなれば、知らせない
+    expect(await picture(r.page, 1)).toBe(slanted);
+    expect((await linesOf((await download(r.page)).data))[0]).toEqual([...RAGGED, "Other text."]);
+    // 行が増えない字は、同じ所に打てる（知らせは消える）。消せば、元の画
     await type(r.page, 1, "x");
-    expect(await overlapping.count()).toBe(1);
-    await press(r.page, 1, "Backspace");
-    expect(await overlapping.count()).toBe(1);
-    await press(r.page, 1, "Backspace");
     expect(await overlapping.count()).toBe(0);
+    expect((await linesOf((await download(r.page)).data))[0]![3]).toBe("ppppppx qqqq.");
+    await press(r.page, 1, "Backspace");
+    expect(await picture(r.page, 1)).toBe(slanted);
     expect(r.problems).toEqual([]);
     await r.context.close();
 
     // ページの下の端の近くの段落（30・18）：足した行（6）がページに収まる間は、何も知らせない。次の行（-6）は
-    // ページの外：描いても見えないことを知らせる。打ち続けても、出ている間は知らせる。つなぎ直せば、知らせない
+    // ページの外：編集を断って、知らせる。行が増えない字は、打てる
     const low = await openEditor({ init: NO_PICKER }, paragraphs(false, "", 30, 2), 1);
     await low.page.mouse.click(...(await at(low.page, 1, 20 + 6 * 5, 21)));
     await press(low.page, 1, "Enter");
-    expect(await notice(low.page).filter({ hasText: "行が増えて" }).count()).toBe(0);
+    expect(await notice(low.page).filter({ hasText: "行が増えると" }).count()).toBe(0);
     for (let i = 0; i < 4; i++) await low.page.keyboard.press("ArrowRight");
-    await press(low.page, 1, "Enter");
-    const beyond = notice(low.page).filter({ hasText: "行が増えて、ページの外にはみ出しました。" });
+    const grown = await picture(low.page, 1);
+    await low.page.keyboard.press("Enter");
+    const beyond = notice(low.page).filter({ hasText: "行が増えると、ページの外にはみ出すため、編集しませんでした。" });
     await beyond.waitFor();
-    expect(await rowsOf((await download(low.page)).data)).toEqual([[RAGGED[0], 30], ["ffff ", 18], ["gggg", 6], [" hhhh iiiiiii", -6]]);
+    expect(await picture(low.page, 1)).toBe(grown);
+    expect(await rowsOf((await download(low.page)).data)).toEqual([[RAGGED[0], 30], ["ffff ", 18], ["gggg hhhh iiiiiii", 6]]);
     await type(low.page, 1, "x");
-    expect(await beyond.count()).toBe(1);
-    await press(low.page, 1, "Backspace");
-    await press(low.page, 1, "Backspace");
     expect(await beyond.count()).toBe(0);
+    expect(await rowsOf((await download(low.page)).data)).toEqual([[RAGGED[0], 30], ["ffff ", 18], ["ggggx hhhh iiiiiii", 6]]);
     expect(low.problems).toEqual([]);
     await low.context.close();
 

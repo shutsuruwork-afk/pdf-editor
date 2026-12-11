@@ -6,6 +6,7 @@
 // もの：始まりぞろえは後ろの字を送り、終わり・中央ぞろえは前の字を戻し（中央は半分ずつ）、両端ぞろえ（最後でない行）は
 // 行の両端を保って、語の間を同じだけ詰める。足すと折り返す行（始まり・両端ぞろえ）では、打った字は映し、行に入り
 // きらない行末の語は映さない（次の行へ移るのは、worker の答えで映る）。打った字の語ごと折り返すなら、予測しない。
+// 折り返して増える行が収まらず、編集が断られる（caretRoom の full）なら、予測しない（知らせは、worker の答えで出る）。
 // worker の答え（その打鍵までを行った編集の状態）が届けば、その打鍵の予測は捨て、残りの打鍵だけを、届いた状態の
 // キャレットに差し込み直す。
 // 予測は core の実際の編集と違いうる（字詰め・書体の選び方）：違えば、答えが届いたときに本当の形に置き換わる。
@@ -61,7 +62,8 @@ export function predictTyping(real: Snapshot, view: PageView, palette: CaretPale
   const total = added.reduce((sum, p) => sum + p.advance, 0);
   const { anchor } = palette.room;
   const fits = used + total <= palette.room.limit + 1e-9;
-  if (!fits && anchor !== "start" && anchor !== "justify") return null;
+  // 折り返すと断られる（足す行が収まらない）なら、映さない：映すと、打った字が、断られて消える
+  if (!fits && (palette.room.full || (anchor !== "start" && anchor !== "justify"))) return null;
 
   // 打った字の原点：後ろの字の原点（そこに入る）。なければ前の字の原点に、その送りを足した所
   const next = line.elements[at];

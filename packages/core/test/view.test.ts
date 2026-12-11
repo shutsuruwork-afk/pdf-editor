@@ -166,4 +166,44 @@ describe("page views", () => {
       expect(typed(fit + 1)).not.toEqual(before);
     }
   });
+
+  it("tells when a character past the room would be refused, as the edit itself decides", () => {
+    // 幅を1字越えると行が増える段落：下が空いていれば足せる。ページの下の端（1行だけの段落は、ページの反対側の
+    // 余白までが幅）なら、編集は断られる
+    // （refused "room"）。見本の full は、その編集の答えと同じ（画面は、断られる字を先に映さない）
+    const paraResources = "<< /Font << /F2 11 0 R >> >>";
+    const adv = (556 / 1000) * 10;
+    const stack = (y: number) => `BT /F2 10 Tf 100 ${y} Td (aaa bbb ccc) Tj 0 -12 Td (ddd eee fff) Tj 0 -12 Td (ggg hhh iii) Tj ET`;
+    const seen: Record<string, boolean[]> = {};
+    for (const [name, c] of [["free", stack(600)], ["bottom", stack(30)], ["alone at the bottom", `BT /F2 10 Tf 100 4 Td (${"aaa bbb ccc ".repeat(6).trim()}) Tj ET`]] as const) {
+      const lines = open(c, { 11: HELVETICA }, paraResources).page(0).lines.length;
+      for (let l = 0; l < lines; l++) {
+        for (const where of ["start", "end"] as const) {
+          const e = open(c, { 11: HELVETICA }, paraResources);
+          const p = e.page(0);
+          const at = { line: l, index: where === "start" ? 0 : p.lines[l]!.elements.length };
+          const room = caretRoom(p, at, e.encoders, "a", adv)!;
+          const fit = Math.floor(room.limit / adv + 1e-9);
+          const label = `${name}: line ${l} at the ${where}: room ${JSON.stringify(room)}`;
+          expect(fit, label).toBeLessThan(32);
+          const before = p.lines.map(lineText);
+          // 幅までは、断られない
+          if (fit >= 1) expect(open(c, { 11: HELVETICA }, paraResources).page(0).edit(at, at, "a".repeat(fit)), label).toMatchObject({ changed: true });
+          const r = e.page(0).edit(at, at, "a".repeat(fit + 1));
+          expect(room.full ?? false, label).toBe(r.refused === "room");
+          if (room.full) {
+            expect(r, label).toMatchObject({ changed: false, refused: "room" });
+            expect(e.page(0).lines.map(lineText), label).toEqual(before);
+            expect(e.canUndo, label).toBe(false);
+          } else expect(r, label).toMatchObject({ changed: true });
+          (seen[name] ??= []).push(room.full ?? false);
+        }
+      }
+    }
+    // 下が空いていれば、どこに打っても断られない。下の端の段落は、行が増える所で断られる（上の行の頭は、終わりの語が
+    // 次の行へ移るだけで、行は増えない）
+    expect(seen["free"]).toEqual([false, false, false, false, false, false]);
+    expect(seen["bottom"]).toEqual([false, true, false, true, true, true]);
+    expect(seen["alone at the bottom"]).toEqual([true, true]);
+  });
 });
