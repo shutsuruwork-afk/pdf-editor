@@ -114,6 +114,18 @@ describe("editing a paragraph: rewrapping", () => {
     expect(ink(typed)).toEqual(ink(pasted));
   });
 
+  it("moves a whole line that the growing paragraph pushes down as it is, with the spacing it was drawn with", () => {
+    // 1行目は、次の語が入るのに折った行（作者の切れ目）。2・3行目の語の間は字の位置で空け、3行目は広い（9）。1行目に
+    // 語を足すと、2・3行目は1行ずつ下へ送られる：組み直さず、字の並びは元のまま（監査役の pdf-editor#26：段落の
+    // ふつうの語の間（3）で組み直すと、送った行の語の位置が変わる）
+    const rows = ["(aaaa bbbb) Tj", "[(cccc) -300 (dddd) -300 (eeee) -300 (ffff)] TJ", "[(gggg) -900 (hhhh)] TJ"];
+    const editor = open(`BT /F2 10 Tf 100 700 Td ${rows.join(" 0 -12 Td ")} ET`);
+    expect(read(editor)).toEqual([["aaaa bbbb", "cccc dddd eeee ffff", "gggg hhhh"]]);
+    expect(insert(editor, "bbbb", " XXXX YYYY ZZZZ WWWW VVVV", 4)).toMatchObject({ changed: true, added: 1 });
+    expect(read(editor)).toEqual([["aaaa bbbb XXXX YYYY ", "ZZZZ WWWW VVVV", "cccc dddd eeee ffff", "gggg hhhh"]]);
+    expect(["cccc", "dddd", "ffff", "gggg", "hhhh"].map((w) => where(editor, w))).toEqual([[100, 676], [127, 676], [181, 676], [100, 664], [133, 664]]);
+  });
+
   it("pulls words up from the next lines when a line gets room", () => {
     const editor = open(stack(100, 700, RAGGED));
     replace(editor, "gggg ", "");

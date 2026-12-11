@@ -1251,13 +1251,14 @@ export class PageEditor {
     // 覚える読み方：組んだ行と段落・その形
     const prefer = plan.prefer.map((refs) => refs.map(charOf).filter((i) => i >= 0));
     const origins = plan.origins.map((list) => list.map((o) => [charOf(o.ref), o.baseline] as const).filter(([i]) => i >= 0));
+    const anchors = plan.anchors.map((list) => list.map((o) => [charOf(o.ref), ...o.at] as const).filter(([i]) => i >= 0));
     // 覚える飾り：字に付いているものと、覆えなかった字（書き戻した後の番号）
     const decor: DecorMemory = {
       shapes: plan.decor.kept.shapes,
       annotations: plan.decor.kept.annotations,
       beyond: plan.decor.kept.beyond.map((x) => ({ kind: x.kind, index: x.index, chars: x.chars.map(charOf).filter((i) => i >= 0) })).filter((x) => x.chars.length > 0),
     };
-    editor.commit(written?.changes ?? [], { page: this.index, ...unlisted(this.readingFor(plan, rows, prefer, origins, moved, from.line, to.line, gaps, decor), gone(plan.decor.shapes), gone(plan.decor.annotations)) }, { page: this.index, real: this.fullText().text, edit: this.textEdit(from, to, text, options.erase ?? 0), held: holding, state: { overlap: plan.overlap, outside: plan.outside, ...(stopped ? { held: stopped } : {}) } });
+    editor.commit(written?.changes ?? [], { page: this.index, ...unlisted(this.readingFor(plan, rows, prefer, origins, anchors, moved, from.line, to.line, gaps, decor), gone(plan.decor.shapes), gone(plan.decor.annotations)) }, { page: this.index, real: this.fullText().text, edit: this.textEdit(from, to, text, options.erase ?? 0), held: holding, state: { overlap: plan.overlap, outside: plan.outside, ...(stopped ? { held: stopped } : {}) } });
     editor.hold(this.index, gaps);
     const page = editor.page(this.index);
     // 送ったものは、次の編集でも、同じ流れとして読めること（打って消すと、元の位置に戻る）。流れは、送ってある
@@ -1505,7 +1506,7 @@ export class PageEditor {
    * いた段落（前に分けた段落の残り）とも続ける。ユーザーの読み替え（pins）は、両側とも編集した段落の行のものを除く
    * （行の場所が変わるので、もう当たらない。段落の分かれ方は、覚えた組みが決める）
    */
-  private readingFor(plan: ParagraphPlan, rows: readonly (readonly number[])[], prefer: readonly (readonly number[])[], origins: readonly (readonly (readonly [number, number])[])[], moved: Int32Array | null, first: number, last: number, held: readonly HeldGap[], decor: DecorMemory): Reading {
+  private readingFor(plan: ParagraphPlan, rows: readonly (readonly number[])[], prefer: readonly (readonly number[])[], origins: readonly (readonly (readonly [number, number])[])[], anchors: readonly (readonly (readonly [number, number, number, number, number])[])[], moved: Int32Array | null, first: number, last: number, held: readonly HeldGap[], decor: DecorMemory): Reading {
     const current = this.editor.reading(this.index);
     const [pa, pb] = [this.paragraphOf(first), this.paragraphOf(last)];
     const touched: EditableLine[] = [];
@@ -1554,7 +1555,7 @@ export class PageEditor {
       if (own.length === 0) return;
       const chars = new Set(own.flatMap((x) => x.chars));
       const gaps = held.filter((g) => g.side === "before" && chars.has(g.char)).map((g) => ({ char: g.char, widths: g.widths }));
-      fresh.push({ rows: own.map((x) => x.chars), shape, chosen: own.map((x) => x.l.chosen), stretch: own.map((x) => x.l.stretch), added: own.map((x) => x.l.added), prefer: prefer[q] ?? [], origins: origins[q] ?? [], baselines: own.map((x) => x.l.baseline), gaps, follows: fresh.length > 0, decor });
+      fresh.push({ rows: own.map((x) => x.chars), shape, chosen: own.map((x) => x.l.chosen), stretch: own.map((x) => x.l.stretch), added: own.map((x) => x.l.added), prefer: prefer[q] ?? [], origins: origins[q] ?? [], anchors: anchors[q] ?? [], baselines: own.map((x) => x.l.baseline), gaps, follows: fresh.length > 0, decor });
     });
     // 覚えた流れ：この編集で読んだもの。読まなかった編集では、編集した範囲の最後の段落の、前の覚えを持ち越す。
     // 組んだ最後の段落に付ける
@@ -1891,11 +1892,12 @@ function carried(composed: readonly (Composed | null)[], edited: ReadonlySet<num
     const gaps = moved ? c.gaps.map((g) => ({ ...g, char: moved[g.char] ?? -1 })).filter((g) => g.char >= 0) : c.gaps;
     const prefer = moved ? c.prefer.map((i) => moved[i] ?? -1).filter((i) => i >= 0) : c.prefer;
     const origins = moved && c.origins ? c.origins.map(([i, b]) => [moved[i] ?? -1, b] as const).filter(([i]) => i >= 0) : c.origins;
+    const anchors = moved && c.anchors ? c.anchors.map(([i, ...a]) => [moved[i] ?? -1, ...a] as const).filter(([i]) => i >= 0) : c.anchors;
     const renumber = (list: readonly number[]) => list.map((i) => moved![i] ?? -1).filter((i) => i >= 0);
     const { flow: stored, ...kept } = c;
     const flow = !flows ? undefined : stored && moved ? { ...stored, own: renumber(stored.own), tiers: stored.tiers.map((t) => ({ ...t, chars: renumber(t.chars) })) } : stored;
     const decor = kept.decor && moved && kept.decor.beyond.length > 0 ? { ...kept.decor, beyond: kept.decor.beyond.map((x) => ({ ...x, chars: renumber(x.chars) })).filter((x) => x.chars.length > 0) } : kept.decor;
-    out.push({ ...kept, rows, gaps, prefer, ...(origins ? { origins } : {}), follows, ...(flow ? { flow } : {}), ...(decor ? { decor } : {}) });
+    out.push({ ...kept, rows, gaps, prefer, ...(origins ? { origins } : {}), ...(anchors ? { anchors } : {}), follows, ...(flow ? { flow } : {}), ...(decor ? { decor } : {}) });
     cut = false;
   }
   return out;
