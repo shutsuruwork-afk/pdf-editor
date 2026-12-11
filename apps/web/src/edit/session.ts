@@ -159,8 +159,10 @@ const REFUSED: Record<ReflowProblem, string> = {
   direction: "この段落は行の向きがそろっていないため",
   clip: "この段落は行ごとに切り抜いて描かれているため",
   size: "字の大きさの違う段落（見出し・柱と本文など）どうしはつなげないため",
+  page: "行が増えると、後ろの文字や図がページの外へ出るため",
 };
-const refused = (problem: ReflowProblem) => `${REFUSED[problem]}、改行や行をまたぐ編集はできません（行の中の文字は書き換えられます）。`;
+const refused = (problem: ReflowProblem) =>
+  problem === "page" ? `${REFUSED.page}、この編集はしませんでした（ページを足して送ることは、まだできません）。` : `${REFUSED[problem]}、改行や行をまたぐ編集はできません（行の中の文字は書き換えられます）。`;
 
 const CANNOT = "この箇所は、ほかを変えずに書き換えることができないため、編集しませんでした。";
 const OVERLAP = "行が増えて、下にある文字や図に重なりました";

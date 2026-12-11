@@ -535,18 +535,19 @@ describe("decorations attached to characters", () => {
     });
 
     it("keeps a link it knows on its characters while the row added for them lies over another line", () => {
-      // ページの下の端：段落（58〜22）のすぐ下（10）に、次の行。足した行は、後ろを送れずに、次の行に重なる
-      const editor = withAnnotations(`${stack(100, 58, BODY)} BT /F2 10 Tf 100 10 Td (Caption) Tj ET`, "30 0 R", { 30: `<< /Type /Annot /Subtype /Link /Rect [140 19 174 32] /Border [0 0 0] ${URI} >>` });
+      // 段落（700〜664）のすぐ下（652）に次の行、その下（648）に動かせない線。足した行は、後ろを送れずに、次の行に重なる
+      const fixed = "/Pattern CS /P1 SCN 100 648 m 244 648 l S";
+      const editor = withAnnotations(`${body} BT /F2 10 Tf 100 652 Td (Caption) Tj ET ${fixed}`, "30 0 R", { 30: `<< /Type /Annot /Subtype /Link /Rect [140 661 174 674] /Border [0 0 0] ${URI} >>` });
       // "qqqq."（142〜172）のリンクの後ろに打った語は、リンクの字："tttt" は、足した行へ
       const r = insert(editor, "qqqq.", " rrrr ssss tttt", 5);
       expect(r).toMatchObject({ changed: true, added: 1, overlap: true });
       expect(read(editor).slice(3)).toEqual(["pppppp qqqq. rrrr ssss", "tttt", "Caption"]);
-      expect(numbers(editor, 30, "Rect")).toEqual([98, 7, 234, 32]);
-      expect(numbers(editor, 30, "QuadPoints")).toEqual([140, 32, 234, 32, 140, 19, 234, 19, 98, 20, 126, 20, 98, 7, 126, 7]);
+      expect(numbers(editor, 30, "Rect")).toEqual([98, 649, 234, 674]);
+      expect(numbers(editor, 30, "QuadPoints")).toEqual([140, 674, 234, 674, 140, 661, 234, 661, 98, 662, 126, 662, 98, 649, 126, 649]);
       // 重なった行の字（"Capt"）まで覆っていても、リンクは、覚えたとおり、打った字のもの：消すと、元の範囲
       remove(editor, " rrrr", "tttt");
       expect(read(editor).slice(3)).toEqual(["pppppp qqqq.", "Caption"]);
-      expect(numbers(editor, 30, "Rect")).toEqual([140, 19, 174, 32]);
+      expect(numbers(editor, 30, "Rect")).toEqual([140, 661, 174, 674]);
       expect(numbers(editor, 30, "QuadPoints")).toBeNull();
     });
 

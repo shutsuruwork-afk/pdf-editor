@@ -320,22 +320,21 @@ describe("sending what follows a paragraph", () => {
     expect(where(editor, "Last")).toEqual([100, 12]);
   });
 
-  it("tells when the lines it adds leave the page", () => {
+  it("refuses to add a line that would leave the page", () => {
     // ページの下の端の近くの段落（36・24）。下に続くものはない
     const editor = open(stack(100, 36, BODY.slice(0, 2)));
     // 1行ぶん（12）は、ページの中
     const one = insert(editor, "iiiiiii", " kkkk llll mmmm nnnn oo", 7);
     expect(one).toMatchObject({ changed: true, added: 1, overlap: false, sent: 0 });
     expect(one.outside).toBeUndefined();
-    // 次の行（0）は、下の端から出る：重なるものはないが、描いても切れる
+    // 次の行（0）は、下の端から出る：ページの外へ出すのは要件を満たさない。ページを足して送れるまでは、断る
+    // （2026-12-11 のユーザーの決定）。文書は変えない
+    const content = contentOf(editor);
     const two = insert(editor, "nnnn oo", " pppp qqqq rrrr ssss", 7);
-    expect(two).toMatchObject({ changed: true, added: 1, overlap: false, outside: true, sent: 0, held: "page" });
-    expect(where(editor, "rrrr")).toEqual([100, 0]);
-    // ほかの所を直しても、出ている間は知らせ続ける。行が戻れば、知らせない
-    expect(insert(editor, "oo", "X", 2)).toMatchObject({ changed: true, added: 0, outside: true });
-    const back = remove(editor, "pppp", "ssss");
-    expect(back).toMatchObject({ changed: true, overlap: false });
-    expect(back.outside).toBeUndefined();
+    expect(two).toMatchObject({ changed: false, refused: "page" });
+    expect(contentOf(editor)).toBe(content);
+    // 収まる編集は、これまでどおり
+    expect(insert(editor, "oo", "X", 2)).toMatchObject({ changed: true, added: 0 });
     expect(read(editor).map((p) => p.map((l) => l.trimEnd()))).toEqual([["aaaa bbbb cccc dddd eeee", "ffff gggg hhhh iiiiiii kkkk", "llll mmmm nnnn ooX"]]);
   });
 

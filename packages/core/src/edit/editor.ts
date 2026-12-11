@@ -1161,6 +1161,10 @@ export class PageEditor {
       else widen = false;
     }
     const here = PageEditor.point(origin, origin.stops[Math.min(from.index, origin.stops.length - 1)] ?? 0, origin.baseline);
+    // 足した行がページの外へ出る・後ろを送るとページの外へ出るので送れずに重なる：ページの外へ出すのも、重ねるのも、
+    // 要件（1-3）を満たさない。ページを足して後ろをそのページへ送れるようになるまでは、断る（2026-12-11 のユーザーの
+    // 決定。監査役の pdf-editor#26）。行の中の編集にも直さない（行が段の外へ伸びる）
+    if (!plan.problem && (plan.outside || (plan.overlap && plan.stop === "page"))) return { changed: false, rejected: [], caret: here, index: from.index, position: from, refused: "page" };
     if (plan.problem) {
       // 段落として組み直せない：1行の中の編集なら、行を伸び縮みさせて直す
       let [a, b] = [Math.min(from.index, to.index), Math.max(from.index, to.index)];

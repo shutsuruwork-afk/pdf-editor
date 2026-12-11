@@ -1024,21 +1024,18 @@ describe("editing text in place in a real browser", () => {
     await r.context.close();
 
     // ページの下の端の近くの段落（30・18）：足した行（6）がページに収まる間は、何も知らせない。次の行（-6）は
-    // ページの外：描いても見えないことを知らせる。打ち続けても、出ている間は知らせる。つなぎ直せば、知らせない
+    // ページの外：ページの外へ出す編集は断って、理由を知らせる（文書は変えない。2026-12-11 のユーザーの決定：ページを
+    // 足して送れるようになるまで）
     const low = await openEditor({ init: NO_PICKER }, paragraphs(false, "", 30, 2), 1);
     await low.page.mouse.click(...(await at(low.page, 1, 20 + 6 * 5, 21)));
     await press(low.page, 1, "Enter");
     expect(await notice(low.page).filter({ hasText: "行が増えて" }).count()).toBe(0);
+    const fits = await rowsOf((await download(low.page)).data);
     for (let i = 0; i < 4; i++) await low.page.keyboard.press("ArrowRight");
-    await press(low.page, 1, "Enter");
-    const beyond = notice(low.page).filter({ hasText: "行が増えて、ページの外にはみ出しました。" });
-    await beyond.waitFor();
-    expect(await rowsOf((await download(low.page)).data)).toEqual([[RAGGED[0], 30], ["ffff ", 18], ["gggg", 6], [" hhhh iiiiiii", -6]]);
-    await type(low.page, 1, "x");
-    expect(await beyond.count()).toBe(1);
-    await press(low.page, 1, "Backspace");
-    await press(low.page, 1, "Backspace");
-    expect(await beyond.count()).toBe(0);
+    await low.page.keyboard.press("Enter");
+    await notice(low.page).filter({ hasText: "ページの外へ出るため" }).waitFor();
+    expect(await rowsOf((await download(low.page)).data)).toEqual(fits);
+    expect(fits).toEqual([[RAGGED[0], 30], ["ffff ", 18], ["gggg hhhh iiiiiii", 6]]);
     expect(low.problems).toEqual([]);
     await low.context.close();
 
