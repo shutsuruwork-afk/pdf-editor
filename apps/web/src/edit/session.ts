@@ -560,7 +560,9 @@ export class EditSession {
     this.undone.length = 0;
     this.run = kind !== null && selection ? { kind, at: selection, space } : null;
     this.pending = next;
-    const echo = timed("echo", () => this.echoed(pageIndex, revisionBefore, shapes, textBefore, after, result.moved ?? [], result.decorated ?? []));
+    // 送ったものを、かたまりで言い表せない編集（ほかの段落の流れのものも動いた：EditResult.scattered）は、映さない：
+    // 描き直しを待つ（映しがなければ、打つ手が止まるのを待たない）
+    const echo = result.scattered ? null : timed("echo", () => this.echoed(pageIndex, revisionBefore, shapes, textBefore, after, result.moved ?? [], result.decorated ?? []));
     this.set({ selection, ghost, notice: this.told(result), dirty: true, echo });
   }
 

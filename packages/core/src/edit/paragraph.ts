@@ -25,7 +25,7 @@ import { glyphAdvance, type Box, type PageShape, type PageText, type TextChar, t
 import { drawsNothing, type TextLayout, type Vector } from "../text/layout";
 import { findDecorations, redecorate, type DecorCandidate, type DecorChange, type DecorRect, type Decoration } from "./decor";
 import { codeBytes, type FontEncoders } from "./encode";
-import { flowBelow, flowExceeds, flowShifts, type Flow, type FlowAnnotation, type FlowHome, type FlowOrigin, type FlowStop } from "./flow";
+import { flowBelow, jointExceeds, jointShifts, type Flow, type FlowAnnotation, type FlowHome, type FlowOrigin, type FlowProp, type FlowRef, type FlowStop, type JointFlow, type JointShifts } from "./flow";
 import { subpaths, type PageGraphics } from "./graphics";
 import { UNSPACED, elementText, encodeIn, inferAnchor, penScale, runLeads, steadyLead, usualLead, wordLeads, type EditableLine, type LineCell, type LineElement } from "./line";
 import { EditError, type PlacedGlyph } from "./patch";
@@ -146,39 +146,65 @@ export interface Composition {
  * 層の床と下の端も、覚えたものを使う（steadied）：動かないものの読み方（行・段落の推定）が、送った先の字で
  * 変わっても、送る長さの式は変わらない。
  *
- * 覚えが当たるのは、同じ段落を続けて直している間だけ：ほかの段落の編集が、覚えたもの・それを支えるもの（隣の段の
- * 下の端）を変えたら、元の位置の配置は、もう「この段落が伸びていなければ、こうだった」配置ではない（床のある
- * 流れでは、2つの段落の送りは足し算にならない）。そのときは DocumentEditor が覚えを捨てる。読み直した流れの層の
- * ものが覚えと合わないとき（flowMatches）も、覚えを捨てて、今の配置から読む
+ * 覚えは、ページのすべての段落のものを持ち続ける（ページの流れの帳簿：PageEditor.flows）。床のある流れでは、
+ * 2つの段落の送りは足し算にならない：ものごとの動きは、帳簿の流れのすべてと、それぞれの段落の落ち着いた下の端から、
+ * まとめて決める（flow.ts の jointShifts）。元の配置は、すべての流れが送ったものを戻し、伸び縮みしたほかの段落を
+ * 元の範囲に収めた配置（jointHome）。まとめて決められないとき・読み直した流れの層のものが覚えと合わないとき
+ * （flowMatches）は、この段落の覚えだけで読み、それも合わなければ、覚えを捨てて、今の配置から読む
  */
 export interface FlowMemory {
   /**
-   * 流れの始まり。own は、覚えてから今までに、直した段落の行だったもの（今の段落の行と合わせて使う：改行で分けた
-   * 段落の前の部分は、後ろの部分を直すときにも、流れの始まりの側）
+   * 流れの始まり（元の位置での範囲）。own は、覚えてから今までに、直した段落の行だったもの（今の段落の行と合わせて
+   * 使う：改行で分けた段落の前の部分は、後ろの部分を直すときにも、流れの始まりの側）
    */
   readonly origin: FlowOrigin;
   /** 送る前の、段落の最後の行のベースラインと、その下の端までの長さ */
   readonly rest: number;
   readonly descent: number;
   /**
-   * 層ごとの、送ってある長さ（行送りの向き。下へが正）と、送ったもの：行（lines の番号）・図形と画像（PageText の
-   * 番号）・注釈（annotations() の番号）
+   * 今の、落ち着いた最後の行のベースライン（元の位置の座標：上の段落の流れに送られた分は含まない）。ページの
+   * 配置は、覚えた流れのすべての、元の配置で読んだ層と、この値だけで決まる（flow.ts の jointShifts）
+   */
+  readonly settled: number;
+  /** 元の位置での、下の限り・それを決めたもの・その名前（Flow と同じ） */
+  readonly limit: number;
+  readonly stop: FlowStop;
+  readonly limitOf: FlowRef | "origin" | null;
+  /**
+   * 層ごとの、送ってある長さ（行送りの向き。下へが正。この流れから見た長さ：層のものが、もっと近い段落の流れにも
+   * 入っていれば、そちらが決める）と、送ったもの：行（lines の番号）・図形と画像（PageText の番号）・注釈
+   * （annotations() の番号）
    */
   readonly tiers: readonly FlowMemoryTier[];
 }
 
 export interface FlowMemoryTier {
   readonly by: number;
-  /** 元の位置での、層の床・層のものの下の端・切り抜きの窓の中で上へ動かせる長さ（送る長さの式は、これで決まる） */
+  /**
+   * 元の位置での、層の床（と、それを作るもの）・層のものの下の端・切り抜きの窓の中で上へ・下へ動かせる長さ（送る
+   * 長さの式は、これで決まる）
+   */
   readonly floor: number;
+  readonly props: readonly FlowProp[];
+  readonly slack: number;
   readonly bottom: number;
   readonly up: number;
+  readonly down: number;
+  /** 行（字を書き換えて送るものと、図形・画像の運び手が運ぶもの borne。borne は lines にも入る） */
   readonly lines: readonly number[];
+  readonly borne: readonly number[];
   readonly shapes: readonly number[];
   readonly images: readonly number[];
   readonly annotations: readonly number[];
   /** 伸ばした図形（PageText の番号）と、境目（FlowTier.stretched と同じ） */
   readonly stretched: readonly { readonly shape: number; readonly level: number }[];
+}
+
+/** ページの、覚えた流れの1つ：覚えを持つ項目の名前（DocumentEditor の、覚えた組みの番号）と、その段落（paragraphs の番号。なければ -1） */
+export interface FlowEntry {
+  readonly key: number;
+  readonly paragraph: number;
+  readonly memory: FlowMemory;
 }
 
 /**
@@ -207,7 +233,23 @@ export function flowMatches(page: Pick<ParagraphPage, "lines" | "graphics">, flo
 
 /** 読み直した流れ flow（flowMatches で覚えと合うもの）の、層の床・下の端・上へ動かせる長さを、覚えたものにする */
 export function steadied(flow: Flow, memory: FlowMemory): Flow {
-  return { ...flow, tiers: flow.tiers.map((tier, k) => ({ ...tier, floor: memory.tiers[k]!.floor, bottom: memory.tiers[k]!.bottom, up: memory.tiers[k]!.up })) };
+  return { ...flow, tiers: flow.tiers.map((tier, k) => ({ ...tier, floor: memory.tiers[k]!.floor, props: memory.tiers[k]!.props, slack: memory.tiers[k]!.slack, bottom: memory.tiers[k]!.bottom, up: memory.tiers[k]!.up })) };
+}
+
+/** 覚えた流れを、まとめて送る長さを決める形（flow.ts の JointFlow）にする */
+export function jointOf(memory: FlowMemory): JointFlow {
+  return { cut: memory.origin.bottom, bottom: memory.settled + memory.descent, own: [...memory.origin.own], tiers: memory.tiers, limit: memory.limit, stop: memory.stop, limitOf: memory.limitOf };
+}
+
+/**
+ * ページの覚えた流れ memories の、送ってあるものの動き（flowBelow に渡す。元の配置は、これを引いたもの）。except の
+ * ほかの段落は、元の範囲にあるものとして読む。まとめて決められなければ null
+ */
+export function jointHome(memories: readonly FlowMemory[], except: FlowMemory | null = null, waiting: readonly WaitingParagraph[] = [], own: ReadonlySet<number> = new Set()): FlowHome | null {
+  const shifts = jointShifts(memories.map(jointOf));
+  if (!shifts) return null;
+  const skip = new Set([...own, ...memories.flatMap((m) => [...m.origin.own])]);
+  return { lines: shifts.lines, shapes: shifts.shapes, images: shifts.images, annotations: shifts.annotations, stretched: shifts.stretched, extents: [...memories.filter((m) => m !== except).map((m) => ({ lines: m.origin.own, start: m.origin.start, end: m.origin.end, bottom: m.origin.bottom })), ...waitingHome(waiting, shifts.lines, skip)] };
 }
 
 /** 覚えた流れの、送ってあるものの動き（flowBelow に渡す） */
@@ -222,6 +264,52 @@ export function flowHomeOf(memory: FlowMemory): FlowHome {
     for (const i of tier.annotations) home.annotations.set(i, tier.by);
   }
   return home;
+}
+
+/**
+ * 場所を待っている段落（足したままの行が、後ろを送る場所を待っている。覚えた流れは、ないこともある）：段落の行
+ * （lines の番号）と、落ち着いた行の範囲（今の位置）
+ */
+export interface WaitingParagraph {
+  readonly lines: ReadonlySet<number>;
+  readonly start: number;
+  readonly end: number;
+  readonly bottom: number;
+  /**
+   * 行を残したときに読んだ流れ（覚えた流れのない段落：落ち着いた行が、元のまま。送る長さは、どの層も 0）。場所が
+   * 空いて落ち着かせるときは、この流れが、今も同じに読めることを確かめる（planParagraphEdit の follow）
+   */
+  readonly memory?: FlowMemory | null;
+}
+
+/** 段落の行 lines のうち、落ち着いた行 settled（上から）の範囲（WaitingParagraph）。落ち着いた行がなければ null */
+export function waitingExtent(lines: readonly number[], settled: readonly EditableLine[]): WaitingParagraph | null {
+  const last = settled[settled.length - 1];
+  if (!last) return null;
+  return { lines: new Set(lines), start: Math.min(...settled.map((l) => l.stops[0] ?? 0)), end: Math.max(...settled.map(inkEnd)), bottom: last.baseline + last.descent };
+}
+
+/**
+ * ほかの段落の流れを読むときの、場所を待っている段落 waiting の、元の範囲（FlowHome.extents）：足したままの行は、
+ * 場所を持たないものとして読む（足した行が下のものに重なっていても、ほかの段落の流れの読みは、足す前と同じ）。
+ * sent は、送ってある行の、元の位置からの動き（段落が、ほかの段落の流れに送られていれば、範囲も戻す）。skip の行を
+ * 持つ段落（いま直している段落・覚えた流れのある段落：流れの始まりとして、もう範囲がある）は除く
+ */
+export function waitingHome(waiting: readonly WaitingParagraph[], sent: ReadonlyMap<number, number> | null, skip: ReadonlySet<number>): NonNullable<FlowHome["extents"]> {
+  const out: { lines: ReadonlySet<number>; start: number; end: number; bottom: number }[] = [];
+  for (const w of waiting) {
+    if ([...w.lines].some((i) => skip.has(i))) continue;
+    // 段落の行の動き（行によって違えば、多いほう）
+    const counts = new Map<number, number>();
+    for (const i of w.lines) {
+      const v = sent?.get(i);
+      if (v !== undefined) counts.set(v, (counts.get(v) ?? 0) + 1);
+    }
+    let [frame, count] = [0, 0];
+    for (const [v, c] of counts) if (c > count) [frame, count] = [v, c];
+    out.push({ lines: w.lines, start: w.start, end: w.end, bottom: w.bottom - frame });
+  }
+  return out;
 }
 
 /** 組み直しに使う、ページの読み取り（PageEditor が持つもの） */
@@ -293,6 +381,10 @@ export interface ParagraphPage {
   pinnedGraphics?(execution: number): ReadonlySet<number>;
   /** 段落（paragraphs の番号）の、覚えた流れ（なければ null：今の配置から読む） */
   flowMemory?(paragraph: number): FlowMemory | null;
+  /** ページの、覚えた流れのすべて（送った行は、今の lines の番号で） */
+  flows?(): readonly FlowEntry[];
+  /** 場所を待っている段落 */
+  waiting?(): readonly WaitingParagraph[];
   /** 段落（paragraphs の番号）の、覚えた飾り（まだ組み直していない段落は null：今の配置から読む） */
   decorMemory?(paragraph: number): DecorMemory | null;
 }
@@ -368,7 +460,35 @@ export interface ParagraphPlan {
    * 先で落ち着いた行の数（rows。縮んだときは 0）。流れを読まなかった編集では、項目ごと null（前の覚えを、
    * そのまま持ち越す）
    */
-  readonly flow: { readonly memory: FlowMemory | null; readonly settled: number; readonly rows: number } | null;
+  readonly flow: {
+    readonly memory: FlowMemory | null;
+    readonly settled: number;
+    readonly rows: number;
+    /**
+     * ページの、ほかの段落の覚えた流れ（FlowEntry.key）→ この編集の後の、層ごとの送ってある長さ。入っていない
+     * 流れは、もう成り立たない（まとめて決められなかった・この編集が、今の配置から読み直した）：捨てる
+     */
+    readonly others: ReadonlyMap<number, readonly number[]>;
+    /** 段落の、落ち着いた下の端が上がった（場所が空いた：ほかの段落の、待っている行が落ち着けるかもしれない） */
+    readonly freed: boolean;
+    /**
+     * 落ち着かせる行を、数の限り（options.rows：送ると読み方が変わると分かって、やり直すとき）で止めた。残した行は、
+     * 場所が空いても落ち着かせない（この段落を直すときに、確かめ直す）
+     */
+    readonly capped: boolean;
+    /**
+     * 場所がなくて行を残し、覚える流れもない（落ち着いた行は、元のまま）とき：読んだ流れ（送る長さは 0）。場所が
+     * 空いたら、同じ流れが読めることを確かめて、落ち着かせる（WaitingParagraph.memory）
+     */
+    readonly left: FlowMemory | null;
+    /** 流れを、この段落の覚え（か、行を残したときの流れ：options.follow）で読めた（今の配置から読み直していない） */
+    readonly resumed: boolean;
+  } | null;
+  /**
+   * 送ったものを、まとまり（moved）で言い表せない：ほかの段落の流れのものが動いた・1つのまとまりの中で、送る長さが
+   * 違う（もっと近い段落の流れが決めたもの）。画面は、描き直すまで、送った後の画を作れない
+   */
+  readonly scattered: boolean;
   /** キャレットのある行の終わりに残る、文書に書けない隙間の幅と、その行の最後の字（PlannedEdit と同じ意味） */
   readonly trailing: readonly number[];
   /** 最後の字：書き戻す字（placed）と、元の字ならその番号（char） */
@@ -567,7 +687,7 @@ function wordSpaces(line: EditableLine): number[] {
  * 行の切れ目・選んだ行の切れ目。何でもない行の切れ目（空白のすぐ後ろで折り返した所・和文の字の間）は、文の中に
  * ないものなので、越えて、その先の1つを消す（行の頭での後退は、前の行の終わりの字を消す）。
  */
-export function planParagraphEdit(page: ParagraphPage, from: Position, to: Position, text: string, encoders: FontEncoders, erase: -1 | 0 | 1 = 0, options: { flow?: boolean; rows?: number; decor?: boolean; widen?: boolean } = {}): ParagraphPlan {
+export function planParagraphEdit(page: ParagraphPage, from: Position, to: Position, text: string, encoders: FontEncoders, erase: -1 | 0 | 1 = 0, options: { flow?: boolean; rows?: number; decor?: boolean; widen?: boolean; follow?: boolean } = {}): ParagraphPlan {
   const { chars } = page.text;
   if (from.line > to.line || (from.line === to.line && from.index > to.index)) [from, to] = [to, from];
   const paragraphOf = (line: number) => page.paragraphs.findIndex((p) => p.includes(line));
@@ -580,7 +700,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     const lines = page.paragraphs[p]!;
     lines.forEach((index, k) => group.push({ line: page.lines[index]!, index, para: p - pa, first: k === 0, last: k === lines.length - 1 }));
   }
-  const failed = (problem: ReflowProblem): ParagraphPlan => ({ problem, patches: new Map(), rejected: [], missing: new Map(), caret: [0, 0], caretAt: { line: 0, index: 0 }, lines: [], shapes: [], prefer: [], origins: [], anchors: [], open: 0, anchor: [0, 0], added: 0, overlap: false, outside: false, sent: 0, carried: new Map(), annotations: new Map(), graphics: new Map(), borne: new Map(), stretched: new Map(), moved: [], stop: null, decor: NO_DECOR, flow: null, trailing: [], last: null, splits: [] });
+  const failed = (problem: ReflowProblem): ParagraphPlan => ({ problem, patches: new Map(), rejected: [], missing: new Map(), caret: [0, 0], caretAt: { line: 0, index: 0 }, lines: [], shapes: [], prefer: [], origins: [], anchors: [], open: 0, anchor: [0, 0], added: 0, overlap: false, outside: false, sent: 0, carried: new Map(), annotations: new Map(), graphics: new Map(), borne: new Map(), stretched: new Map(), moved: [], stop: null, decor: NO_DECOR, flow: null, scattered: false, trailing: [], last: null, splits: [] });
   if (group.some((g) => g.line.locked)) return failed("locked");
   const d = group[0]!.line.direction;
   const n = group[0]!.line.normal;
@@ -1304,6 +1424,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
   /** 流れの列（行の向きの範囲） */
   let flowColumn: readonly [number, number] = [columnStart, columnEnd];
   let flowed: ParagraphPlan["flow"] = null;
+  let scattered = false;
   if (options.flow !== false && Math.abs(after - rest) > tiny) {
     const descent = model.line.descent;
     const head = tail.find((g) => g.para === model.para && g.first);
@@ -1321,77 +1442,241 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
       last: tail.length > 0 ? lastLineOf(model.line) : null,
     };
     const graphics = page.graphics?.(origin.execution) ?? null;
-    const read = (memory: FlowMemory | null) => {
-      if (!memory) return flowBelow(page, origin, page.pinned?.() ?? new Set(), page.pinnedGraphics?.(origin.execution) ?? new Set(), undefined, attached);
-      const own = new Set([...origin.own, ...memory.origin.own]);
-      return flowBelow(page, { ...memory.origin, own }, page.pinned?.() ?? new Set(), page.pinnedGraphics?.(origin.execution) ?? new Set(), flowHomeOf(memory), attachedDecor(page, [...own], origin.execution, d, n));
+    const pinnedLinesOf = page.pinned?.() ?? new Set<number>();
+    const pinnedGraphicsOf = page.pinnedGraphics?.(origin.execution) ?? new Set<number>();
+    // ページの、覚えた流れ（帳簿）。この段落の覚え：同じコンテンツ・同じ向きの段落のもので、送ってあるものが、今も
+    // 段落の外にあるとき（下の段落をつないで、送ってあった行が段落の行になったら、今の配置から読み直す）
+    const ledger = page.flows?.() ?? [];
+    const waiting = page.waiting?.() ?? [];
+    const mine = ledger.find((e) => e.paragraph === pb) ?? null;
+    // 場所を待っている行を落ち着かせる組み直し（options.follow）で、覚えた流れがなければ、行を残したときに読んだ流れ：
+    // ユーザーが見ていない段落を動かすのは、残したときと同じ流れが、今度は収まるときだけ（足したままの行があると、
+    // 周りの行・段落の読み方が変わりうる：今の配置から読み直した流れは、残したときの流れとは限らない）
+    const left = options.follow && !mine ? (waiting.find((w) => w.memory && [...w.lines].some((i) => origin.own.has(i)))?.memory ?? null) : null;
+    const known = mine ? mine.memory : left;
+    const alike = (m: FlowMemory) => m.origin.execution === origin.execution && m.origin.normal[0] * n[0] + m.origin.normal[1] * n[1] > 0.9999;
+    const usable = known && alike(known) && !known.tiers.some((t) => t.lines.some((i) => origin.own.has(i))) ? known : null;
+    // ほかの段落の流れ：まとめて送る長さを決められるのは、同じコンテンツ・同じ向きで、この段落の行を、流れの
+    // 始まりに持たないもの（段落をつないだ・分けた後は、今の配置から読み直す）
+    const rest0 = ledger.filter((e) => e !== mine);
+    const together = (known === null || usable !== null) && rest0.every((e) => alike(e.memory) && ![...e.memory.origin.own].some((i) => origin.own.has(i)));
+    const most = (values: readonly (number | undefined)[]): number => {
+      const counts = new Map<number, number>();
+      for (const v of values) if (v !== undefined) counts.set(v, (counts.get(v) ?? 0) + 1);
+      let [best, count] = [0, 0];
+      for (const [v, c] of counts) if (c > count) [best, count] = [v, c];
+      return best;
     };
-    // 覚えた流れ：同じコンテンツ・同じ向きの段落のもので、送ってあるものが、今も段落の外にあるとき（下の段落を
-    // つないで、送ってあった行が段落の行になったら、今の配置から読み直す）。読み直した流れの層のものが覚えと
-    // 違えば、覚えは当たらない：今の配置から読む。当たれば、層の床と下の端は、覚えたものを使う
-    const remembered = page.flowMemory?.(pb) ?? null;
-    let memory =
-      remembered && remembered.origin.execution === origin.execution && remembered.origin.normal[0] * n[0] + remembered.origin.normal[1] * n[1] > 0.9999 && !remembered.tiers.some((t) => t.lines.some((i) => origin.own.has(i)))
-        ? remembered
-        : null;
-    let flow = read(memory);
-    if (memory && !flowMatches(page, flow, memory)) {
-      memory = null;
-      flow = read(null);
-    }
-    if (memory) flow = steadied(flow, memory);
-    /** 送る前の、段落の最後の行のベースラインと、下の端までの長さ */
-    const home = memory ? memory.rest : rest;
-    const drop = memory ? memory.descent : descent;
-    flowColumn = flow.column;
-    let settledRows = 0;
-    if (after > home + tiny) {
-      // 伸びた：限りと切り抜きの窓に収まるだけ（行の単位で）送る。収まらない行は、落ち着かない。options.rows は、
-      // 落ち着かせてよい行の数（送ると読み方が変わると分かって、やり直すとき）
-      settledBottom = home;
-      for (const r of tailRows) {
-        if (r.slot.baseline <= settledBottom + tiny) continue;
-        const exceeded = settledRows >= (options.rows ?? Infinity) ? "held" : flowExceeds(flow, r.slot.baseline + drop, flowShifts(flow, r.slot.baseline + drop), tiny);
-        if (exceeded) {
-          stop = exceeded;
-          break;
-        }
-        settledBottom = r.slot.baseline;
-        settledRows++;
+    const tierOf = (flow: Flow) =>
+      flow.tiers.map((tier) => ({
+        floor: tier.floor,
+        props: tier.props,
+        slack: tier.slack,
+        bottom: tier.bottom,
+        up: tier.up,
+        down: tier.down,
+        lines: [...tier.lines, ...tier.borne],
+        borne: tier.borne,
+        shapes: tier.graphics.flatMap((g) => graphics?.carriers[g]?.shapes ?? []),
+        images: tier.graphics.flatMap((g) => graphics?.carriers[g]?.images ?? []),
+        annotations: tier.annotations,
+        stretched: tier.stretched,
+      }));
+    /**
+     * 流れを読んで、送る長さを決める。others は、まとめて決める、ほかの段落の流れ。memory は、この段落の覚え。
+     * 読めなければ（覚えと合わない・まとめて決められない）null
+     */
+    const attempt = (others: readonly FlowEntry[], memory: FlowMemory | null) => {
+      const before = [...others.map((e) => e.memory), ...(memory ? [memory] : [])];
+      // 今の、ものごとの送ってある長さ（元の位置から）。流れが、この段落の覚えだけなら、覚えた長さそのまま
+      const old = others.length > 0 ? jointShifts(before.map(jointOf)) : null;
+      if (others.length > 0 && !old) return null;
+      /** この段落そのものが、上の段落の流れに送られている長さ */
+      const frame = old ? (memory ? old.frames[before.length - 1]! : most([...origin.own].map((i) => old.lines.get(i)))) : 0;
+      const own = memory ? new Set([...origin.own, ...memory.origin.own]) : origin.own;
+      // 場所を待っている、ほかの段落（まとめて決める流れのないもの）：足したままの行は、場所を持たないものとして読む
+      const alone = memory && !old ? flowHomeOf(memory) : null;
+      const idle = waiting.length > 0 ? waitingHome(waiting, old?.lines ?? alone?.lines ?? null, new Set([...own, ...others.flatMap((e) => [...e.memory.origin.own])])) : [];
+      const home: FlowHome | undefined = old
+        ? { lines: old.lines, shapes: old.shapes, images: old.images, annotations: old.annotations, stretched: old.stretched, extents: [...others.map((e) => ({ lines: e.memory.origin.own, start: e.memory.origin.start, end: e.memory.origin.end, bottom: e.memory.origin.bottom })), ...idle] }
+        : alone
+          ? idle.length > 0
+            ? { ...alone, extents: idle }
+            : alone
+          : idle.length > 0
+            ? { lines: new Map(), shapes: new Map(), images: new Map(), annotations: new Map(), extents: idle }
+            : undefined;
+      // 元の位置での、流れの始まり
+      const from: FlowOrigin = memory
+        ? { ...memory.origin, own }
+        : frame !== 0
+          ? { ...origin, top: origin.top - frame, bottom: origin.bottom - frame, first: origin.first ? { ...origin.first, baseline: origin.first.baseline - frame } : null, last: origin.last ? { ...origin.last, baseline: origin.last.baseline - frame } : null }
+          : origin;
+      let flow = flowBelow(page, from, pinnedLinesOf, pinnedGraphicsOf, home, memory ? attachedDecor(page, [...own], origin.execution, d, n) : attached);
+      // 読み直した流れの層のものが覚えと違えば、覚えは当たらない。当たれば、層の床と下の端は、覚えたものを使う
+      if (memory) {
+        if (!flowMatches(page, flow, memory)) return null;
+        flow = steadied(flow, memory);
       }
-    } else settledBottom = after; // 縮んだ：空いた分だけ、後ろを上げる
-    // 層ごとの、元の位置からの長さ。送ってある分との差だけ、動かす
-    const targets = flowShifts(flow, settledBottom + drop);
-    const shifts = targets.map((t, k) => t - (memory?.tiers[k]!.by ?? 0));
-    const members = flow.tiers.map((tier, k): FlowMemoryTier => ({
-      by: targets[k]!,
-      floor: tier.floor,
-      bottom: tier.bottom,
-      up: tier.up,
-      lines: [...tier.lines, ...tier.borne],
-      shapes: tier.graphics.flatMap((g) => graphics?.carriers[g]?.shapes ?? []),
-      images: tier.graphics.flatMap((g) => graphics?.carriers[g]?.images ?? []),
-      annotations: tier.annotations,
-      stretched: tier.stretched,
-    }));
-    const atHome = Math.abs(settledBottom - home) <= tiny && targets.every((t) => !(Math.abs(t) > tiny));
-    flowed = { memory: atHome ? null : { origin: memory ? { ...memory.origin, own: new Set([...origin.own, ...memory.origin.own]) } : origin, rest: home, descent: drop, tiers: members }, settled: settledBottom, rows: settledRows };
+      /** 送る前の、段落の最後の行のベースライン（元の位置の座標と、今の位置）と、下の端までの長さ */
+      const restHome = memory ? memory.rest : rest - frame;
+      const home0 = memory ? memory.rest + frame : rest;
+      const drop = memory ? memory.descent : descent;
+      const tiers = tierOf(flow);
+      /** 段落の下の端が、ベースライン baseline（今の位置）の行の下に来たときの、ページの流れ */
+      const jointAt = (baseline: number): JointFlow[] => [...others.map((e) => jointOf(e.memory)), { cut: flow.cut, bottom: baseline - frame + drop, own: [...own], tiers, limit: flow.limit, stop: flow.stop, limitOf: flow.limitOf }];
+      let settled = after;
+      let settledRows = 0;
+      let stopped: FlowStop | null = null;
+      let capped = false;
+      if (after > home0 + tiny) {
+        // 伸びた：限りと切り抜きの窓に収まるだけ（行の単位で）送る。収まらない行は、落ち着かない。options.rows は、
+        // 落ち着かせてよい行の数（送ると読み方が変わると分かって、やり直すとき）。ほかの段落の流れの限りも見る
+        // （この段落が伸びると、下の段落の流れのものも、その分だけ送られる）
+        settled = home0;
+        for (const r of tailRows) {
+          if (r.slot.baseline <= settled + tiny) continue;
+          let exceeded: FlowStop | null = "held";
+          if (settledRows < (options.rows ?? Infinity)) {
+            const flows = jointAt(r.slot.baseline);
+            const shifts = jointShifts(flows);
+            if (!shifts) return null;
+            exceeded = jointExceeds(flows, shifts, tiny);
+          } else capped = true;
+          if (exceeded) {
+            stopped = exceeded;
+            break;
+          }
+          settled = r.slot.baseline;
+          settledRows++;
+        }
+      }
+      // 元の下の端に戻れば、この段落の流れは、帳簿から外れる（ものは、残った流れが決める）
+      const flows = jointAt(settled);
+      const mineAt = flows.length - 1;
+      let shifts = jointShifts(flows);
+      if (!shifts) return null;
+      const targets = shifts.by[mineAt]!;
+      const atHome = Math.abs(settled - home0) <= tiny && (others.length > 0 || targets.every((t) => !(Math.abs(t) > tiny)));
+      if (atHome && others.length > 0) {
+        shifts = jointShifts(flows.slice(0, mineAt));
+        if (!shifts) return null;
+      }
+      // この段落そのものは、この編集で送られない（段落の行は、組み直す行）：送られるなら、まとめては決められない
+      if (others.length > 0) {
+        const after = shifts;
+        if (Math.abs(most([...own].map((i) => after.lines.get(i))) - frame) > tiny) return null;
+      }
+      /** 落ち着いた下の端が、この編集の前より上がった */
+      const freed = settled < (memory ? memory.settled + frame : home0) - tiny;
+      return { others, memory, old, frame, own, from, flow, restHome, drop, tiers, settled, settledRows, stopped, capped, freed, shifts, targets, atHome };
+    };
+    // ページの帳簿ごと読む。読めなければ、この段落の覚えだけで（ほかの段落の流れは、捨てる）。それも当たらなければ、
+    // 今の配置から読む
+    let read = together ? attempt(rest0, usable) : null;
+    if (!read && usable && (rest0.length > 0 || !together)) read = attempt([], usable);
+    const resumed = read !== null && usable !== null;
+    if (!read) read = attempt([], null)!;
+    const { flow, others, memory } = read;
+    flowColumn = flow.column;
+    settledBottom = read.settled;
+    stop = read.stopped;
+    // この流れの、層ごとの、元の位置からの長さ
+    const targets = read.targets;
+    const prior = memory ? (read.old ? read.old.by[others.length]! : memory.tiers.map((t) => t.by)) : targets.map(() => 0);
+    const members = flow.tiers.map((_, k): FlowMemoryTier => ({ by: targets[k]!, ...read.tiers[k]! }));
+    const remembered: FlowMemory = { origin: memory ? read.from : { ...read.from, own: origin.own }, rest: read.restHome, descent: read.drop, settled: read.settled - read.frame, limit: flow.limit, stop: flow.stop, limitOf: flow.limitOf, tiers: members };
+    flowed = {
+      memory: read.atHome ? null : remembered,
+      settled: read.settled,
+      rows: read.settledRows,
+      others: new Map(others.map((e, i) => [e.key, read.shifts.by[i]!])),
+      freed: read.freed,
+      capped: read.capped,
+      left: read.atHome && read.stopped !== null && !read.capped ? { ...remembered, tiers: members.map((t) => ({ ...t, by: 0 })) } : null,
+      resumed,
+    };
+    // ものごとの、動かす長さ：元の位置からの長さの、この編集の前と後の差。流れが、この段落の覚えだけなら、前は、
+    // 覚えた長さそのまま
+    const was: Pick<FlowHome, "lines" | "shapes" | "images" | "annotations" | "stretched"> = read.old ?? (memory ? flowHomeOf(memory) : { lines: new Map(), shapes: new Map(), images: new Map(), annotations: new Map() });
+    const now = read.shifts;
+    const delta = (a: ReadonlyMap<number, number>, b: ReadonlyMap<number, number>, key: number) => {
+      const by = (b.get(key) ?? 0) - (a.get(key) ?? 0);
+      return Math.abs(by) > tiny ? by : 0;
+    };
+    const stretchBy = (key: number) => {
+      const by = (now.stretched.get(key)?.by ?? 0) - (was.stretched?.get(key)?.by ?? 0);
+      return Math.abs(by) > tiny ? by : 0;
+    };
+    /** 行を運ぶ運び手（フォームの中の字だけの行） */
+    const bearer = (i: number): number | undefined => {
+      const owners = new Set(page.lines[i]!.elements.flatMap((e) => (e.kind === "cell" ? e.chars.map((c) => graphics?.ofExecution.get(page.text.chars[c]!.run.execution) ?? -1) : [])));
+      return owners.size === 1 && !owners.has(-1) ? [...owners][0]! : undefined;
+    };
+    const sendLine = (i: number, borne: boolean) => {
+      const by = delta(was.lines, now.lines, i);
+      if (by === 0 || read!.own.has(i) || carriedLines.has(i) || borneLines.has(i)) return;
+      (borne ? borneLines : carriedLines).set(i, by);
+    };
+    const sendCarrier = (g: number | undefined, by: number) => {
+      if (g === undefined || by === 0 || carriedGraphics.has(g)) return;
+      carriedGraphics.set(g, [by * n[0], by * n[1]]);
+    };
+    const sendAnnotation = (i: number) => {
+      const by = delta(was.annotations, now.annotations, i);
+      if (by === 0 || carriedAnnotations.has(i)) return;
+      carriedAnnotations.set(i, [by * n[0], by * n[1]]);
+    };
+    const sendStretched = (shape: number, level: number) => {
+      const by = stretchBy(shape);
+      if (by === 0 || stretchedShapes.has(shape)) return;
+      stretchedShapes.set(shape, { level, by });
+    };
+    // この流れの層のもの。まとまり（cells）が送った後の画を言い表すのは、層のものが、どれも同じ長さだけ動くとき
     flow.tiers.forEach((tier, k) => {
-      if (!(Math.abs(shifts[k]!) > tiny)) return;
-      if (tier.lines.length + tier.annotations.length + tier.graphics.length + tier.stretched.length > 0 && Math.abs(shifts[k]!) > Math.abs(sent)) sent = shifts[k]!;
-      for (const i of tier.lines) carriedLines.set(i, shifts[k]!);
-      for (const i of tier.annotations) carriedAnnotations.set(i, [shifts[k]! * n[0], shifts[k]! * n[1]]);
-      for (const i of tier.graphics) carriedGraphics.set(i, [shifts[k]! * n[0], shifts[k]! * n[1]]);
-      for (const x of tier.stretched) stretchedShapes.set(x.shape, { level: x.level, by: shifts[k]! });
-      for (const i of tier.borne) borneLines.set(i, shifts[k]!);
+      /** この流れから見た、層の動く長さ（名前のない運び手：見えるものを持たないフォームは、これで動かす） */
+      const seen = Math.abs(targets[k]! - prior[k]!) > tiny && !(read!.atHome && others.length > 0) ? targets[k]! - prior[k]! : 0;
+      const carrierBy = (g: number) => {
+        const c = graphics?.carriers[g];
+        if (c && c.shapes.length > 0) return delta(was.shapes, now.shapes, c.shapes[0]!);
+        if (c && c.images.length > 0) return delta(was.images, now.images, c.images[0]!);
+        const borne = tier.borne.filter((i) => bearer(i) === g);
+        return borne.length > 0 ? delta(was.lines, now.lines, borne[0]!) : seen;
+      };
+      const each = [...[...tier.lines, ...tier.borne].map((i) => delta(was.lines, now.lines, i)), ...tier.annotations.map((i) => delta(was.annotations, now.annotations, i)), ...tier.graphics.map(carrierBy), ...tier.stretched.map((x) => stretchBy(x.shape))];
+      const shift = each.length > 0 ? each[0]! : 0;
+      if (each.some((by) => Math.abs(by - shift) > tiny)) scattered = true;
+      if (shift !== 0 && tier.lines.length + tier.annotations.length + tier.graphics.length + tier.stretched.length > 0 && Math.abs(shift) > Math.abs(sent)) sent = shift;
+      for (const i of tier.lines) sendLine(i, false);
+      for (const i of tier.annotations) sendAnnotation(i);
+      for (const g of tier.graphics) sendCarrier(g, carrierBy(g));
+      for (const x of tier.stretched) sendStretched(x.shape, x.level);
+      for (const i of tier.borne) sendLine(i, true);
+      if (shift === 0) return;
       for (const c of tier.cells) {
         movedBlocks.push({
           quad: [point2(d, n, c.s0, c.t0), point2(d, n, c.s1, c.t0), point2(d, n, c.s1, c.t1), point2(d, n, c.s0, c.t1)],
-          by: [shifts[k]! * n[0], shifts[k]! * n[1]],
-          ...(c.bands ? { stretch: { longer: shifts[k]! > 0, from: shifts[k]! > 0 ? (c.bands()?.map((x): [Vector, Vector, Vector, Vector] => [point2(d, n, x.s0, x.t0), point2(d, n, x.s1, x.t0), point2(d, n, x.s1, x.t1), point2(d, n, x.s0, x.t1)]) ?? null) : null } } : {}),
+          by: [shift * n[0], shift * n[1]],
+          ...(c.bands ? { stretch: { longer: shift > 0, from: shift > 0 ? (c.bands()?.map((x): [Vector, Vector, Vector, Vector] => [point2(d, n, x.s0, x.t0), point2(d, n, x.s1, x.t0), point2(d, n, x.s1, x.t1), point2(d, n, x.s0, x.t1)]) ?? null) : null } } : {}),
         });
       }
     });
+    // ほかの段落の流れだけにあるもの（この段落が伸びて、下の段落の流れの床が動いた…）：まとまりでは言い表せない
+    const size0 = carriedLines.size + borneLines.size + carriedGraphics.size + carriedAnnotations.size + stretchedShapes.size;
+    for (const e of others) {
+      for (const tier of e.memory.tiers) {
+        const borne = new Set(tier.borne);
+        for (const i of tier.lines) {
+          sendLine(i, borne.has(i));
+          if (borne.has(i)) sendCarrier(bearer(i), delta(was.lines, now.lines, i));
+        }
+        for (const i of tier.shapes) sendCarrier(graphics?.ofShape.get(i), delta(was.shapes, now.shapes, i));
+        for (const i of tier.images) sendCarrier(graphics?.ofImage.get(i), delta(was.images, now.images, i));
+        for (const i of tier.annotations) sendAnnotation(i);
+        for (const x of tier.stretched) sendStretched(x.shape, x.level);
+      }
+    }
+    if (carriedLines.size + borneLines.size + carriedGraphics.size + carriedAnnotations.size + stretchedShapes.size > size0) scattered = true;
   }
   /** 落ち着いていない行（足したままの行）か */
   const unsettled = (r: Row): boolean => (settledBottom !== null && inTail(r.slot) ? r.slot.baseline > settledBottom + tiny : r.slot.added);
@@ -1685,7 +1970,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
   });
   // 覚える飾り：覆えなかった字は、書き戻した後の探し方で
   const decor: PlannedDecor = { ...redone.plan, kept: { shapes: redone.shapes, annotations: redone.annotations, beyond: redone.beyond.map((x) => ({ kind: x.kind, index: x.index, chars: x.items.filter(isCell).map(refOf) })) } };
-  return { problem: null, patches, rejected, missing: new Map(), caret, caretAt: caretRowAt, lines: composed, shapes: composedShapes, prefer, origins, anchors: anchorsOut, open, anchor, added: rows.filter((r) => r.slot.own === null).length, overlap, outside, sent, carried: carriedLines, annotations: carriedAnnotations, graphics: carriedGraphics, borne: borneLines, stretched: stretchedShapes, moved: movedBlocks, stop, decor, flow: flowed, trailing: last ? trailing : [], last, splits };
+  return { problem: null, patches, rejected, missing: new Map(), caret, caretAt: caretRowAt, lines: composed, shapes: composedShapes, prefer, origins, anchors: anchorsOut, open, anchor, added: rows.filter((r) => r.slot.own === null).length, overlap, outside, sent, carried: carriedLines, annotations: carriedAnnotations, graphics: carriedGraphics, borne: borneLines, stretched: stretchedShapes, moved: movedBlocks, stop, decor, flow: flowed, scattered, trailing: last ? trailing : [], last, splits };
 }
 
 /**

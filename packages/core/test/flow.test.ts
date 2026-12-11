@@ -2,6 +2,7 @@
 // 組んだページで、段落の行が増えた・減ったときに、何が一緒に動き、何が動かず、どこで止まるかを確かめる。
 import { describe, expect, it } from "vitest";
 import { DocumentEditor, PdfDict, PdfDocument, PdfStream, lineText, type EditResult, type PageEditor, type PdfObject } from "../src";
+import { jointExceeds, jointShifts, type JointFlow, type JointTier } from "../src/edit/flow";
 import { PdfBuilder, enc } from "./helpers/build";
 import { COURIER, HELVETICA, contentOf, open, type Objects } from "./helpers/edit";
 import { font as trueTypeFont, simple, type P } from "./helpers/truetype";
@@ -541,7 +542,7 @@ describe("sending what follows a paragraph", () => {
     expect(ink(editor)).toEqual(before);
   });
 
-  it("reads from where things are now once another paragraph has been edited among what it sent", () => {
+  it("keeps the lengths right when another paragraph is edited among what it sent", () => {
     // 左の段（段落と、その下の段落）と、右の段（下の端 614.43：左の段より1行ぶん低い）。その下に、両方にまたがる見出し
     const right = stack(300, 700, ["Right column, first line", "second line of it, and", "the third line, and so", "on to the fourth, and", "the fifth line, and", "the sixth line, and", "the seventh, and then", "the eighth line of it."]);
     const page = `${body} ${stack(100, 640, NEXT)} ${right} BT /F2 10 Tf 100 580 Td (A heading across both of the columns above it) Tj ET`;
@@ -1184,5 +1185,226 @@ describe("sending what follows a paragraph", () => {
         expect(boxes(editor)).toEqual([[98, 597, 150, 610]]);
       }
     });
+  });
+});
+
+// ページの流れの帳簿：伸び縮みしている段落の流れを、ページごとにすべて覚え、送る長さを、帳簿の全体から決める
+// （docs/decisions.md「ページの流れの帳簿」）。どの段落を先に直したかに、よらない
+describe("the flows of a page, decided together", () => {
+  /** 層：床は、床を作るもの（props）と、上の層から持ち越した下の端（slack。段落と一緒に動く）の、いちばん下 */
+  const tier = (t: Partial<JointTier> & { bottom: number }): JointTier => {
+    const props = t.props ?? [];
+    const slack = t.slack ?? -Infinity;
+    return { floor: Math.max(slack, ...props.map((p) => p.bottom)), props, slack, up: Infinity, down: Infinity, lines: [], shapes: [], images: [], annotations: [], stretched: [], ...t };
+  };
+  const flowOf = (f: Partial<JointFlow> & { cut: number; bottom: number; tiers: JointTier[] }): JointFlow => ({ own: [], limit: Infinity, stop: "page", limitOf: null, ...f });
+  const line = (index: number) => ({ kind: "line" as const, index });
+
+  it("gives one flow the lengths of the tiers' formula", () => {
+    // 層ごとに：押す高さは、上の層の下の端と床の低いほう。上へは、切り抜きの窓の中まで
+    const reference = (f: JointFlow): number[] => {
+      const out: number[] = [];
+      let [before, after] = [f.cut, f.bottom];
+      for (const t of f.tiers) {
+        const press = Math.max(before, t.floor);
+        let by = Math.max(after, t.floor) - press;
+        if (by < 0 && t.lines.length > 0) by = Math.max(by, -t.up);
+        out.push(by);
+        before = Math.max(press, t.bottom);
+        after = before + by;
+      }
+      return out;
+    };
+    const tiers = [tier({ bottom: 130, lines: [1], slack: 112 }), tier({ bottom: 150, lines: [2], props: [{ bottom: 140, ref: null }], up: 6 }), tier({ bottom: 180, lines: [3] })];
+    for (const bottom of [100, 106, 112, 124, 160, 94, 70]) {
+      const f = flowOf({ cut: 100, bottom, tiers });
+      const shifts = jointShifts([f])!;
+      expect(shifts.by, String(bottom)).toEqual([reference(f)]);
+      expect(shifts.frames).toEqual([0]);
+      reference(f).forEach((by, k) => expect(shifts.lines.get(k + 1) ?? 0, `${bottom} ${k}`).toBe(by));
+    }
+  });
+
+  it("sends a paragraph with the flow it stands in, and what follows it by both", () => {
+    // 段落 A（行 0）の下に、段落 B（行 1）、その下に行 2。A の流れは B と行 2 を、B の流れは行 2 を持つ
+    const a = (bottom: number) => flowOf({ cut: 100, bottom, own: [0], tiers: [tier({ bottom: 160, lines: [1, 2] })] });
+    const b = (bottom: number) => flowOf({ cut: 130, bottom, own: [1], tiers: [tier({ bottom: 160, lines: [2] })] });
+    // どちらも1行ぶん伸びた：B は A に送られ、行 2 は、その上に、B の伸びた分
+    const both = jointShifts([a(112), b(142)])!;
+    expect([both.frames, [...both.lines].sort()]).toEqual([[0, 12], [[1, 12], [2, 24]]]);
+    // 帳簿の並びには、よらない
+    expect([...jointShifts([b(142), a(112)])!.lines].sort()).toEqual([[1, 12], [2, 24]]);
+    // A が伸びても、B が同じだけ縮んでいれば、行 2 には伝わらない（いちばん近い段落の流れが決める）
+    expect([...jointShifts([a(112), b(118)])!.lines]).toEqual([[1, 12]]);
+    // A だけ・B だけ
+    expect([...jointShifts([a(112), b(130)])!.lines].sort()).toEqual([[1, 12], [2, 12]]);
+    expect([...jointShifts([a(100), b(142)])!.lines]).toEqual([[2, 12]]);
+  });
+
+  it("moves a floor with the paragraph that makes it", () => {
+    // 並んだ2つの段（左は行 0・下の端 100、右は行 1・下の端 124）と、両方にまたがる見出し（行 2）。右の段の上の
+    // 段落 C（行 3）。見出しは、低いほうの段に支えられる
+    const left = (bottom: number) => flowOf({ cut: 100, bottom, own: [0], tiers: [tier({ bottom: 150, lines: [2], props: [{ bottom: 124, ref: line(1) }] })] });
+    const right = (bottom: number) => flowOf({ cut: 124, bottom, own: [1], tiers: [tier({ bottom: 150, lines: [2], props: [{ bottom: 100, ref: line(0) }] })] });
+    const top = (bottom: number) => flowOf({ cut: 60, bottom, own: [3], tiers: [tier({ bottom: 124, lines: [1] }), tier({ bottom: 150, lines: [2], props: [{ bottom: 100, ref: line(0) }] })] });
+    const heading = (flows: JointFlow[]) => jointShifts(flows)!.lines.get(2) ?? 0;
+    // 左の段が、右の段の下の端まで伸びる間は、動かない。越えた分だけ動く
+    expect([heading([left(124), right(124)]), heading([left(136), right(124)])]).toEqual([0, 12]);
+    // 右の段が伸びれば、その分。両方なら、低いほう
+    expect([heading([left(100), right(148)]), heading([left(136), right(148)]), heading([right(148), left(136)])]).toEqual([24, 24, 24]);
+    // 右の段の上の段落が伸びる：右の段ごと下がり、左の段の流れの床（右の段の下の端）も、一緒に下がる
+    const pushed = jointShifts([left(130), right(124), top(72)])!;
+    expect([pushed.frames, [...pushed.lines].sort()]).toEqual([[0, 12, 0], [[1, 12], [2, 12]]]);
+    expect(pushed.by[0]).toEqual([12]);
+  });
+
+  it("tells when a limit is passed, and moves the limit with what makes it", () => {
+    const a = (bottom: number, limitOf: JointFlow["limitOf"] = null) => flowOf({ cut: 100, bottom, own: [0], limit: 170, stop: "fixed", limitOf, tiers: [tier({ bottom: 160, lines: [1], down: 30 })] });
+    const exceeds = (flows: JointFlow[]) => jointExceeds(flows, jointShifts(flows)!, 1e-6);
+    expect([exceeds([a(110)]), exceeds([a(112)])]).toEqual([null, "fixed"]);
+    // 限りを決めたものが、ほかの流れに送られていれば、限りも動く
+    const other = flowOf({ cut: 150, bottom: 162, own: [5], tiers: [tier({ bottom: 170, lines: [9] })] });
+    expect([exceeds([a(112, line(9)), other]), exceeds([a(124, line(9)), other])]).toEqual([null, "fixed"]);
+    // 切り抜きの窓の中で動かせる長さ
+    const wide = flowOf({ cut: 100, bottom: 140, own: [0], tiers: [tier({ bottom: 160, lines: [1], down: 30 })] });
+    expect(exceeds([wide])).toBe("container");
+  });
+
+  /** ページの、覚えた流れ：段落と、落ち着いた下の端 */
+  const ledger = (editor: DocumentEditor) => editor.page(0).flows().map((e) => [lineText(editor.page(0).lines[editor.page(0).paragraphs[e.paragraph]![0]!]!).slice(0, 4), round(-e.memory.settled)]);
+
+  it("keeps what a paragraph has sent while another paragraph is edited", () => {
+    // 下の行（640）は、送った先（628）で、隣の段の行と同じ高さに並ぶ。ほかの段落を直しても、流れの覚えは残る：
+    // 消せば、送ったものだけが、元の位置に戻る（今の配置から読み直すと、隣の段の行まで引き上げる）
+    for (const x of [262, 300]) {
+      const editor = open(`${body} BT /F2 10 Tf 100 640 Td (Left note is quite long) Tj ET BT /F2 10 Tf ${x} 628 Td (Right) Tj 0 -12 Td (column) Tj ET BT /F2 10 Tf 400 400 Td (Elsewhere on the page) Tj ET`);
+      const before = ink(editor);
+      expect(insert(editor, "qqqq.", ONE, 5)).toMatchObject({ changed: true, sent: 12 });
+      expect(insert(editor, "Elsewhere", "X")).toMatchObject({ changed: true, sent: 0 });
+      expect(ledger(editor)).toEqual([["aaaa", 652]]);
+      expect(remove(editor, " rrrr", "uuuu")).toMatchObject({ changed: true, sent: -12 });
+      expect([where(editor, "Left"), where(editor, "Right"), where(editor, "column")]).toEqual([[100, 640], [x, 628], [x, 616]]);
+      expect(ledger(editor)).toEqual([]);
+      expect(remove(editor, "X", "X")).toMatchObject({ changed: true });
+      expect(ink(editor)).toEqual(before);
+    }
+  });
+
+  // 左の段（段落 A と、その下の段落 B）と、右の段（下の端 614.43：左の段より1行ぶん低い）。その下に、両方にまたがる見出し
+  const columns = `${body} ${stack(100, 640, NEXT)} ${stack(300, 700, ["Right column, first line", "second line of it, and", "the third line, and so", "on to the fourth, and", "the fifth line, and", "the sixth line, and", "the seventh, and then", "the eighth line of it."])} BT /F2 10 Tf 100 580 Td (A heading across both of the columns above it) Tj ET`;
+  /** B に足す1行ぶん：新しい行（"wrap"）は、打った字だけ */
+  const MORE = " More words that wrap";
+
+  it("comes to the same page whichever paragraph was edited first", () => {
+    const places = (editor: DocumentEditor) => [where(editor, "Second")[1], where(editor, "wrap")[1], where(editor, "A heading")[1]];
+    // A を2行ぶん、B を1行ぶん伸ばす：A → B → A の順と、B → A の順
+    const first = open(columns);
+    insert(first, "qqqq.", ONE, 5);
+    expect(insert(first, "here.", MORE, 5)).toMatchObject({ changed: true, added: 1, sent: 12 });
+    expect(ledger(first)).toEqual([["aaaa", 652], ["Seco", 616]]);
+    // B の流れを覚えたまま、A が伸びる：B は、足した行ごと下がり、見出しは、その下に
+    const r = insert(first, "uuuu", TWO.slice(ONE.length), 4);
+    expect(r).toMatchObject({ changed: true, added: 1, overlap: false, sent: 12 });
+    expect(places(first)).toEqual([616, 592, 556]);
+    expect(ledger(first).sort()).toEqual([["Seco", 616], ["aaaa", 640]]);
+    const second = open(columns);
+    insert(second, "here.", MORE, 5);
+    expect(insert(second, "qqqq.", TWO, 5)).toMatchObject({ changed: true, added: 2, overlap: false, sent: 24 });
+    expect(ink(second)).toEqual(ink(first));
+    // A を元に戻す：B だけを伸ばしたページと、字の位置も、帳簿も同じ
+    const only = open(columns);
+    insert(only, "here.", MORE, 5);
+    for (const editor of [first, second]) {
+      expect(remove(editor, " rrrr", "zzzz")).toMatchObject({ changed: true, sent: -24 });
+      expect(ink(editor)).toEqual(ink(only));
+      expect(ledger(editor)).toEqual(ledger(only));
+    }
+    // B を元に戻す：A だけを伸ばしたページと同じ
+    const upper = open(columns);
+    insert(upper, "qqqq.", TWO, 5);
+    const third = open(columns);
+    insert(third, "qqqq.", ONE, 5);
+    insert(third, "here.", MORE, 5);
+    insert(third, "uuuu", TWO.slice(ONE.length), 4);
+    expect(remove(third, " More", "wrap")).toMatchObject({ changed: true });
+    expect(ink(third)).toEqual(ink(upper));
+    expect(ledger(third)).toEqual(ledger(upper));
+  });
+
+  it("tells what it sent as blocks while each block moves as one", () => {
+    // B の流れを覚えたまま A が伸びる：B も見出しも、A の流れの層のまとまり。それぞれが、1行ぶん動く
+    const editor = open(columns);
+    insert(editor, "qqqq.", ONE, 5);
+    insert(editor, "here.", MORE, 5);
+    const r = insert(editor, "uuuu", TWO.slice(ONE.length), 4);
+    expect(r).toMatchObject({ changed: true, sent: 12 });
+    expect(r.scattered).toBeUndefined();
+    expect(blocks(r).map((b) => b.by)).toEqual([[0, -12], [0, -12]]);
+  });
+
+  // 動かせない罫線（590）の上に、段落 A・段落 B・1行（604）。1行ぶんだけ、送る場所がある
+  const tight = `${body} ${stack(100, 640, NEXT)} BT /F2 10 Tf 100 604 Td (Caption) Tj ET /Pattern CS /P1 SCN 0 w 100 590 m 244 590 l S`;
+
+  it("settles the lines a paragraph below was left with once room is freed", () => {
+    const editor = open(tight);
+    // A が1行ぶん伸びて、場所を使う。B の足した行は、送る場所がない：足したまま
+    expect(insert(editor, "qqqq.", ONE, 5)).toMatchObject({ changed: true, added: 1, sent: 12 });
+    expect(insert(editor, "here.", MORE, 5)).toMatchObject({ changed: true, added: 1, sent: 0, held: "fixed" });
+    expect([where(editor, "Second")[1], where(editor, "wrap")[1], where(editor, "Caption")[1]]).toEqual([628, 604, 592]);
+    // B は、行を残したときに読んだ流れを持って待つ（落ち着いた行は元のまま：帳簿の流れは、A のものだけ）
+    const waiting = () => editor.reading(0).composed.filter((c) => c.waits);
+    expect(waiting().map((c) => [c.flow === undefined, c.stalled?.stop, c.stalled?.tiers.every((t) => t.by === 0)])).toEqual([[true, "fixed", true]]);
+    expect(editor.page(0).flows()).toHaveLength(1);
+    // A を元に戻す：空いた所へ、B の足した行が落ち着く（B だけを伸ばしたページと同じ）。1つの編集・1つの取り消し
+    const revision = editor.revision;
+    const r = remove(editor, " rrrr", "uuuu");
+    expect(r).toMatchObject({ changed: true, sent: -12, scattered: true });
+    expect(r.moved).toBeUndefined();
+    expect(editor.revision).toBe(revision + 1);
+    expect(waiting()).toEqual([]);
+    expect([where(editor, "Second")[1], where(editor, "wrap")[1], where(editor, "Caption")[1]]).toEqual([640, 616, 592]);
+    const only = open(tight);
+    expect(insert(only, "here.", MORE, 5)).toMatchObject({ changed: true, added: 1, sent: 12 });
+    expect(ink(editor)).toEqual(ink(only));
+    expect(editor.undo()).toBe(true);
+    expect([where(editor, "Second")[1], where(editor, "wrap")[1], where(editor, "Caption")[1]]).toEqual([628, 604, 592]);
+    expect(editor.redo()).toBe(true);
+    expect(ink(editor)).toEqual(ink(only));
+    // B の足した行を消せば、元のページ
+    expect(remove(editor, " More", "wrap")).toMatchObject({ changed: true, sent: -12 });
+    expect(ink(editor)).toEqual(ink(open(tight)));
+  });
+
+  it("settles the lines a paragraph above was left with, moving the paragraph that was edited", () => {
+    const editor = open(tight);
+    // B が1行ぶん伸びて、場所を使う。A の足した行は、B を送れない：足したまま
+    expect(insert(editor, "here.", MORE, 5)).toMatchObject({ changed: true, added: 1, sent: 12 });
+    expect(insert(editor, "qqqq.", ONE, 5)).toMatchObject({ changed: true, added: 1, sent: 0, held: "fixed" });
+    expect([where(editor, "tttt")[1], where(editor, "Second")[1], where(editor, "Caption")[1]]).toEqual([652, 640, 592]);
+    // B を元に戻す：空いた所へ、A の足した行が落ち着き、直した B は、1行ぶん下がる。キャレットは、文の同じ所
+    const r = remove(editor, " More", "wrap");
+    expect(r).toMatchObject({ changed: true, sent: -12, scattered: true });
+    expect([where(editor, "tttt")[1], where(editor, "Second")[1], where(editor, "Caption")[1]]).toEqual([652, 628, 592]);
+    const page = editor.page(0);
+    expect(lineText(page.lines[r.position!.line]!).trimEnd()).toBe("on here.");
+    expect([r.position!.index, r.caret.map(round)]).toEqual([8, [148, 616]]);
+    const only = open(tight);
+    insert(only, "qqqq.", ONE, 5);
+    expect(ink(editor)).toEqual(ink(only));
+    // A の足した行を消せば、元のページ
+    expect(remove(editor, " rrrr", "uuuu")).toMatchObject({ changed: true, sent: -12 });
+    expect(ink(editor)).toEqual(ink(open(tight)));
+  });
+
+  it("leaves the lines waiting when the room that is freed is not enough", () => {
+    // A が2行ぶん伸びる（1行ぶんは送れ、もう1行は足したまま）。B に1行足す（場所がない）。A を1行ぶん戻しても、
+    // A の落ち着いた下の端は動かない：B の行は、足したまま
+    const editor = open(tight);
+    expect(insert(editor, "qqqq.", TWO, 5)).toMatchObject({ changed: true, added: 2, sent: 12, held: "fixed" });
+    expect(insert(editor, "here.", MORE, 5)).toMatchObject({ changed: true, added: 1, sent: 0, held: "fixed" });
+    const r = remove(editor, " vvvv", "zzzz");
+    expect(r).toMatchObject({ changed: true, sent: 0 });
+    expect(r.scattered).toBeUndefined();
+    expect([where(editor, "Second")[1], where(editor, "wrap")[1], where(editor, "Caption")[1]]).toEqual([628, 604, 592]);
   });
 });
