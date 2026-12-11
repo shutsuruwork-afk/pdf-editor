@@ -14,7 +14,6 @@ import { pageContent } from "../content/page";
 import { parseContent } from "../content/parse";
 import type { ChangeMark, PageEntry, PdfDocument } from "../document";
 import { PdfError } from "../errors";
-import { deflate } from "../filters";
 import { isFallbackFont } from "../font/font";
 import { forbidsEditing, forbiddingFont, type ForbiddingFont } from "../font/license";
 import { parseSfnt } from "../font/sfnt";
@@ -33,7 +32,7 @@ import { editableLine, elementText, inferAnchor, lineText, planLineEdit, withGap
 import { clipped, flowBelow, glyphBox, graphicMarks, jointShifts, lineMarks, pinnedGraphics, pinnedLines, type FlowOrigin, type FlowProp, type FlowRef, type FlowStop, type PageMarks } from "./flow";
 import { carrierShift, moveGraphics, readGraphics, redrawPath, stretchPath, type PageGraphics } from "./graphics";
 import { attachedDecor, flowMatches, jointHome, jointOf, lacksRoom, offsetOf, pageText, planParagraphEdit, positionAt, textBetween, waitingExtent, widestPlan, type FlowEntry, type WaitingParagraph, type ComposedLine, type Composition, type DecorMemory, type FlowMemory, type MovedBlock, type ParagraphPlan, type PlannedDecor, type Position, type ReflowProblem } from "./paragraph";
-import { EditError, originalGlyphs, patchContent, type PlacedGlyph } from "./patch";
+import { EditError, contentStream, originalGlyphs, patchContent, type PlacedGlyph } from "./patch";
 import { linePoint, locateLine, nearestStop, neighbourLine, paragraphIndex } from "./view";
 
 /** オブジェクトの置き換え（取り消しの単位） */
@@ -2076,15 +2075,6 @@ function relink(
   const out = new PdfDict(new Map(resources?.map ?? []));
   out.map.set("XObject", xobjects);
   return { resources: out, content: rewritten };
-}
-
-/** 書き換えたコンテンツのストリーム。辞書は元のものから、符号化に関わる項目を除いて Flate にする */
-function contentStream(dict: PdfDict, data: Uint8Array): PdfStream {
-  const map = new Map(dict.map);
-  for (const key of ["Filter", "DecodeParms", "Length", "DL", "F", "FFilter", "FDecodeParms"]) map.delete(key);
-  map.set("Filter", new PdfName("FlateDecode"));
-  // 速い圧縮：字を打つたびに作り直すので（図形の多いページでは、ふつうの圧縮が編集1回の半分を占めた）
-  return new PdfStream(new PdfDict(map), deflate(data, { fast: true }), 0);
 }
 
 /** ページの範囲：CropBox、なければ MediaBox（§7.7.3.3。親から受け継ぐ）。どちらもなければ US Letter */
