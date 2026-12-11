@@ -124,12 +124,39 @@ export interface FlowHome {
   readonly annotations: ReadonlyMap<number, number>;
   /** 伸ばしてある図形（PageText の番号）→ 境目（行送りの向きの位置：これより下の頂点が動いている）と、伸ばしてある長さ */
   readonly stretched?: ReadonlyMap<number, { readonly level: number; readonly by: number }>;
+  /**
+   * 伸び縮みしている、ほかの段落（流れの始まり）：その行（lines の番号）と、元の位置での、最後の列の範囲（行の
+   * 向きの始まりと終わり）・下の端。元の配置では、段落は元の範囲にある：足した行は場所を持たず、減った行の
+   * 場所は残る
+   */
+  readonly extents?: readonly { readonly lines: ReadonlySet<number>; readonly start: number; readonly end: number; readonly bottom: number }[];
+}
+
+/**
+ * ものの名前（ほかの段落の流れに送られているかを引く）：行（lines の番号）・図形と画像（PageText の番号）・注釈
+ * （FlowPage.annotations の番号）・伸ばす図形の下の部分（PageText の shapes の番号）
+ */
+export interface FlowRef {
+  readonly kind: "line" | "shape" | "image" | "annotation" | "stretched";
+  readonly index: number;
+}
+
+/** 層の床を作るもの：元の位置の下の端と、名前（どの流れにも動かされないものは null） */
+export interface FlowProp {
+  readonly bottom: number;
+  readonly ref: FlowRef | null;
 }
 
 /** 流れの層：同じだけ動くもののまとまり */
 export interface FlowTier {
   /** この層の上にある動かないものの、いちばん下（床。なければ -Infinity）。上の層の下の端が、ここより下へ出た分だけ動く */
   readonly floor: number;
+  /**
+   * 床を作るもの（床は、その下の端のいちばん下）と、欄の中で吸収する分の床（slack。伸ばす図形のあるまとまり：
+   * なければ -Infinity）。床を作るものが、ほかの段落の流れに送られれば、床も動く。slack は、段落と一緒に動く
+   */
+  readonly props: readonly FlowProp[];
+  readonly slack: number;
   /** 送る行（lines の番号）。層の中の、見えない字だけの行も含む */
   readonly lines: readonly number[];
   /** 送る注釈（FlowPage.annotations の番号） */
@@ -187,35 +214,179 @@ export interface Flow {
   /** 下の限りと、それを決めたもの */
   readonly limit: number;
   readonly stop: FlowStop;
+  /** 限りを決めたものの名前（ほかの段落の流れに送られれば、限りも動く）。"origin" は段落と一緒に動く。動かなければ null */
+  readonly limitOf: FlowRef | "origin" | null;
 }
 
 /**
- * 段落の下の端が bottom に来たときに、層ごとに送る長さ（下へが正）。上へ送る長さは、切り抜きの窓の中に収まる
- * ところまで
+ * ページの、伸び縮みしている段落の流れの1つ（元の配置で読んだもの）。ページの配置は、これらの流れと、それぞれの
+ * 段落の下の端だけで決まる（jointShifts）：どの段落を先に直したかに、よらない
  */
-export function flowShifts(flow: Flow, bottom: number): number[] {
-  const out: number[] = [];
-  // 上の層の下の端（元の位置と、送った後）
-  let [before, after] = [flow.cut, bottom];
-  for (const tier of flow.tiers) {
-    const press = Math.max(before, tier.floor);
-    let by = Math.max(after, tier.floor) - press;
-    if (by < 0 && tier.lines.length + tier.annotations.length + tier.graphics.length + tier.stretched.length > 0) by = Math.max(by, -tier.up);
-    out.push(by);
-    before = Math.max(press, tier.bottom);
-    after = before + by;
-  }
-  return out;
+export interface JointFlow {
+  /** 元の位置での切れ目（段落の下の端）と、今の下の端（元の位置の座標：上の流れに送られた分は含まない） */
+  readonly cut: number;
+  readonly bottom: number;
+  /** 段落の行（lines の番号）：上にある段落の流れの層に入っていれば、段落ごと送られている */
+  readonly own: readonly number[];
+  readonly tiers: readonly JointTier[];
+  readonly limit: number;
+  readonly stop: FlowStop;
+  readonly limitOf: FlowRef | "origin" | null;
 }
 
-/** 層ごとの長さ shifts で送ると、限り・切り抜きの窓を越えるなら、越えたものの種類。収まれば null */
-export function flowExceeds(flow: Flow, bottom: number, shifts: readonly number[], tolerance: number): FlowStop | null {
-  if (bottom > flow.limit + tolerance) return flow.stop;
-  for (let k = 0; k < flow.tiers.length; k++) {
-    const tier = flow.tiers[k]!;
-    if (tier.lines.length + tier.annotations.length + tier.graphics.length + tier.stretched.length === 0) continue;
-    if (tier.bottom + shifts[k]! > flow.limit + tolerance) return flow.stop;
-    if (shifts[k]! > tier.down + tolerance) return "container";
+/** 流れの層の、送る長さを決めるもの（元の位置での値）と、層のもの */
+export interface JointTier {
+  readonly floor: number;
+  readonly props: readonly FlowProp[];
+  readonly slack: number;
+  readonly bottom: number;
+  readonly up: number;
+  readonly down: number;
+  readonly lines: readonly number[];
+  readonly shapes: readonly number[];
+  readonly images: readonly number[];
+  readonly annotations: readonly number[];
+  readonly stretched: readonly { readonly shape: number; readonly level: number }[];
+}
+
+export interface JointShifts {
+  /** 流れごとの、層ごとの送る長さ（その流れから見た、層のものの、元の位置からの動き）と、段落そのものの動き */
+  readonly by: readonly (readonly number[])[];
+  readonly frames: readonly number[];
+  /** ものごとの、元の位置からの動き（行送りの向き。下へが正）。動かないものは入らない */
+  readonly lines: ReadonlyMap<number, number>;
+  readonly shapes: ReadonlyMap<number, number>;
+  readonly images: ReadonlyMap<number, number>;
+  readonly annotations: ReadonlyMap<number, number>;
+  readonly stretched: ReadonlyMap<number, { readonly level: number; readonly by: number }>;
+}
+
+const jointTierEmpty = (t: JointTier) => t.lines.length + t.annotations.length + t.shapes.length + t.images.length + t.stretched.length === 0;
+
+/**
+ * ページの流れ flows をまとめて、ものごとの送る長さを決める（下へが正）。流れが1つなら、層を上から順にたどる式：
+ * 上の層の下の端（元の位置 before と、送った後 after。最初は、段落の切れ目 cut と下の端 bottom）と層の床 floor から、
+ * press = max(before, floor)、by = max(after, floor) − press（上へは、切り抜きの窓の中に収まる −up まで）、
+ * 次の層へ before = max(press, 層の下の端)、after = before + by。
+ *
+ * - 段落が、上にある段落の流れの層に入っていれば、段落ごと送られる（frames）：その流れの切れ目・床の slack・
+ *   "origin" の限りは、その分だけ動く。
+ * - 層の床を作るものが、ほかの流れに送られていれば、床も動く（隣の段が伸びれば、段をまたぐ見出しは、そちらに
+ *   押される）。
+ * - 1つのものが、いくつかの流れの層に入るとき：いちばん近い段落（ほかの段落の流れの中にある段落）の流れが決める
+ *   （上の段落が伸びても、間の段落が縮んでいれば、その分は下に伝わらない）。互いに上下でない段落（並んだ段）の
+ *   流れなら、長いほう（どちらも、相手の段を床に持つ：読みがそろっていれば、同じ長さになる）。
+ *
+ * 元の位置と、段落の下の端だけで決まる：直した順によらない。決まらなければ（流れが互いを床にして、落ち着かない）null
+ */
+export function jointShifts(flows: readonly JointFlow[]): JointShifts | null {
+  const n = flows.length;
+  // 上にある流れ：段落の行を層に持つ流れ（その先も）
+  const holds = flows.map((f) => new Set(f.tiers.flatMap((t) => t.lines)));
+  const above: Set<number>[] = flows.map(() => new Set<number>());
+  for (let i = 0; i < n; i++) for (let h = 0; h < n; h++) if (h !== i && flows[i]!.own.some((l) => holds[h]!.has(l))) above[i]!.add(h);
+  for (let round = 0; round < n; round++) for (let i = 0; i < n; i++) for (const h of [...above[i]!]) for (const g of above[h]!) if (g !== i) above[i]!.add(g);
+  type Views = Map<number, { flow: number; by: number }[]>;
+  /** いくつかの流れの見立てから、1つに決める */
+  const settle = (views: Views): Map<number, number> => {
+    const out = new Map<number, number>();
+    for (const [key, list] of views) {
+      const near = list.length > 1 ? list.filter((v) => !list.some((w) => w.flow !== v.flow && above[w.flow]!.has(v.flow))) : list;
+      let by = -Infinity;
+      for (const v of near.length > 0 ? near : list) by = Math.max(by, v.by);
+      if (by !== 0) out.set(key, by);
+    }
+    return out;
+  };
+  let now: JointShifts = { by: flows.map((f) => f.tiers.map(() => 0)), frames: flows.map(() => 0), lines: new Map(), shapes: new Map(), images: new Map(), annotations: new Map(), stretched: new Map() };
+  const moved = (ref: FlowRef | null, at: JointShifts): number =>
+    !ref ? 0 : ref.kind === "line" ? (at.lines.get(ref.index) ?? 0) : ref.kind === "shape" ? (at.shapes.get(ref.index) ?? at.stretched.get(ref.index)?.by ?? 0) : ref.kind === "image" ? (at.images.get(ref.index) ?? 0) : ref.kind === "annotation" ? (at.annotations.get(ref.index) ?? 0) : (at.stretched.get(ref.index)?.by ?? at.shapes.get(ref.index) ?? 0);
+  const same = (a: ReadonlyMap<number, number>, b: ReadonlyMap<number, number>) => a.size === b.size && [...a].every(([k, v]) => b.get(k) === v);
+  for (let round = 0; round <= n + 1; round++) {
+    const frames = flows.map((f) => {
+      // 段落の行の動き（行によって違えば、多いほう）
+      const counts = new Map<number, number>();
+      for (const l of f.own) {
+        const v = now.lines.get(l);
+        if (v !== undefined) counts.set(v, (counts.get(v) ?? 0) + 1);
+      }
+      let [best, count] = [0, 0];
+      for (const [v, c] of counts) if (c > count) [best, count] = [v, c];
+      return best;
+    });
+    const by = flows.map((f, i) => {
+      const out: number[] = [];
+      const frame = frames[i]!;
+      let [before, after] = [f.cut, f.bottom + frame];
+      for (const tier of f.tiers) {
+        const press = Math.max(before, tier.floor);
+        // 床：動いていなければ、元の値そのもの
+        let floor = tier.floor;
+        if (frame !== 0 || tier.props.some((p) => moved(p.ref, now) !== 0)) floor = Math.max(tier.slack + frame, ...tier.props.map((p) => p.bottom + moved(p.ref, now)));
+        let shift = Math.max(after, floor) - press;
+        if (shift < 0 && !jointTierEmpty(tier)) shift = Math.max(shift, -tier.up);
+        out.push(shift);
+        before = Math.max(press, tier.bottom);
+        after = before + shift;
+      }
+      return out;
+    });
+    const views = { lines: new Map() as Views, shapes: new Map() as Views, images: new Map() as Views, annotations: new Map() as Views, stretched: new Map() as Views };
+    const levels = new Map<number, number>();
+    const add = (to: Views, key: number, flow: number, shift: number) => {
+      const list = to.get(key);
+      if (list) list.push({ flow, by: shift });
+      else to.set(key, [{ flow, by: shift }]);
+    };
+    flows.forEach((f, i) =>
+      f.tiers.forEach((tier, k) => {
+        const shift = by[i]![k]!;
+        for (const l of tier.lines) add(views.lines, l, i, shift);
+        for (const x of tier.shapes) add(views.shapes, x, i, shift);
+        for (const x of tier.images) add(views.images, x, i, shift);
+        for (const x of tier.annotations) add(views.annotations, x, i, shift);
+        for (const x of tier.stretched) {
+          add(views.stretched, x.shape, i, shift);
+          if (!levels.has(x.shape)) levels.set(x.shape, x.level);
+        }
+      }),
+    );
+    const stretched = new Map<number, { level: number; by: number }>();
+    for (const [shape, shift] of settle(views.stretched)) stretched.set(shape, { level: levels.get(shape)!, by: shift });
+    const next: JointShifts = { by, frames, lines: settle(views.lines), shapes: settle(views.shapes), images: settle(views.images), annotations: settle(views.annotations), stretched };
+    const steady =
+      same(next.lines, now.lines) && same(next.shapes, now.shapes) && same(next.images, now.images) && same(next.annotations, now.annotations) &&
+      next.stretched.size === now.stretched.size && [...next.stretched].every(([key, v]) => now.stretched.get(key)?.by === v.by) &&
+      next.frames.every((v, i) => v === now.frames[i]) && next.by.every((list, i) => list.every((v, k) => v === now.by[i]![k]));
+    now = next;
+    if (steady) return now;
+  }
+  return null;
+}
+
+/** まとめて決めた送り shifts が、どれかの流れの限り・切り抜きの窓を越えるなら、越えたものの種類。収まれば null */
+export function jointExceeds(flows: readonly JointFlow[], shifts: JointShifts, tolerance: number): FlowStop | null {
+  const moved = (ref: FlowRef): number =>
+    ref.kind === "line" ? (shifts.lines.get(ref.index) ?? 0) : ref.kind === "shape" ? (shifts.shapes.get(ref.index) ?? shifts.stretched.get(ref.index)?.by ?? 0) : ref.kind === "image" ? (shifts.images.get(ref.index) ?? 0) : ref.kind === "annotation" ? (shifts.annotations.get(ref.index) ?? 0) : (shifts.stretched.get(ref.index)?.by ?? shifts.shapes.get(ref.index) ?? 0);
+  for (let i = 0; i < flows.length; i++) {
+    const f = flows[i]!;
+    const frame = shifts.frames[i]!;
+    const limit = f.limit + (f.limitOf === "origin" ? frame : f.limitOf ? moved(f.limitOf) : 0);
+    if (f.bottom + frame > limit + tolerance) return f.stop;
+    for (let k = 0; k < f.tiers.length; k++) {
+      const tier = f.tiers[k]!;
+      if (jointTierEmpty(tier)) continue;
+      const shift = shifts.by[i]![k]!;
+      // 層のものは、もっと近い段落の流れに、この流れの見立てより長く送られていることがある
+      let reach = shift;
+      for (const l of tier.lines) reach = Math.max(reach, shifts.lines.get(l) ?? 0);
+      for (const x of tier.shapes) reach = Math.max(reach, shifts.shapes.get(x) ?? 0);
+      for (const x of tier.images) reach = Math.max(reach, shifts.images.get(x) ?? 0);
+      for (const x of tier.annotations) reach = Math.max(reach, shifts.annotations.get(x) ?? 0);
+      for (const x of tier.stretched) reach = Math.max(reach, shifts.stretched.get(x.shape)?.by ?? 0);
+      if (tier.bottom + reach > limit + tolerance) return f.stop;
+      if (shift > tier.down + tolerance) return "container";
+    }
   }
   return null;
 }
@@ -262,7 +433,7 @@ interface Thing {
 /**
  * 段落の後ろに続くもの。pinned は、動かさない行（lines の番号：どのページにも同じ所にあるもの）、pinnedGraphics は、
  * 動かさない図形・画像（運び手の番号）。home があれば、送ってあるものを元の位置に戻した配置で読む（origin も、
- * そのときのもの）：層の床・下の端・限りは元の位置、送る長さ（flowShifts）は元の位置からの長さになる
+ * そのときのもの）：層の床・下の端・限りは元の位置、送る長さ（jointShifts）は元の位置からの長さになる
  */
 export function flowBelow(
   page: FlowPage,
@@ -481,7 +652,47 @@ export function flowBelow(
       };
     });
   }
+  // 伸び縮みしている、ほかの段落：元の範囲にあるものとして読む。下の端より先の行（足した行）は、場所を持たない
+  // （段落のもの：一緒に動く）。最後の列の、いちばん下の字のまとまりは、元の下の端まで（減った行の場所を残す）
+  for (const e of home?.extents ?? []) {
+    let last = -1;
+    things.forEach((x, k) => {
+      if (x.kind !== "text" || x.lines.length === 0 || !x.lines.every((i) => e.lines.has(i))) return;
+      if (x.t0 >= e.bottom - tol) {
+        things[k] = { ...x, t0: e.bottom, t1: e.bottom, first: null, heads: [] };
+        return;
+      }
+      const heads = x.heads.filter((h) => h.baseline <= e.bottom + tol);
+      things[k] = { ...x, t1: Math.min(x.t1, e.bottom), heads, first: x.first && heads.includes(x.first) ? x.first : null };
+      if (x.s1 > e.start - tol && x.s0 < e.end + tol && (last < 0 || x.t1 > things[last]!.t1)) last = k;
+    });
+    if (last >= 0) things[last] = { ...things[last]!, t1: e.bottom };
+  }
   const decorating = (x: Thing): boolean => (x.kind === "annotation" ? attached.annotations.has(x.annotations[0]!) : x.kind === "shape" && x.graphics.length === 1 && attached.carriers.has(x.graphics[0]!));
+  /** ものの名前（ほかの段落の流れに送られているかを引く）。どの流れにも動かされないものは null */
+  const refOf = (x: Thing): FlowRef | null => {
+    if (x.upper) return null;
+    if (x.stretch) return { kind: "stretched", index: x.stretch.shape };
+    if (x.kind === "text") return x.lines.length > 0 ? { kind: "line", index: x.lines[0]! } : null;
+    if (x.kind === "annotation") return { kind: "annotation", index: x.annotations[0]! };
+    const carrier = x.graphics.length > 0 ? graphics?.carriers[x.graphics[0]!] : undefined;
+    if (!carrier) return null;
+    if (carrier.shapes.length > 0) return { kind: "shape", index: carrier.shapes[0]! };
+    if (carrier.images.length > 0) return { kind: "image", index: carrier.images[0]! };
+    return x.borne.length > 0 ? { kind: "line", index: x.borne[0]! } : null;
+  };
+  /** 床を作るもの：名前のないもの（動かない）は、いちばん下の1つにまとめる */
+  const propsOf = (list: readonly Thing[]): FlowProp[] => {
+    const out: FlowProp[] = [];
+    let still = -Infinity;
+    for (const x of list) {
+      const ref = refOf(x);
+      if (ref) out.push({ bottom: x.t1, ref });
+      else still = Math.max(still, x.t1);
+    }
+    if (still > -Infinity) out.push({ bottom: still, ref: null });
+    return out;
+  };
   /** 段落の字に付いた飾り（見えるもの）：流れには入れない。伸ばしたかたまりの帯は、避ける */
   const decor = things.filter((x) => x.visible && decorating(x));
   const seen = things.filter((x) => x.visible && !decorating(x));
@@ -562,6 +773,7 @@ export function flowBelow(
   // 限り：ページの下の端と、段落を入れている枠・面の下の端
   let limit = spanOf(page.bounds).t1;
   let stop: FlowStop = "page";
+  let limitOf: FlowRef | "origin" | null = null;
   /**
    * 伸ばす図形：切れ目をまたぐ、伸ばせる経路（graphics.paths）の図形を、切れ目より上の部分（動かない）と、下の部分
    * （流れのもの）に分ける。頂点は、切れ目（字の枠の余白 tol だけ上）より下にあれば、下の部分。upperEdges は、
@@ -663,6 +875,7 @@ export function flowBelow(
   const ended = new Set<Thing>();
   /** 最初の層の床：段落の横に並ぶ項目と、段落の行の横にある字の、いちばん下 */
   let rest = floor;
+  const resting: Thing[] = [...mates];
   for (const x of beside) {
     if (decorates(x) || x.upper) {
       apart.add(x);
@@ -673,24 +886,27 @@ export function flowBelow(
     const encloses = inColumn && (x.kind === "shape" || x.kind === "image") && x.s0 <= origin.start + tol && x.s1 >= origin.end - tol && x.t0 <= origin.top + tol && x.t1 >= origin.bottom - tol;
     if (encloses) {
       apart.add(x);
-      if (x.t1 < limit) [limit, stop] = [x.t1, "container"];
+      if (x.t1 < limit) [limit, stop, limitOf] = [x.t1, "container", refOf(x)];
       // 入れ物の中の辺（1つの経路で描いた表の罫線・二重の枠の内側）：切れ目より下へ届き、列に掛かる辺の先へは
       // 送らない（切れ目をまたぐ辺なら、何も送らない）。入れ物の縁（外側の辺）は、下の端が限り
       for (const [sa, ta, sb, tb] of innerEdges(x)) {
         if (tb <= cut + tol || !meets(sa, sb, hull[0], hull[1])) continue;
         const at = Math.max(cut, ta);
-        if (at < limit) [limit, stop] = [at, "fixed"];
+        if (at < limit) [limit, stop, limitOf] = [at, "fixed", refOf(x)];
       }
     } else if (x.t1 <= cut + margin(x)) {
       // 切れ目までで終わる（注釈の範囲は、字の周りの余白の分だけ、切れ目より下へ出る）：段落の行のもの。
       // 同じ行の別の欄の字は、行が減っても、その下の端より上へは上げない
       if (inColumn && x.kind !== "text") apart.add(x);
       else ended.add(x);
-      if (inColumn && x.kind === "text") rest = Math.max(rest, x.t1);
+      if (inColumn && x.kind === "text") {
+        rest = Math.max(rest, x.t1);
+        resting.push(x);
+      }
     } else if (inColumn) {
       // 切れ目をまたいで、段落の列に掛かる、別のもの：その先へは送らない（1つのものを、動く部分と動かない部分に
       // 分けない）
-      if (cut < limit) [limit, stop] = [cut, x.kind === "text" ? "held" : x.kind === "annotation" ? "annotation" : "fixed"];
+      if (cut < limit) [limit, stop, limitOf] = [cut, x.kind === "text" ? "held" : x.kind === "annotation" ? "annotation" : "fixed", "origin"];
     }
   }
 
@@ -819,7 +1035,7 @@ export function flowBelow(
   const moved = new Set<Thing>();
   const skipped = new Set<Thing>();
   /** 層：床と、送るもの。riders は、一緒に送る見えないもの（層の下の端を決めない） */
-  const tiers: { floor: number; things: Thing[]; riders: Thing[]; cells: FlowCell[] }[] = [{ floor: rest, things: [], riders: [], cells: [] }];
+  const tiers: { floor: number; props: FlowProp[]; slack: number; things: Thing[]; riders: Thing[]; cells: FlowCell[] }[] = [{ floor: rest, props: propsOf(resting), slack: -Infinity, things: [], riders: [], cells: [] }];
   /** まとまりに入りうるもの：切れ目より下のものと、切れ目をまたぐもの（段落の横から続く段） */
   const around = [...below, ...beside.filter((x) => !apart.has(x) && !ended.has(x))];
   for (const o of below) {
@@ -871,7 +1087,7 @@ export function flowBelow(
     else if (members.some(stacked)) reason = "held";
     if (reason) {
       // 流れのものは、列に掛かる o の上の端より先へ行けない
-      [limit, stop] = [o.t0, reason];
+      [limit, stop, limitOf] = [o.t0, reason, refOf(o)];
       break;
     }
     // 伸ばす図形のあるまとまり（欄・枠の底）：中のものが底に近づくまでは、動かない。段落の上の空きより、下の空きが
@@ -884,7 +1100,7 @@ export function flowBelow(
       if (gap !== null && top - before > gap + tol) held = top - gap;
     }
     // 広げた先に、上で終わる動かないものがある：ここからは、その下の端にも支えられた、新しい層
-    if (fresh.length > 0 || held > -Infinity) tiers.push({ floor: Math.max(held, ...fresh.map((x) => x.t1)), things: [], riders: [], cells: [] });
+    if (fresh.length > 0 || held > -Infinity) tiers.push({ floor: Math.max(held, ...fresh.map((x) => x.t1)), props: propsOf(fresh), slack: held, things: [], riders: [], cells: [] });
     for (const u of members) {
       moved.add(u);
       skipped.delete(u);
@@ -910,6 +1126,8 @@ export function flowBelow(
     cut: origin.bottom,
     tiers: tiers.map((tier) => ({
       floor: tier.floor,
+      props: tier.props,
+      slack: tier.slack,
       lines: [...tier.things, ...tier.riders].flatMap((x) => x.lines),
       annotations: [...tier.things, ...tier.riders].flatMap((x) => x.annotations),
       graphics: [...tier.things, ...tier.riders].flatMap((x) => x.graphics),
@@ -923,6 +1141,7 @@ export function flowBelow(
     column: hull,
     limit,
     stop,
+    limitOf,
   };
 }
 
