@@ -1407,3 +1407,17 @@
   4717 字の中央値 3.0/1000 em（90% が 7.3 以内）、丸ごと 4684 字の中央値 10.3（90% が 20.7 以内）。4 字のうち 3 字で
   印だけのほうが近い。知らせは「アクセントを似た書体から付けた」（字の形は元のままなので、形が違って見えうるとは
   書かない）。印の字を含む部分（128 字ごと）が要れば、その部分を頼む。
+- 2026-12-11：CFF の輪郭の OpenType（OTTO）のプログラムを、合成フォント（CIDFontType0）で読み、字形を書き足す
+  （`src/font/opentype-write.ts`、`src/edit/supplement.ts`）。対象の文書の 39 のうち 8（arXiv の論文。Ghostscript が
+  NimbusRoman を、CIDFontType0C と名乗る OpenType で埋め込む）で、本文の書体の輪郭が読めず（`PdfFont.cff` がなかった）、
+  文書にない字はどれも打てなかった。
+  - 読む：OpenType の中の CFF の表を、CFF のプログラムと同じに使う。名前で引く CFF は、CID がそのままグリフ番号
+    （§9.7.4.2。pdf.js・poppler も同じ）。CID-keyed なら文字集合。
+  - 書き足す：CFF の表に書き足し（cff-write.ts）、字形の数（maxp）・寸法（hhea・hmtx・あれば vhea・vmtx）・名前
+    （post）・字形の範囲（head）を合わせて、同じ容れ物（OpenType）・同じ名乗り（ストリームの /Subtype）のまま書く。
+    名乗りを CFF に直す・CFF だけにすることもできるが、表示するソフトは今の形で前からの字を描いているので、形を変えない。
+    DSIG（署名）は合わなくなるので除く。
+  - 単純フォント（Type1・TrueType の辞書）の OpenType は、まだ書き足さない：コードから字形を引く表（cmap か CFF の
+    組み込みのエンコーディングか）が、表示するソフトで違う。コーパスで 4 書体。CIDFontType2 の OpenType（3 書体）も。
+  - 確かめ：arXiv の論文の書体に、文書にない Q・Z・q を似た書体（Tinos）から足し、poppler・pdf.js で描かれること、
+    fontTools で読めて書き直せること、qpdf で壊れていないこと。
