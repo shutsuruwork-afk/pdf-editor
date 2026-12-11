@@ -318,7 +318,8 @@ function ownWidth(prog: Program, gid: number): number {
 }
 
 /** 取り寄せ元のグリフの、形式によらない字形（outline.ts） */
-function glyphOutline(g: SourceGlyph): GlyphOutline {
+/** 取り寄せ元の字形（形式によらない輪郭） */
+export function glyphOutline(g: SourceGlyph): GlyphOutline {
   switch (g.format) {
     case "TrueType":
       return trueTypeGlyphOutline(g.sfnt, g.gid);

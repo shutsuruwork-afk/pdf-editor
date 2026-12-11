@@ -313,6 +313,8 @@ export interface SimilarUse {
   readonly typeface: string;
   /** 元の書体の字（手本）との形の違い（em あたりの輪郭の平均のずれ） */
   readonly difference: number;
+  /** 似た書体から取ったのはアクセントだけ（é の e は元の書体のもの） */
+  readonly accentOnly?: boolean;
 }
 
 /** 文書を編集する。ページごとの PageEditor を作り、取り消しの履歴を持つ */
@@ -524,8 +526,9 @@ export class DocumentEditor {
       if (forbidsEditing(font.permission)) return give("the font's licence forbids editing documents with it");
       const additions: FontAddition[] = [];
       for (const ch of chars) {
-        // 同じ書体（文書の中・パソコン）を先に。なければ、頼まれたときだけ似た書体から
-        let source = this.sources.find(ref, ch);
+        // 同じ書体（文書の中・パソコン）を先に。なければ同じ書体の部品から組み立て（é = e + ´）、それもできなければ、
+        // 頼まれたときだけ似た書体から
+        let source = this.sources.find(ref, ch) ?? this.sources.compose(ref, ch);
         if (!source && options.similar) {
           source = this.sources.findSimilar(ref, ch);
           if (!source) {
@@ -543,7 +546,7 @@ export class DocumentEditor {
         }
         if (!source) return give(`no source for ${JSON.stringify(ch)}`);
         additions.push({ text: ch, glyph: source });
-        if (source.kind === "similar") similar.push({ char: ch, typeface: source.typeface ?? "", difference: source.difference ?? 0 });
+        if (source.kind === "similar") similar.push({ char: ch, typeface: source.typeface ?? "", difference: source.difference ?? 0, ...(source.accentOnly ? { accentOnly: true } : {}) });
       }
       plans.push({ ref, font, additions });
     }
