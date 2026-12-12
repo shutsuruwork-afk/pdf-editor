@@ -932,6 +932,16 @@ describe("unruled fields and labels", () => {
     expect(lineTexts(choice("Off", 3))).toContain("Off details"); // 書体も同じ
   });
 
+  it("does not infer an answer slot just because adjacent values in a table happen to match", () => {
+    const frames = (values: string[]) => {
+      const l = form(stack(100, values), stack(125, ["11", "12", "13"]));
+      const first = l.lines.filter((row) => row.start === 100);
+      expect(first.map((row) => row.text)).toEqual(values);
+      return first.map((row) => l.rooms.get(row)!.frame);
+    };
+    expect(frames(["70", "70", "70"])).toEqual(frames(["70", "80", "90"]));
+  });
+
   it("recognizes the return to a label after a value, not an ordinary double space", () => {
     const row = "BT /F3 10 Tf 100 700 Td (Parent:) Tj /F2 10 Tf ( Alpha  ) Tj /F3 10 Tf (Child:) Tj /F2 10 Tf ( Beta) Tj ET";
     expect(lineTexts(form(row))).toEqual(["Parent: Alpha", "Child: Beta"]);
