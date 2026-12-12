@@ -164,12 +164,23 @@ function compareFonts(before: PdfFont, after: PdfFont, added: ReadonlySet<number
     for (let c = 0; c < 0x10000; c++) codes.push(c);
     for (const c of used) if (c >= 0x10000) codes.push(c);
   }
+  // 合成フォントで、文書の描かないコードが、前と同じに読め（字・字幅・CID）、前からある同じ字形に着くなら、確かめは
+  // 前と変わらない：字形を足すとき、前からの字形のデータと送り幅は変えない（書き足すだけ）ので、字形の有無・字幅が
+  // 書いてあるか・表示するソフトの描き方（合成フォントでは同じ）は前のまま。6 万あまりのコードのすべてで調べると、
+  // 1字足すのに 1 秒かかった
+  const oldGlyphs = before.trueType ? before.trueType.sfnt.numGlyphs : before.cff ? before.cff.cff.charStrings.length : null;
+  const unchanged = (x: FontGlyph, y: FontGlyph): boolean => {
+    if (!same(x, y)) return false;
+    const [gx, gy] = [glyphOf(before, x), glyphOf(after, y)];
+    return gx === gy && (typeof gx !== "number" || (oldGlyphs !== null && gx < oldGlyphs));
+  };
   for (const code of codes) {
     if (added.has(code)) continue;
     const bytes = twoByte ? Uint8Array.of(code >> 8, code & 0xff) : Uint8Array.of(code);
     const a = before.decode(bytes);
     const b = after.decode(bytes);
     if (a.length !== b.length) return `code ${code} reads differently`;
+    if (twoByte && !used.has(code) && a.every((x, i) => unchanged(x, b[i]!))) continue;
     for (let i = 0; i < a.length; i++) {
       const [x, y] = [a[i]!, b[i]!];
       if (used.has(code)) {
