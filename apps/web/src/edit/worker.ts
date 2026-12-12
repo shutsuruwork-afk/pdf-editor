@@ -5,7 +5,7 @@
 import { DocumentEditor, OutlineTable, PdfDocument, PdfError, caretPalette, loadPredefined, pageView, predefinedResources, sameViewLine, type CaretPalette, type EditableLine, type PageViewData } from "@pdf-editor/core";
 import { setOnMeasure, timed } from "../perf";
 import { lineKey, samePosition } from "./lines";
-import type { DocInfo, FromWorker, LocalFontInfo, SentView, ToWorker } from "./protocol";
+import type { DocInfo, FromWorker, LocalFontInfo, Rendered, SentView, ToWorker } from "./protocol";
 import { EditSession } from "./session";
 
 const scope = self as unknown as DedicatedWorkerGlobalScope;
@@ -57,13 +57,25 @@ function deliver(view: PageViewData, full = false): SentView {
   return { ...view, lines, version, base: before.version };
 }
 
-function info(d: PdfDocument): DocInfo {
-  let pages: DocInfo["pages"] = null;
+/**
+ * 文書の今のページ（ページ木の順）と、それぞれが、元のページの何枚目か。編集を始める前は、どれも元のページ。
+ * ページ木が読めなければ null
+ */
+function pagesOf(d: PdfDocument): DocInfo["pages"] {
   try {
-    pages = d.getPages().map((p) => ({ ref: p.ref ? { num: p.ref.num, gen: p.ref.gen } : null }));
+    const refs = d.getPages().map((p) => (p.ref ? { num: p.ref.num, gen: p.ref.gen } : null));
+    const sheets = session?.editor.documentPages();
+    // （編集器の数えたページと、ページ木のページは、同じ並び：編集器が、続きのページをページ木に足す）
+    if (sheets && sheets.length === refs.length) return refs.map((ref, i) => ({ ref, ...sheets[i]! }));
+    return refs.map((ref, page) => ({ ref, page, sheet: 0 }));
   } catch (e) {
     if (!(e instanceof PdfError)) throw e;
+    return null;
   }
+}
+
+function info(d: PdfDocument): DocInfo {
+  const pages = pagesOf(d);
   const security = d.security;
   return {
     version: d.version ?? null,
@@ -249,7 +261,8 @@ scope.onmessage = (event: MessageEvent<ToWorker>) => {
     case "render": {
       try {
         const data = timed("rewrite", () => doc!.rewrite());
-        reply(m.id, { data, revision: session?.getSnapshot().revision ?? 0 }, [data.buffer]);
+        const rendered: Rendered = { data, revision: session?.getSnapshot().revision ?? 0, pages: pagesOf(doc!) };
+        reply(m.id, rendered, [data.buffer]);
       } catch (e) {
         // 書き出せない文書（カタログがないなど）は、描くものもない
         if (!(e instanceof PdfError)) throw e;

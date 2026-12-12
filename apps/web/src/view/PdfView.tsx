@@ -11,6 +11,12 @@ type PdfJs = typeof import("./pdfjs");
 export interface ViewPage {
   /** ページのオブジェクト（番号）。pdf.js のページと突き合わせるのに使う。 */
   readonly ref: { readonly num: number; readonly gen: number } | null;
+  /**
+   * 元のページ（0 から）と、その何枚目か：0 は元のページ、1 からは、編集で収まらなくなった分を載せた続きのページ
+   * （元のページの番号は、続きのページが増えても変わらない）
+   */
+  readonly page: number;
+  readonly sheet: number;
 }
 
 /** ページの上に重ねるものが使う、座標の対応 */
@@ -26,6 +32,9 @@ export interface PageGeometry {
 /** 表示する1ページ。index は pdf.js でのページ番号（0始まり）、null なら pdf.js では描けない。大きさは回転後の pt。 */
 interface Slot {
   index: number | null;
+  /** 元のページ（0 から）と、その何枚目か（ViewPage） */
+  page: number;
+  sheet: number;
   width: number;
   height: number;
   /** ユーザー空間 → 倍率 1 の表示（pt、左上が原点） */
@@ -51,8 +60,8 @@ export interface PdfViewProps {
   source?: unknown;
   /** data の版。描き終えたページに data-rendered-revision として残す */
   revision?: number;
-  /** ページ（0 から）の上に重ねるもの（キャレットや選択） */
-  overlay?: (page: number, geometry: PageGeometry) => React.ReactNode;
+  /** 元のページ page（0 から）の sheet 枚目（0 は元のページ）の上に重ねるもの（キャレットや選択） */
+  overlay?: (page: number, sheet: number, geometry: PageGeometry) => React.ReactNode;
 }
 
 export function PdfView({ data, password, pages, source, revision = 0, overlay }: PdfViewProps) {
@@ -109,8 +118,9 @@ export function PdfView({ data, password, pages, source, revision = 0, overlay }
     // すべてのページに同じ倍率をかける（ページどうしの大きさの比を保つ）。いちばん幅の広いページを幅に合わせる。
     const widest = Math.max(...state.slots.map((s) => s.width));
     const scale = Math.min(MAX_SCALE, width / widest);
-    body = state.slots.map((slot, i) => (
-      <PageSlot key={i} pdfjs={state.pdfjs} pdf={state.pdf} slot={slot} number={i + 1} scale={scale} revision={state.revision} overlay={overlay} />
+    // 枠は、元のページと、その何枚目かで見分ける：続きのページが増え・減りしても、ほかのページの枠（と画）は、そのまま
+    body = state.slots.map((slot) => (
+      <PageSlot key={`${slot.page}.${slot.sheet}`} pdfjs={state.pdfjs} pdf={state.pdf} slot={slot} scale={scale} revision={state.revision} overlay={overlay} />
     ));
   }
   return (
@@ -132,9 +142,9 @@ async function layout(pdf: PDFDocumentProxy, pages: readonly ViewPage[]): Promis
   return pages.map((p, i) => {
     const index = p.ref ? (byRef.get(`${p.ref.num} ${p.ref.gen}`) ?? null) : loaded[i] ? i : null;
     const page = index === null ? null : loaded[index];
-    if (!page) return { index: null, width: 612, height: 792, transform: [1, 0, 0, -1, 0, 792] };
+    if (!page) return { index: null, page: p.page, sheet: p.sheet, width: 612, height: 792, transform: [1, 0, 0, -1, 0, 792] };
     const viewport = page.getViewport({ scale: 1 });
-    return { index, width: viewport.width, height: viewport.height, transform: viewport.transform as number[] };
+    return { index, page: p.page, sheet: p.sheet, width: viewport.width, height: viewport.height, transform: viewport.transform as number[] };
   });
 }
 
@@ -142,13 +152,16 @@ interface PageSlotProps {
   pdfjs: PdfJs;
   pdf: PDFDocumentProxy;
   slot: Slot;
-  number: number;
   scale: number;
   revision: number;
   overlay: PdfViewProps["overlay"];
 }
 
-function PageSlot({ pdfjs, pdf, slot, number, scale, revision, overlay }: PageSlotProps) {
+function PageSlot({ pdfjs, pdf, slot, scale, revision, overlay }: PageSlotProps) {
+  // 枠の名前：元のページは、その番号（1 から）。続きのページは「元のページの番号.何枚目か」（元のページの番号は、
+  // 続きのページが増えても変わらない）
+  const number = slot.sheet === 0 ? `${slot.page + 1}` : `${slot.page + 1}.${slot.sheet}`;
+  const label = slot.sheet === 0 ? `${slot.page + 1} ページ` : `${slot.page + 1} ページの続き（${slot.sheet}）`;
   const holder = useRef<HTMLDivElement>(null);
   const [near, setNear] = useState(false);
   const [status, setStatus] = useState<"pending" | "rendered" | "error">("pending");
@@ -224,14 +237,14 @@ function PageSlot({ pdfjs, pdf, slot, number, scale, revision, overlay }: PageSl
       data-rendered-revision={rendered ?? undefined}
       style={{ position: "relative", width: cssWidth, height: cssHeight, background: "#fff", boxShadow: "0 1px 4px rgba(0,0,0,.3)", flex: "none" }}
     >
-      <div ref={holder} role="img" aria-label={`${number} ページ`} style={{ width: "100%", height: "100%" }} />
+      <div ref={holder} role="img" aria-label={label} style={{ width: "100%", height: "100%" }} />
       {(state === "missing" || state === "error") && (
         <p style={{ position: "absolute", inset: 0, margin: 0, display: "grid", placeItems: "center", color: "#a00" }}>
           {state === "missing" ? "このページは表示できません" : "このページを描けませんでした"}
         </p>
       )}
       {index !== null &&
-        overlay?.(number - 1, {
+        overlay?.(slot.page, slot.sheet, {
           toView: [t[0]! * scale, t[1]! * scale, t[2]! * scale, t[3]! * scale, t[4]! * scale, t[5]! * scale],
           rendered,
           canvas: () => (holder.current?.firstElementChild instanceof HTMLCanvasElement ? holder.current.firstElementChild : null),

@@ -16,7 +16,8 @@ export interface NavPage {
   readonly lines: readonly EditableLine[];
   readonly paragraphs: readonly (readonly number[])[];
   paragraphOf(line: number): number;
-  locate(point: Vector, reach: number): { line: number; index: number } | null;
+  /** sheet があれば、そのページ（元のページの何枚目か）に載る行だけから */
+  locate(point: Vector, reach: number, sheet?: number): { line: number; index: number } | null;
   neighbour(line: number, step: 1 | -1, s: number): { line: number; index: number } | null;
 }
 
@@ -33,9 +34,12 @@ const isSpace = (line: EditableLine, i: number) => {
 
 const caretAt = (page: number, at: Position): NavSelection => ({ page, anchor: at, focus: at });
 
-/** 押した：キャレットを置く（extend は選択を伸ばす、word は語、paragraph は段落を選ぶ） */
-export function navPress(p: NavPage | null, page: number, point: Vector, reach: number, mode: "caret" | "extend" | "word" | "paragraph", current: NavSelection | null): Nav {
-  const at = p?.locate(point, reach);
+/**
+ * 押した：キャレットを置く（extend は選択を伸ばす、word は語、paragraph は段落を選ぶ）。sheet は、押したページ
+ * （元のページの何枚目か）：そのページに載る行だけに置く
+ */
+export function navPress(p: NavPage | null, page: number, point: Vector, reach: number, mode: "caret" | "extend" | "word" | "paragraph", current: NavSelection | null, sheet?: number): Nav {
+  const at = p?.locate(point, reach, sheet);
   if (!p || !at) return { kind: "show", selection: null };
   const line = p.lines[at.line]!;
   if (line.locked) return { kind: "show", selection: null, locked: line.locked };
@@ -57,10 +61,13 @@ export function navPress(p: NavPage | null, page: number, point: Vector, reach: 
   return { kind: "show", selection };
 }
 
-/** 押したまま動かした：選択を、ポインターにいちばん近い行の、いちばん近い境目まで伸ばす */
-export function navDrag(p: NavPage | null, page: number, point: Vector, current: NavSelection | null): Nav {
+/**
+ * 押したまま動かした：選択を、ポインターにいちばん近い行の、いちばん近い境目まで伸ばす。sheet は、ポインターのある
+ * ページ（元のページの何枚目か）：そのページに載る行から選ぶ
+ */
+export function navDrag(p: NavPage | null, page: number, point: Vector, current: NavSelection | null, sheet?: number): Nav {
   if (!current || current.page !== page || !p) return null;
-  const focus = p.locate(point, Infinity);
+  const focus = p.locate(point, Infinity, sheet);
   if (!focus || p.lines[focus.line]!.locked || samePosition(focus, current.focus)) return null;
   return { kind: "set", selection: { ...current, focus } };
 }

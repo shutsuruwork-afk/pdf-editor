@@ -37,6 +37,9 @@ export function predictTyping(real: Snapshot, view: PageView, palette: CaretPale
   if (sel.page !== view.index || palette.page !== view.index || palette.line !== sel.focus.line) return null;
   const echo = real.echo && real.echo.page === view.index ? real.echo : null;
   const L = sel.focus.line;
+  // ページを分けてあるページ：映しは、1つのページ（枠）の画の上に描く。前の映しが別のページのものなら、予測しない
+  const sheet = view.sheetOf(L);
+  if (echo && echo.sheet !== sheet) return null;
   const line = view.lines[L];
   if (!line || line.locked) return null;
   const templates = new Map(palette.chars);
@@ -160,6 +163,7 @@ export function predictTyping(real: Snapshot, view: PageView, palette: CaretPale
   const cover: EchoCover = { born: born ?? -1, revision, quad: lineQuad(line), glyphs: glyphsOf(view, cells) };
   const predictedEcho: Echo = {
     page: view.index,
+    sheet,
     since: echo?.since ?? real.revision,
     fresh,
     covers: [...(echo?.covers ?? []), cover],
