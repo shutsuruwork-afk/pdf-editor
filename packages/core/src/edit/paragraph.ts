@@ -27,6 +27,7 @@ import { findDecorations, redecorate, type DecorCandidate, type DecorChange, typ
 import { codeBytes, type FontEncoders } from "./encode";
 import { flowBelow, jointExceeds, jointShifts, type Flow, type FlowAnnotation, type FlowHome, type FlowOrigin, type FlowProp, type FlowRef, type FlowStop, type JointFlow, type JointShifts } from "./flow";
 import { subpaths, type PageGraphics } from "./graphics";
+import { chooseModel } from "./script";
 import { UNSPACED, elementText, encodeIn, inferAnchor, penScale, runLeads, steadyLead, usualLead, wordLeads, type EditableLine, type LineCell, type LineElement } from "./line";
 import { EditError, type PlacedGlyph } from "./patch";
 
@@ -1069,12 +1070,33 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     for (let i = hi; i < stream.length && !model; i++) if (cell(stream[i])) [model, side] = [stream[i] as OldCell, "before"];
     if (!model) throw new EditError("the paragraph has no glyph to take the font from");
     const g = group[model.line]!;
+    // 字ごとの手本（Phase 3。edit/script.ts）：打つ字の書き方（和文・欧文）が手本の字と違えば、同じ段落の、同じ大きさ・色の
+    // 字のうち、書き方の同じ字のいちばん近いもの（Word の和文の文書で、和文の行の終わりの欧文の空白から、漢字を打つ）
+    const candidates: { cell: OldCell; side: "before" | "after" }[] = [];
+    for (let a = lo - 1, b = hi; (a >= 0 && stream[a]!.kind !== "para") || (b < stream.length && stream[b]!.kind !== "para"); ) {
+      if (a >= 0 && stream[a]!.kind !== "para") {
+        if (cell(stream[a]) && stream[a] !== model) candidates.push({ cell: stream[a] as OldCell, side: "after" });
+        a--;
+      }
+      if (b < stream.length && stream[b]!.kind !== "para") {
+        if (cell(stream[b]) && stream[b] !== model) candidates.push({ cell: stream[b] as OldCell, side: "before" });
+        b++;
+      }
+    }
+    const primaryChar = (m: { cell: OldCell }) => chars[m.cell.e.chars[0]!]!;
+    const fallback = { cell: model, side };
     for (const ch of insert) {
       if (ch === "\n") {
         fresh.push({ kind: "para" });
         continue;
       }
-      const item = encode(ch, model, side);
+      const chosen = chooseModel(ch, fallback, candidates, {
+        text: (m) => m.cell.e.text,
+        style: primaryChar,
+        writes: (m) => encode(ch, m.cell, m.side) !== null,
+        blank: (m) => m.cell.e.blank,
+      });
+      const item = chosen.write ? encode(ch, chosen.write.cell, chosen.write.side) : null;
       if (item) fresh.push(item);
       else if (ch === " " || ch === "\u00a0" || ch === "\u3000") {
         // 空白の字のない書体：字を置かずに、隙間を空ける。幅は段落の、広げる前の語の間（組みの形の space）：手本の字の
@@ -1082,7 +1104,8 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
         fresh.push({ kind: "gap", width: ch === "\u3000" ? g.line.line.size : shapes[g.para]!.space });
       } else if (!rejected.includes(ch)) {
         rejected.push(ch);
-        model.e.chars.forEach((i) => {
+        // 字形を足すのは、書き方の同じ手本の書体（なければ既定の手本の書体）
+        chosen.supply.cell.e.chars.forEach((i) => {
           const font = chars[i]!.font;
           if (encodeIn(encoders, font, ch) !== null) return;
           const list = missing.get(font) ?? missing.set(font, []).get(font)!;
