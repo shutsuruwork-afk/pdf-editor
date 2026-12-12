@@ -248,6 +248,8 @@ export interface PageShape {
    * （矩形でない切り抜きでは、実際より広い）。切り抜いていなければ null
    */
   readonly clip: Box | null;
+  /** 切り抜きが、ちょうど clip の矩形か（TextRun.clipExact と同じ約束。そうでなければ、矩形の中でも見えないことがある） */
+  readonly clipExact: boolean;
   /**
    * 字の形で切り抜かれている（描画モード 4〜7 の字を描いた後。§9.4.3）：図形は、その字の中にだけ見える
    * （字の色・模様であって、線や面としては見えない）。
@@ -285,6 +287,13 @@ export interface PageImage {
   readonly alpha: number;
   /** 切り抜きの範囲（PageShape.clip と同じ） */
   readonly clip: Box | null;
+  /** 切り抜きが、ちょうど clip の矩形か（PageShape.clipExact と同じ） */
+  readonly clipExact: boolean;
+  /**
+   * 描く範囲が、ちょうど box か：画像は、単位の正方形を移した四辺形が、軸に平行（回した・傾けた画像の box は、
+   * 描く範囲より広い）。シェーディングは、切り抜きの範囲の全体を塗る：いつも true
+   */
+  readonly upright: boolean;
   /** 字の形で切り抜かれている（PageShape.throughText と同じ） */
   readonly throughText: boolean;
   /** ソフトマスク（PageShape.mask と同じ） */
@@ -648,6 +657,7 @@ class Run {
           fill: fill ? { color: s.fill, alpha: s.opacity * s.fillAlpha, evenOdd: fill === "evenodd" } : null,
           stroke: stroke ? { color: s.stroke, alpha: s.opacity * s.strokeAlpha, width: s.lineWidth * Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2])), dashed: s.dashed } : null,
           clip: s.clip,
+          clipExact: s.clipExact && !s.textClip,
           throughText: s.textClip,
           mask: s.mask,
           blended: s.blended,
@@ -666,14 +676,16 @@ class Run {
     /** 画像・シェーディングを描く */
     const image = (op: number, kind: PageImage["kind"], concealed = false) => {
       let box: Box | null = s.clip;
+      let upright = true;
       if (kind !== "shading") {
         const m = s.ctm;
+        upright = (m[1] === 0 && m[2] === 0) || (m[0] === 0 && m[3] === 0);
         const xs = [m[4], m[0] + m[4], m[2] + m[4], m[0] + m[2] + m[4]];
         const ys = [m[5], m[1] + m[5], m[3] + m[5], m[1] + m[3] + m[5]];
         if (![...xs, ...ys].every(Number.isFinite)) return;
         box = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
       }
-      this.images.push({ execution, op, kind, annotation: this.annotation, fromAnnotation: this.inAnnotation, widget: this.widget, box, alpha: s.opacity * s.fillAlpha, clip: s.clip, throughText: s.textClip, mask: s.mask, hidden: hidden || concealed, before: this.chars.length });
+      this.images.push({ execution, op, kind, annotation: this.annotation, fromAnnotation: this.inAnnotation, widget: this.widget, box, alpha: s.opacity * s.fillAlpha, clip: s.clip, clipExact: s.clipExact && !s.textClip, upright, throughText: s.textClip, mask: s.mask, hidden: hidden || concealed, before: this.chars.length });
     };
 
     /** 文字を描く命令の1回の実行。items は文字列（element は TJ の配列の中の番号）と、TJ の数 */

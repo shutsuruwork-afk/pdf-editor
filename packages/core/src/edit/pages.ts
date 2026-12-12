@@ -435,6 +435,83 @@ export function bodyPage(lines: readonly AuthoredLine[], bounds: readonly [numbe
   return { marks, top: Math.min(...ts), bottom: Math.max(...ts), left: Math.min(...ss), right: Math.max(...ss) };
 }
 
+/** ページの地：続きのページにも載せる図形・画像（PageText の番号） */
+export interface PageGround {
+  readonly shapes: ReadonlySet<number>;
+  readonly images: ReadonlySet<number>;
+}
+
+/**
+ * ページの地（決定 12）：本文の全体を、覆うか囲むもの（ページの地の色・下地の画像・本文を囲む枠）。続きのページにも
+ * 載せる：色の地に白い字の文書で、送った字が白いページに出ない。本文 R は、作者の本文の行（何も直していないときの
+ * 行 lines のうち、本文の範囲 body にあるもの）の、行の向きの範囲 × 本文の範囲（行送りの向き normal）。
+ * - 図形：辺がどれも直線で、R の中を1つも通らず、辺の全体が R を囲む（R は、一様に塗られるか、一様に空いていて
+ *   囲まれる：塗り方の規則によらない）。曲線のある経路は、どこを通るか分からない：地にしない。
+ * - 画像・シェーディング：描く範囲が、ちょうど矩形で（PageImage.upright）、R を含む。
+ * - 切り抜いてあれば、切り抜きが、ちょうど矩形で、R を含む（そうでなければ、R のどこが見えるか分からない）。
+ * 見えないもの・注釈の外観のもの・字の形で切り抜いたもの・続きのページへ送ったもの（sent）は、地でない。
+ * 箱だけで決めない（1つの経路に描いた、書式のすべての罫線は、箱は本文を囲むが、地ではない）。迷ったら、載せない
+ * （柱・ページ番号は、続きのページに写さない：決定 8）。文書の今の配置だけで決まる（どの段落を直したかによらない）
+ */
+export function pageGround(text: PageText, body: PageBody, normal: Vector, lines: readonly AuthoredLine[], sent: { readonly shape: (index: number) => boolean; readonly image: (index: number) => boolean }): PageGround {
+  const shapes = new Set<number>();
+  const images = new Set<number>();
+  const none: PageGround = { shapes, images };
+  let d: Vector | null = null;
+  let [s0, s1, size] = [Infinity, -Infinity, Infinity];
+  for (const l of lines) {
+    if (l.normal[0] * normal[0] + l.normal[1] * normal[1] < 0.9999) continue;
+    d ??= l.direction;
+    if (l.direction[0] * d[0] + l.direction[1] * d[1] < 0.9999) continue;
+    const near = 1e-3 * l.size;
+    if (l.baseline - l.ascent < body.top - near || l.baseline + l.descent > body.bottom + near) continue;
+    [s0, s1, size] = [Math.min(s0, l.start, l.end), Math.max(s1, l.start, l.end), Math.min(size, l.size)];
+  }
+  if (!d || !(s1 > s0) || !(body.bottom > body.top)) return none;
+  const near = 1e-3 * size;
+  const [t0, t1] = [body.top, body.bottom];
+  const along = (x: number, y: number) => x * d[0] + y * d[1];
+  const down = (x: number, y: number) => x * normal[0] + y * normal[1];
+  /** R の角（ユーザー空間） */
+  const corners = [[s0, t0], [s1, t0], [s0, t1], [s1, t1]].map(([s, t]) => [s! * d[0] + t! * normal[0], s! * d[1] + t! * normal[1]] as const);
+  /** 軸に平行な矩形 box が、R を含むか */
+  const holds = (box: Box) => corners.every(([x, y]) => x >= box[0] - near && x <= box[2] + near && y >= box[1] - near && y <= box[3] + near);
+  const seen = (clip: Box | null, exact: boolean) => clip === null || (exact && holds(clip));
+  /** 線分が、R の中（縁より内）を通るか（Liang–Barsky） */
+  const crosses = (a0: number, b0: number, a1: number, b1: number): boolean => {
+    let [u0, u1] = [0, 1];
+    const clip = (p: number, q: number): boolean => {
+      if (p === 0) return q > 0;
+      const r = q / p;
+      if (p < 0) u0 = Math.max(u0, r);
+      else u1 = Math.min(u1, r);
+      return u0 < u1;
+    };
+    const [da, db] = [a1 - a0, b1 - b0];
+    return clip(-da, a0 - (s0 + near)) && clip(da, s1 - near - a0) && clip(-db, b0 - (t0 + near)) && clip(db, t1 - near - b0);
+  };
+  text.shapes.forEach((shape, i) => {
+    if (shape.hidden || shape.fromAnnotation || shape.throughText || sent.shape(i)) return;
+    if (!((shape.fill !== null && shape.fill.alpha > 0) || (shape.stroke !== null && shape.stroke.alpha > 0))) return;
+    if (shape.curves > 0 || shape.lines.length === 0 || !seen(shape.clip, shape.clipExact)) return;
+    let [a0, a1, b0, b1] = [Infinity, -Infinity, Infinity, -Infinity];
+    const e = shape.lines;
+    for (let k = 0; k + 3 < e.length; k += 4) {
+      const [p0, q0, p1, q1] = [along(e[k]!, e[k + 1]!), down(e[k]!, e[k + 1]!), along(e[k + 2]!, e[k + 3]!), down(e[k + 2]!, e[k + 3]!)];
+      if (![p0, q0, p1, q1].every(Number.isFinite) || crosses(p0, q0, p1, q1)) return;
+      [a0, a1, b0, b1] = [Math.min(a0, p0, p1), Math.max(a1, p0, p1), Math.min(b0, q0, q1), Math.max(b1, q0, q1)];
+    }
+    if (a0 <= s0 + near && a1 >= s1 - near && b0 <= t0 + near && b1 >= t1 - near) shapes.add(i);
+  });
+  text.images.forEach((image, i) => {
+    if (image.hidden || image.fromAnnotation || image.throughText || !(image.alpha > 0) || sent.image(i)) return;
+    if (!image.upright || !seen(image.clip, image.clipExact)) return;
+    // シェーディングの box は、切り抜きの範囲（切り抜いていなければ null：どこまでも塗る）
+    if (image.box === null ? image.kind === "shading" : holds(image.box)) images.add(i);
+  });
+  return none;
+}
+
 /** ページ木（§7.7.3）の中の、ページ home の場所：親の節・その /Kids（配列。間接オブジェクトなら、その参照）・上の節（親から根へ） */
 export interface PageSpot {
   readonly home: PdfRef;

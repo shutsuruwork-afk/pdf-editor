@@ -36,7 +36,7 @@ import type { PdfFont } from "../font/font";
 import { editableLine, elementText, inferAnchor, lineText, planLineEdit, withGaps, withHeld, type Anchor, type EditableLine, type HeldGap, type LineChange } from "./line";
 import { clipped, flowBelow, glyphBox, graphicMarks, jointShifts, lineMarks, pinnedGraphics, pinnedLines, type FlowOrigin, type FlowProp, type FlowRef, type FlowStop, type PageMarks } from "./flow";
 import { carrierShift, moveGraphics, readGraphics, redrawPath, stretchPath, type PageGraphics } from "./graphics";
-import { authoredBodyLines, bodyPage, bodyRange, charRanges, charSheets, pageSpot, relistPages, sheetLookup, spreadLayout, tallAnnotations, tallGraphics, tallText, type AuthoredLine, type PageBody, type SheetLookup, type Spread } from "./pages";
+import { authoredBodyLines, bodyPage, bodyRange, charRanges, charSheets, pageGround, pageSpot, relistPages, sheetLookup, spreadLayout, tallAnnotations, tallGraphics, tallText, type AuthoredLine, type PageBody, type SheetLookup, type Spread } from "./pages";
 import { attachedDecor, authoredExtents, flowMatches, jointHome, jointOf, lacksRoom, lineLeaves, lineLift, offsetOf, pageText, planParagraphEdit, positionAt, sheetHomes, textBetween, waitingExtent, widestPlan, type AuthoredExtent, type FlowEntry, type WaitingParagraph, type ComposedLine, type Composition, type DecorMemory, type FlowMemory, type MovedBlock, type PagePaging, type ParagraphPlan, type PlannedDecor, type Position, type ReflowProblem } from "./paragraph";
 import { EditError, contentStream, originalGlyphs, patchContent, type PlacedGlyph } from "./patch";
 import { deriveSheet, verifySheet, type SheetKeep } from "./sheets";
@@ -2546,7 +2546,10 @@ export class PageEditor {
     const home = was?.home ?? entry.ref;
     const body = sheets.body ?? was?.body;
     if (!home || !body) return fail("the page is not an indirect object");
-    const keep = (k: number): SheetKeep => ({ char: (i) => of[i] === k, shape: (i) => (shapes.get(i) ?? 0) === k, image: (i) => (images.get(i) ?? 0) === k, annotation: (i) => (annotations.get(i) ?? 0) === k, others: k === 0 });
+    // ページの地（本文の全体を覆う・囲むもの）は、どのページにも載せる
+    const normal = sheets.body ? sheets.normal : (was?.normal ?? sheets.normal);
+    const ground = pageGround(after.text, body, normal, editor.authoredBodyOf(this.index)?.lines ?? [], { shape: (i) => (shapes.get(i) ?? 0) > 0, image: (i) => (images.get(i) ?? 0) > 0 });
+    const keep = (k: number): SheetKeep => ({ char: (i) => of[i] === k, shape: (i) => (shapes.get(i) ?? 0) === k || ground.shapes.has(i), image: (i) => (images.get(i) ?? 0) === k || ground.images.has(i), annotation: (i) => (annotations.get(i) ?? 0) === k, others: k === 0 });
     const dicts = offsets.map((_, k) => {
       let dict: PdfDict;
       try {
@@ -2574,7 +2577,7 @@ export class PageEditor {
     }
     changes.push({ ref: home, before: value(home), after: dicts[0]! });
     relist(home, pages);
-    return { changes, spread: { master: masterRef, home, pages, normal: sheets.body ? sheets.normal : (was?.normal ?? sheets.normal), body, offsets, chars: charRanges(of), shapes, images, annotations } };
+    return { changes, spread: { master: masterRef, home, pages, normal, body, offsets, chars: charRanges(of), shapes, images, annotations } };
   }
 
   /** ページの内容（展開してつないだもの） */
