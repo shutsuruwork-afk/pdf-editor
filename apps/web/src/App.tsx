@@ -214,6 +214,11 @@ function Workspace({ worker, info, password, name, source, onDirty }: { worker: 
   useEffect(() => {
     void render(worker).then(show);
   }, [worker, show]);
+  // 描き直しを待ち直すのは、版が変わったとき・映しが出た（消えた）とき・打った字の予測が増えたときだけ。映しの中身が
+  // 変わっただけ（キャレットの見本が届いて、予測を当て直した）では待ち直さない：大きなページでは、見本が打鍵の答えの
+  // 後に届き、そのたびに描き直しが遅れて、映しが長く残った
+  const echoing = snap.echo !== null;
+  const predicted = snap.predicted ?? 0;
   useEffect(() => {
     if (snap.revision === 0) return;
     const timer = setTimeout(
@@ -225,10 +230,10 @@ function Workspace({ worker, info, password, name, source, onDirty }: { worker: 
         });
       },
       // 打った字をすぐ映しているあいだは、打つ手が止まるまで描き直しを待つ（打つたびに描き直さない）
-      snap.echo ? Math.max(ECHO_WAIT, cost.current) : Math.min(250, cost.current),
+      echoing ? Math.max(ECHO_WAIT, cost.current) : Math.min(250, cost.current),
     );
     return () => clearTimeout(timer);
-  }, [worker, show, snap.revision, snap.echo]);
+  }, [worker, show, snap.revision, echoing, predicted]);
   const view = latest;
 
   useEffect(() => {
