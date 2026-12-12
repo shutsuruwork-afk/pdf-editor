@@ -41,6 +41,17 @@ export interface PageUnit {
    * 送れないもの（流れの外の字・図形・画像）は、元のページの、元の所に残る
    */
   readonly rides: boolean;
+  /**
+   * 字に重ねてあるもの（リンク・蛍光ペンなどの注釈）：切れ目は、またがないが、切れ目の位置は、下のもの（字の行）が
+   * 決める（範囲が行より少し高いリンクが最初の行にあるだけで、続きのページの行の位置が変わらないように）
+   */
+  readonly over?: boolean;
+  /**
+   * 元の位置にある（1枚の上で、動いていない）：元のページでは、作者が置いた所。本文の下の端（行から読む）を少し
+   * 越えていても（最後の行より下まである表の枠・リンクの範囲）、それだけでは、切れ目を作らない：打って消すと、
+   * ページの数も元に戻る
+   */
+  readonly home?: boolean;
 }
 
 /** 本文の範囲（行送りの向きの位置：上の端・下の端） */
@@ -87,7 +98,7 @@ export function paginate(units: readonly PageUnit[], body: PageBody, tolerance: 
   for (;;) {
     // このページに収まらないもの：その、いちばん上から先を、次のページへ
     let mark = Infinity;
-    for (const i of left) if (units[i]!.t1 > bottom + tolerance) mark = Math.min(mark, core(units[i]!)[0]);
+    for (const i of left) if (units[i]!.t1 > bottom + tolerance && !(cuts.length === 0 && units[i]!.home)) mark = Math.min(mark, core(units[i]!)[0]);
     if (mark === Infinity) break;
     // 同じ高さに並ぶもの・重なるものは、一緒に送る
     const goes = (i: number) => core(units[i]!)[0] >= mark - tolerance || core(units[i]!)[1] > mark + tolerance;
@@ -104,9 +115,11 @@ export function paginate(units: readonly PageUnit[], body: PageBody, tolerance: 
     const stay = left.filter((i) => !goes(i));
     // 続きのページに、何も載らない：丸ごとでも収まらないものがある
     if ((cuts.length > 0 && stay.length === 0) || cuts.length >= 256) return null;
-    let cut = Math.min(...below.map((i) => units[i]!.t0));
+    // 切れ目の位置は、重ねてあるもの（over）でないものが決める（重ねてあるものだけなら、それが決める）
+    const firm = below.some((i) => !units[i]!.over) ? below.filter((i) => !units[i]!.over) : below;
+    let cut = Math.min(...firm.map((i) => units[i]!.t0));
     for (const i of stay) cut = Math.max(cut, core(units[i]!)[1]);
-    cut = Math.min(cut, mark);
+    cut = Math.min(cut, ...firm.map((i) => core(units[i]!)[0]));
     cuts.push(cut);
     marks.push(mark);
     for (const i of below) sheets[i] = cuts.length;
