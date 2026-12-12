@@ -921,7 +921,13 @@ describe("unruled fields and labels", () => {
 
   it("separates a recurring option from a differently set prompt, not a word from prose", () => {
     const choice = (t: string, font = 2) => form(stack(100, ["Off", "Off", t], 700, 12, 3), put(123, 700, "details", font));
-    expect(paragraphs(choice("Off"))).toEqual([["Off"], ["Off"], ["Off"], ["details"]]);
+    const options = choice("Off");
+    expect(paragraphs(options)).toEqual([["Off"], ["Off"], ["Off"], ["details"]]);
+    // 欄の間隔は 0.5em。実際に入っている語より狭い見立てでは、編集で幅の限りがなくなる。
+    for (const line of options.lines.filter((l) => l.text === "Off")) {
+      expect(options.rooms.get(line)!.frame).toBeGreaterThan(line.end);
+      expect(options.rooms.get(line)!.frame).toBeLessThan(123);
+    }
     expect(lineTexts(choice("Run"))).toContain("Off details"); // 終わりの位置だけが同じ
     expect(lineTexts(choice("Off", 3))).toContain("Off details"); // 書体も同じ
   });
