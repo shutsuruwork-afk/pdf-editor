@@ -134,8 +134,18 @@ function codeOf(bytes: Uint8Array, offset: number, n: number): number {
 
 const equal = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((x, i) => x === b[i]);
 
-/** Identity-H・Identity-V（2バイトのコード = CID）。 */
+/** Identity-H・Identity-V（2バイトのコード = CID）。読むだけで、変えないこと：predefined の CMap と同じく、フォントどうしで共有する */
+const identities = new Map<boolean, CMap>();
+
 export function identityCMap(vertical: boolean): CMap {
+  // 作るたびに 65536 のコードの表を作ると、合成フォントを読むたびに 60 ms かかる（字形を足した書体を確かめるとき、
+  // 足す前と後の2つを読む）
+  let known = identities.get(vertical);
+  if (!known) identities.set(vertical, (known = makeIdentity(vertical)));
+  return known;
+}
+
+function makeIdentity(vertical: boolean): CMap {
   const cmap = new CMap();
   cmap.name = vertical ? "Identity-V" : "Identity-H";
   cmap.vertical = vertical;
