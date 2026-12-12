@@ -86,6 +86,13 @@ export interface FlowPage {
   annotations?(): readonly FlowAnnotation[];
   /** 実行 execution の、動かせる図形・画像（graphics.ts。なければ、図形・画像は動かせないものとして扱う） */
   graphics?(execution: number): PageGraphics | null;
+  /**
+   * ページを分けてあるページ（edit/pages.ts）の、縦に続く1枚の読み取り：字 char の載るページのずれ − その字の命令の
+   * 切り抜き（run.clip）を移してあるずれ（ユーザー空間のベクトル）。切り抜きは、命令の最初の字のページのずれだけ
+   * 移してある：命令の字が、いくつかのページに分かれていれば、ほかのページの字とは、切り抜きをこの長さだけ移して
+   * 比べる。移さなくてよければ null
+   */
+  clipLift?(char: number): Vector | null;
 }
 
 /** 流れの始まり：行の増えた・減った段落 */
@@ -130,6 +137,12 @@ export interface FlowHome {
    * 場所は残る
    */
   readonly extents?: readonly { readonly lines: ReadonlySet<number>; readonly start: number; readonly end: number; readonly bottom: number }[];
+  /**
+   * ページを分けてあるページ（edit/pages.ts）：続きのページにあるものの、そのページのずれ（行・図形・画像の番号 →
+   * 縦に続く1枚の上の位置 − そのページでの位置）。切り抜きの窓は、ページに付いている：窓の中で動かせる長さは、
+   * ページでの動き（送ってある長さ − ずれ）から戻す
+   */
+  readonly sheets?: { readonly lines: ReadonlyMap<number, number>; readonly shapes: ReadonlyMap<number, number>; readonly images: ReadonlyMap<number, number> };
 }
 
 /**
@@ -364,14 +377,19 @@ export function jointShifts(flows: readonly JointFlow[]): JointShifts | null {
   return null;
 }
 
-/** まとめて決めた送り shifts が、どれかの流れの限り・切り抜きの窓を越えるなら、越えたものの種類。収まれば null */
-export function jointExceeds(flows: readonly JointFlow[], shifts: JointShifts, tolerance: number): FlowStop | null {
+/**
+ * まとめて決めた送り shifts が、どれかの流れの限り・切り抜きの窓を越えるなら、越えたものの種類。収まれば null。
+ * open は、ページを分けて送るとき（edit/pages.ts）：open(流れの番号) が true の流れ（ページの下で止まる流れ）の
+ * 限りは、見ない（越えた分は、続きのページへ行く）。切り抜きの窓は、どの流れのものも、ここでは見ない（ページを分けた
+ * 後の、そのページでの位置で、呼ぶ側が確かめる）
+ */
+export function jointExceeds(flows: readonly JointFlow[], shifts: JointShifts, tolerance: number, open?: (flow: number) => boolean): FlowStop | null {
   const moved = (ref: FlowRef): number =>
     ref.kind === "line" ? (shifts.lines.get(ref.index) ?? 0) : ref.kind === "shape" ? (shifts.shapes.get(ref.index) ?? shifts.stretched.get(ref.index)?.by ?? 0) : ref.kind === "image" ? (shifts.images.get(ref.index) ?? 0) : ref.kind === "annotation" ? (shifts.annotations.get(ref.index) ?? 0) : (shifts.stretched.get(ref.index)?.by ?? shifts.shapes.get(ref.index) ?? 0);
   for (let i = 0; i < flows.length; i++) {
     const f = flows[i]!;
     const frame = shifts.frames[i]!;
-    const limit = f.limit + (f.limitOf === "origin" ? frame : f.limitOf ? moved(f.limitOf) : 0);
+    const limit = open?.(i) ? Infinity : f.limit + (f.limitOf === "origin" ? frame : f.limitOf ? moved(f.limitOf) : 0);
     if (f.bottom + frame > limit + tolerance) return f.stop;
     for (let k = 0; k < f.tiers.length; k++) {
       const tier = f.tiers[k]!;
@@ -385,10 +403,48 @@ export function jointExceeds(flows: readonly JointFlow[], shifts: JointShifts, t
       for (const x of tier.annotations) reach = Math.max(reach, shifts.annotations.get(x) ?? 0);
       for (const x of tier.stretched) reach = Math.max(reach, shifts.stretched.get(x.shape)?.by ?? 0);
       if (tier.bottom + reach > limit + tolerance) return f.stop;
-      if (shift > tier.down + tolerance) return "container";
+      if (!open && shift > tier.down + tolerance) return "container";
     }
   }
   return null;
+}
+
+/**
+ * 行 l（範囲 box：行の向き d・行送りの向き n）を、コンテンツの実行 execution の中で、字の並びを変えずに動かせるか。
+ * 切り抜きの中で、下へ・上へ動かせる長さも（今の位置から）
+ */
+function carryOf(page: FlowPage, l: EditableLine, box: Span, execution: number, d: Vector, n: Vector): { movable: boolean; down: number; up: number } {
+  const upright = Math.abs(n[0]) < 1e-9 || Math.abs(n[1]) < 1e-9;
+  const still = { movable: false, down: 0, up: 0 };
+  let [down, up] = [Infinity, Infinity];
+  if (l.locked !== null && l.locked !== "invisible") return still;
+  for (const e of l.elements) {
+    if (e.kind !== "cell") continue;
+    for (const i of e.chars) {
+      const c = page.text.chars[i]!;
+      const r = c.run;
+      const unit = r.font.vertical ? r.fontSize : r.fontSize * r.hScale;
+      const det = r.matrix[0] * r.matrix[3] - r.matrix[1] * r.matrix[2];
+      if (r.execution !== execution || c.source.fromAnnotation || !(Math.abs(unit) > 0) || !Number.isFinite(unit) || !(Math.abs(det) > 0) || !Number.isFinite(det)) return still;
+      // ソフトマスク・パターンの塗りは、字を動かしても動かない（graphics.ts）：字の見え方が変わる
+      if (r.mask !== null || r.fill.space === "Pattern" || r.stroke.space === "Pattern") return still;
+      if (r.clip) {
+        if (!r.clipExact || !upright) return still;
+        const v = page.clipLift?.(i) ?? null;
+        const lift = v ? v[0] * n[0] + v[1] * n[1] : 0;
+        const ts = [r.clip[0] * n[0] + r.clip[1] * n[1], r.clip[2] * n[0] + r.clip[1] * n[1], r.clip[0] * n[0] + r.clip[3] * n[1], r.clip[2] * n[0] + r.clip[3] * n[1]];
+        down = Math.min(down, Math.max(0, Math.max(...ts) + lift - box.t1));
+        up = Math.min(up, Math.max(0, box.t0 - (Math.min(...ts) + lift)));
+      }
+    }
+  }
+  return { movable: true, down, up };
+}
+
+/** 行 l の範囲（行の向き d・行送りの向き n）と、実行 execution の中で動かせるか・切り抜きの中で動かせる長さ */
+export function lineCarry(page: FlowPage, l: EditableLine, execution: number, d: Vector, n: Vector): { readonly s0: number; readonly s1: number; readonly t0: number; readonly t1: number; readonly movable: boolean; readonly down: number; readonly up: number } {
+  const box = lineSpan(page, l, d, (x, y) => [x * d[0] + y * d[1], x * n[0] + y * n[1]]);
+  return { ...box, ...carryOf(page, l, box, execution, d, n) };
 }
 
 interface Thing {
@@ -463,25 +519,7 @@ export function flowBelow(
   const boxes = page.lines.map((l) => lineSpan(page, l, d, proj));
   const charsOf = (l: EditableLine): TextChar[] => l.elements.flatMap((e) => (e.kind === "cell" ? e.chars.map((c) => page.text.chars[c]!) : []));
   /** 行を、この段落と同じコンテンツの中で、字の並びを変えずに動かせるか。切り抜きの中で動かせる長さも */
-  const carry = (l: EditableLine, box: Span): { movable: boolean; down: number; up: number } => {
-    let [down, up] = [Infinity, Infinity];
-    if (l.locked !== null && l.locked !== "invisible") return { movable: false, down: 0, up: 0 };
-    for (const c of charsOf(l)) {
-      const r = c.run;
-      const unit = r.font.vertical ? r.fontSize : r.fontSize * r.hScale;
-      const det = r.matrix[0] * r.matrix[3] - r.matrix[1] * r.matrix[2];
-      if (r.execution !== origin.execution || c.source.fromAnnotation || !(Math.abs(unit) > 0) || !Number.isFinite(unit) || !(Math.abs(det) > 0) || !Number.isFinite(det)) return { movable: false, down: 0, up: 0 };
-      // ソフトマスク・パターンの塗りは、字を動かしても動かない（graphics.ts）：字の見え方が変わる
-      if (r.mask !== null || r.fill.space === "Pattern" || r.stroke.space === "Pattern") return { movable: false, down: 0, up: 0 };
-      if (r.clip) {
-        if (!r.clipExact || !upright) return { movable: false, down: 0, up: 0 };
-        const clip = spanOf(r.clip);
-        down = Math.min(down, Math.max(0, clip.t1 - box.t1));
-        up = Math.min(up, Math.max(0, box.t0 - clip.t0));
-      }
-    }
-    return { movable: true, down, up };
-  };
+  const carry = (l: EditableLine, box: Span) => carryOf(page, l, box, origin.execution, d, n);
 
   // 注釈：場所の分かっている注釈の外観の字・図形・画像は、その注釈が表す（注釈が動けば、外観ごと動く）
   const annotations = page.annotations?.() ?? [];
@@ -640,14 +678,29 @@ export function flowBelow(
         return;
       }
       if (by === 0) return;
+      // そのページでの動き（切り抜きの窓の中で動かせる長さを、元の位置のものに戻す）
+      const carrier = x.graphics.length > 0 ? graphics!.carriers[x.graphics[0]!]! : null;
+      const lifted = !home.sheets
+        ? 0
+        : x.kind === "text"
+          ? (home.sheets.lines.get(x.lines[0]!) ?? 0)
+          : carrier
+            ? carrier.shapes.length > 0
+              ? (home.sheets.shapes.get(carrier.shapes[0]!) ?? 0)
+              : carrier.images.length > 0
+                ? (home.sheets.images.get(carrier.images[0]!) ?? 0)
+                : x.borne.length > 0
+                  ? (home.sheets.lines.get(x.borne[0]!) ?? 0)
+                  : 0
+            : 0;
       things[k] = {
         ...x,
         t0: x.t0 - by,
         t1: x.t1 - by,
         first: x.first ? { ...x.first, baseline: x.first.baseline - by } : null,
         heads: x.heads.map((h) => ({ ...h, baseline: h.baseline - by })),
-        clipDown: x.clipDown + by,
-        clipUp: Math.max(0, x.clipUp - by),
+        clipDown: x.clipDown + by - lifted,
+        clipUp: Math.max(0, x.clipUp - (by - lifted)),
         at: by,
       };
     });

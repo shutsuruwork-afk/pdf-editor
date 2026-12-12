@@ -1700,6 +1700,11 @@ export interface LayoutOptions {
    * 字と同じ層（ページの内容・注釈ごとの外観）の図形だけを使う。記入欄（Widget）の図形は、ページの字にも使う
    */
   readonly shapes?: readonly PageShape[];
+  /**
+   * 推定に使う字（chars の添字）。なければ、すべて。字の添字を変えずに、一部の字だけで推定する（ページを分けてある
+   * ページの、ページごとの推定：edit/pages.ts）
+   */
+  readonly only?: (index: number) => boolean;
 }
 
 /**
@@ -1709,6 +1714,7 @@ export interface LayoutOptions {
 export function layoutText(chars: readonly TextChar[], options: LayoutOptions = {}): TextLayout {
   const glyphs: Glyph[] = [];
   chars.forEach((c, i) => {
+    if (options.only && !options.only(i)) return;
     const g = glyphOf(c, i);
     if (g) glyphs.push(g);
   });
