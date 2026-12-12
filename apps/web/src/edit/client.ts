@@ -4,7 +4,7 @@
 import { linePoint, locateLine, nearestStop, neighbourLine, paragraphIndex, textBetween, unpackOutline, type CaretPalette, type EditableLine, type LineLock, type PageViewData, type PathSegment, type Position, type Vector, type ViewChar } from "@pdf-editor/core";
 import { ordered } from "./lines";
 import { navDrag, navLine, navMove, navParagraph, navPress, navToEdge, type Nav } from "./navigate";
-import { predictTyping, type Prediction } from "./predict";
+import { predictTyping, standIn, type Prediction } from "./predict";
 import type { DocInfo, FromWorker, LocalFontInfo, SentView, SessionCall, ToWorker } from "./protocol";
 import type { Snapshot } from "./session";
 
@@ -450,7 +450,10 @@ export class SessionClient {
     const seq = this.sent + 1;
     const single = [...text].length === 1 && text !== "\n";
     if (single && this.done >= this.unpredictable && (this.typed.length > 0 ? this.prediction !== null : this.done === this.sent)) {
-      const advance = this.palette.palette?.chars.find(([t]) => t === text)?.[1].advance ?? 0;
+      // 送り：見本の字の。見本になければ仮の字の（predict.ts の standIn。キャレットの行の向き）
+      const palette = this.palette.palette;
+      const direction = palette ? this.views.get(palette.page)?.view.lines[palette.line]?.direction : undefined;
+      const advance = palette?.chars.find(([t]) => t === text)?.[1].advance ?? (palette && direction ? standIn(text, palette, direction)?.advance : undefined) ?? 0;
       this.typed.push({ seq, text, advance });
       if (this.repredict()) this.changed();
       else this.dropPrediction();

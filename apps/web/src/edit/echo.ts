@@ -15,6 +15,7 @@ import type { PageView } from "./client";
 import type { PageGeometry } from "../view/PdfView";
 import { cssColor, exactColor } from "./color";
 import { lineKey, lineQuad } from "./lines";
+import { isStandIn } from "./predict";
 import type { Echo } from "./session";
 
 /** ページの画の写しに当てる操作：1つの編集のぶん。消して、飾りの前の範囲を埋めてから、移す */
@@ -50,6 +51,11 @@ export interface EchoDrawing {
   readonly area: readonly [number, number, number, number];
   /** 字形（SVG の path の d）を、塗りの色ごとに */
   readonly glyphs: readonly { readonly d: string; readonly fill: string }[];
+  /**
+   * 仮の字（predict.ts の standIn：書体に字形のない全角の字）。ブラウザの書体で、字の大きさ 100 の字を transform
+   * （SVG の matrix。字の原点が 0 0、上が −y）で置いて描く
+   */
+  readonly texts: readonly { readonly text: string; readonly transform: string; readonly fill: string }[];
   /**
    * 字と一緒に動いた飾りの、今の範囲（表示の座標の矩形）：操作をすべて当てた後に、飾りの色（fill）で塗る。字の下の
    * 飾り（paint）は、ページの画の写しに、字の上の飾り（over）は、字形の上に
@@ -278,6 +284,7 @@ export function drawEcho(editor: PageView, echo: Echo, geometry: PageGeometry): 
 
   // 形の変わった行の字形（塗りの色ごと。色は文書の色、分からなければページの画から拾ったインクの色）
   const byColor = new Map<string, string>();
+  const texts: { text: string; transform: string; fill: string }[] = [];
   for (const [element, line, k] of changedAt.flatMap((l) => editor.lines[l]!.elements.map((e, k) => [e, l, k] as const))) {
     if (element.kind !== "cell") continue;
     // 字（写しは、映しで描く行の字を持つ。持っていなければ、確かには描けない）
@@ -286,6 +293,17 @@ export function drawEcho(editor: PageView, echo: Echo, geometry: PageGeometry): 
     for (const ch of chars) {
       if (ch.hidden) continue;
       if (ch.renderMode !== 0 || ch.fillAlpha < 1) return null;
+      if (isStandIn(ch)) {
+        // 字の原点と、1 em の横と上の向き（表示の座標）
+        const [ma, mb, mc, md, me, mf] = ch.matrix;
+        const o = toView([me, mf]);
+        const x = toView([ma + me, mb + mf]);
+        const y = toView([mc + me, md + mf]);
+        const k = 1 / 100;
+        const m = [(x[0] - o[0]) * k, (x[1] - o[1]) * k, -(y[0] - o[0]) * k, -(y[1] - o[1]) * k, o[0], o[1]];
+        texts.push({ text: ch.text, transform: `matrix(${m.map((v) => v.toFixed(4)).join(" ")})`, fill: cssColor(ch.fill) ?? "" });
+        continue;
+      }
       // 画面のページの画は pdf.js が描く：TrueType の字も pdf.js と同じに置く
       const path = editor.outline(ch);
       if (!path) {
@@ -314,7 +332,7 @@ export function drawEcho(editor: PageView, echo: Echo, geometry: PageGeometry): 
 
   // 文書の色の分からない字の色：ページの画のインクの色（消す行から。なければ、描く行の枠から）
   let ink = colors[0]?.ink;
-  if (ink === undefined && byColor.has("")) {
+  if (ink === undefined && (byColor.has("") || texts.some((t) => t.fill === ""))) {
     ink = sampleColors(canvas, changed.slice(0, 1).map((l) => lineQuad(l).map(toView)), rendered)?.[0]?.ink;
     if (ink === undefined) return null;
   }
@@ -323,6 +341,7 @@ export function drawEcho(editor: PageView, echo: Echo, geometry: PageGeometry): 
     steps: [...steps].sort(([p], [q]) => p - q).map(([, step]) => ({ erase: list(step.erase), cover: list(step.cover), moves: step.moves, wipe: step.wipe })),
     area,
     glyphs: [...byColor].map(([fill, d]) => ({ d, fill: fill || ink! })),
+    texts: texts.map((t) => ({ ...t, fill: t.fill || ink! })),
     paint,
     over,
   };

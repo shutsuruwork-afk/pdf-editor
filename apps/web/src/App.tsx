@@ -354,7 +354,7 @@ function Workspace({ worker, info, password, name, source, onDirty }: { worker: 
               </p>
             )}
           </div>
-          <PdfView data={view.data} password={password} pages={pages} source={worker} revision={view.revision} overlay={session ? overlay : undefined} />
+          <PdfView data={view.data} password={password} pages={pages} source={worker} revision={view.revision} overlay={session ? overlay : undefined} focus={snap.selection?.page ?? null} />
         </>
       )}
     </main>
