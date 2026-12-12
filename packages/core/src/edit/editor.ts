@@ -1160,6 +1160,8 @@ export class PageEditor {
   private readonly bodies = new Map<string, PageBody | null>();
   /** 段落（paragraphs の番号）ごとの、覚えた組みの形と、その項目（覚えた読み方の composed の番号） */
   private readonly compositions = new Map<number, Composition>();
+  /** 段落 → 覚えた、行の終わりの隙間（Composed.trails） */
+  private readonly trailsOf = new Map<number, NonNullable<Composed["trails"]>>();
   /** ページの文（fullText） */
   private wholeText: { readonly text: string; readonly starts: readonly number[] } | null = null;
   private readonly entries = new Map<number, number>();
@@ -1220,6 +1222,7 @@ export class PageEditor {
       const own = this.paragraphs[p];
       if (own && own.length === rows.length && own.every((l, i) => l === rows[i])) {
         this.compositions.set(p, c);
+        if (c.trails) this.trailsOf.set(p, c.trails);
         this.entries.set(p, g);
         rows.forEach((l, k) => {
           const gapped = placed[l]!.locked ? placed[l]! : withGaps(placed[l]!, c.gaps);
@@ -1821,8 +1824,8 @@ export class PageEditor {
     const trails = plan.trails.map((t) => ({ char: charOf(t), widths: t.widths })).filter((t) => t.char >= 0);
     // 文書が変わらないなら、段落の分かれ方が変わるときだけ覚える（今と同じ読み方を覚えても、取り消しの単位が増えるだけ）
     if (!written && options.follow) return { changed: false, rejected: [], caret: here, index: from.index, position: from };
-    if (!written && this.sameParagraphs(plan, rows, from.line, to.line)) {
-      // 文書も読み方も変わらない：変わるのは、文書に書けない隙間だけ
+    if (!written && this.sameParagraphs(plan, rows, from.line, to.line) && this.sameTrails(trails, from.line, to.line)) {
+      // 文書も読み方も変わらない：変わるのは、文書に書けない隙間（キャレットのある行の終わりのもの）だけ
       editor.noteUnwritten(this.index, this.fullText().text, this.textEdit(from, to, text, options.erase ?? 0), holding);
       editor.hold(this.index, gaps);
       const page = editor.page(this.index);
@@ -2072,6 +2075,20 @@ export class PageEditor {
   }
 
   /** 組み直した結果の段落（行の並び）が、今の読み方の段落と同じか。rows は、組んだ行ごとの字（今のページの番号） */
+  /**
+   * 組んだ段落の覚えに持つ、行の終わりの隙間（Composed.trails）が、今の覚えと同じか（first 〜 last の行の段落）。
+   * 違えば、文書が変わらなくても、覚えを替える（消した隙間が、行の要素に残らないように）
+   */
+  private sameTrails(trails: readonly { readonly char: number; readonly widths: readonly number[] }[], first: number, last: number): boolean {
+    const [pa, pb] = [this.paragraphOf(first), this.paragraphOf(last)];
+    const key = (t: { readonly char: number; readonly widths: readonly number[] }) => `${t.char}:${t.widths.join(",")}`;
+    const now: string[] = [];
+    for (let p = Math.min(pa, pb); p <= Math.max(pa, pb); p++) for (const t of this.trailsOf.get(p) ?? []) now.push(key(t));
+    const wanted = trails.map(key);
+    now.sort();
+    return wanted.length === now.length && wanted.sort().every((k, i) => k === now[i]);
+  }
+
   private sameParagraphs(plan: ParagraphPlan, rows: readonly (readonly number[])[], first: number, last: number): boolean {
     const wanted: number[][] = [];
     plan.lines.forEach((l, i) => {

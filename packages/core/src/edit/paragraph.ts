@@ -618,9 +618,10 @@ export interface ParagraphPlan {
   readonly splits: readonly { readonly placed?: PlacedGlyph; readonly char?: number; readonly widths: readonly number[] }[];
   /**
    * キャレットのない行の終わり（組みが折った切れ目の前）に並ぶ、文書に書けない隙間のうち、行の切れ目では代わりに
-   * ならないもの：行の最後の字（last と同じ表し方）と、隙間の幅。行の切れ目が代わりになれるのは、字のすぐ後ろの隙間
-   * 1つだけ（読み直すと、切れ目が、語の間の空白になる）。空白の字の後ろの隙間・2つ以上並ぶ隙間は、捨てると、文の
-   * 空白が減る：次の編集で、上の行に入らなかった語が入り、1字ずつ打ったときと、まとめて入れたときで、組みが変わる。
+   * ならないもの：行の最後の字（last と同じ表し方）と、隙間の幅。行の切れ目が代わりになれるのは、隙間が1つで、
+   * 読み直した切れ目が、語の間の空白になるときだけ（前後が字）。空白の字の後ろの隙間・2つ以上並ぶ隙間・行末の
+   * ハイフンの後ろや和文の字の間の隙間（読み直した切れ目は、空白にならない）は、捨てると、文の空白が減る：次の
+   * 編集で、上の行に入らなかった語が入り、1字ずつ打ったときと、まとめて入れたときで、組みが変わる。
    * 呼ぶ側が、組んだ段落の覚えに持つ（Composed.trails）
    */
   readonly trails: readonly { readonly placed?: PlacedGlyph; readonly char?: number; readonly widths: readonly number[] }[];
@@ -2653,7 +2654,11 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     while (k > 0 && isGap(row.items[k - 1]!)) k--;
     const cell = row.items[k - 1];
     const gaps = row.items.slice(k);
-    if (gaps.length === 0 || !cell || !isCell(cell) || (gaps.length === 1 && isInk(cell))) return;
+    if (gaps.length === 0 || !cell || !isCell(cell)) return;
+    // 隙間が1つで、読み直した切れ目が、空白の代わりになるなら（前後が字。行末のハイフン・和文の字の間では、ならない）、
+    // 持たない
+    const around: Item[] = [...row.items.slice(Math.max(0, k - 2), k), { kind: "soft", forced: false, preferred: false, join: "none", before: null, after: null }, ...rows[ri + 1]!.items.slice(0, 1)];
+    if (gaps.length === 1 && joinOf(around, around.findIndex((x) => x.kind === "soft")) === "space") return;
     trails.push({ ...refOf(cell), widths: gaps.map(advanceOf) });
   });
   // 行の中にある、組みが選んだ切れ目（今の編集で溶けたものと、前から覚えているもの）：すぐ前の字で覚える。

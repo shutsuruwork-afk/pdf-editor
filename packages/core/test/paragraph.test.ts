@@ -1194,6 +1194,37 @@ describe("editing a paragraph: word spaces without a space glyph", () => {
     expect(ink(typed)).toEqual(ink(start(rows)));
   });
 
+  it("keeps a space typed after a hyphen that ends a row, and reads the break as it was once the space is erased", () => {
+    // 字は「-」〜「z」（どれも幅 500）。1行目は、ハイフンで分けた語の前半で終わる（loa- / ded）：読んだ切れ目は、
+    // 空白の代わりではない（語の途中）
+    const HYPHENS = `<< /Type /Font /Subtype /Type1 /BaseFont /Words /FirstChar 45 /LastChar 122 /Widths [${Array(78).fill(500).join(" ")}] >>`;
+    const rows = ["[(Some)-300(words)-300(here)-300(loa-)]", "[(ded)-300(and)-300(the)-300(end)]"];
+    const hyphened = () => open(`BT /F3 10 Tf 100 700 Td ${rows.map((l, i) => `${i ? "0 -12 Td " : ""}${l} TJ`).join(" ")} ET`, { 12: HYPHENS }, "<< /Font << /F3 12 0 R >> >>");
+    const editor = hyphened();
+    const content = contentOf(editor);
+    expect(read(editor)).toEqual([["Some words here loa-", "ded and the end"]]);
+    // ハイフンの後ろに、空白と語を打つ：語は次の行の頭へ。空白は、行の終わりに残る（文書には書けない）。捨てると、
+    // 読み直した切れ目が「語の途中」になり、打った空白が、文から消える
+    let at = type(editor, "loa-", " abcdefgh", 4);
+    expect(read(editor)).toEqual([["Some words here loa- ", "abcdefghded and the ", "end"]]);
+    expect(shown(editor, 0)).toBe("Some_3words_3here_3loa-_3");
+    const once = hyphened();
+    insert(once, "loa-", " abcdefgh", 4);
+    expect(ink(editor)).toEqual(ink(once));
+    expect(shown(once, 0)).toBe(shown(editor, 0));
+    // 打った語を1字ずつ消す：空白は、まだ文にある。文書の行は、元のまま
+    for (let k = 0; k < 8; k++) at = editor.page(0).erase(at, -1).position!;
+    expect(read(editor)).toEqual([["Some words here loa- ", "ded and the end"]]);
+    expect(ink(editor)).toEqual(ink(hyphened()));
+    // もう1つ消す：消えるのは、打った空白（ハイフンではない）。切れ目は、また、ハイフンで分けた語の途中：元の文書
+    const last = editor.page(0).erase(at, -1);
+    // キャレットは、切れ目の所（前の行の終わりか、次の行の頭：文の中では、同じ所）
+    expect([{ line: 0, index: 20 }, { line: 1, index: 0 }]).toContainEqual(last.position);
+    expect(read(editor)).toEqual([["Some words here loa-", "ded and the end"]]);
+    expect(shown(editor, 0)).toBe("Some_3words_3here_3loa-");
+    expect(contentOf(editor)).toBe(content);
+  });
+
   it("shares a stretched word space between the gaps in it", () => {
     // 両端ぞろえ（幅 92）：1〜3行目は端まで（語の間は 4・9・9）、最後の行の語の間は 3
     const rows = ["[(Some)-400(words)-400(here)-400(now)]", "[(more)-900(of)-900(them)-900(and)]", "[(then)-900(a)-900(few)-900(other)]", "[(the)-300(end)]"];
