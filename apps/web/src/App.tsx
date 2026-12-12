@@ -307,7 +307,7 @@ const TOLD_SIMILAR_KEY = "pdf-editor.similar-told";
 /** 即時の映しがあるときに、最後の編集から描き直しまで待つ時間（ms） */
 const ECHO_WAIT = 350;
 
-const IDLE: Snapshot = { revision: 0, content: 0, undoContent: null, redoContent: null, selection: null, ghost: null, notice: null, canUndo: false, canRedo: false, dirty: false, echo: null };
+const IDLE: Snapshot = { revision: 0, content: 0, undoContent: null, redoContent: null, selection: null, ghost: null, notice: null, canUndo: false, canRedo: false, dirty: false, echo: null, divided: [] };
 const noSubscription = () => () => {};
 const idle = () => IDLE;
 
@@ -688,7 +688,7 @@ function Workspace({ worker, info, password, name, source, rerouted, writing, on
           {!view ? null : "error" in view ? (
             <p role="alert">この文書は書き出せないため、表示できません：{view.error}</p>
           ) : (
-            <PdfView data={view.data} password={password} pages={pages} source={worker} revision={view.revision} content={view.content} ahead={ahead} overlay={session ? overlay : undefined}
+            <PdfView data={view.data} password={password} pages={pages} source={worker} revision={view.revision} content={view.content} ahead={ahead} divided={session ? snap.divided : undefined} overlay={session ? overlay : undefined}
               focus={snap.selection?.page ?? null} onDocument={setOnScreen} />
           )}
         </main>

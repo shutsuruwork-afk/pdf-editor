@@ -8,7 +8,7 @@ import type { Color } from "../text/color";
 import type { Matrix } from "../text/extract";
 import type { Vector } from "../text/layout";
 import type { FontEncoders } from "./encode";
-import type { EditableLine } from "./line";
+import { inferAnchor, planLineEdit, type EditableLine } from "./line";
 import { planParagraphEdit, refusesPlan, widestPlan, type ParagraphPage, type ParagraphPlan, type Position } from "./paragraph";
 
 /** 写しの字：描くのに要るものだけ */
@@ -99,6 +99,12 @@ export interface ViewSheets {
    * 同じ所にある（位置では、比べられない）
    */
   readonly flowing: readonly boolean[];
+  /**
+   * ページごとの、字だけか：続きのページ（1 から）で、載っているのが字の行だけ（図形・画像・注釈がなく、ページの地も
+   * ない）。字だけのページは、画面が、描き直しを待たずに、行の字形から描ける（足されたばかりのページ・打っている
+   * 途中のページ）。元のページ（0）は、いつも false
+   */
+  readonly plain: readonly boolean[];
 }
 
 const NO_KERNS: readonly number[] = Object.freeze([]);
@@ -358,14 +364,42 @@ export function caretRoom(page: ParagraphPage, pos: Position, encoders: FontEnco
   const eps = 0.02 * size;
   const plan = (text: string) => planParagraphEdit(page, pos, pos, text, encoders, 0, { flow: false, decor: false, measure: true });
   const base = plan("");
-  if (base.problem) return { limit: ROOM_PROBES * advance, anchor: "start" };
+  /** 2 のべきで広げてから、間を詰めて、fits が成り立ついちばん大きい数（上限まで） */
+  const most = (fits: (k: number) => boolean): number => {
+    let fit = 0;
+    for (let k = 1; k <= ROOM_PROBES; k *= 2) {
+      if (!fits(k)) break;
+      fit = k;
+    }
+    for (let step = fit / 2; step >= 1 && fit < ROOM_PROBES; step /= 2) if (fits(fit + step)) fit += step;
+    return fit;
+  };
+  // 段落として組み直せない字は、行の中の編集（PageEditor.replace と同じ計画・同じ確かめ：lineRefused）：伸びた行の字が、
+  // ほかのものに重なる・ページの外へ出るなら、断られる
+  const within = pos.index >= 0 && pos.index <= line.elements.length;
+  const lineAnchor = within ? inferAnchor(page.layout, line.line, page.bounds) : "start";
+  const stays = (k: number): boolean => {
+    if (!within || !page.lineRefused) return true;
+    return !page.lineRefused(pos.line, planLineEdit(page.text.chars, line, { from: pos.index, to: pos.index, text: probe.repeat(k) }, encoders, lineAnchor));
+  };
+  if (base.problem) {
+    const fit = most(stays);
+    return { limit: fit * advance, anchor: "start", ...(fit < ROOM_PROBES ? { full: true } : {}) };
+  }
   const at = base.caretAt.line;
   if (!base.lines[at]) return null;
   let anchor: CaretRoom["anchor"] | null = null;
   /** k 字を足しても、キャレットの行が伸びるだけか（寄せ方も決める） */
   const fits = (k: number): boolean => {
     const p = plan(probe.repeat(k));
-    if (p.problem || p.rejected.length > 0 || p.lines.length !== base.lines.length || p.added !== 0) return false;
+    if (p.problem) {
+      // 足すと、段落として組み直せなくなる（折り返した行が、切り抜きの外へ出る…）：編集は、行の中の編集に替わり、
+      // 行が、その場で伸びる（PageEditor.edit と同じ道）。始まりに寄せた行なら、伸び方は同じ：断られる手前まで
+      if (lineAnchor !== "start" || (anchor !== null && anchor !== "start") || !stays(k)) return false;
+      anchor = "start";
+      return true;
+    }
+    if (p.rejected.length > 0 || p.lines.length !== base.lines.length || p.added !== 0) return false;
     const w = k * advance;
     for (let j = 0; j < p.lines.length; j++) {
       const [a, b] = [p.lines[j]!, base.lines[j]!];
@@ -386,13 +420,7 @@ export function caretRoom(page: ParagraphPage, pos: Position, encoders: FontEnco
     }
     return true;
   };
-  let fit = 0;
-  for (let k = 1; k <= ROOM_PROBES; k *= 2) {
-    if (!fits(k)) break;
-    fit = k;
-  }
-  // 2 のべきの間を詰める
-  for (let step = fit / 2; step >= 1 && fit < ROOM_PROBES; step /= 2) if (fits(fit + step)) fit += step;
+  const fit = most(fits);
   /**
    * k 字を足す編集は、足す行が収まらない・伸びた行がほかのものに重なる・字に付いた注釈を動かせないなどで断られるか
    * （編集と同じ計画）
@@ -408,7 +436,7 @@ export function caretRoom(page: ParagraphPage, pos: Position, encoders: FontEnco
   }
   /** 幅を1字越えた編集は、足す行が収まらない・字に付いた注釈を動かせないで断られるか */
   const over = fit < ROOM_PROBES ? widestPlan((widen) => planParagraphEdit(page, pos, pos, probe.repeat(fit + 1), encoders, 0, widen ? { widen: true } : {})) : null;
-  const full = !!over && refusesPlan(over.plan);
+  const full = !!over && (over.plan.problem ? !stays(fit + 1) : refusesPlan(over.plan));
   const wrap = over && !full && !over.widen ? wrapsToNext(over.plan, base, at, eps) : null;
   return { limit: fit * advance, anchor: fit === 0 ? "start" : (anchor ?? "start"), ...(full ? { full: true } : {}), ...(wrap !== null ? { wrap } : {}) };
 }

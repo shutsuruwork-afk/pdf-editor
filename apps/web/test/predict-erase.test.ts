@@ -34,7 +34,7 @@ function fixture(text: string, index: number) {
   store.add(data.outlines);
   store.add(palette.outlines);
   const at = { line: 0, index };
-  const real: Snapshot = { revision: 0, content: 0, undoContent: null, redoContent: null, selection: { page: 0, anchor: at, focus: at }, ghost: null, notice: null, canUndo: false, canRedo: false, dirty: false, echo: null };
+  const real: Snapshot = { revision: 0, content: 0, undoContent: null, redoContent: null, selection: { page: 0, anchor: at, focus: at }, ghost: null, notice: null, canUndo: false, canRedo: false, dirty: false, echo: null, divided: [] };
   return { editor, page, data, palette, view: new PageView(data, 1, store), real };
 }
 

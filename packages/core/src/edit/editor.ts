@@ -35,7 +35,7 @@ import { GlyphSources, familyOf, type SimilarJob } from "./sources";
 import { extendFont, type FontAddition } from "./supplement";
 import type { PdfFont } from "../font/font";
 import { measuredLines } from "./measured";
-import { charCorners, clipOverrun, elementText, inferAnchor, lineText, planLineEdit, withGaps, withHeld, type Anchor, type EditableLine, type HeldGap, type LineChange } from "./line";
+import { charCorners, clipOverrun, elementText, inferAnchor, lineText, planLineEdit, withGaps, withHeld, type Anchor, type EditableLine, type HeldGap, type LineChange, type PlannedEdit } from "./line";
 import { clipped, flowBelow, glyphBox, graphicMarks, jointShifts, lineMarks, pinnedGraphics, pinnedLines, type FlowOrigin, type FlowProp, type FlowRef, type FlowStop, type PageMarks } from "./flow";
 import { pageGraphics } from "./picture";
 import { carrierShift, moveGraphics, readGraphics, redrawPath, stretchPath, type PageGraphics } from "./graphics";
@@ -1550,7 +1550,16 @@ export class PageEditor {
           const p = linePoint(l, (l.stops[0]! + l.stops[l.stops.length - 1]!) / 2, l.baseline);
           return p[0] * n[0] + p[1] * n[1] < cut + 0.25 * l.line.size;
         });
-        this.sheetView = { lines, vectors: spread.offsets.map((_, k) => this.sheetVector(k)), flowing };
+        // 字だけのページ：図形・画像・注釈が1つも載らず、ページの地もない、続きのページ
+        const ground = pageGround(this.real, spread.body, n, this.editor.authoredBodyOf(this.index)?.lines ?? [], { shape: (i) => at.shape(i) > 0, image: (i) => at.image(i) > 0 });
+        const busy = new Set<number>();
+        this.real.shapes.forEach((_, i) => busy.add(at.shape(i)));
+        this.real.images.forEach((_, i) => busy.add(at.image(i)));
+        // 外観のないリンクは、範囲だけ（何も描かない）：数えない
+        this.annotations().forEach((a, i) => (a.visible && (a.drawn || a.subtype !== "Link") ? busy.add(at.annotation(i)) : busy));
+        const grounded = ground.shapes.size + ground.images.size > 0;
+        const plain = spread.offsets.map((_, k) => k > 0 && !grounded && !busy.has(k));
+        this.sheetView = { lines, vectors: spread.offsets.map((_, k) => this.sheetVector(k)), flowing, plain };
       }
     }
     return this.sheetView;
@@ -1821,6 +1830,39 @@ export class PageEditor {
     return before > 1 || after > 1 ? { ...result, sheets: { before, after } } : result;
   }
 
+  /**
+   * 行 lineIndex を、行の中の編集の計画 plan で書き換えると、伸びた所がほかの字・図形・画像に重なるか、ページの外へ
+   * 出るか（段落の組み直しと同じ判定。監査役の pdf-editor#30・#44、#50：段落として組み直せない行が、伸びて隣の欄・
+   * ページの端を越えた）。伸びた所は、この行を最初に書き換える前の帯の外で見る（LineHome：1字ずつ打っても、まとめて
+   * 入れても同じ判定）。伸びた所がなければ null。replace と、キャレットの見本（caretRoom の lineRefused）が使う
+   */
+  private lineRoom(lineIndex: number, plan: PlannedEdit): { overlap: boolean; outside: boolean } | null {
+    const line = this.lines[lineIndex];
+    if (!line || !plan.extent) return null;
+    const { remembered, stops, home } = this.lineHomeOf(line, plan);
+    if (!home) return null;
+    return grownRoom(this, { baseline: line.baseline, ascent: line.ascent, descent: line.descent, start: home.ink[0], end: home.ink[1] }, [Math.min(...plan.extent.after), Math.max(...plan.extent.after)], line.direction, line.normal, new Set([lineIndex]), new Set(), { beside: this.sheetBeside(lineIndex) }, [], [], stops || remembered ? [home.line] : undefined, lineLift(this, lineIndex));
+  }
+
+  /**
+   * 行 line の、最初に書き換える前の帯（LineHome。覚えていなければ、今の行の帯：計画 plan の書き換える前の範囲と、
+   * 字の並びの端）と、行の字
+   */
+  private lineHomeOf(line: EditableLine, plan: PlannedEdit) {
+    const chars = new Set(line.elements.flatMap((e) => (e.kind === "cell" ? e.chars : [])));
+    const tol = 0.05 * Math.abs(line.ascent + line.descent);
+    const remembered = this.editor.reading(this.index).lines?.find((h) => Math.abs(h.baseline - line.baseline) <= tol && h.chars.some((c) => chars.has(c)));
+    const stops = line.stops.length > 0 ? ([Math.min(line.stops[0]!, line.stops[line.stops.length - 1]!), Math.max(line.stops[0]!, line.stops[line.stops.length - 1]!)] as const) : null;
+    const home = remembered ?? (plan.extent ? { baseline: line.baseline, ink: [Math.min(...plan.extent.before), Math.max(...plan.extent.before)] as const, line: stops ?? ([Math.min(...plan.extent.before), Math.max(...plan.extent.before)] as const) } : null);
+    return { chars, remembered, stops, home };
+  }
+
+  lineRefused(lineIndex: number, plan: PlannedEdit): boolean {
+    if (!plan.changed || plan.rejected.length > 0) return false;
+    const room = this.lineRoom(lineIndex, plan);
+    return !!room && (room.overlap || room.outside);
+  }
+
   private replaceOnce(lineIndex: number, change: LineChange, options: { anchor?: Anchor; supplement?: boolean; similar?: boolean } = {}): EditResult {
     const line = this.lines[lineIndex];
     if (!line) throw new EditError("no such line");
@@ -1872,19 +1914,11 @@ export class PageEditor {
       return { changed: false, rejected: plan.rejected, caret, index };
     };
 
-    // 行が伸びて、ほかの字・図形・画像に重なるか、ページの外へ出る：何も変えずに断る（段落の組み直しと同じ判定。
-    // 監査役の pdf-editor#30・#44、#50：段落として組み直せない行が、伸びて隣の欄・ページの端を越えた）
-    // 伸びた所は、この行を最初に書き換える前の帯の外で見る（LineHome：1字ずつ打っても、まとめて入れても同じ判定）
-    const lineChars = new Set(line.elements.flatMap((e) => (e.kind === "cell" ? e.chars : [])));
-    const tol = 0.05 * Math.abs(line.ascent + line.descent);
-    const remembered = editor.reading(this.index).lines?.find((h) => Math.abs(h.baseline - line.baseline) <= tol && h.chars.some((c) => lineChars.has(c)));
-    const stops = line.stops.length > 0 ? ([Math.min(line.stops[0]!, line.stops[line.stops.length - 1]!), Math.max(line.stops[0]!, line.stops[line.stops.length - 1]!)] as const) : null;
-    const home = remembered ?? (plan.extent ? { baseline: line.baseline, ink: [Math.min(...plan.extent.before), Math.max(...plan.extent.before)] as const, line: stops ?? ([Math.min(...plan.extent.before), Math.max(...plan.extent.before)] as const) } : null);
-    if (plan.extent && home) {
-      const room = grownRoom(this, { baseline: line.baseline, ascent: line.ascent, descent: line.descent, start: home.ink[0], end: home.ink[1] }, [Math.min(...plan.extent.after), Math.max(...plan.extent.after)], line.direction, line.normal, new Set([lineIndex]), new Set(), { beside: this.sheetBeside(lineIndex) }, [], [], stops || remembered ? [home.line] : undefined, lineLift(this, lineIndex));
-      if (room.overlap || room.outside) {
-        return { changed: false, rejected: [], caret: PageEditor.point(line, line.stops[change.from] ?? 0, line.baseline), index: change.from, added: 0, overlap: room.overlap, ...(room.outside ? { outside: true } : {}), refused: "room" };
-      }
+    // 行が伸びて、ほかの字・図形・画像に重なるか、ページの外へ出る：何も変えずに断る（lineRoom）
+    const { chars: lineChars, remembered, home } = this.lineHomeOf(line, plan);
+    const room = this.lineRoom(lineIndex, plan);
+    if (room && (room.overlap || room.outside)) {
+      return { changed: false, rejected: [], caret: PageEditor.point(line, line.stops[change.from] ?? 0, line.baseline), index: change.from, added: 0, overlap: room.overlap, ...(room.outside ? { outside: true } : {}), refused: "room" };
     }
     const revision = editor.revision;
     // ページを分けてあるページでは、ページごとの写しも作り直す（どのものも、今のページのまま）
