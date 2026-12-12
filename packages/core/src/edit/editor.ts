@@ -26,6 +26,7 @@ import { formatName } from "../writer";
 import { BLACK, sameColor, type Color } from "../text/color";
 import { layoutText, relineText, type TextLayout, type TextLine, type Vector } from "../text/layout";
 import { FontEncoders } from "./encode";
+import { pageKerning, type Kern } from "./kerning";
 import { GlyphSources, familyOf } from "./sources";
 import { extendFont, type FontAddition } from "./supplement";
 import type { PdfFont } from "../font/font";
@@ -447,6 +448,12 @@ export class DocumentEditor {
    */
   private readonly extracted = new Map<number, { readonly text: PageText; readonly layout: TextLayout }>();
   /**
+   * ページごとの字詰めの表（edit/kerning.ts）。初めて読んだ（何も直していない）ページから作って覚え、直した後の字では
+   * 数え直さない：打った組の数で表が変わると、打つ順で字の位置が変わる。書体は、フォント辞書の参照で引く（字形を
+   * 足して書体を読み直しても、同じ表。直接置かれた辞書は、読んだ書体そのもの）
+   */
+  private readonly kernings = new Map<number, ReadonlyMap<PdfFont | string, ReadonlyMap<string, number>>>();
+  /**
    * 行の終わりの、まだ文書に書けていない隙間（空白の字のない書体で、行の終わりに打った空白など）。
    * char はその行の最後の字（ページの chars の添字）。文書が次に変わるまで覚えていて、その行の要素として見せる。
    */
@@ -512,8 +519,20 @@ export class DocumentEditor {
       this.pageCodes.set(index, text.chars);
       e = { text, layout: layoutText(text.chars, { bounds, shapes: text.shapes }) };
       this.extracted.set(index, e);
+      if (!this.kernings.has(index)) this.kernings.set(index, new Map([...pageKerning(text.chars, e.layout)].map(([font, pairs]) => [this.fontKey(font), pairs] as const)));
     }
     return e;
+  }
+
+  /** ページ（0 から）の字詰め：初めて読んだときのページから作った表を引く */
+  kern(index: number): Kern {
+    const table = this.kernings.get(index);
+    return (font, a, b) => table?.get(this.fontKey(font))?.get(`${a},${b}`) ?? 0;
+  }
+
+  private fontKey(font: PdfFont): PdfFont | string {
+    const ref = this.extractor.fonts.refOf(font);
+    return ref ? `${ref.num} ${ref.gen}` : font;
   }
 
   get canUndo(): boolean {
@@ -1205,7 +1224,7 @@ export class PageEditor {
     // 編集の前に、文書に書かずに覚えた隙間があったか（書き戻すと忘れる）
     const holding = editor.held(this.index).length > 0;
     const anchor = options.anchor ?? inferAnchor(this.layout, line.line, this.bounds);
-    const plan = planLineEdit(text.chars, line, change, editor.encoders, anchor);
+    const plan = planLineEdit(text.chars, line, change, editor.encoders, anchor, editor.kern(this.index));
     // 書体にない字：同じ書体の別の埋め込みから字形を足し、足したフォントで書き換え直す（1つの取り消しの単位に）
     if (plan.rejected.length > 0 && plan.missing.size > 0 && options.supplement !== false) {
       const supplied = editor.supplement(plan.missing, { similar: options.similar === true });

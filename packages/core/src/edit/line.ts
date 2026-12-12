@@ -10,7 +10,7 @@ import { bidiClass, bidiClassIndex } from "../text/bidi";
 import { glyphAdvance, type PageText, type TextChar, type TextRun } from "../text/extract";
 import { drawsNothing, type TextLayout, type TextLine, type Vector } from "../text/layout";
 import { codeBytes, type EncodedGlyph, type FontEncoders } from "./encode";
-import { kernOf, pageKerning } from "./kerning";
+import { kernFrom, pageKerning, type Kern } from "./kerning";
 import { EditError, type PlacedGlyph } from "./patch";
 
 export interface LineCell {
@@ -567,8 +567,10 @@ export function steadyLead(elements: readonly LineElement[]): number | null {
  * - 新しい字は、手本のセル（消す最初の字。消す字がなければ入れる位置の前の字、それもなければ後ろの字）と同じ命令に、
  *   同じ書体・大きさ・色で入る（手本が重ね書きなら、同じ重ね書きになる）。
  * - 入れる字に、手本の書体で書けないものが1つでもあれば、何も変えない（一部だけ入れて意味を変えない）。
+ * kern は、ページの字詰め（edit/kerning.ts）。DocumentEditor は、何も直していないページから作って覚えたものを渡す
+ * （打つ順によらない）。なければ chars から作る。
  */
-export function planLineEdit(chars: readonly TextChar[], line: EditableLine, change: LineChange, encoders: FontEncoders, anchor: Anchor = "start"): PlannedEdit {
+export function planLineEdit(chars: readonly TextChar[], line: EditableLine, change: LineChange, encoders: FontEncoders, anchor: Anchor = "start", kern: Kern = kernFrom(pageKerning(chars))): PlannedEdit {
   if (line.locked) throw new EditError(`the line cannot be edited (${line.locked})`);
   const elements = line.elements;
   let { from, to } = change;
@@ -657,7 +659,6 @@ export function planLineEdit(chars: readonly TextChar[], line: EditableLine, cha
   // （監査役の pdf-editor#20）
   // 字詰め（Phase 3。edit/kerning.ts）：新しく隣り合う同じ書体・大きさの2字が、ページの中でいつも同じ値で詰めてある組
   // なら、その値も（打った「To」「Ve」を、元の文書と同じに詰める）
-  const kerning = pageKerning(chars);
   const glyphAt = (e: Planned): { readonly font: PdfFont; readonly code: number; readonly run: TextRun } | null => {
     if (e.kind === "cell") {
       const c = chars[e.chars[0]!];
@@ -673,7 +674,7 @@ export function planLineEdit(chars: readonly TextChar[], line: EditableLine, cha
     const [x, y] = [glyphAt(a), glyphAt(b)];
     if (!x || !y || x.font !== y.font || x.font.vertical) return 0;
     if (Math.abs(x.run.fontSize * x.run.hScale - y.run.fontSize * y.run.hScale) > 1e-6 * Math.abs(y.run.fontSize)) return 0;
-    const k = kernOf(kerning, x.font, x.code, y.code);
+    const k = kern(x.font, x.code, y.code);
     return k === 0 ? 0 : (-k / 1000) * y.run.fontSize * y.run.hScale * penScale(y.run, d);
   };
   // ふつうの字間・語の字間は、字詰めを除いた間隔で測る（詰めた組の多い語で、詰めを2度入れない）

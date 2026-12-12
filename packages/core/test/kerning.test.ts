@@ -62,3 +62,42 @@ describe("typing pairs the document kerns", () => {
     expect(xOf(e, "A", 2) - xOf(e, "V", 2)).toBeCloseTo(6.67, 3);
   });
 });
+
+describe("word gaps and the order of typing", () => {
+  const objects = { 10: "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>" };
+  const resources = "<< /Font << /F1 10 0 R >> >>";
+  const xOf = (e: ReturnType<typeof open>, ch: string, nth: number) => e.page(0).text.chars.filter((c) => c.text === ch)[nth]!.matrix[4];
+
+  it("does not read a narrow word gap set by a TJ number as kerning", () => {
+    // 語の間を空白の字でなく TJ の数（−180：0.18em）で空けた行。B C はいつも −180 で、大きさは 200 より小さい
+    const content = "BT /F1 10 Tf 100 700 Td [(AAA) -180 (BBB) -180 (CCC)] TJ 0 -20 Td [(BBB) -180 (CCC)] TJ ET";
+    const e = open(content, objects, resources);
+    const page = e.page(0);
+    const font = page.text.chars[0]!.font;
+    const [b, c] = [66, 67];
+    // 行の推定なしなら字詰めに見える。行の推定が語の区切りとした隙間は、数えない
+    expect(kernOf(pageKerning(page.text.chars), font, b, c)).toBe(-180);
+    expect(kernOf(pageKerning(page.text.chars, page.layout), font, b, c)).toBe(0);
+    expect(e.kern(0)(font, b, c)).toBe(0);
+    // 語の間を消すと、C は B に続く（字詰めとして覚えていたら、動かない）
+    const line = page.lines[0]!;
+    const gap = line.elements.findIndex((x, i) => i > 4 && x.kind === "gap");
+    expect(e.page(0).replace(0, { from: gap, to: gap + 1, text: "" })).toMatchObject({ changed: true });
+    expect(xOf(e, "C", 0) - xOf(e, "B", 2)).toBeCloseTo(6.67, 3);
+  });
+
+  it("keeps the kerning of the page as it was opened, whatever is typed or deleted first", () => {
+    // ページの A V は 1 度だけ、80 詰めてある。元の A V を消すのと、A V を打つのと、どちらが先でも同じ
+    const content = "BT /F1 10 Tf 100 700 Td [(A) 80 (V) ( ) (lands) ( ) (cat)] TJ ET";
+    const typeThenDelete = open(content, objects, resources);
+    let end = typeThenDelete.page(0).lines[0]!.elements.length;
+    expect(typeThenDelete.page(0).replace(0, { from: end, to: end, text: " AV" })).toMatchObject({ changed: true });
+    expect(typeThenDelete.page(0).replace(0, { from: 0, to: 2, text: "" })).toMatchObject({ changed: true });
+    const deleteThenType = open(content, objects, resources);
+    expect(deleteThenType.page(0).replace(0, { from: 0, to: 2, text: "" })).toMatchObject({ changed: true });
+    end = deleteThenType.page(0).lines[0]!.elements.length;
+    expect(deleteThenType.page(0).replace(0, { from: end, to: end, text: " AV" })).toMatchObject({ changed: true });
+    for (const e of [typeThenDelete, deleteThenType]) expect(xOf(e, "V", 0) - xOf(e, "A", 0)).toBeCloseTo(6.67 - 0.8, 3);
+    expect(xOf(deleteThenType, "A", 0)).toBeCloseTo(xOf(typeThenDelete, "A", 0), 6);
+  });
+});
