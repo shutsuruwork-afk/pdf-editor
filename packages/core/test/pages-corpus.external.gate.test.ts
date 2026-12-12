@@ -25,7 +25,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
-  DocumentEditor, EditError, PdfDict, PdfDocument, PdfError, clipped, inherited, lineText, loadPredefined, pageContent,
+  DocumentEditor, EditError, PdfDict, PdfDocument, PdfError, clipped, inherited, elementText, lineText, loadPredefined, pageContent,
   type Box, type EditResult, type PageEditor, type PageImage, type PageShape, type PageText, type PdfObject, type Position, type TextChar,
 } from "../src";
 import { PDFJS_CORPUS } from "./helpers/corpus";
@@ -476,7 +476,7 @@ describe("the first page of each file of the pdf.js corpus, grown until a page i
             const elements = now.lines[li]!.elements;
             for (let i = 0; i < elements.length && !start; i++) {
               const e = elements[i]!;
-              seen += e.kind === "cell" ? strip(e.text).length : 0;
+              seen += e.kind === "cell" ? strip(elementText(e)).length : 0;
               if (seen === whole.length) start = { line: li, index: i + 1 };
               else if (seen > whole.length) break;
             }

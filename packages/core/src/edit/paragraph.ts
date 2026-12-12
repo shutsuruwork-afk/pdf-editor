@@ -616,6 +616,14 @@ export interface ParagraphPlan {
   readonly last: { readonly placed?: PlacedGlyph; readonly char?: number } | null;
   /** 組み直した行の、字の前に並ぶ隙間（PlannedEdit.splits と同じ意味）：隙間のすぐ後ろの字（last と同じ表し方）と、隙間の幅 */
   readonly splits: readonly { readonly placed?: PlacedGlyph; readonly char?: number; readonly widths: readonly number[] }[];
+  /**
+   * キャレットのない行の終わり（組みが折った切れ目の前）に並ぶ、文書に書けない隙間のうち、行の切れ目では代わりに
+   * ならないもの：行の最後の字（last と同じ表し方）と、隙間の幅。行の切れ目が代わりになれるのは、字のすぐ後ろの隙間
+   * 1つだけ（読み直すと、切れ目が、語の間の空白になる）。空白の字の後ろの隙間・2つ以上並ぶ隙間は、捨てると、文の
+   * 空白が減る：次の編集で、上の行に入らなかった語が入り、1字ずつ打ったときと、まとめて入れたときで、組みが変わる。
+   * 呼ぶ側が、組んだ段落の覚えに持つ（Composed.trails）
+   */
+  readonly trails: readonly { readonly placed?: PlacedGlyph; readonly char?: number; readonly widths: readonly number[] }[];
 }
 
 interface OldItem {
@@ -839,7 +847,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     const lines = page.paragraphs[p]!;
     lines.forEach((index, k) => group.push({ line: page.lines[index]!, index, para: p - pa, first: k === 0, last: k === lines.length - 1 }));
   }
-  const failed = (problem: ReflowProblem): ParagraphPlan => ({ problem, patches: new Map(), rejected: [], missing: new Map(), caret: [0, 0], caretAt: { line: 0, index: 0 }, lines: [], shapes: [], prefer: [], origins: [], anchors: [], open: 0, anchor: [0, 0], added: 0, overlap: false, outside: false, grown: false, sent: 0, carried: new Map(), annotations: new Map(), graphics: new Map(), borne: new Map(), stretched: new Map(), moved: [], stop: null, sheets: null, decor: NO_DECOR, flow: null, scattered: false, trailing: [], last: null, splits: [] });
+  const failed = (problem: ReflowProblem): ParagraphPlan => ({ problem, patches: new Map(), rejected: [], missing: new Map(), caret: [0, 0], caretAt: { line: 0, index: 0 }, lines: [], shapes: [], prefer: [], origins: [], anchors: [], open: 0, anchor: [0, 0], added: 0, overlap: false, outside: false, grown: false, sent: 0, carried: new Map(), annotations: new Map(), graphics: new Map(), borne: new Map(), stretched: new Map(), moved: [], stop: null, sheets: null, decor: NO_DECOR, flow: null, scattered: false, trailing: [], last: null, splits: [], trails: [] });
   if (group.some((g) => g.line.locked)) return failed("locked");
   const d = group[0]!.line.direction;
   const n = group[0]!.line.normal;
@@ -1788,6 +1796,13 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
       const sends = new Set(lines);
       return bodyStarts.some((x) => x.start >= end - fit && !own.has(x.line) && !sends.has(x.line));
     };
+    /**
+     * 本文の外の段落（柱・ページ番号の所の行・ページの外に書かれた行）の流れ：ページに縛る（欄に縛られた流れと同じ：
+     * ページの下の端で止まり、送るものは、今のページに残す）。続きのページは、本文が収まらない分のためのもの：本文で
+     * ないものを伸ばしても、ページは増やさない（柱が続きのページへ行く・ページの外の行が、足したページに現れる）。
+     * 段落の範囲は、流れの覚えのもの（元の位置の座標）：どの段落を先に直したかで、変わらない
+     */
+    const pageBound = (from: FlowOrigin): boolean => apart(from.top, from.bottom, false);
     const attempt = (others: readonly FlowEntry[], memory: FlowMemory | null) => {
       const before = [...others.map((e) => e.memory), ...(memory ? [memory] : [])];
       // 今の、ものごとの送ってある長さ（元の位置から）。流れが、この段落の覚えだけなら、覚えた長さそのまま
@@ -1829,7 +1844,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
       const drop = memory ? memory.descent : descent;
       const tiers = tierOf(flow);
       /** 欄に縛られた流れか（others の順。最後が、この段落の流れ） */
-      const bound = [...others.map((e) => columnBound(e.memory.origin.end, e.memory.origin.own, e.memory.tiers.flatMap((t) => t.lines))), columnBound(from.end, own, tiers.flatMap((t) => t.lines))];
+      const bound = [...others.map((e) => pageBound(e.memory.origin) || columnBound(e.memory.origin.end, e.memory.origin.own, e.memory.tiers.flatMap((t) => t.lines))), pageBound(from) || columnBound(from.end, own, tiers.flatMap((t) => t.lines))];
       /** 段落の下の端が、ベースライン baseline（今の位置）の行の下に来たときの、ページの流れ */
       const jointAt = (baseline: number): JointFlow[] => [...others.map((e) => jointOf(e.memory, page.lines)), { cut: flow.cut, bottom: baseline - frame + drop, own: ownTail, tiers, limit: flow.limit, stop: flow.stop, limitOf: flow.limitOf }];
       let settled = after;
@@ -2067,6 +2082,12 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     // 段落の行：落ち着いた、字のある行が、単位。足したままの行・空の行は、位置で決める（場所を持たない）
     // 欄に縛られた流れの段落の行・その流れが送る行は、今のページに残す（足した行は、前の行のページ）
     let rowSheet = paging.line(group[0]!.index);
+    /**
+     * 元の行の場所にある行（段落が、ほかの段落の流れに送られていないときの、元の下の端までの行と、前の欄の行）：元の
+     * 位置にある（PageUnit.home）。足した行は、落ち着いていても、元の下の端より下：足した字を消せば、なくなる
+     */
+    const homeBottom = read.restHome + read.frame;
+    const ownHome = (r: Row): boolean => Math.abs(read.frame) <= tiny && r.slot.own !== null && (!inTail(r.slot) || r.slot.baseline <= homeBottom + tiny);
     /** 今のページに残す行と、場所を持たない行（足したままの行・空の行）：その行の字の飾りは、単位にしない */
     const placeless = new Set<Row>();
     for (const r of rows) {
@@ -2082,7 +2103,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
         const sheet = rowSheet;
         stays.push(() => put(sheet));
         placeless.add(r);
-      } else if (r.items.some(isInk) && !unsettled(r)) unit(t0, t1, core, true, put);
+      } else if (r.items.some(isInk) && !unsettled(r)) unit(t0, t1, core, true, put, { home: ownHome(r) });
       else {
         loose.push({ at: (core[0] + core[1]) / 2, put });
         placeless.add(r);
@@ -2624,6 +2645,17 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
       run = [];
     }
   }
+  // キャレットのない行の終わりの隙間（組みが折った切れ目の前）：切れ目が代わりになれないものを、覚える
+  const trails: { placed?: PlacedGlyph; char?: number; widths: number[] }[] = [];
+  rows.forEach((row, ri) => {
+    if (row === caretRow || rows[ri + 1]?.paragraph !== row.paragraph) return;
+    let k = row.items.length;
+    while (k > 0 && isGap(row.items[k - 1]!)) k--;
+    const cell = row.items[k - 1];
+    const gaps = row.items.slice(k);
+    if (gaps.length === 0 || !cell || !isCell(cell) || (gaps.length === 1 && isInk(cell))) return;
+    trails.push({ ...refOf(cell), widths: gaps.map(advanceOf) });
+  });
   // 行の中にある、組みが選んだ切れ目（今の編集で溶けたものと、前から覚えているもの）：すぐ前の字で覚える。
   // 行の終わりに来たものは、行の切れ目が持つ（chosen）
   const prefer = composedShapes.map((_, q) => {
@@ -2698,7 +2730,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     });
     return { normal: n, body: paged ? body : null, offsets: newOffsets, rows: rows.map(sheetOfRow), chars: charsAt, shapes: shapesAt, images: imagesAt, annotations: annotationsAt, moves: paged ? paged.moves : { annotations: carriedAnnotations, graphics: carriedGraphics } };
   })();
-  return { problem: null, patches, rejected, missing: new Map(), caret, caretAt: caretRowAt, lines: composed, shapes: composedShapes, prefer, origins, anchors: anchorsOut, open, anchor, added: rows.filter((r) => r.slot.own === null).length, overlap, outside, grown: grownOut, sent, carried: carriedLines, annotations: carriedAnnotations, graphics: carriedGraphics, borne: borneLines, stretched: stretchedShapes, moved: movedBlocks, stop, sheets, decor, flow: flowed, scattered, trailing: last ? trailing : [], last, splits };
+  return { problem: null, patches, rejected, missing: new Map(), caret, caretAt: caretRowAt, lines: composed, shapes: composedShapes, prefer, origins, anchors: anchorsOut, open, anchor, added: rows.filter((r) => r.slot.own === null).length, overlap, outside, grown: grownOut, sent, carried: carriedLines, annotations: carriedAnnotations, graphics: carriedGraphics, borne: borneLines, stretched: stretchedShapes, moved: movedBlocks, stop, sheets, decor, flow: flowed, scattered, trailing: last ? trailing : [], last, splits, trails };
 }
 
 /**

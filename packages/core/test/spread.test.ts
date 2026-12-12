@@ -255,6 +255,54 @@ describe("a page continued on a page added after it", () => {
     expect(editor.doc.save()).toEqual(bytes);
   });
 
+  it("leaves a line that reaches below the body where the author put it, and comes back to one page", () => {
+    // 段落の最後の行（ベースライン 1）は、字の下の端がページの下の端を越えている：作者が、そう置いた。本文の下の端は、
+    // ページの下の端
+    const rows = ["aaaa bbbb cccc dddd eeee", "ffff gggg hhhh iiiiiii", "kkkk llll mmmm nnnn oo"];
+    const editor = open(stack(100, 25, rows));
+    const bytes = editor.doc.save();
+    // 行を足す：越えるのは、足した行。元の位置にある最後の行は、それだけでは切れ目を作らない（元のページに残る）
+    expect(insert(editor, "nnnn oo", " pppp qqqq rrrr ssss", 7)).toMatchObject({ changed: true, added: 1, sheets: { before: 1, after: 2 } });
+    expect(saved(editor).map((page) => page.map((l) => l.slice(l.indexOf(":") + 1)))).toEqual([rows, ["pppp qqqq rrrr ssss"]]);
+    const page = editor.page(0);
+    expect(page.lines.map((_, i) => page.sheetOf(i))).toEqual([0, 0, 0, 1]);
+    // 足した字を消すと、ページの数も、文書も、元のまま
+    expect(page.edit(find(page, "nnnn oo", 7), find(page, "ssss", 4), "")).toMatchObject({ changed: true, sheets: { before: 2, after: 1 } });
+    expect(editor.sheetCount(0)).toBe(1);
+    expect(editor.doc.save()).toEqual(bytes);
+  });
+
+  it("adds no page for a paragraph that stands outside the body", () => {
+    // どのページにも同じ所にある2行（柱）と、ページごとの本文。柱は、本文の下：本文の下の端は、柱の上
+    const b = new PdfBuilder();
+    b.obj(1, "<< /Type /Catalog /Pages 2 0 R >>");
+    b.obj(2, "<< /Type /Pages /Kids [20 0 R 22 0 R 24 0 R] /Count 3 >>");
+    b.obj(10, HELVETICA);
+    b.obj(11, COURIER);
+    const bodies = [["First page", "of three."], ["Second page with", "its own words."], ["Third page", "in the document."]];
+    bodies.forEach((body, p) => {
+      b.obj(20 + 2 * p, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents ${21 + 2 * p} 0 R /Resources << /Font << /F1 10 0 R /F2 11 0 R >> >> >>`);
+      b.stream(21 + 2 * p, "", enc(`${stack(100, 700, body)} ${stack(100, 40, ["Printed for the reader of", `this report, page ${p + 1}`])}`));
+    });
+    b.xrefTable("<< /Size 26 /Root 1 0 R >>");
+    const editor = new DocumentEditor(PdfDocument.load(b.bytes()));
+    const bytes = editor.doc.save();
+    // 本文は、上の余白（92）と同じ深さの、下の余白まで。柱（47.5 から下）は、その外
+    expect(editor.page(1).paging()?.body([0, -1])).toEqual({ top: -708, bottom: -92 });
+    // 柱の段落を伸ばす：行は、ページの下の余白に足される。本文でないものを伸ばしても、ページは増えない
+    const r = insert(editor, "reader of", " every single one", 9, 1);
+    expect(r).toMatchObject({ changed: true, added: 1 });
+    expect(r.sheets).toBeUndefined();
+    expect([editor.sheetCount(1), editor.documentPages().length]).toEqual([1, 3]);
+    expect(saved(editor)[1]).toEqual(["700:Second page with", "688:its own words.", "40:Printed for the reader of", "28:every single one this report,", "16:page 2"]);
+    // ページの外へ出る行は、これまでどおり、断る（続きのページへは行かない）
+    const full = insert(editor, "page 2", " and more words that go on and on until the page ends here", 6, 1);
+    expect(full).toMatchObject({ changed: false, refused: "room" });
+    expect(editor.sheetCount(1)).toBe(1);
+    while (editor.undo());
+    expect(editor.doc.save()).toEqual(bytes);
+  });
+
   it("lays the ground of the page under what is sent on to the added page", () => {
     // ページの地の色（ページの全体）と、下地の画像（本文を含む）。本文の脇の罫線・上の隅の図・隅の小さな画像は、地でない
     const ground = "0.9 0.9 1 rg 0 0 600 800 re f q 400 0 0 780 90 0 cm /Im1 Do Q";

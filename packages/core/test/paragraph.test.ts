@@ -1163,6 +1163,37 @@ describe("editing a paragraph: word spaces without a space glyph", () => {
     expect(contentOf(mid)).toContain("[(Some)-300(words)-300(here)-300(now)] TJ -12 Ts [8900(so)] TJ 0 Ts 0 -12 Td [-1300(more)-300(of)-300(them)-300(and)] TJ");
   });
 
+  it("keeps the spaces typed before a break it chose, so that the next keystroke composes the same rows", () => {
+    // 行の幅の限りは 97（2行目 79 に、次の行の頭の「the」が入らなかった）。2行目の終わりに、空白を3つ打って「xx」：
+    // 空白が1つなら入る（92）が、3つでは入らない（98）ので、「xx」は次の行の頭へ。行の終わりに残った3つの隙間は、
+    // 文書に書けない：覚えていなければ、次に打ったとき、空白が1つの文として組み直されて、「xx」が上の行に戻る
+    // （1字ずつ打ったときだけ：まとめて入れたときと、組みが違ってしまう）
+    const rows = ["[(Some)-300(words)-300(here)-300(now)]", "[(an)-300(apple)-300(is)-300(there)]", "[(the)-300(end)]"];
+    const typed = start(rows);
+    type(typed, "there", "   xx ", 5);
+    const once = start(rows);
+    insert(once, "there", "   xx ", 5);
+    expect(read(typed)).toEqual([["Some words here now", "an apple is there   ", "xx  the end"]]);
+    expect(read(once)).toEqual(read(typed));
+    expect(ink(typed)).toEqual(ink(once));
+    expect(shown(typed, 1)).toBe("an_3apple_3is_3there_3_3_3");
+    expect(shown(once, 1)).toBe(shown(typed, 1));
+    // 続けて打っても、同じ：上の行に戻らない
+    for (const editor of [typed, once]) type(editor, "xx", "y", 2);
+    expect(read(typed)).toEqual([["Some words here now", "an apple is there   ", "xxy  the end"]]);
+    expect(ink(typed)).toEqual(ink(once));
+    // 取り消しても、覚えは戻る：もう一度打てば、同じ
+    typed.undo();
+    expect(read(typed)).toEqual([["Some words here now", "an apple is there   ", "xx  the end"]]);
+    type(typed, "xx", "y", 2);
+    expect(ink(typed)).toEqual(ink(once));
+    // 打った字を消せば、元の文書
+    const at = find(typed.page(0), "xxy", 4);
+    typed.page(0).edit(find(typed.page(0), "there", 5), at, "");
+    expect(read(typed)).toEqual([["Some words here now", "an apple is there", "the end"]]);
+    expect(ink(typed)).toEqual(ink(start(rows)));
+  });
+
   it("shares a stretched word space between the gaps in it", () => {
     // 両端ぞろえ（幅 92）：1〜3行目は端まで（語の間は 4・9・9）、最後の行の語の間は 3
     const rows = ["[(Some)-400(words)-400(here)-400(now)]", "[(more)-900(of)-900(them)-900(and)]", "[(then)-900(a)-900(few)-900(other)]", "[(the)-300(end)]"];
