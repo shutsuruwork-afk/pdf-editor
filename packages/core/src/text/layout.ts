@@ -1581,12 +1581,28 @@ function paragraphsOf(
   const end = blockRight(last) ?? (para.length >= 2 ? maxOf(para, (l) => l.end) : null);
   // 行ごとの、幅の限りの手がかり（上の「行の幅の限り」と同じ材料：マスの線・同じ組みの行の終わり・見立て）
   const rooms = new Map<Line, LineRoom>();
+  // 同じ位置に並ぶ短い答えの、次の欄の始まり。答えだけの行にも、隣の欄が埋まった行の間隔を使える。
+  const nextField = new Map<string, number>();
   for (const l of chain) {
+    const next = neighbours.get(l)?.after;
+    if (next && l.end - l.start < 10 * l.size && next.start - l.end < 2 * l.size) {
+      nextField.set(l.text, Math.min(next.start, nextField.get(l.text) ?? Infinity));
+    }
+  }
+  for (const [i, l] of chain.entries()) {
     const c = cellOf(l);
     let limit = frame(l.start, l.end);
     if (c.right !== null && (limit === null || limit > c.right - 0.25 * l.size)) limit = c.right - 0.25 * l.size;
     const beyond = neighbours.get(l)?.after?.start ?? null;
     if (beyond !== null && (limit === null || limit > beyond - l.size)) limit = beyond - l.size;
+    // 段間の見立てが、繰り返し収まった答えに食い込むなら、欄間の空きを折半する。
+    // 途中に限りを置くと、編集では幅が不明とされ、次の行の文が折り返さずに続く。
+    const next = nextField.get(l.text);
+    if (limit !== null && limit < l.end && c.right === null && next !== undefined && next > l.end && next - l.end < 2 * l.size) {
+      const repeated = [chain[i - 1], chain[i + 1]].some((o) =>
+        o && o.text === l.text && Math.abs(o.start - l.start) < 0.15 * l.size && Math.abs(o.end - l.end) < 0.15 * l.size);
+      if (repeated) limit = (l.end + next) / 2;
+    }
     rooms.set(l, { before: c.left, after: c.right, block: blockRight(l), frame: limit });
   }
   return { paragraphs: out, end, decisions, rooms };
