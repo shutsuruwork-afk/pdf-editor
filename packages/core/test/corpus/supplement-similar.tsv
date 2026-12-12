@@ -66,7 +66,7 @@ canvas.pdf	1	JONZVR+TrebuchetMS	TrueType	4	rejected:extending the font would cha
 chrome-text-selection-markedContent.pdf	1	BCDHEE+1	TrueType	X	added	Roboto[wdth,wght]	13.3
 cid_cff.pdf	1	ERGTBC+NeoSansIntel	CFF	q	added	Roboto[wdth,wght]	13.8
 comments.pdf	2	RBFYGC+Helvetica	TrueType	V	added	Arimo[wght]	10.7
-copy_paste_ligatures.pdf	1	UBGNXP+TimesNewRomanPSMT	TrueType	s	added	Tinos-Regular	10.1
+copy_paste_ligatures.pdf	1	UBGNXP+TimesNewRomanPSMT	TrueType	s	rejected:
 doc_1_3_pages.pdf	1	ILLRQC+MinionPro-Regular	CFF	5	added	SourceSerif4[opsz,wght]	9.1
 doc_2_3_pages.pdf	1	ILLRQC+MinionPro-Regular	CFF	C	added	SourceSerif4[opsz,wght]	9.1
 doc_3_3_pages.pdf	1	ILLRQC+MinionPro-Regular	CFF	s	added	SourceSerif4[opsz,wght]	9.1
@@ -79,7 +79,7 @@ highlight.pdf	1	AZLBBI+MinionPro-Regular	CFF	q	added	Tinos-Regular	9.9
 highlight_popup.pdf	1	HPHVEE+MinionPro-Regular	CFF	R	added	Tinos-Regular	10.3
 highlights.pdf	2	RBFYGC+Helvetica	TrueType	Z	added	Arimo[wght]	10.7
 issue1002.pdf	1	LTHAJE+Adelle-Regular	CFF	8	added	SourceSerif4[opsz,wght]	13.9
-issue10084_reduced.pdf	1	ASJHET+Helvetica	CFF	Q	added	Roboto[wdth,wght]	12.5
+issue10084_reduced.pdf	1	ASJHET+Helvetica	CFF	Q	rejected:
 issue10175.pdf	1	EX_CFF_AIG_HelveticaBold	CFF	s	rejected:extending the font would change it: code N would be written with a wid
 issue10519_reduced.pdf	1	JONKYI+Calibri,Bold-OneByteIdentityH	TrueType	B	rejected:only fonts with the Identity encodings are extended
 issue10529.pdf	1	FNJGNT+SourceSansPro-Regular	CFF	M	added	SourceSans3[wght]	1.4
@@ -112,7 +112,7 @@ issue14618.pdf	1	Tahoma,Bold	TrueType	B	added	from the same typeface
 issue14821.pdf	1	ABCDEE+Arial	TrueType	M	added	from the same typeface
 issue14847.pdf	1	EAAAAB+ArialMT	TrueType	Z	added	Arimo[wght]	5.4
 issue14862.pdf	1	ORDYHM+MinionPro-Regular	CFF	H	added	SourceSerif4[opsz,wght]	8.1
-issue14881.pdf	1	Arial-BoldMT	TrueType	K	added	Roboto[wdth,wght]	10.5
+issue14881.pdf	1	Arial-BoldMT	TrueType	K	rejected:
 issue15012.pdf	1	RRLDLB+CMTT9	Type1	Q	added	cmu-typewriter-text-500-roman	2.3
 issue15096.pdf	1	QOCBXC+MinionPro-Regular	CFF	2	added	from the same typeface
 issue1512r.pdf	1	VUJCIU+Palatino-Bold	TrueType	q	added	SourceSerif4[opsz,wght]	34.0
@@ -121,7 +121,7 @@ issue15910.pdf	1	UIYZDX+TimesNewRoman	TrueType	b	added	Tinos-Regular	8.5
 issue16316.pdf	1	TACTGM+NimbusRomNo9L-Medi	Type1	U	added	Tinos-Bold	11.6
 issue16500.pdf	1	Calibri	CFF	P	added	Carlito-Regular	0.1
 issue16553.pdf	1	BAAAAA+LiberationSerif	TrueType	U	added	Tinos-Regular	0.0
-issue1655r.pdf	1	OCSTMT+SFTT1200	Type1	2	added	cmu-typewriter-text-500-roman	1.8
+issue1655r.pdf	1	OCSTMT+SFTT1200	Type1	2	rejected:
 issue17056.pdf	1	QINLGY+TeXGyreHeros-Regular	CFF	M	added	Arimo[wght]	8.4
 issue17492.pdf	1	BAAAAA+Arial-BoldMT	TrueType	y	added	Roboto[wdth,wght]	8.8
 issue17730.pdf	1	RXZZEC+Arial-BoldMT	TrueType	8	added	Roboto[wdth,wght]	8.2
@@ -171,13 +171,13 @@ issue6612.pdf	1	NimbusMonL-Regu	TrueType	f	added	NotoSansMono[wdth,wght]	15.2
 issue6962.pdf	1	Times New Roman	TrueType	Z	added	Tinos-Bold	11.3
 issue7014.pdf	1	MQDLDU+NimbusRomNo9L-ReguItal	Type1	z	added	from the same typeface
 issue7020.pdf	1	KZNXSH+Nudi01e	TrueType	I	added	CourierPrime-Italic	39.5
-issue7074_reduced.pdf	1	KYOOGT+Arial-BoldMT	TrueType	M	added; fontTools cannot read the original program either	from the same typeface
-issue7101.pdf	1	NVSQNN+HelveticaNeue-Medium	CFF	J	added	Roboto[wdth,wght]	8.8
+issue7074_reduced.pdf	1	KYOOGT+Arial-BoldMT	TrueType	M	rejected:
+issue7101.pdf	1	NVSQNN+HelveticaNeue-Medium	CFF	J	rejected:
 issue7403.pdf	2	KJCLBI+HMRCModena-Regular	CFF	3	rejected:the font is not an indirect object
-issue7492.pdf	1	HPUVSE+Panton-Regular-Identity-H	CFF	T	added	Roboto[wdth,wght]	12.5
+issue7492.pdf	1	HPUVSE+Panton-Regular-Identity-H	CFF	T	rejected:
 issue7507.pdf	1	MIUOFZ+SHREE-DEV7-0982	TrueType	5	added	Barlow-Regular	39.7
 issue7544.pdf	1	BAAAAA+Arial	TrueType	L	added	Arimo[wght]	9.1
-issue7769.pdf	1	TT3Do00	Type1	P	added; fontTools cannot read the original program either	Tinos-Regular	9.4
+issue7769.pdf	1	TT3Do00	Type1	P	rejected:
 issue8229.pdf	1	KDGXKF+TTE1A07870t00	TrueType	x	added	Roboto[wdth,wght]	12.5
 issue840.pdf	1	MPDFAA+DejaVuSansBold	TrueType	q	rejected:no free CID for the added glyph
 issue8480.pdf	1	Courier New	TrueType	7	added	NotoSansMono[wdth,wght]	27.3
@@ -193,7 +193,7 @@ issue9972-3.pdf	1	EXBUYP+Helvetica	TrueType	K	added	Arimo[wght]	10.5
 javauninstall-7r.pdf	1	HGPGothicE	TrueType	F	rejected:no free CID for the added glyph
 js-buttons.pdf	1	NXZHPS+MinionPro-Regular	CFF	t	added	Gelasio[wght]	9.8
 mmtype1.pdf	1	IYSDLG+OceanSansMM_648_475_	CFF	Q	added	NotoSans[wdth,wght]	11.6
-openoffice.pdf	1	DAAAAA+Helvetica-Bold	TrueType	N	added	Arimo[wght]	8.6
+openoffice.pdf	1	DAAAAA+Helvetica-Bold	TrueType	N	rejected:
 pdfjs_wikipedia.pdf	1	AAAAAA+Arial-BoldMT	TrueType	V	added	Roboto[wdth,wght]	10.6
 pdfkit_compressed.pdf	1	AAAAAA+Palatino-Bold	TrueType	0	added	from the same typeface
 pdkids.pdf	1	EAAAAA+CenturyGothic	TrueType	X	added	OpenSans[wdth,wght]	19.4
