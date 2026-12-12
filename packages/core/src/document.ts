@@ -67,6 +67,8 @@ export class PdfDocument {
   private readonly streamOwner = new WeakMap<PdfStream, [number, number]>();
 
   private readonly cache = new Map<number, PdfObject>();
+  /** 編集で作ったストリームの、展開したデータ（setDecoded） */
+  private readonly decoded = new WeakMap<PdfStream, Uint8Array>();
   /**
    * 書き直し（rewrite）で書いたもの。暗号化していない文書だけ。値（読んだオブジェクト・編集で置いたもの。作った後に
    * 変えない）ごとに、書いたバイト列（ストリームは、データの前まで）と、中の参照。値と番号・世代が同じで、中の参照が
@@ -327,7 +329,17 @@ export class PdfDocument {
    * 推測で読んだら notes に書く（読み方は実装ごとに違う：結果を書き直すと、ほかの実装での見え方が変わりうる）。
    */
   decodeStream(stream: PdfStream, notes?: string[]): Uint8Array {
+    const known = this.decoded.get(stream);
+    if (known) return known.slice();
     return decodeStreamData(stream.dict, this.plainRaw(stream), (o) => this.resolve(o), this.maxOutput, notes);
+  }
+
+  /**
+   * 編集で作るストリーム stream の、展開したデータ data（作った側が持っているもの）を覚える：decodeStream が、展開し
+   * 直さずに返す（字形を足した書体のプログラムは、作ってすぐ読み直して確かめる。大きな和文の書体では 1 回 10〜50 ms）
+   */
+  setDecoded(stream: PdfStream, data: Uint8Array): void {
+    this.decoded.set(stream, data.slice());
   }
 
   /** ストリームが暗号化されずに置かれるもの（xref ストリーム・平文のメタデータ）か（§7.6.2・§7.6.3）。 */

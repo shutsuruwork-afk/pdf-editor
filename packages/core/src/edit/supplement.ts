@@ -305,7 +305,11 @@ function newDescriptor(doc: PdfDocument, descriptor: PdfDict, prog: Program, dat
     map.set("Length2", lengths.length2);
     map.set("Length3", lengths.length3);
   }
-  const stream = doc.createObject(new PdfStream(new PdfDict(map), deflate(data), 0));
+  // 書体のプログラムは、字を足すたびに書き直して圧縮する（大きな和文の書体で 1 回 100 ms あまり）：速い圧縮にする
+  // （圧縮した大きさは 2〜4% 増える）。作ってすぐ読み直して確かめるので、展開したデータを文書に覚えさせる
+  const program = new PdfStream(new PdfDict(map), deflate(data, { fast: true }), 0);
+  doc.setDecoded(program, data);
+  const stream = doc.createObject(program);
   const d = new Map(descriptor.map);
   d.set(prog.key, stream);
   for (const [k, v] of Object.entries(extra)) d.set(k, v);
