@@ -1212,3 +1212,30 @@ describe("the usual letter spacing of lines", () => {
     expect(steadyLead(cells([]))).toBeNull();
   });
 });
+
+describe("reading the codes of every page ahead of time", () => {
+  it("reads each page not read yet once, then has nothing left; typing goes on as before", () => {
+    // 3ページの文書。DocumentEditor.prepare は、まだ読んでいないページ（使っているコードを覚えていないページ）を1つずつ読む
+    const page = (contents: number) => `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents ${contents} 0 R /Resources << /Font << /F1 10 0 R >> >> >>`;
+    const data = build("BT /F1 12 Tf 72 700 Td (First page) Tj ET", {
+      2: "<< /Type /Pages /Kids [3 0 R 20 0 R 21 0 R] /Count 3 >>",
+      20: page(22),
+      21: page(23),
+      22: ["", "BT /F1 12 Tf 72 700 Td (Second page) Tj ET"],
+      23: ["", "BT /F1 12 Tf 72 700 Td (Third page) Tj ET"],
+    });
+    const editor = new DocumentEditor(PdfDocument.load(data));
+    expect(editor.pageCount).toBe(3);
+    // 1ページ目は、開いて読んだ字から（読み直さない）。ほかの2ページは、ここで読む
+    editor.page(0);
+    let read = 0;
+    while (editor.prepare()) read++;
+    expect(read).toBe(3);
+    expect(editor.prepare()).toBe(false);
+    expect(edit(editor, "First page", "First", "1st")).toMatchObject({ changed: true });
+    // 書き換えたページは読み直すので、もう一度下ごしらえできる（ほかのページは覚えたまま）
+    read = 0;
+    while (editor.prepare()) read++;
+    expect(read).toBeLessThanOrEqual(1);
+  });
+});

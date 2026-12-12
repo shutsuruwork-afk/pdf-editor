@@ -721,6 +721,25 @@ export class DocumentEditor {
     return n;
   }
 
+  /**
+   * 手が空いたときの下ごしらえ：まだ読んでいないページを1つ読み、使っているコードを覚える。書体にない字の1字目で、
+   * 字形を足すフォントの使っているコードを知るのに、すべてのページを読むのを待たせない（166 ページの文書で 0.8 秒）。
+   * 読んだら true。読むページがもうない（読めないページに当たったときも）なら false。結果は codesInUse と同じ
+   */
+  prepare(): boolean {
+    const i = this.pages.findIndex((_, k) => !(this.pageCodes.get(k) instanceof Map));
+    if (i < 0) return false;
+    try {
+      // 覚えたコード（Map）のページは、上で除いた：あるのは、読んだときの字（read）か、まだ何もないか
+      const known = this.pageCodes.get(i) as readonly TextChar[] | undefined;
+      this.pageCodes.set(i, this.codesOf(known ?? this.extractor.page(this.pages[i]!.dict).chars));
+    } catch (e) {
+      if (!(e instanceof PdfError)) throw e;
+      return false;
+    }
+    return true;
+  }
+
   /** 文書の中で、このフォントで描かれているコード（すべてのページ・フォーム・注釈の外観） */
   private codesInUse(font: PdfFont): Set<number> {
     this.pages.forEach((page, i) => {

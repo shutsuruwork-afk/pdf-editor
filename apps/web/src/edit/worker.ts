@@ -209,11 +209,44 @@ function warmUp(): void {
   }
 }
 
+/**
+ * 手が空いたときの下ごしらえ（core の DocumentEditor.prepare）：まだ読んでいないページの、使っているコードを1ページずつ
+ * 読む。書体にない字を打った1字目で、すべてのページを読む時間（166 ページの文書で 0.8 秒）を待たせない。画面からの
+ * 頼みごとが IDLE ms ないときだけ、1ページ読んでは流れを返す（打鍵が来れば、そのページを読み終えたところで答える）
+ */
+const IDLE = 1000;
+let lastMessage = 0;
+let preparing = false;
+function prepareWhenIdle(): void {
+  if (preparing || !session) return;
+  preparing = true;
+  const step = () => {
+    const wait = lastMessage + IDLE - performance.now();
+    if (wait > 0) {
+      setTimeout(step, wait);
+      return;
+    }
+    let more = false;
+    try {
+      more = session?.editor.prepare() ?? false;
+    } catch {
+      // 下ごしらえが失敗しても、編集には関わらない（字形を足すときに、同じ読み方をもう一度する）
+      more = false;
+    }
+    if (more) setTimeout(step, 0);
+    else preparing = false;
+  };
+  setTimeout(step, IDLE);
+}
+
 const reply = (id: number, value: unknown, transfer: Transferable[] = []) => post({ type: "reply", id, value }, transfer);
 const fail = (id: number, e: unknown) => post({ type: "reply", id, value: null, error: e instanceof Error ? e.message : String(e) });
 
 scope.onmessage = (event: MessageEvent<ToWorker>) => {
   const m = event.data;
+  lastMessage = performance.now();
+  // 編集・取り消しで覚えたコードが捨てられたら、また手の空いたときに読む
+  if (session) prepareWhenIdle();
   switch (m.type) {
     case "load": {
       if (m.localFonts) installLocalFonts();
@@ -241,6 +274,7 @@ scope.onmessage = (event: MessageEvent<ToWorker>) => {
           session.subscribe(publish);
           reply(m.id, session.getSnapshot());
           setTimeout(warmUp, WARM_AFTER);
+          prepareWhenIdle();
         },
         (e: unknown) => fail(m.id, e),
       );
