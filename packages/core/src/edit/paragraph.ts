@@ -1655,6 +1655,8 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     readonly at: { readonly lines: ReadonlyMap<number, number>; readonly shapes: ReadonlyMap<number, number>; readonly images: ReadonlyMap<number, number>; readonly annotations: ReadonlyMap<number, number>; readonly carriers: ReadonlyMap<number, number> };
     readonly moves: { readonly annotations: ReadonlyMap<number, readonly [number, number]>; readonly graphics: ReadonlyMap<number, readonly [number, number]> };
     readonly graphics: PageGraphics | null;
+    /** この段落の字に付いた飾りの、載るページ（ページ分けの単位にしたもの・位置で決めたもの） */
+    readonly decor: ReadonlyMap<Decoration, number>;
   };
   let paged = null as Paged | null;
   /** readFlow が、ページを分ける前に落ち着かせた行の数（流れを読めなかったら −1） */
@@ -2017,12 +2019,21 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
         for (const i of tier.annotations) riding.annotations.add(i);
       }
     }
+    /**
+     * 組み直した段落（覚えた流れのある段落・場所を待っている段落）の行：元の位置にあるとは言えない（足した行かも
+     * しれない）。ほかの、流れが運ぶものは、動いた長さが 0 なら、元の位置にある（PageUnit.home）
+     */
+    const recomposed = new Set<number>();
+    for (const e of others) for (const i of e.memory.origin.own) recomposed.add(i);
+    for (const w of waiting) for (const i of w.lines) recomposed.add(i);
+    /** 元の位置からの長さ total（この編集の後。now から）が 0：元の位置にある */
+    const atHome = (total: number | undefined): boolean => Math.abs(total ?? 0) <= tiny;
     const units: PageUnit[] = [];
     /** 単位ごとの、載るページを受け取るもの（そのページへ動かせなければ false）と、単位にならないもの（位置で決める） */
     const placers: ((sheet: number) => boolean)[] = [];
     const loose: { at: number; put: (sheet: number) => boolean }[] = [];
-    const unit = (t0: number, t1: number, core: readonly [number, number] | null, rides: boolean, put: (sheet: number) => boolean) => {
-      units.push(core ? { t0, t1, core, rides } : { t0, t1, rides });
+    const unit = (t0: number, t1: number, core: readonly [number, number] | null, rides: boolean, put: (sheet: number) => boolean, more: { readonly over?: boolean; readonly home?: boolean } = {}) => {
+      units.push({ t0, t1, rides, ...(core ? { core } : {}), ...(more.over ? { over: true } : {}), ...(more.home ? { home: true } : {}) });
       placers.push(put);
     };
     /**
@@ -2056,6 +2067,8 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     // 段落の行：落ち着いた、字のある行が、単位。足したままの行・空の行は、位置で決める（場所を持たない）
     // 欄に縛られた流れの段落の行・その流れが送る行は、今のページに残す（足した行は、前の行のページ）
     let rowSheet = paging.line(group[0]!.index);
+    /** 今のページに残す行と、場所を持たない行（足したままの行・空の行）：その行の字の飾りは、単位にしない */
+    const placeless = new Set<Row>();
     for (const r of rows) {
       const [t0, t1] = [r.slot.baseline - r.slot.ascent, r.slot.baseline + r.slot.descent];
       const core = lineCore(t0, t1);
@@ -2068,8 +2081,43 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
       if (mineBound || (reused !== null && kept.lines.has(reused))) {
         const sheet = rowSheet;
         stays.push(() => put(sheet));
+        placeless.add(r);
       } else if (r.items.some(isInk) && !unsettled(r)) unit(t0, t1, core, true, put);
-      else loose.push({ at: (core[0] + core[1]) / 2, put });
+      else {
+        loose.push({ at: (core[0] + core[1]) / 2, put });
+        placeless.add(r);
+      }
+    }
+    // この段落の字に付いた飾り（decor.ts。作り直すものは、作り直した後の部分）：切れ目は、見える飾り（図形・見える注釈）を
+    // またがない：覆う行を、1つの単位にまとめる（どの行も、同じページに載る。範囲は、行のもの：飾りの端が行の外に
+    // 少し出ていても、それだけで切れ目を作らない）。見えない注釈は、位置で決める。ほかの段落を直しているときに、
+    // 同じものがなる単位（下の、図形の運び手・注釈）と同じ分け方：どの段落を直しているかで、分け方を変えない
+    // （またぐ飾りを「今ある所に残す」と、1字ずつ打ったときと、まとめて入れたときで、残る所が違う）
+    const decorAt = new Map<Decoration, number>();
+    const reusedRows = new Map<number, Row>();
+    for (const r of rows) if (r.slot.own !== null) reusedRows.set(r.slot.own, r);
+    if (decorOn) {
+      const redo = new Map(decorChanges.map((c) => [c.decoration, c] as const));
+      for (const dec of decorations) {
+        const change = redo.get(dec);
+        const parts = change
+          ? change.rects.map((rect, k) => ({ rect, row: change.covers[k]!.map((x) => rowOf.get(x)).find((r) => r !== undefined) }))
+          : dec.pieces.map((x) => ({ rect: x.rect, row: reusedRows.get(x.line) }));
+        const over = [...new Set(parts.flatMap((x) => (x.row ? [x.row] : [])))];
+        if (parts.length === 0 || over.length < parts.length || over.some((r) => placeless.has(r))) continue;
+        const put = (sheet: number) => {
+          decorAt.set(dec, sheet);
+          return true;
+        };
+        if (dec.kind === "annotation" && !page.annotations?.()[dec.index]?.visible) {
+          const [t0, t1] = [Math.min(...parts.map((x) => x.rect.t0)), Math.max(...parts.map((x) => x.rect.t1))];
+          loose.push({ at: t0 + 0.65 * (t1 - t0), put });
+        } else if (over.length > 1) {
+          const boxes = over.map((r) => [r.slot.baseline - r.slot.ascent, r.slot.baseline + r.slot.descent] as const);
+          const cores = boxes.map(([t0, t1]) => lineCore(t0, t1));
+          unit(Math.min(...boxes.map((b) => b[0])), Math.max(...boxes.map((b) => b[1])), [Math.min(...cores.map((c) => c[0])), Math.max(...cores.map((c) => c[1]))], true, put);
+        }
+      }
     }
     // ほかの行。注釈の外観の字だけの行は、注釈と一緒。運び手が運ぶ行（フォームの中の字だけの行）は、運び手と一緒
     const borneOf = new Map<number, number[]>();
@@ -2097,7 +2145,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
       if (kept.lines.has(i)) stays.push(() => put(from));
       else if (l.locked === "invisible") {
         if (rides) loose.push({ at: (core[0] + core[1]) / 2, put });
-      } else if (rides) unit(t0, t1, core, true, put);
+      } else if (rides) unit(t0, t1, core, true, put, { home: atHome(now.lines.get(i)) && riding.lines.has(i) && !recomposed.has(i) });
       else if (!pinnedLinesOf.has(i) && !apart(t0, t1, false)) unit(t0, t1, core, false, put);
     });
     // 図形・画像の運び手（運ぶ行も）。伸ばす図形は、元のページに、丸ごと残る（切れ目を、またがせない）
@@ -2143,7 +2191,11 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
         if (whole) unit(Math.min(whole[0], whole[0] + by), Math.max(whole[1], whole[1] + by + pull), null, false, put);
         else loose.push({ at: -Infinity, put: () => put(from) });
       } else if (rides) {
-        if (seen) unit(seen[0] + by, seen[1] + by, null, true, put);
+        if (seen) {
+          const named = c.shapes.length > 0 || c.images.length > 0 || borne.length > 0;
+          const total = c.shapes.length > 0 ? now.shapes.get(c.shapes[0]!) : c.images.length > 0 ? now.images.get(c.images[0]!) : now.lines.get(borne[0]!);
+          unit(seen[0] + by, seen[1] + by, null, true, put, { home: named && atHome(total) && riding.carriers.has(k) });
+        }
         else if (whole) loose.push({ at: whole[0] + 0.65 * (whole[1] - whole[0]) + by, put });
         else loose.push({ at: -Infinity, put: () => put(from) });
       } else if (seen && !pinnedGraphicsOf.has(k) && !apart(seen[0], seen[1], true)) unit(seen[0], seen[1], null, false, put);
@@ -2182,7 +2234,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
       };
       if (kept.annotations.has(i)) stays.push(() => put(from));
       else if (rides) {
-        if (a.visible) unit(t0 + by, t1 + by, null, true, put);
+        if (a.visible) unit(t0 + by, t1 + by, null, true, put, { over: DECOR_ANNOTATIONS.has(a.subtype ?? ""), home: atHome(now.annotations.get(i)) && riding.annotations.has(i) });
         else loose.push({ at: t0 + 0.65 * (t1 - t0) + by, put });
       } else if (a.visible && !apart(t0, t1, false)) unit(t0, t1, null, false, put);
     });
@@ -2196,13 +2248,11 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     // あること：変われば、ページでの位置が変わるのに、作り直す手がかり（変わった部分）がない。分けない
     if (decorOn && decorations.length > 0) {
       const redoing = new Set(decorChanges.map((c) => c.decoration));
-      const reused = new Map<number, Row>();
-      for (const r of rows) if (r.slot.own !== null) reused.set(r.slot.own, r);
       for (const dec of decorations) {
         if (redoing.has(dec)) continue;
         for (const piece of dec.pieces) {
           const was = paging.line(group[piece.line]!.index);
-          const row = reused.get(piece.line);
+          const row = reusedRows.get(piece.line);
           const to = row ? (rowsAt.get(row) ?? was) : was;
           if (to !== was || Math.abs(offNew(to) - offOld(was)) > tiny) return false;
         }
@@ -2210,7 +2260,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     }
     // すべてが元のページに収まり、前からも分けていなければ、ページでの動きは、1枚の上の動きそのもの
     if (pages.cuts.length === 0 && !spread) return true;
-    paged = { offsets, rows: rowsAt, lines: linesBy, at, moves, graphics };
+    paged = { offsets, rows: rowsAt, lines: linesBy, at, moves, graphics, decor: decorAt };
     // 動いたものを、かたまり（moved）では言い表せない：ページが変わる
     scattered = true;
     movedBlocks.length = 0;
@@ -2243,22 +2293,27 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
   const sheetOfRow = (r: Row): number => rowSheets.get(r) ?? 0;
   /** 行の、編集の後のページのずれ */
   const rowOff = (r: Row): number => newOffsets[sheetOfRow(r)] ?? 0;
-  // 字に付いた飾りを作り直す：飾りは、覆う字の行のページに載る。行が、いくつかのページに分かれる飾り（ページの境を
-  // またぐリンク・下線）は、1つのページには載せられない：元の所に残す
+  // 字に付いた飾りを作り直す：飾りは、ページ分けが決めたページに載る（上の decorAt：見える飾りは、覆う行と同じページ）。
+  // ページ分けが見なかった飾り（分け直していない・行が今のページに残る）は、覆う字の行のページ。行が、いくつかの
+  // ページに分かれていれば（見えない注釈）、前のページのまま：どちらも、縦に続く1枚の上では、字を覆っている
   const redone = planDecor(page, decorations, decorOn, d, n, decorChanges, (change) => {
     const dec = change.decoration;
     const from = paging ? (dec.kind === "shape" ? paging.shape(dec.index) : paging.annotation(dec.index)) : 0;
-    let to: number | null = null;
-    for (const items of change.covers) {
-      for (const x of items) {
-        const row = rowOf.get(x);
-        if (!row) continue;
-        const k = sheetOfRow(row);
-        if (to !== null && to !== k) return null;
-        to = k;
+    let sheet = paged?.decor.get(dec);
+    if (sheet === undefined) {
+      let to: number | null = null;
+      let split = false;
+      for (const items of change.covers) {
+        for (const x of items) {
+          const row = rowOf.get(x);
+          if (!row) continue;
+          const k = sheetOfRow(row);
+          if (to !== null && to !== k) split = true;
+          to = k;
+        }
       }
+      sheet = split || to === null ? from : to;
     }
-    const sheet = to ?? from;
     return { sheet, now: newOffsets[sheet] ?? 0, was: offOld(from) };
   });
   /** 送る行（lines の番号）→ ページでの動きと、載るページ（の札：同じ動き・同じページの行は、同じ札） */
@@ -2753,9 +2808,9 @@ function planDecor(
   changes: readonly DecorChange<Item>[],
   /**
    * 作り直す飾りの、載るページ（sheet）と、そのずれ（now）・前に載っていたページのずれ（was。どちらも、行送りの
-   * 向きの長さ：縦に続く1枚の上の位置 − ページでの位置）。1つのページに載せられなければ null（元の所に残す）
+   * 向きの長さ：縦に続く1枚の上の位置 − ページでの位置）
    */
-  place: (change: DecorChange<Item>) => { readonly sheet: number; readonly now: number; readonly was: number } | null,
+  place: (change: DecorChange<Item>) => { readonly sheet: number; readonly now: number; readonly was: number },
 ): {
   readonly plan: Omit<PlannedDecor, "kept">;
   readonly shapes: readonly number[];
@@ -2786,13 +2841,8 @@ function planDecor(
     const dec = change.decoration;
     // 字が残らない：飾りごと消す
     if (change.rects.length === 0) attached[dec.kind].delete(dec.index);
-    // 載るページ：覆う字の行のページ。1つのページに載せられなければ、元の所に残す（もう、字に付いていない）
+    // 載るページ
     const at = change.rects.length === 0 ? null : place(change);
-    if (change.rects.length > 0 && !at) {
-      left++;
-      attached[dec.kind].delete(dec.index);
-      continue;
-    }
     /** ページが変わって、ずれが変わる分（ページでの位置は、縦に続く1枚の上の位置から、これだけ変わる） */
     const shift = at ? at.now - at.was : 0;
     const placed = (on: { shapes: Map<number, number>; annotations: Map<number, number> }, value: number) => (dec.kind === "shape" ? on.shapes : on.annotations).set(dec.index, value);

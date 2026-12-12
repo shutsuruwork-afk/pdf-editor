@@ -582,14 +582,31 @@ describe("decorations attached to characters", () => {
       expect(editor.doc.save()).toEqual(bytes);
     });
 
-    it("leaves a link whose words come to stand on two pages where it is", () => {
-      // "pppppp qqqq."（100〜172）のリンク。行の頭に語を打つと、"pppppp" は元のページの行に残り、"qqqq." は続きのページへ：
-      // 1つの注釈を、2つのページには載せられない。元の所に残して、知らせる（left）
-      const editor = withAnnotations(stack(100, 58, BODY), "30 0 R", { 30: `<< /Type /Annot /Subtype /Link /Rect [100 19 174 32] /Border [0 0 0] ${URI} >>` });
-      expect(insert(editor, "pppppp", "xxxx yyyy zzzz ")).toMatchObject({ changed: true, added: 1, left: 1, sheets: { before: 1, after: 2 } });
-      expect(saved(editor)[1]).toEqual(["58:qqqq."]);
+    it("keeps the rows that a link covers on one page", () => {
+      // "pppppp qqqq."（100〜172）のリンク。行の頭に語を打つと、"qqqq." は次の行へ：その行は、本文の下の端を越える。
+      // 切れ目は、リンクをまたがない（ほかの段落の注釈・図形と同じ）："pppppp" の行も、一緒に続きのページへ行き、
+      // リンクは、そのページで、2つの行の語を覆う。まとめて入れても、1字ずつ打っても、同じ
+      const make = () => withAnnotations(stack(100, 58, BODY), "30 0 R", { 30: `<< /Type /Annot /Subtype /Link /Rect [100 19 174 32] /Border [0 0 0] ${URI} >>` });
+      const editor = make();
+      const r = insert(editor, "pppppp", "xxxx yyyy zzzz ");
+      expect(r).toMatchObject({ changed: true, added: 1, sheets: { before: 1, after: 2 } });
+      expect(r.left).toBeUndefined();
+      expect(saved(editor)).toEqual([["58:aaaa bbbb cccc dddd eeee", "46:ffff gggg hhhh iiiiiii", "34:kkkk llll mmmm nnnn oo"], ["58:xxxx yyyy zzzz pppppp", "46:qqqq."]]);
+      expect(numbers(editor, 30, "QuadPoints")).toEqual([190, 68, 228, 68, 190, 55, 228, 55, 100, 56, 132, 56, 100, 43, 132, 43]);
+      expect(numbers(editor, 30, "Rect")).toEqual([100, 43, 228, 68]);
+      expect(editor.doc.getPages().map((p) => Array.isArray(editor.doc.resolve(p.dict.get("Annots"))))).toEqual([false, true]);
+      const typed = make();
+      let at = find(typed.page(0), "pppppp");
+      for (const ch of "xxxx yyyy zzzz ") at = typed.page(0).edit(at, at, ch).position!;
+      expect(saved(typed)).toEqual(saved(editor));
+      expect(numbers(typed, 30, "QuadPoints")).toEqual(numbers(editor, 30, "QuadPoints"));
+      expect(numbers(typed, 30, "Rect")).toEqual(numbers(editor, 30, "Rect"));
+      // 消すと、元のページの、元の範囲
+      const bytes = make().doc.save();
+      const page = editor.page(0);
+      expect(page.edit(find(page, "xxxx"), find(page, "zzzz ", 5), "")).toMatchObject({ changed: true, sheets: { before: 2, after: 1 } });
       expect(numbers(editor, 30, "Rect")).toEqual([100, 19, 174, 32]);
-      expect(editor.doc.getPages().map((p) => Array.isArray(editor.doc.resolve(p.dict.get("Annots"))))).toEqual([true, false]);
+      expect(editor.doc.save()).toEqual(bytes);
     });
 
     it("tells the screen that a highlight moved, and that it cannot be painted as a plain colour", () => {

@@ -74,6 +74,32 @@ describe("where a page is divided", () => {
     expect(paginate([line(0), block(50, 250)], body, 1e-3)).toBeNull();
     expect(paginate([line(0)], { top: 0, bottom: 0 }, 1e-3)).toBeNull();
   });
+
+  it("makes no cut for what stands where the author put it, though it passes the bottom of the body", () => {
+    // 最後の行（84〜94）の下の罫線（97〜103）：本文の下の端（行から読む）を越えているが、元の位置にある。分けない
+    const rule: PageUnit = { ...block(97, 103), home: true };
+    expect(paginate([...stack(0, 8), rule], body, 1e-3)).toEqual({ cuts: [], marks: [], sheets: Array(9).fill(0) });
+    // 動いていれば（元の位置にない）、次のページへ
+    expect(paginate([...stack(0, 8), block(97, 103)], body, 1e-3)?.sheets).toEqual([...Array(8).fill(0), 1]);
+    // ほかのものが切れ目を作れば、切れ目より下のものは、元の位置にあっても、一緒に次のページへ
+    expect(paginate([...stack(0, 8), line(96), rule], body, 1e-3)?.sheets).toEqual([...Array(8).fill(0), 1, 1]);
+    // 続きのページでは、収まらなければ、その次のページへ（元の位置にあるのは、元のページでのこと）
+    const far: PageUnit = { ...block(200, 206), home: true };
+    expect(paginate([...stack(0, 9), far], body, 1e-3)?.sheets).toEqual([...Array(8).fill(0), 1, 2]);
+  });
+
+  it("does not cut through what lies over the lines, and lets the lines say where the cut goes", () => {
+    // 2つの行（84・96）に掛かるリンク（82〜108）：後ろの行が下の端を越えると、前の行も一緒に次のページへ。切れ目は、
+    // 行の上の端（84）：リンクの範囲（行より少し高い）では決めない
+    const link: PageUnit = { ...block(82, 108), over: true };
+    const pages = paginate([...stack(0, 9), link], body, 1e-3)!;
+    expect(pages.sheets).toEqual([...Array(7).fill(0), 1, 1, 1]);
+    expect(pages.cuts).toEqual([84]);
+    // 重ねてあるものでなければ（図形）、その上の端
+    expect(paginate([...stack(0, 9), block(82, 108)], body, 1e-3)?.cuts).toEqual([82]);
+    // 重ねてあるものだけが次のページへ行くなら、その上の端
+    expect(paginate([line(0), { ...block(95, 105), over: true }], body, 1e-3)?.cuts).toEqual([95]);
+  });
 });
 
 describe("the body of a page", () => {
