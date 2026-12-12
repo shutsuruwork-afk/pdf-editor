@@ -1175,6 +1175,16 @@ describe("lines that cannot be edited because of how their glyphs are set", () =
     expect(e.page(0).lines.map((l) => [lineText(l), l.locked])).toEqual([["Some", "metrics"], ["Tight", null]]);
     expect(() => e.page(0).replace(0, { from: 4, to: 4, text: "x" })).toThrow(EditError);
   });
+
+  it("does not lock a tightly kerned line for a space typed into it", () => {
+    // A と V を 200 ずつ詰めた行（40pt：ふつうの字間 −8pt）に、空白と AVAV を打つ。空白の送り（11pt）は、ふつうの字間で
+    // 半分より詰まって見えるが、空白は何も描かないので、行は編集できるまま
+    const e = open("BT /F1 40 Tf 20 100 Td [(A) 200 (V) 200 (A) 200 (V)] TJ ET", { 10: "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>" }, "<< /Font << /F1 10 0 R >> >>");
+    expect(e.page(0).lines.map((l) => l.locked)).toEqual([null]);
+    const end = e.page(0).lines[0]!.elements.length;
+    expect(e.page(0).edit({ line: 0, index: end }, { line: 0, index: end }, " AVAV")).toMatchObject({ changed: true });
+    expect(e.page(0).lines.map((l) => [lineText(l), l.locked])).toEqual([["AVAV AVAV", null]]);
+  });
 });
 
 describe("the usual letter spacing of lines", () => {

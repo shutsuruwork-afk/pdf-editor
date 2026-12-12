@@ -317,8 +317,12 @@ export function editableLine(text: Pick<PageText, "chars" | "executions" | "comp
  */
 function crowded(elements: readonly LineElement[]): boolean {
   const usual = usualLead(elements);
-  return usual < 0 && elements.some((e) => e.kind === "cell" && !e.blank && e.advance > 0 && e.advance + usual < 0.5 * e.advance);
+  // 空白の字は何も描かないので、詰まっても重ならない（字詰めの強い行に打った空白で、行に鍵をかけていた：
+  // text_layer_kerning の "AVAV" の後ろの空白。送り 11pt に、行のふつうの字間 −8pt）
+  return usual < 0 && elements.some((e) => e.kind === "cell" && !e.blank && !WHITESPACE_TEXT.test(e.text) && e.advance > 0 && e.advance + usual < 0.5 * e.advance);
 }
+
+const WHITESPACE_TEXT = /^\s+$/u;
 
 /**
  * 字の送り幅が、文書から決まるか。単純フォントは /Widths（か標準14書体の表）にあるコード。合成フォントは /W になければ
