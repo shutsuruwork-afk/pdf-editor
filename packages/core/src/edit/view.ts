@@ -62,6 +62,12 @@ export interface ViewSheets {
    * 同じ所にある（位置では、比べられない）
    */
   readonly flowing: readonly boolean[];
+  /**
+   * ページごとの、字だけか：続きのページ（1 から）で、載っているのが字の行だけ（図形・画像・注釈がなく、ページの地も
+   * ない）。字だけのページは、画面が、描き直しを待たずに、行の字形から描ける（足されたばかりのページ・打っている
+   * 途中のページ）。元のページ（0）は、いつも false
+   */
+  readonly plain: readonly boolean[];
 }
 
 type ViewFont = Parameters<typeof textSpacePath>[0];
@@ -279,15 +285,15 @@ export function caretRoom(page: ParagraphPage, pos: Position, encoders: FontEnco
     for (let step = fit / 2; step >= 1 && fit < ROOM_PROBES; step /= 2) if (fits(fit + step)) fit += step;
     return fit;
   };
+  // 行の中の編集（PageEditor.replace と同じ計画・同じ確かめ）：伸びた行の字が、ページの外へ出るなら、断られる
+  const within = pos.index >= 0 && pos.index <= line.elements.length;
+  const lineAnchor = within ? inferAnchor(page.layout, line.line, page.bounds) : "start";
+  const stays = (k: number): boolean => {
+    if (!within) return true;
+    const p = planLineEdit(page.text.chars, line, { from: pos.index, to: pos.index, text: probe.repeat(k) }, encoders, lineAnchor);
+    return !(p.changed && p.rejected.length === 0 && lineLeaves(page, line, p.span, p.was, lineLift(page, pos.line)));
+  };
   if (base.problem) {
-    // 行の中の編集（PageEditor.replace と同じ計画・同じ確かめ）：伸びた行の字が、ページの外へ出るなら、断られる
-    const within = pos.index >= 0 && pos.index <= line.elements.length;
-    const lineAnchor = within ? inferAnchor(page.layout, line.line, page.bounds) : "start";
-    const stays = (k: number): boolean => {
-      if (!within) return true;
-      const p = planLineEdit(page.text.chars, line, { from: pos.index, to: pos.index, text: probe.repeat(k) }, encoders, lineAnchor);
-      return !(p.changed && p.rejected.length === 0 && lineLeaves(page, line, p.span, p.was, lineLift(page, pos.line)));
-    };
     const fit = most(stays);
     return { limit: fit * advance, anchor: "start", ...(fit < ROOM_PROBES ? { full: true } : {}) };
   }
@@ -297,8 +303,15 @@ export function caretRoom(page: ParagraphPage, pos: Position, encoders: FontEnco
   /** k 字を足しても、キャレットの行が伸びるだけか（寄せ方も決める） */
   const fits = (k: number): boolean => {
     const p = plan(probe.repeat(k));
+    if (p.problem) {
+      // 足すと、段落として組み直せなくなる（折り返した行が、切り抜きの外へ出る…）：編集は、行の中の編集に替わり、
+      // 行が、その場で伸びる（PageEditor.edit と同じ道）。始まりに寄せた行なら、伸び方は同じ：ページの外へ出る手前まで
+      if (lineAnchor !== "start" || (anchor !== null && anchor !== "start") || !stays(k)) return false;
+      anchor = "start";
+      return true;
+    }
     // （伸びた行の字がページの外へ出る計画は、断られる：幅に入れない）
-    if (p.problem || p.rejected.length > 0 || p.lines.length !== base.lines.length || p.added !== 0 || p.grown) return false;
+    if (p.rejected.length > 0 || p.lines.length !== base.lines.length || p.added !== 0 || p.grown) return false;
     const w = k * advance;
     for (let j = 0; j < p.lines.length; j++) {
       const [a, b] = [p.lines[j]!, base.lines[j]!];
@@ -320,8 +333,12 @@ export function caretRoom(page: ParagraphPage, pos: Position, encoders: FontEnco
     return true;
   };
   const fit = most(fits);
-  /** 幅を1字越えた編集は、足す行が収まらずに断られるか */
-  const full = fit < ROOM_PROBES && lacksRoom(widestPlan((widen) => planParagraphEdit(page, pos, pos, probe.repeat(fit + 1), encoders, 0, widen ? { widen: true } : {})).plan);
+  /**
+   * 幅を1字越えた編集は、断られるか：足す行が収まらない。段落として組み直せなくなる字なら（行の中の編集になる）、
+   * 伸びた行が、ページの外へ出る
+   */
+  const beyond = fit < ROOM_PROBES ? widestPlan((widen) => planParagraphEdit(page, pos, pos, probe.repeat(fit + 1), encoders, 0, widen ? { widen: true } : {})).plan : null;
+  const full = beyond !== null && (beyond.problem ? !stays(fit + 1) : lacksRoom(beyond));
   return { limit: fit * advance, anchor: fit === 0 ? "start" : (anchor ?? "start"), ...(full ? { full: true } : {}) };
 }
 

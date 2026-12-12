@@ -236,5 +236,17 @@ describe("page views", () => {
         expect([e.page(0).lines.map(lineText), e.canUndo], label).toEqual([before, false]);
       }
     }
+    // 矩形でない切り抜きの中の1行：そのままなら、段落として組める（何も足さない計画に、差し支えはない）。頭に字を
+    // 足すと、行の字が動く：切り抜きの中に収まるかを確かめられない（組み直せない：clip）ので、編集は、行の中の編集に
+    // 替わり、行が、その場で伸びる。見本の幅も、同じ道で決める：ページの外へ出る手前まで（14 字）で、次の字は断られる
+    // （前は、足して初めて組み直せなくなる行を、折り返す行として見本を作り、断られる字を先に映していた：issue1453）
+    const windowed = `q 390 690 m 600 690 l 600 704 l 390 706 l h W n BT /F2 10 Tf 400 700 Td (aaaa bbbb cccc dddd eeee) Tj ET Q`;
+    const e = open(windowed, { 11: HELVETICA }, paraResources);
+    const p = e.page(0);
+    const at = { line: 0, index: 0 };
+    const room = caretRoom(p, at, e.encoders, "a", adv)!;
+    expect([Math.floor(room.limit / adv + 1e-9), room.anchor, room.full], JSON.stringify(room)).toEqual([14, "start", true]);
+    expect(open(windowed, { 11: HELVETICA }, paraResources).page(0).edit(at, at, "a".repeat(14))).toMatchObject({ changed: true });
+    expect(e.page(0).edit(at, at, "a".repeat(15))).toMatchObject({ changed: false, refused: "room", outside: true, grown: true });
   });
 });

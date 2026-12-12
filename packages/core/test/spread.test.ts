@@ -74,6 +74,41 @@ describe("a page continued on a page added after it", () => {
     expect(page.paragraphs.map((p) => p.length)).toEqual([4, 1]);
   });
 
+  it("tells the screen what it can show at once: an edit that moved nothing but lines of text, and a page of text alone", () => {
+    // 続きのページへ行ったのは、字の行だけ：画面は、元のページの行を消して描き、続きのページを、行の字形から描ける
+    // （描き直しを待たない）。かたまり（moved）では、言い表さない
+    const editor = open(CONTENT);
+    const r = insert(editor, "nnnn oo", " pppp qqqq rrrr ssss", 7);
+    expect(r).toMatchObject({ changed: true, sheets: { before: 1, after: 2 } });
+    expect([r.scattered, r.moved]).toEqual([undefined, undefined]);
+    expect(editor.page(0).sheets()).toMatchObject({ lines: [0, 0, 0, 0, 1], plain: [false, true] });
+    // 分けたページの上で打つ・消す編集も、同じ。消してページが戻る編集も
+    const typed = insert(editor, "Last line", "x", 9);
+    expect([typed.changed, typed.scattered]).toEqual([true, undefined]);
+    const now = editor.page(0);
+    const back = now.edit(find(now, "nnnn oo", 7), find(now, "ssss", 4), "");
+    expect(back).toMatchObject({ changed: true, sheets: { before: 2, after: 1 } });
+    expect(back.scattered).toBeUndefined();
+    expect(editor.page(0).sheets()).toBeNull();
+    // 残る行と、出ていく行：元のページに残って動く分だけを、かたまりで返す（下の端は、残る行のいちばん下。出ていく
+    // 行は、かたまりに入れない：画面は、その字を消して、続きのページに描く）
+    const two = open(`${stack(100, 84, BODY)} BT /F2 10 Tf 100 36 Td (Next line) Tj 0 -24 Td (Last line) Tj ET`);
+    const sent = insert(two, "nnnn oo", " pppp qqqq rrrr ssss", 7);
+    expect(sent).toMatchObject({ changed: true, added: 1, sent: 12, sheets: { before: 1, after: 2 } });
+    expect(sent.scattered).toBeUndefined();
+    expect(saved(two)).toEqual([["84:aaaa bbbb cccc dddd eeee", "72:ffff gggg hhhh iiiiiii", "60:kkkk llll mmmm nnnn oo", "48:pppp qqqq rrrr ssss", "24:Next line"], ["84:Last line"]]);
+    // かたまりは「Next line」の行（44〜34）だけ：その下の「Last line」（20〜10）は、続きのページへ行く
+    expect(sent.moved?.map((m) => [m.quad.map((p) => p.map(round)), m.by.map(round)])).toEqual([[[[100, 44], [154, 44], [154, 34], [100, 34]], [0, -12]]]);
+    // 罫線も一緒に続きのページへ行く：字の行のほかに、見えるものが動いた。描き直すまで、その後の画は作れない
+    const ruled = open(`${CONTENT} 0.5 w 100 7 m 244 7 l S`);
+    expect(insert(ruled, "nnnn oo", " pppp qqqq rrrr ssss", 7)).toMatchObject({ changed: true, scattered: true, sheets: { before: 1, after: 2 } });
+    expect(ruled.page(0).sheets()?.plain).toEqual([false, false]);
+    // ページの地のあるページ：続きのページにも、地が載る（字だけではない）
+    const grounded = open(`0.9 0.9 1 rg 0 0 600 800 re f ${CONTENT}`);
+    expect(insert(grounded, "nnnn oo", " pppp qqqq rrrr ssss", 7)).toMatchObject({ changed: true, sheets: { before: 1, after: 2 } });
+    expect(grounded.page(0).sheets()?.plain).toEqual([false, false]);
+  });
+
   it("finds a line on the page it stands on, and steps between the pages along the rows that continue", () => {
     // 2ページ：どちらにも、同じ所に柱とページ番号（272）。1ページ目の段落（332 から）を、柱の上まで伸ばし、次の行を
     // 続きのページへ送る

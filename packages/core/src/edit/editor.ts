@@ -1292,7 +1292,16 @@ export class PageEditor {
           const p = linePoint(l, (l.stops[0]! + l.stops[l.stops.length - 1]!) / 2, l.baseline);
           return p[0] * n[0] + p[1] * n[1] < cut + 0.25 * l.line.size;
         });
-        this.sheetView = { lines, vectors: spread.offsets.map((_, k) => this.sheetVector(k)), flowing };
+        // 字だけのページ：図形・画像・注釈が1つも載らず、ページの地もない、続きのページ
+        const ground = pageGround(this.real, spread.body, n, this.editor.authoredBodyOf(this.index)?.lines ?? [], { shape: (i) => at.shape(i) > 0, image: (i) => at.image(i) > 0 });
+        const busy = new Set<number>();
+        this.real.shapes.forEach((_, i) => busy.add(at.shape(i)));
+        this.real.images.forEach((_, i) => busy.add(at.image(i)));
+        // 外観のないリンクは、範囲だけ（何も描かない）：数えない
+        this.annotations().forEach((a, i) => (a.visible && (a.drawn || a.subtype !== "Link") ? busy.add(at.annotation(i)) : busy));
+        const grounded = ground.shapes.size + ground.images.size > 0;
+        const plain = spread.offsets.map((_, k) => k > 0 && !grounded && !busy.has(k));
+        this.sheetView = { lines, vectors: spread.offsets.map((_, k) => this.sheetVector(k)), flowing, plain };
       }
     }
     return this.sheetView;

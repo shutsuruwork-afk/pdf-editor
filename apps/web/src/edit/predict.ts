@@ -37,9 +37,12 @@ export function predictTyping(real: Snapshot, view: PageView, palette: CaretPale
   if (sel.page !== view.index || palette.page !== view.index || palette.line !== sel.focus.line) return null;
   const echo = real.echo && real.echo.page === view.index ? real.echo : null;
   const L = sel.focus.line;
-  // ページを分けてあるページ：映しは、1つのページ（枠）の画の上に描く。前の映しが別のページのものなら、予測しない
+  // ページを分けてあるページ：映しは、1つのページ（枠）の画の上に描く。前の映しが別のページのものなら、予測しない。
+  // 字だけの続きのページ（ViewSheets.plain）の行は、画面が、行の字形から描く（映しは要らない）：予測の行に置き換えた
+  // 写しを渡すだけ
   const sheet = view.sheetOf(L);
-  if (echo && echo.sheet !== sheet) return null;
+  const live = sheet > 0 && view.sheets?.plain[sheet] === true;
+  if (!live && echo && echo.sheet !== sheet) return null;
   const line = view.lines[L];
   if (!line || line.locked) return null;
   const templates = new Map(palette.chars);
@@ -161,15 +164,18 @@ export function predictTyping(real: Snapshot, view: PageView, palette: CaretPale
   fresh.delete(oldKey);
   fresh.set(lineKey(predicted), revision);
   const cover: EchoCover = { born: born ?? -1, revision, quad: lineQuad(line), glyphs: glyphsOf(view, cells) };
-  const predictedEcho: Echo = {
-    page: view.index,
-    sheet,
-    since: echo?.since ?? real.revision,
-    fresh,
-    covers: [...(echo?.covers ?? []), cover],
-    moves: echo?.moves ?? [],
-    marks: echo?.marks ?? [],
-  };
+  const predictedEcho: Echo = live
+    ? // 字形から描くページ：映しは、前のもの（元のページの、まだ画に届いていない操作）のまま。なければ、空の映し
+      (echo ?? { page: view.index, sheet, since: real.revision, fresh: new Map(), covers: [], moves: [], marks: [] })
+    : {
+        page: view.index,
+        sheet,
+        since: echo?.since ?? real.revision,
+        fresh,
+        covers: [...(echo?.covers ?? []), cover],
+        moves: echo?.moves ?? [],
+        marks: echo?.marks ?? [],
+      };
   const caret = { line: L, index: at + added.length };
   return {
     snapshot: { ...real, selection: { page: view.index, anchor: caret, focus: caret }, ghost: null, echo: predictedEcho, dirty: true, predicted: added.length },

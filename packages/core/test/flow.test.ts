@@ -333,8 +333,9 @@ describe("sending what follows a paragraph", () => {
     const r = insert(editor, "nnnn oo", " pppp qqqq rrrr ssss", 7);
     expect(r).toMatchObject({ changed: true, added: 1, overlap: false, sheets: { before: 1, after: 2 } });
     expect([r.held, r.outside, r.refused]).toEqual([undefined, undefined, undefined]);
-    // ページをまたいで動いたものは、かたまり（moved）で言い表せない：画面は、映さずに描き直す
-    expect([r.moved, r.scattered]).toEqual([undefined, true]);
+    // ページを分けた編集は、かたまり（moved）で言い表さない。動いた・ページの変わったものが字の行だけなら、画面は、
+    // 行ごとに消して描ける（scattered は付かない：test/spread.test.ts の「tells the screen what it can show at once」）
+    expect([r.moved, r.scattered]).toEqual([undefined, undefined]);
     const top = ["60:aaaa bbbb cccc dddd eeee", "48:ffff gggg hhhh iiiiiii", "36:kkkk llll mmmm nnnn oo"];
     expect(saved(editor)).toEqual([[...top, "24:pppp qqqq rrrr ssss"], ["60:Last line"]]);
     // 編集器は、元のページを、縦に続く1枚として見せる：元のページの数は、変わらない

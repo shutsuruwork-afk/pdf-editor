@@ -154,7 +154,7 @@ const SIMILAR_KEY = "pdf-editor.similar";
 /** 即時の映しがあるときに、最後の編集から描き直しまで待つ時間（ms） */
 const ECHO_WAIT = 350;
 
-const IDLE: Snapshot = { revision: 0, selection: null, ghost: null, notice: null, canUndo: false, canRedo: false, dirty: false, echo: null };
+const IDLE: Snapshot = { revision: 0, selection: null, ghost: null, notice: null, canUndo: false, canRedo: false, dirty: false, echo: null, divided: [] };
 const noSubscription = () => () => {};
 const idle = () => IDLE;
 
@@ -351,7 +351,7 @@ function Workspace({ worker, info, password, name, source, onDirty }: { worker: 
               </p>
             )}
           </div>
-          <PdfView data={view.data} password={password} pages={pages} source={worker} revision={view.revision} overlay={session ? overlay : undefined} />
+          <PdfView data={view.data} password={password} pages={pages} source={worker} revision={view.revision} ahead={session ? snap.divided : undefined} overlay={session ? overlay : undefined} />
         </>
       )}
     </main>

@@ -328,6 +328,55 @@ export function drawEcho(editor: PageView, echo: Echo, geometry: PageGeometry): 
   };
 }
 
+/**
+ * 字だけの続きのページ（ViewSheets.plain）の sheet 枚目を、行の字形から描く：そのページに載る行の字形（塗りの色ごと。
+ * 表示の座標。geometry は、その枚のずれを引いたもの）。足されたばかりのページ・打っている途中のページを、描き直しが
+ * 届くまで、これで見せる（紙の色の上に、字だけ：ページには、ほかに何も載っていない）。確かに描けなければ null：
+ * 字が届いていない・塗り以外の描き方・半透明・字形や色の分からない字
+ */
+export function drawSheet(view: PageView, sheet: number, geometry: PageGeometry): readonly { readonly d: string; readonly fill: string }[] | null {
+  if (!view.sheets?.plain[sheet]) return null;
+  const [a, b, c, d, e, f] = geometry.toView;
+  const toView = (p: Vector): Vector => [a * p[0] + c * p[1] + e, b * p[0] + d * p[1] + f];
+  const key = geometry.toView.join(" ");
+  const byColor = new Map<string, string>();
+  for (const [l, line] of view.lines.entries()) {
+    if (view.sheetOf(l) !== sheet) continue;
+    for (const [k, element] of line.elements.entries()) {
+      if (element.kind !== "cell") continue;
+      const chars = view.cellChars(l, k);
+      if (!chars) return null;
+      for (const ch of chars) {
+        if (ch.hidden) continue;
+        if (ch.renderMode !== 0 || ch.fillAlpha < 1) return null;
+        const path = view.outline(ch);
+        if (!path) {
+          if (ch.text.trim() === "") continue;
+          return null;
+        }
+        const color = cssColor(ch.fill);
+        if (color === null) return null;
+        const made = madePath(key, `g${ch.outline}|${ch.matrix.join(" ")}`, () => {
+          const [ma, mb, mc, md, me, mf] = ch.matrix;
+          const at = (x: number, y: number) => {
+            const v = toView([ma * x + mc * y + me, mb * x + md * y + mf]);
+            return `${v[0].toFixed(2)} ${v[1].toFixed(2)}`;
+          };
+          let out = "";
+          for (const s of path) {
+            if (s.op === "move") out += `M${at(s.x, s.y)}`;
+            else if (s.op === "line") out += `L${at(s.x, s.y)}`;
+            else out += `C${at(s.x1, s.y1)} ${at(s.x2, s.y2)} ${at(s.x, s.y)}`;
+          }
+          return out;
+        });
+        byColor.set(color, (byColor.get(color) ?? "") + made);
+      }
+    }
+  }
+  return [...byColor].map(([fill, d]) => ({ d, fill }));
+}
+
 /** 点 p が、四角形 quad（順に並んだ4点）の中にあるか */
 function inside(quad: readonly Vector[], p: Vector): boolean {
   let sign = 0;

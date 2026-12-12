@@ -1641,6 +1641,8 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
   const stretchedShapes = new Map<number, { level: number; by: number }>();
   const borneLines = new Map<number, number>();
   const movedBlocks: MovedBlock[] = [];
+  /** movedBlocks と同じ並びの、かたまりの層・範囲・動く長さ（ページを分けたとき、元のページに残る分に切るのに使う） */
+  const blockParts: { tier: Flow["tiers"][number]; cell: { readonly s0: number; readonly s1: number; readonly t0: number; readonly t1: number }; shift: number }[] = [];
   /** いちばん長く送った長さ（行・注釈） */
   let sent = 0;
   let stop: FlowStop | null = null;
@@ -1677,6 +1679,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     stretchedShapes.clear();
     borneLines.clear();
     movedBlocks.length = 0;
+    blockParts.length = 0;
     [sent, stop, settledBottom, flowColumn, flowed, scattered, paged] = [0, null, null, [columnStart, columnEnd], null, false, null];
   };
   /**
@@ -1985,6 +1988,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
       for (const i of tier.borne) sendLine(i, true);
       if (shift === 0) return;
       for (const c of tier.cells) {
+        blockParts.push({ tier, cell: c, shift });
         movedBlocks.push({
           quad: [point2(d, n, c.s0, c.t0), point2(d, n, c.s1, c.t0), point2(d, n, c.s1, c.t1), point2(d, n, c.s0, c.t1)],
           by: [shift * n[0], shift * n[1]],
@@ -2077,6 +2081,14 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
       return Math.abs(v) > tiny ? v : 0;
     };
     const at = { lines: new Map<number, number>(), shapes: new Map<number, number>(), images: new Map<number, number>(), annotations: new Map<number, number>(), carriers: new Map<number, number>() };
+    /**
+     * 字の行のほかに、見えるもの（図形・画像の運び手、見える注釈）の、載るページが変わった・続きのページの上で動いた。
+     * 画面は、字の行なら、消して描ける（元のページ）・字形から描ける（字だけの続きのページ）が、ほかのものは、描き
+     * 直すまで、その後の画を作れない（下の scattered）。元のページの上で、かたまりごと動くものは、画のまま移せる
+     */
+    let besides = false;
+    /** 画面に何かを描く注釈（外観のないリンクは、範囲だけ：何も描かない） */
+    const shown = (a: { readonly visible: boolean; readonly drawn?: boolean; readonly subtype?: string }) => a.visible && (a.drawn !== false || a.subtype !== "Link");
     const rowsAt = new Map<Row, number>();
     const linesBy = new Map<number, { by: number; sheet: number }>();
     const moves = { annotations: new Map<number, readonly [number, number]>(), graphics: new Map<number, readonly [number, number]>() };
@@ -2202,6 +2214,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
           if (!c.movable || (window && whole && (v > 0 ? v > window[1] - whole[1] + fit : -v > whole[0] - window[0] + fit))) return false;
           moves.graphics.set(k, [v * n[0], v * n[1]]);
         }
+        if (sheet !== from || (v !== 0 && sheet > 0)) besides = true;
         at.carriers.set(k, sheet);
         for (const i of c.shapes) at.shapes.set(i, sheet);
         for (const i of c.images) at.images.set(i, sheet);
@@ -2251,6 +2264,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
           if (!a.movable) return false;
           moves.annotations.set(i, [v * n[0], v * n[1]]);
         }
+        if ((sheet !== from || (v !== 0 && sheet > 0)) && shown(a)) besides = true;
         at.annotations.set(i, sheet);
         return true;
       };
@@ -2283,9 +2297,50 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     // すべてが元のページに収まり、前からも分けていなければ、ページでの動きは、1枚の上の動きそのもの
     if (pages.cuts.length === 0 && !spread) return true;
     paged = { offsets, rows: rowsAt, lines: linesBy, at, moves, graphics, decor: decorAt };
-    // 動いたものを、かたまり（moved）では言い表せない：ページが変わる
-    scattered = true;
+    // ページを分けたページの、画面への知らせ。かたまり（moved）は、元のページ（ずれが 0：1枚の上の動きが、ページの上の
+    // 動き）の上で、残って動く分だけ：かたまりの中の、続きのページへ行くもの・続きのページにあったものは、入れない
+    // （下の端を、元のページに残るもののいちばん下に切る：切った先を、動かないもの――ページ番号――に重ねない）。
+    // ページの変わるものが字の行だけなら、画面は、出ていく行の字を消し、来た行の字を描き（元のページ）、字だけの続きの
+    // ページ（ViewSheets.plain）を、行の字形から描ける。字の行のほかの見えるものが、ページを変えた・続きのページの上で
+    // 動いた・伸びた・作り直した（図形・画像・見える注釈・字に付いた飾り）なら、描き直すまで、その後の画を作れない
+    const annotationsNow = page.annotations?.() ?? [];
+    const redecorated = decorChanges.some((c) => c.decoration.kind === "shape" || (annotationsNow[c.decoration.index] ? shown(annotationsNow[c.decoration.index]!) : true));
+    if (besides || stretchedShapes.size > 0 || redecorated) scattered = true;
+    const staying: MovedBlock[] = [];
+    if (!scattered) {
+      blockParts.forEach(({ tier, cell, shift }, k) => {
+        /** 元のページにあったもののいちばん下（今の位置）と、元のページに残るもののいちばん下（動いた後の位置） */
+        let [was, stay] = [-Infinity, -Infinity];
+        const see = (from: number, to: number, t1: number, by: number) => {
+          if (from !== 0) return;
+          was = Math.max(was, t1);
+          if (to === 0) stay = Math.max(stay, t1 + by);
+        };
+        for (const i of [...tier.lines, ...tier.borne]) {
+          const from = paging.line(i);
+          see(from, at.lines.get(i) ?? from, carryOf(i).t1, carriedLines.get(i) ?? borneLines.get(i) ?? 0);
+        }
+        for (const g of tier.graphics) {
+          const c = graphics?.carriers[g];
+          const box = c ? (c.unbounded ? span(page.bounds) : c.box ? span(c.box) : null) : null;
+          if (!c || !box) continue;
+          const from = c.shapes.length > 0 ? paging.shape(c.shapes[0]!) : c.images.length > 0 ? paging.image(c.images[0]!) : 0;
+          see(from, at.carriers.get(g) ?? from, box[1], dot(carriedGraphics.get(g)));
+        }
+        for (const i of tier.annotations) {
+          const a = annotationsNow[i];
+          if (!a) continue;
+          const from = paging.annotation(i);
+          see(from, at.annotations.get(i) ?? from, span(a.box)[1], dot(carriedAnnotations.get(i)));
+        }
+        const t1 = Math.min(cell.t1, was, stay - shift);
+        if (!(t1 > cell.t0)) return;
+        const block = movedBlocks[k]!;
+        staying.push(t1 === cell.t1 ? block : { ...block, quad: [point2(d, n, cell.s0, cell.t0), point2(d, n, cell.s1, cell.t0), point2(d, n, cell.s1, t1), point2(d, n, cell.s0, t1)] });
+      });
+    }
     movedBlocks.length = 0;
+    movedBlocks.push(...staying);
     return true;
   };
   if (options.flow !== false && Math.abs(after - rest) > tiny && (body !== null || !spread)) {

@@ -77,10 +77,31 @@ async function makeRoom(page: Page, key: "Backspace" | "Delete", n: number): Pro
     await page.waitForSelector(`main[data-revision="${++revision}"]`, { timeout: 30_000 });
   }
   await page.waitForSelector(`[data-page="1"][data-rendered-revision="${revision}"]`, { timeout: 60_000 });
-  await page.waitForSelector(`[data-overlay="1"] [data-echo]`, { state: "detached", timeout: 10_000 });
+  await page.waitForSelector(ANY_ECHO, { state: "detached", timeout: 10_000 });
 }
 
 const median = (v: number[]) => [...v].sort((a, b) => a - b)[Math.floor(v.length / 2)]!;
+
+/**
+ * 1ページ目の、即時の映し：元のページの枠（data-overlay="1"）のものと、編集で足された続きのページの枠（"1.1"…）の
+ * もの（字だけの続きのページは、描き直しが届くまで、行の字形から描く：これも、その版の映し）
+ */
+const echoOf = (revision: number | string) => `[data-overlay="1"] [data-echo="${revision}"], [data-overlay^="1."] [data-echo="${revision}"]`;
+const ANY_ECHO = `[data-overlay="1"] [data-echo], [data-overlay^="1."] [data-echo]`;
+const PREDICTED = `[data-overlay="1"] [data-predicted], [data-overlay^="1."] [data-predicted]`;
+/** 版 revision の映し（どの枠のものも）を囲む矩形。続きのページを、行の字形から描いている枠は、枠の全体 */
+async function echoClip(page: Page, revision: number): Promise<{ x: number; y: number; width: number; height: number } | null> {
+  const boxes = await page.locator(echoOf(revision)).evaluateAll((list) =>
+    list.map((g) => {
+      const r = (g.hasAttribute("data-live") ? g.closest("[data-overlay]")! : g).getBoundingClientRect();
+      return [r.left + window.scrollX, r.top + window.scrollY, r.right + window.scrollX, r.bottom + window.scrollY];
+    }),
+  );
+  const seen = boxes.filter((b) => b[2]! > b[0]! && b[3]! > b[1]!);
+  if (seen.length === 0) return null;
+  const [x0, y0, x1, y1] = [Math.min(...seen.map((b) => b[0]!)), Math.min(...seen.map((b) => b[1]!)), Math.max(...seen.map((b) => b[2]!)), Math.max(...seen.map((b) => b[3]!))];
+  return { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
+}
 
 /**
  * 1ページ目で、行の途中で改行すると後ろの行が送られる段落：その2行目の中ほどの字の原点（PDF の座標）・字の大きさと、
@@ -206,9 +227,9 @@ describe("comfort", () => {
           await page.waitForSelector(`main[data-revision="${before + 1}"]`, { timeout: 30_000 });
           const t1 = Date.now();
           // 見えるまで：即時の映しか、描き直し
-          await page.waitForSelector(`[data-overlay="1"] [data-echo="${before + 1}"], [data-page="1"][data-rendered-revision="${before + 1}"]`, { state: "attached", timeout: 60_000 });
+          await page.waitForSelector(`${echoOf(before + 1)}, [data-page="1"][data-rendered-revision="${before + 1}"]`, { state: "attached", timeout: 60_000 });
           const t2 = Date.now();
-          echoed += (await page.locator(`[data-overlay="1"] [data-echo="${before + 1}"]`).count()) > 0 ? 1 : 0;
+          echoed += (await page.locator(echoOf(before + 1)).count()) > 0 ? 1 : 0;
           if (k > 0) {
             keyRev.push(t1 - t0);
             keyScreen.push(t2 - t0);
@@ -219,15 +240,14 @@ describe("comfort", () => {
       let differs = -1;
       if (t && echoed > 0) {
         const last = await page.evaluate(() => Number(document.querySelector("main")!.getAttribute("data-revision")));
-        const g = page.locator(`[data-overlay="1"] [data-echo="${last}"]`);
-        const clip = (await g.count()) > 0 ? await g.boundingBox() : null;
+        const clip = await echoClip(page, last);
         if (clip) {
           // 点滅するキャレットは比べない
           await page.addStyleTag({ content: "[data-caret] { visibility: hidden !important; }" });
           const shot = async () => (await page.screenshot({ clip })).toString("base64");
           const echoShot = await shot();
           await page.waitForSelector(`[data-page="1"][data-rendered-revision="${last}"]`, { timeout: 60_000 });
-          await page.waitForSelector(`[data-overlay="1"] [data-echo]`, { state: "detached", timeout: 10_000 });
+          await page.waitForSelector(ANY_ECHO, { state: "detached", timeout: 10_000 });
           differs = await differing(page, echoShot, await shot());
         }
       }
@@ -304,11 +324,11 @@ describe("comfort", () => {
       for (let k = 0; k < 3; k++) {
         keys.push(Date.now());
         await page.keyboard.type(t.ch);
-        predicted += (await page.locator(`[data-overlay="1"] [data-predicted]`).count()) > 0 ? 1 : 0;
+        predicted += (await page.locator(PREDICTED).count()) > 0 ? 1 : 0;
         await page.waitForTimeout(150);
       }
       await page.waitForSelector(`[data-page="1"][data-rendered-revision="${before + 3}"]`, { timeout: 60_000 });
-      await page.waitForSelector(`[data-overlay="1"] [data-echo]`, { state: "detached", timeout: 10_000 });
+      await page.waitForSelector(ANY_ECHO, { state: "detached", timeout: 10_000 });
       await page.waitForTimeout(500);
       await cdp.send("Page.stopScreencast");
       if (process.env.PREDICT_DEBUG_DIR) {
@@ -403,64 +423,71 @@ describe("comfort", () => {
   }, 1_800_000);
 
   it("does not show ahead a typed character that is refused for want of room", async () => {
-    // 小さなページ（200 × 50pt）の1行の頭に打っていくと、終わりの語が折り返す所で、足す行がページの外へ出る：編集は
-    // 断られる（docs/decisions.md の「収まらない編集は断る」）。断られる字は、予測の映しに出さない（出すと、打った字が
-    // 見えてから消える。core の caretRoom の full）。それまでの字は、予測で映る。行の頭に打つ：折り返すのが終わりの語
-    // なので、断られなければ、打った字は予測で映る所（行の終わりに打つと、打った字の語ごと折り返すので、予測しない）
-    const file = "issue2931.pdf";
-    const NOTICE = "行が増えると、ページの外にはみ出すため、編集しませんでした。";
-    const data = readFileSync(join(pdfDir, file));
-    const t = (await target(new Uint8Array(data), "start", 1))!;
-    expect(t.clear).toBe(0);
-    const s = await openApp(app, { width: 1100, height: 900 });
-    const page = s.page;
-    await upload(page, file, data);
-    await waitRendered(page, 1);
-    await page.getByText("文字をクリックすると、その行を書き換えられます").waitFor({ timeout: 60_000 });
-    const box = (await slot(page, 1).boundingBox())!;
-    const [x0, , x1, y1] = t.bounds;
-    const scale = box.width / (x1! - x0!);
-    await page.mouse.click(box.x + (t.x - x0! + t.size * 0.2) * scale, box.y + (y1! - t.y - t.size * 0.3) * scale);
-    await page.waitForSelector("[data-caret]", { state: "attached", timeout: 10_000 });
-    await page.keyboard.press("Home");
-    // 予測の映しが出たかを、画面の変化のたびに見る（打鍵ごとに数え直す）
-    await page.evaluate(() => {
-      const w = window as unknown as { __ahead: number };
-      w.__ahead = 0;
-      new MutationObserver(() => {
-        if (document.querySelector('[data-overlay="1"] [data-predicted]')) w.__ahead++;
-      }).observe(document.body, { subtree: true, childList: true, attributes: true });
-    });
-    const revision = () => page.evaluate(() => Number(document.querySelector("main")!.getAttribute("data-revision")));
-    let [typed, ahead] = [0, 0];
-    let refused: { ahead: number; revision: number; before: number } | null = null;
-    for (let k = 0; k < 16 && !refused; k++) {
-      // 見本（キャレットの書体の字と、折り返さない幅）が届くのを待つ
-      await page.waitForTimeout(300);
-      const before = await revision();
-      await page.evaluate(() => ((window as unknown as { __ahead: number }).__ahead = 0));
-      await page.keyboard.type(t.ch);
-      const outcome = await (
-        await page.waitForFunction(
-          ([rev, text]) => (Number(document.querySelector("main")!.getAttribute("data-revision")) > rev! ? "typed" : document.body.innerText.includes(text as string) ? "refused" : false),
-          [before, NOTICE] as const,
-          { timeout: 30_000 },
-        )
-      ).jsonValue();
-      const shown = await page.evaluate(() => (window as unknown as { __ahead: number }).__ahead);
-      if (outcome === "typed") {
-        typed++;
-        ahead += shown > 0 ? 1 : 0;
-        await page.waitForSelector(`[data-page="1"][data-rendered-revision="${before + 1}"]`, { timeout: 60_000 });
-        await page.waitForSelector(`[data-overlay="1"] [data-echo]`, { state: "detached", timeout: 10_000 });
-      } else refused = { ahead: shown, revision: await revision(), before };
+    // 行の頭に打っていくと、ある字で、編集が断られる（docs/decisions.md の「収まらない編集は断る」）。断られる字は、
+    // 予測の映しに出さない（出すと、打った字が見えてから消える。core の caretRoom の full）。それまでの字は、予測で
+    // 映る。行の頭に打つ：折り返すのが終わりの語なので、断られなければ、打った字は予測で映る所（行の終わりに打つと、
+    // 打った字の語ごと折り返すので、予測しない）。2つの断られ方：
+    // - issue1453：切り抜きの中の1行。足すと、段落として組み直せなくなり、行が、その場で伸びる：ページの外へ出る字が
+    //   断られる。入る字は、どれも予測で映る（all）
+    // - 160F-2019：書式の欄の中の行（伸ばせない囲みの中）。終わりの語が折り返す所で、足す行が、下のものに重なる。
+    //   入る字のうち、語の間を詰めて入る字などは、予測しないことがある（予測できなければ、答えを待つ）
+    // 前は、小さなページの1行（issue2931：足す行がページの外へ出る）で測っていた：今は、ページを足して通る
+    const NOTICE = "編集しませんでした";
+    for (const [file, all] of [["issue1453.pdf", true], ["160F-2019.pdf", false]] as const) {
+      const data = readFileSync(join(pdfDir, file));
+      const t = (await target(new Uint8Array(data), "start", 1))!;
+      expect(t.clear).toBe(0);
+      const s = await openApp(app, { width: 1100, height: 900 });
+      const page = s.page;
+      await upload(page, file, data);
+      await waitRendered(page, 1);
+      await page.getByText("文字をクリックすると、その行を書き換えられます").waitFor({ timeout: 60_000 });
+      const box = (await slot(page, 1).boundingBox())!;
+      const [x0, , x1, y1] = t.bounds;
+      const scale = box.width / (x1! - x0!);
+      await page.mouse.click(box.x + (t.x - x0! + t.size * 0.2) * scale, box.y + (y1! - t.y - t.size * 0.3) * scale);
+      await page.waitForSelector("[data-caret]", { state: "attached", timeout: 10_000 });
+      await page.keyboard.press("Home");
+      // 予測の映しが出たかを、画面の変化のたびに見る（打鍵ごとに数え直す）
+      await page.evaluate(() => {
+        const w = window as unknown as { __ahead: number };
+        w.__ahead = 0;
+        new MutationObserver(() => {
+          if (document.querySelector('[data-overlay=\"1\"] [data-predicted], [data-overlay^=\"1.\"] [data-predicted]')) w.__ahead++;
+        }).observe(document.body, { subtree: true, childList: true, attributes: true });
+      });
+      const revision = () => page.evaluate(() => Number(document.querySelector("main")!.getAttribute("data-revision")));
+      let [typed, ahead] = [0, 0];
+      let refused: { ahead: number; revision: number; before: number } | null = null;
+      for (let k = 0; k < 16 && !refused; k++) {
+        // 見本（キャレットの書体の字と、折り返さない幅）が届くのを待つ
+        await page.waitForTimeout(300);
+        const before = await revision();
+        await page.evaluate(() => ((window as unknown as { __ahead: number }).__ahead = 0));
+        await page.keyboard.type(t.ch);
+        const outcome = await (
+          await page.waitForFunction(
+            ([rev, text]) => (Number(document.querySelector("main")!.getAttribute("data-revision")) > rev! ? "typed" : document.body.innerText.includes(text as string) ? "refused" : false),
+            [before, NOTICE] as const,
+            { timeout: 30_000 },
+          )
+        ).jsonValue();
+        const shown = await page.evaluate(() => (window as unknown as { __ahead: number }).__ahead);
+        if (outcome === "typed") {
+          typed++;
+          ahead += shown > 0 ? 1 : 0;
+          await page.waitForSelector(`[data-page="1"][data-rendered-revision="${before + 1}"]`, { timeout: 60_000 });
+          await page.waitForSelector(ANY_ECHO, { state: "detached", timeout: 10_000 });
+        } else refused = { ahead: shown, revision: await revision(), before };
+      }
+      expect(s.problems).toEqual([]);
+      await s.context.close();
+      // 入る字は、予測で映った（この文書で、予測が働いている）。断られた字は、映らず、文書も変わらない
+      expect(typed, file).toBeGreaterThan(0);
+      if (all) expect(ahead, file).toBe(typed);
+      else expect(ahead, file).toBeGreaterThan(0);
+      expect(refused, file).toEqual({ ahead: 0, revision: refused?.before, before: refused?.before });
     }
-    expect(s.problems).toEqual([]);
-    await s.context.close();
-    // 入る字は、予測で映った（この文書で、予測が働いている）。断られた字は、映らず、文書も変わらない
-    expect(typed).toBeGreaterThan(0);
-    expect(ahead).toBe(typed);
-    expect(refused).toEqual({ ahead: 0, revision: refused?.before, before: refused?.before });
   }, 600_000);
 
   it("measures a line break that sends on the lines that follow", async () => {
@@ -500,9 +527,9 @@ describe("comfort", () => {
       await page.keyboard.press("Enter");
       await page.waitForSelector(`main[data-revision="${before + 1}"]`, { timeout: 30_000 });
       const t1 = Date.now();
-      await page.waitForSelector(`[data-overlay="1"] [data-echo="${before + 1}"], [data-page="1"][data-rendered-revision="${before + 1}"]`, { state: "attached", timeout: 60_000 });
+      await page.waitForSelector(`${echoOf(before + 1)}, [data-page="1"][data-rendered-revision="${before + 1}"]`, { state: "attached", timeout: 60_000 });
       const t2 = Date.now();
-      const echoed = (await page.locator(`[data-overlay="1"] [data-echo="${before + 1}"]`).count()) > 0;
+      const echoed = (await page.locator(echoOf(before + 1)).count()) > 0;
       // ページの見えている所の全体で比べる（送った行は、打った所から離れた所にある）
       const clip = { x: box.x, y: box.y, width: box.width, height: Math.min(box.height, 1400 - box.y) };
       const shot = async () => (await page.screenshot({ clip })).toString("base64");
@@ -514,7 +541,7 @@ describe("comfort", () => {
       });
       const long: number[] = await page.evaluate(() => (window as unknown as { __long: [number, number][] }).__long.map((e) => e[1]));
       await page.waitForSelector(`[data-page="1"][data-rendered-revision="${before + 1}"]`, { timeout: 60_000 });
-      await page.waitForSelector(`[data-overlay="1"] [data-echo]`, { state: "detached", timeout: 10_000 });
+      await page.waitForSelector(ANY_ECHO, { state: "detached", timeout: 10_000 });
       const differs = echoShot ? await differing(page, echoShot, await shot()) : -1;
       // 続けて、字を打ち、その字と改行を消す（送った行が戻る）：描き直しが届く前に重ねた映しも、描き直しと同じに見える
       let last = before + 1;
@@ -523,9 +550,9 @@ describe("comfort", () => {
         else await page.keyboard.press(key);
         await page.waitForSelector(`main[data-revision="${++last}"]`, { timeout: 30_000 });
       }
-      const again = (await page.locator(`[data-overlay="1"] [data-echo="${last}"]`).count()) > 0 ? await shot() : null;
+      const again = (await page.locator(echoOf(last)).count()) > 0 ? await shot() : null;
       await page.waitForSelector(`[data-page="1"][data-rendered-revision="${last}"]`, { timeout: 60_000 });
-      await page.waitForSelector(`[data-overlay="1"] [data-echo]`, { state: "detached", timeout: 10_000 });
+      await page.waitForSelector(ANY_ECHO, { state: "detached", timeout: 10_000 });
       const differsAgain = again ? await differing(page, again, await shot()) : -1;
       rows.push([file, t.moved, t1 - t0, t2 - t0, echoed ? "yes" : "no", differs < 0 ? "-" : `${(differs * 100).toFixed(2)}%`, Math.round(parts.edit ?? 0), Math.round(parts.echo ?? 0), `${Math.round(Math.max(0, ...long))}/${Math.round(long.reduce((a, b) => a + b, 0))}`, differsAgain < 0 ? "-" : `${(differsAgain * 100).toFixed(2)}%`].join("\t"));
       expect(s.problems).toEqual([]);

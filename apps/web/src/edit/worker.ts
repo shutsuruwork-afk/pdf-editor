@@ -89,8 +89,8 @@ function info(d: PdfDocument): DocInfo {
 }
 
 /**
- * ページの今の写し（読めないページは null）。字は、映し（Snapshot.echo）で描く行と、キャレット（選択が1点）の行の
- * 字だけ：画面が字を使うのは映し（打った字を先に映す予測も：predict.ts）だけで、大きなページ（1万字）の字を編集の
+ * ページの今の写し（読めないページは null）。字は、映し（Snapshot.echo）で描く行と、キャレット（選択が1点）の行と、
+ * 字だけの続きのページの行の字だけ：画面が字を使うのは映し（打った字を先に映す予測も：predict.ts）だけで、大きなページ（1万字）の字を編集の
  * たびに送ると、受け取るだけで画面が固まる
  */
 function viewOf(index: number): PageViewData | null {
@@ -104,6 +104,14 @@ function viewOf(index: number): PageViewData | null {
   const only = fresh ? page.lines.flatMap((l, i) => (fresh.has(lineKey(l)) ? [i] : [])) : [];
   const caret = selection?.page === index && samePosition(selection.anchor, selection.focus) ? selection.focus.line : -1;
   if (caret >= 0 && !only.includes(caret)) only.push(caret);
+  // 字だけの続きのページ（ViewSheets.plain）の行：画面は、描き直しが届くまで、そのページを、行の字形から描く
+  const sheets = page.sheets();
+  if (sheets?.plain.some((x) => x)) {
+    const have = new Set(only);
+    sheets.lines.forEach((k, i) => {
+      if (k > 0 && sheets.plain[k] && !have.has(i)) only.push(i);
+    });
+  }
   const known = sent.get(index);
   // 同じ編集器の写しに、要る行の字が入っていれば、送り直さない
   if (known && known.editor === page && only.every((l) => known.lines.has(l))) return known.view;

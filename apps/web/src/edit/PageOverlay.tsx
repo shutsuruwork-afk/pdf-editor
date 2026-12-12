@@ -5,7 +5,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { EditableLine, Vector } from "@pdf-editor/core";
 import type { PageGeometry } from "../view/PdfView";
-import { drawEcho, paintEcho, warmColors } from "./echo";
+import { drawEcho, drawSheet, paintEcho, warmColors } from "./echo";
 import { timed } from "../perf";
 import { PageView, type SessionClient } from "./client";
 import { ordered } from "./lines";
@@ -79,8 +79,21 @@ export function PageOverlay({ session, page, sheet, geometry: frame }: Props) {
     return { sheet: other, point: [(d * (x - oe) - c * (y - of)) / det, (a * (y - of) - b * (x - oe)) / det] };
   };
 
+  // 字だけの続きのページ（足されたばかりのページ・打っている途中のページ）：ページの画が今の版でない間は、行の字形から
+  // 描いて見せる（紙の色の上に、字だけ。古い画は、隠れる）。予測の行も、ここに出る
+  const liveView = sheet > 0 && (geometry.rendered === null || geometry.rendered < snap.revision || !!snap.predicted) ? tall : null;
+  const plain = liveView?.sheets?.plain[sheet] === true;
+  const live = useMemo(
+    () => (liveView && plain ? timed("echo", () => drawSheet(liveView, sheet, geometry)) : null),
+    // geometry は描き直すたびに新しい：中身（a〜f）で比べる
+    [liveView, plain, sheet, fa, fb, fc, fd, fe, ff, vx, vy],
+  );
+  // 描けなかった（字形の分からない字…）：編集の側に知らせる（描き直しは、打つ手が止まるのを待たない）
+  useEffect(() => {
+    if (liveView && plain && !live && snap.echo) session.unshown(snap.revision);
+  }, [session, liveView, plain, live, snap.echo, snap.revision]);
   // 即時の映し（描き直しが届くまで、編集した行を描いて見せる。打った字の予測も：predict.ts）
-  const echoEditor = snap.echo?.page === page && snap.echo.sheet === sheet && geometry.rendered !== null && (geometry.rendered < snap.revision || !!snap.predicted) ? session.page(page) : null;
+  const echoEditor = !live && snap.echo?.page === page && snap.echo.sheet === sheet && geometry.rendered !== null && (geometry.rendered < snap.revision || !!snap.predicted) ? session.page(page) : null;
   // （同じ版・同じ画・同じ倍率なら、作り直さない：キャレットの点滅やポインターの動きでも、この層は描き直される）
   const echo = useMemo(
     () => (echoEditor && snap.echo ? timed("echo", () => drawEcho(echoEditor, snap.echo!, geometry)) : null),
@@ -321,6 +334,15 @@ export function PageOverlay({ session, page, sheet, geometry: frame }: Props) {
     >
       {echo && <canvas ref={echoCanvas} data-echo-picture="" style={{ position: "absolute", display: "none", pointerEvents: "none" }} aria-hidden="true" />}
       <svg width="100%" height="100%" style={{ position: "absolute", inset: 0, pointerEvents: "none" }} aria-hidden="true">
+        {live && (
+          // 字だけの続きのページ：紙の色で枠を覆い（古い画を隠す）、今の行の字形を描く
+          <g data-echo={snap.revision} data-live="" data-predicted={snap.predicted || undefined}>
+            <rect x="0" y="0" width="100%" height="100%" fill="#fff" />
+            {live.map((g, i) => (
+              <path key={i} d={g.d} fill={g.fill} />
+            ))}
+          </g>
+        )}
         {echo && (
           <g data-echo={snap.revision} data-predicted={snap.predicted || undefined}>
             {echo.glyphs.map((g, i) => (

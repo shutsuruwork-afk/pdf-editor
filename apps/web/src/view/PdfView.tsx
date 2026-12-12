@@ -39,6 +39,11 @@ interface Slot {
   height: number;
   /** ユーザー空間 → 倍率 1 の表示（pt、左上が原点） */
   transform: readonly number[];
+  /**
+   * 編集で足されたばかりで、描くバイト列には、まだないページ（PdfViewProps.ahead）：枠だけを先に出す（元のページと
+   * 同じ大きさ・同じ向き）。画は、描き直しが届いてから。重ねるもの（overlay）は、すぐに置く
+   */
+  provisional?: boolean;
 }
 
 /** 拡大の上限：実寸（1pt = 1/72 インチ、CSS では 96/72 px） */
@@ -60,11 +65,17 @@ export interface PdfViewProps {
   source?: unknown;
   /** data の版。描き終えたページに data-rendered-revision として残す */
   revision?: number;
+  /**
+   * 今の（data より先の版かもしれない）文書の、続きのページのある元のページと、そのページの数（元のページも数える）。
+   * 編集の状態と一緒に、描くバイト列より先に届く：足されたページの枠を、描き直しを待たずに出し、なくなったページの
+   * 枠を、すぐに外す。なければ、pages のとおり
+   */
+  ahead?: readonly (readonly [page: number, sheets: number])[];
   /** 元のページ page（0 から）の sheet 枚目（0 は元のページ）の上に重ねるもの（キャレットや選択） */
   overlay?: (page: number, sheet: number, geometry: PageGeometry) => React.ReactNode;
 }
 
-export function PdfView({ data, password, pages, source, revision = 0, overlay }: PdfViewProps) {
+export function PdfView({ data, password, pages, source, revision = 0, ahead, overlay }: PdfViewProps) {
   const [state, setState] = useState<State>({ status: "loading" });
   const box = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
@@ -119,7 +130,7 @@ export function PdfView({ data, password, pages, source, revision = 0, overlay }
     const widest = Math.max(...state.slots.map((s) => s.width));
     const scale = Math.min(MAX_SCALE, width / widest);
     // 枠は、元のページと、その何枚目かで見分ける：続きのページが増え・減りしても、ほかのページの枠（と画）は、そのまま
-    body = state.slots.map((slot) => (
+    body = framesNow(state.slots, ahead).map((slot) => (
       <PageSlot key={`${slot.page}.${slot.sheet}`} pdfjs={state.pdfjs} pdf={state.pdf} slot={slot} scale={scale} revision={state.revision} overlay={overlay} />
     ));
   }
@@ -128,6 +139,29 @@ export function PdfView({ data, password, pages, source, revision = 0, overlay }
       {body}
     </div>
   );
+}
+
+/**
+ * 今の文書のページの枠：描いたバイト列のページ（slots）を、今の文書の続きのページの数（ahead）に合わせる。もうない
+ * 続きのページの枠は外し、まだ描いたバイト列にない続きのページは、元のページのすぐ後ろ（前の続きのページの後ろ）に、
+ * 元のページと同じ大きさの枠を足す（provisional）
+ */
+function framesNow(slots: readonly Slot[], ahead: PdfViewProps["ahead"]): readonly Slot[] {
+  if (!ahead) return slots;
+  const want = new Map(ahead);
+  const count = (page: number) => want.get(page) ?? 1;
+  if (slots.every((s) => s.sheet < count(s.page)) && [...want].every(([page, n]) => slots.filter((s) => s.page === page).length >= n)) return slots;
+  const out: Slot[] = [];
+  slots.forEach((slot, i) => {
+    if (slot.sheet < count(slot.page)) out.push(slot);
+    // その元のページの、最後の枠の後ろに、足りない分
+    if (slots[i + 1]?.page === slot.page) return;
+    const home = slots.find((s) => s.page === slot.page && s.sheet === 0) ?? slot;
+    const have = new Set(slots.filter((s) => s.page === slot.page).map((s) => s.sheet));
+    for (let k = 1; k < count(slot.page); k++) if (!have.has(k)) out.push({ ...home, index: null, sheet: k, provisional: true });
+  });
+  // 元のページの枠は、その何枚目かの順に
+  return out.map((slot, i) => ({ slot, i })).sort((p, q) => (p.slot.page === q.slot.page ? p.slot.sheet - q.slot.sheet : p.i - q.i)).map((x) => x.slot);
 }
 
 /** 文書のページを pdf.js のページと、ページのオブジェクトで突き合わせる（ページの数え方が食い違っても取り違えない）。 */
@@ -228,7 +262,8 @@ function PageSlot({ pdfjs, pdf, slot, scale, revision, overlay }: PageSlotProps)
     };
   }, [near, pdfjs, pdf, index, scale, cssWidth, cssHeight, revision]);
 
-  const state = index === null ? "missing" : status;
+  // 足されたばかりのページ（provisional）は、画を待っている
+  const state = index === null ? (slot.provisional ? "pending" : "missing") : status;
   const t = slot.transform;
   return (
     <div
@@ -243,7 +278,7 @@ function PageSlot({ pdfjs, pdf, slot, scale, revision, overlay }: PageSlotProps)
           {state === "missing" ? "このページは表示できません" : "このページを描けませんでした"}
         </p>
       )}
-      {index !== null &&
+      {(index !== null || slot.provisional) &&
         overlay?.(slot.page, slot.sheet, {
           toView: [t[0]! * scale, t[1]! * scale, t[2]! * scale, t[3]! * scale, t[4]! * scale, t[5]! * scale],
           rendered,

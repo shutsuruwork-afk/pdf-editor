@@ -126,6 +126,11 @@ export interface Snapshot {
   /** 即時の映し（取り消し・やり直しのあとは null：描き直しを待つ） */
   readonly echo: Echo | null;
   /**
+   * 続きのページのある元のページと、そのページの数（元のページも数える。2 から）：今の版のもの。画面は、描き直しが
+   * 届く前に、足されたページの枠を作り・なくなったページの枠を外す（ページの並びは、描くバイト列と一緒にも届く）
+   */
+  readonly divided: readonly (readonly [page: number, sheets: number])[];
+  /**
    * 画面の流れが、worker の答えを待たずに映している打鍵の数（predict.ts。映しと選択は予測のもの）。worker の送る
    * 状態にはない
    */
@@ -289,7 +294,7 @@ export class EditSession {
       : font
         ? this.say(`この文書には、ライセンスで編集を禁じた書体（${font.name || "名前のない書体"}）があります。その書体の字の行は直せません。`, "info")
         : null;
-    this.snapshot = { revision: 0, selection: null, ghost: null, notice, canUndo: false, canRedo: false, dirty: false, echo: null };
+    this.snapshot = { revision: 0, selection: null, ghost: null, notice, canUndo: false, canRedo: false, dirty: false, echo: null, divided: [] };
   }
 
   readonly subscribe = (listener: () => void): (() => void) => {
@@ -302,10 +307,21 @@ export class EditSession {
   private set(change: Partial<Snapshot>): void {
     // 版が変わったのに映しを渡さない変更（取り消しなど）は、映しを消す
     const echo = "echo" in change ? change.echo! : this.editor.revision === this.snapshot.revision ? this.snapshot.echo : null;
-    this.snapshot = { ...this.snapshot, ...change, echo, revision: this.editor.revision, canUndo: this.editor.canUndo, canRedo: this.editor.canRedo };
+    const revision = this.editor.revision;
+    const divided = revision === this.snapshot.revision ? this.snapshot.divided : this.dividedNow();
+    this.snapshot = { ...this.snapshot, ...change, echo, divided, revision, canUndo: this.editor.canUndo, canRedo: this.editor.canRedo };
     for (const l of this.listeners) l();
     const at = this.snapshot.selection?.page ?? this.snapshot.ghost?.page;
     if (at !== undefined) this.warm(at);
+  }
+
+  /** 続きのページのある元のページと、そのページの数（Snapshot.divided）。前と同じなら、前の並びそのもの */
+  private dividedNow(): Snapshot["divided"] {
+    const counts = new Map<number, number>();
+    for (const x of this.editor.documentPages()) if (x.sheet > 0) counts.set(x.page, Math.max(counts.get(x.page) ?? 0, x.sheet + 1));
+    const was = this.snapshot.divided;
+    const now = [...counts].sort((a, b) => a[0] - b[0]);
+    return now.length === was.length && now.every(([p, k], i) => was[i]![0] === p && was[i]![1] === k) ? was : now;
   }
 
   /** 前後のページを先に読んである（読んでいる）ページ */
@@ -613,9 +629,6 @@ export class EditSession {
    */
   private echoed(page: number, sheet: number, before: number, shapes: readonly { key: string; line: EditableLine; sheet: number }[], textBefore: PageText, after: PageEditor | null, moved: NonNullable<EditResult["moved"]>, decorated: NonNullable<EditResult["decorated"]>): Echo | null {
     if (decorated.some((x) => !x.plain || exactColor(x.color) === null)) return null;
-    // ページを分けてあるページ：映しは、直した行の載るページ（sheet）の画の上に描く。前の映しが別のページのもの・
-    // 変わった行が別のページにも載る（下で確かめる）なら、映さずに描き直しを待つ
-    if (this.snapshot.echo?.page === page && this.snapshot.echo.sheet !== sheet) return null;
     // 飾りの、変わった部分（同じ所に残る部分は、画のまま）
     const quadKey = (q: readonly Vector[]) => q.map((p) => `${p[0].toFixed(4)},${p[1].toFixed(4)}`).join(" ");
     const changes = decorated.map((x) => {
@@ -640,18 +653,25 @@ export class EditSession {
       });
     const [wiped, painted] = [changes.flatMap((x) => x.from), changes.flatMap((x) => x.to)];
     const revision = this.editor.revision;
-    const drawn = this.drawn.get(`${page}:${sheet}`) ?? -1;
-    const shown = this.snapshot.echo?.page === page ? this.snapshot.echo : null;
-    const since = shown?.since ?? before;
     const lines = after?.lines ?? [];
+    // ページを分けてあるページ：映しは、1つのページ（枠）の画の上に描く。字だけの続きのページ（ViewSheets.plain）は、
+    // 画面が、行の字形から描く（映しは要らない）：なくなったページも、枠ごと消える。変わった行が、そのほかのページの
+    // 2つ以上に載るなら、映さずに描き直しを待つ
+    const plain = after?.sheets()?.plain ?? [];
+    const count = after?.sheetCount ?? 1;
+    const self = (k: number) => k > 0 && (k >= count || plain[k] === true);
+    const sheetAfter = (j: number) => after?.sheetOf(j) ?? 0;
     const byText = new Map<string, number[]>();
     lines.forEach((l, j) => {
       const text = lineString(l);
       byText.set(text, [...(byText.get(text) ?? []), j]);
     });
+    // 編集の前の行と後の行の対（同じ文・同じ所・同じページ）。対にならない前の行（lost）は消し、後の行は字形を描く
     const taken = new Set<number>();
-    const fresh = new Map<string, number>();
-    const covers = (shown?.covers ?? []).filter((c) => c.revision > drawn);
+    const kept: { x: (typeof shapes)[number]; j: number }[] = [];
+    const lost: (typeof shapes)[number][] = [];
+    /** 対になったが、消す・塗る飾りが掛かる行：字が欠けないよう、消して描き直す */
+    const redrawn = new Set<number>();
     for (const x of shapes) {
       const by = moved.find((m) => insideQuad(m.quad, lineCenter(x.line)))?.by ?? [0, 0];
       const along = by[0] * x.line.direction[0] + by[1] * x.line.direction[1];
@@ -661,37 +681,59 @@ export class EditSession {
         const l = lines[j]!;
         return (
           !taken.has(j) &&
+          sheetAfter(j) === x.sheet &&
           Math.abs(l.baseline - (x.line.baseline + across)) < SAME_PLACE &&
           Math.abs(l.stops[0]! - (from + along)) < SAME_PLACE &&
           Math.abs(l.stops[l.stops.length - 1]! - (to + along)) < SAME_PLACE
         );
       });
-      const born = shown?.fresh.get(x.key);
-      if (j !== undefined) {
-        taken.add(j);
-        if (!touches(x.line, wiped) && !touches(lines[j]!, painted)) {
-          // そのまま残る行：形の変わった版を引き継ぐ（ページの画に届いていれば、忘れる）
-          if (born !== undefined && born > drawn) fresh.set(lineKey(lines[j]!), born);
-          continue;
-        }
-        // 画の中の字に、消す・塗る飾りが掛かる：字が欠けないよう、この行も、消して描き直す（下で covers に入れる。
-        // 前の編集で形の変わった行でも：その版の画が先に届けば、字は画の中にある）。かたまりごと送る行は、描き直しを
-        // 待つ
-        if (by[0] !== 0 || by[1] !== 0) return null;
-        fresh.set(lineKey(lines[j]!), revision);
+      if (j === undefined) {
+        lost.push(x);
+        continue;
       }
-      if (x.sheet !== sheet) return null;
-      covers.push({ born: born ?? since, revision, quad: lineQuad(x.line), glyphs: lineGlyphs(textBefore, x.line) });
+      taken.add(j);
+      if (self(x.sheet) || (!touches(x.line, wiped) && !touches(lines[j]!, painted))) {
+        kept.push({ x, j });
+        continue;
+      }
+      // 画の中の字に、消す・塗る飾りが掛かる：この行も、消して描き直す（前の編集で形の変わった行でも：その版の画が
+      // 先に届けば、字は画の中にある）。かたまりごと送る行は、描き直しを待つ
+      if (by[0] !== 0 || by[1] !== 0) return null;
+      redrawn.add(j);
+      lost.push(x);
+    }
+    const came = lines.flatMap((_, j) => (taken.has(j) && !redrawn.has(j) ? [] : [j]));
+    // 映すページ：変わった行の載る、字形から描かないページ。なければ、前の映しのページ（続けて打つ間、まだ画に
+    // 届いていない操作を持ち続ける）、それもなければ、直した行のページ
+    const changed = new Set<number>([...lost.map((x) => x.sheet), ...came.map(sheetAfter)].filter((k) => !self(k)));
+    // 送ったかたまり（moved）は、元のページの画の上のもの（ページを分けた編集でも、core は、元のページに残って動く分
+    // だけを返す）
+    if (moved.length > 0) changed.add(0);
+    if (changed.size > 1) return null;
+    const earlier = this.snapshot.echo?.page === page ? this.snapshot.echo : null;
+    const target = changed.size === 1 ? [...changed][0]! : (earlier?.sheet ?? sheet);
+    // 前の映しが、別のページのもの：字形から描くページのものなら、忘れてよい。そうでなければ、2つのページの画には
+    // 描けない
+    if (earlier && earlier.sheet !== target && !self(earlier.sheet)) return null;
+    const shown = earlier && earlier.sheet === target ? earlier : null;
+    const drawn = this.drawn.get(`${page}:${target}`) ?? -1;
+    const since = shown?.since ?? before;
+    const fresh = new Map<string, number>();
+    const covers = (shown?.covers ?? []).filter((c) => c.revision > drawn);
+    for (const { x, j } of kept) {
+      // そのまま残る行：形の変わった版を引き継ぐ（ページの画に届いていれば、忘れる）
+      const born = x.sheet === target ? shown?.fresh.get(x.key) : undefined;
+      if (born !== undefined && born > drawn) fresh.set(lineKey(lines[j]!), born);
+    }
+    for (const x of lost) {
+      if (x.sheet !== target) continue;
+      covers.push({ born: shown?.fresh.get(x.key) ?? since, revision, quad: lineQuad(x.line), glyphs: lineGlyphs(textBefore, x.line) });
     }
     if (covers.length > MAX_COVERS) return null;
-    for (const [j, l] of lines.entries()) {
-      if (taken.has(j)) continue;
-      if (after && after.sheetOf(j) !== sheet) return null;
-      fresh.set(lineKey(l), revision);
-    }
+    for (const j of came) if (sheetAfter(j) === target) fresh.set(lineKey(lines[j]!), revision);
     const moves = [...(shown?.moves ?? []).filter((m) => m.revision > drawn), ...moved.map((m) => ({ revision, quad: m.quad, by: m.by, ...(m.stretch ? { stretch: m.stretch } : {}) }))];
     const marks = [...(shown?.marks ?? []).filter((m) => m.revision > drawn), ...changes.filter((x) => x.from.length + x.to.length > 0).map((x) => ({ revision, ...x, paper: x.paper.map((p) => p!) }))];
-    return { page, sheet, since, fresh, covers, moves, marks };
+    return { page, sheet: target, since, fresh, covers, moves, marks };
   }
 
   /** 字をすべて消した段落に、打ち直す：消したことを取り消して、消した範囲を置き換える */

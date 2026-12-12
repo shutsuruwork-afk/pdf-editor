@@ -235,7 +235,7 @@ const RAGGED = ["aaaa bbbb cccc dddd eeee", "ffff gggg hhhh iiiiiii", "kkkk llll
  * clipped なら、段落の行を1行ずつ切り抜いて描く（字を別の行へ動かせない）。extra は、後ろに足す内容。top と count を
  * 渡すと、段落の初めの count 行だけを、高さ top から置く（"Other text." は置かない）
  */
-function paragraphs(clipped = false, extra = "", top = 170, count = RAGGED.length): Buffer {
+function paragraphs(clipped = false, extra = "", top = 170, count = RAGGED.length, parent = true): Buffer {
   const rows = RAGGED.slice(0, count);
   const lines = clipped
     ? rows.map((l, i) => `q 10 ${top - 3 - 12 * i} 280 12 re W n BT /F2 10 Tf 20 ${top - 12 * i} Td (${l}) Tj ET Q`).join(" ")
@@ -244,7 +244,8 @@ function paragraphs(clipped = false, extra = "", top = 170, count = RAGGED.lengt
   return makePdf([
     "<< /Type /Catalog /Pages 2 0 R >>",
     "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R /F2 6 0 R >> >> >>",
+    // parent が false なら、ページに /Parent がない：ページ木の中の場所が分からないので、続きのページを足せない
+    `<< /Type /Page ${parent ? "/Parent 2 0 R " : ""}/MediaBox [0 0 300 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R /F2 6 0 R >> >> >>`,
     { dict: "", stream: `${lines} ${other} ${extra}` },
     "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
     "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>",
@@ -1028,9 +1029,10 @@ describe("editing text in place in a real browser", () => {
     expect(r.problems).toEqual([]);
     await r.context.close();
 
-    // ページの下の端の近くの段落（30・18）：足した行（6）がページに収まる間は、何も知らせない。次の行（-6）は
-    // ページの外：編集を断って、知らせる。行が増えない字は、打てる
-    const low = await openEditor({ init: NO_PICKER }, paragraphs(false, "", 30, 2), 1);
+    // 続きのページを足せないページ（/Parent がない）の、下の端の近くの段落（30・18）：足した行（6）がページに収まる
+    // 間は、何も知らせない。次の行（-6）はページの外：編集を断って、知らせる。行が増えない字は、打てる
+    // （続きのページを足せるページでは、本文の下の端を越えた行は、足したページへ行く：下の「carries what no longer fits…」の場面）
+    const low = await openEditor({ init: NO_PICKER }, paragraphs(false, "", 30, 2, false), 1);
     await low.page.mouse.click(...(await at(low.page, 1, 20 + 6 * 5, 21)));
     await press(low.page, 1, "Enter");
     expect(await notice(low.page).filter({ hasText: "行が増えると" }).count()).toBe(0);
@@ -1322,7 +1324,16 @@ describe("editing text in place in a real browser", () => {
     await caretAt(1, 20 + wide(rows[3]!), 32, "at the end of the last row");
     await type(page, 1, " AB BA");
     expect(await frames()).toEqual(["1", "2"]);
+    // 足したページは、描き直しを待たずに出る：枠がすぐでき、行の字形から描かれる（画は、まだ届いていない）
+    await page.evaluate(() => {
+      const w = window as unknown as { __live: number };
+      w.__live = 0;
+      new MutationObserver(() => {
+        if (document.querySelector('[data-overlay="1.1"] [data-live]') && !document.querySelector('[data-page="1.1"][data-rendered-revision]')) w.__live++;
+      }).observe(document.body, { subtree: true, childList: true, attributes: true });
+    });
     await type(page, 1, " A");
+    expect(await page.evaluate(() => (window as unknown as { __live: number }).__live), "the added page is shown from its lines before it is drawn").toBeGreaterThan(0);
     // ページの枠：元のページの番号は、変わらない。足したページは、1ページ目の一部（「1.1」）
     expect(await frames()).toEqual(["1", "1.1", "2"]);
     await page.waitForSelector('[data-page="1.1"][data-state="rendered"]', { timeout: 20_000 });
