@@ -11,12 +11,18 @@ const MAX_DEPTH = 512;
 
 /** バイト列を書き足していく。position はファイル全体での位置（base から数える）。 */
 export class ByteWriter {
-  private buf = new Uint8Array(4096);
+  private buf: Uint8Array;
   private used = 0;
   /** 今の行で書いたバイト数 */
   column = 0;
 
-  constructor(private readonly base = 0) {}
+  /** capacity は、はじめに取る大きさ（書く量の見込み。足りなければ広げる） */
+  constructor(
+    private readonly base = 0,
+    capacity = 4096,
+  ) {
+    this.buf = new Uint8Array(Math.max(4096, capacity));
+  }
 
   get position(): number {
     return this.base + this.used;
@@ -57,6 +63,11 @@ export class ByteWriter {
 
   toBytes(): Uint8Array {
     return this.buf.slice(0, this.used);
+  }
+
+  /** 書いたバイト列のうち、位置 from から to まで（position と同じ数え方）の写し */
+  slice(from: number, to: number): Uint8Array {
+    return this.buf.slice(from - this.base, to - this.base);
   }
 }
 

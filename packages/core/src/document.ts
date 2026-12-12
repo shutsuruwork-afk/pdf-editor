@@ -67,6 +67,15 @@ export class PdfDocument {
   private readonly streamOwner = new WeakMap<PdfStream, [number, number]>();
 
   private readonly cache = new Map<number, PdfObject>();
+  /**
+   * 書き直し（rewrite）で書いたもの。暗号化していない文書だけ。値（読んだオブジェクト・編集で置いたもの。作った後に
+   * 変えない）ごとに、書いたバイト列（ストリームは、データの前まで）と、中の参照。値と番号・世代が同じで、中の参照が
+   * すべて今も書くもの（null にしない）なら、書くバイト列も同じ。書き直しは、画面に描くために編集のたびに走るので、
+   * 変わらないオブジェクトを書き直さない（12 MB の文書で、1回 250 ms かかっていた）
+   */
+  private readonly written = new WeakMap<object, { readonly num: number; readonly gen: number; readonly refs: readonly PdfRef[]; readonly head: Uint8Array }>();
+  /** 同じく、オブジェクトストリームにまとめたもの（まとめの番号ごと）：同じ番号・値の並びなら、同じストリーム */
+  private writtenPacks: { readonly entries: readonly (readonly [number, PdfObject])[]; readonly refs: readonly PdfRef[]; readonly stream: PdfStream }[] = [];
   private readonly objStms = new Map<number, ObjectStream | null>();
   private readonly loading = new Set<number>();
 
@@ -672,36 +681,61 @@ export class PdfDocument {
     if (!(root instanceof PdfRef) && !(root instanceof PdfDict)) throw new PdfError("document catalog not found");
 
     const pack = [...this.entries.values()].some((e) => e.type === 2);
-    const w = new ByteWriter();
+    // 書き直したファイルは、たいてい元のファイルより少し小さい（前の版を書かない）
+    const w = new ByteWriter(0, this.data.length + 65536);
     // 2行目のコメントは、ファイルがバイナリを含むことを示す（§7.5.2）
     w.text(`%PDF-${this.version ?? "2.0"}\n%\xe2\xe3\xcf\xd3\n`);
     const rows = new Map<number, XrefRow>([[0, { type: 0, next: 0, gen: 65535 }]]);
     let size = 1;
     const packed: [number, PdfObject][] = [];
+    /** 前に書いたものを使える（暗号化していない文書。暗号化は、書くたびに違う初期値を使う） */
+    const reuse = !this.isEncrypted;
+    const stillLive = (refs: readonly PdfRef[]) => refs.every((r) => live.get(r.num) === r.gen);
     for (const [num, gen] of live) {
       size = Math.max(size, num + 1);
-      const value = this.withoutDanglingRefs(this.getObject(num, gen), live);
+      const raw = this.getObject(num, gen);
       // オブジェクトストリームに入れられないもの：ストリーム、世代が0でないもの、暗号化の辞書（§7.5.7）。
       // 暗号化の辞書から参照されるものも、解除する前に読めるよう外に置く
-      if (pack && gen === 0 && !this.encryptionObjects.has(num) && !(value instanceof PdfStream)) {
-        packed.push([num, value]);
+      if (pack && gen === 0 && !this.encryptionObjects.has(num) && !(raw instanceof PdfStream)) {
+        packed.push([num, raw]);
         continue;
       }
       rows.set(num, { type: 1, offset: w.position, gen });
+      const known = reuse && raw !== null && typeof raw === "object" ? this.written.get(raw) : undefined;
+      if (known && known.num === num && known.gen === gen && stillLive(known.refs)) {
+        w.bytes(known.head);
+        if (raw instanceof PdfStream) w.bytes(raw.raw).text("\nendstream\nendobj\n");
+        continue;
+      }
+      const value = this.withoutDanglingRefs(raw, live);
+      const start = w.position;
       // 暗号化の辞書と、そこから参照されるものは暗号化しない（§7.6.2）
       writeIndirect(w, num, gen, value, this.encryptionObjects.has(num) ? {} : this.encryptionHooks(num, gen, value, random));
+      // 覚えるのは、中の参照をどれも null にしなかったものだけ（null にしたものは、参照が書くものになると変わる）
+      const refs = reuse && raw !== null && typeof raw === "object" ? refsIn(raw) : null;
+      if (refs && stillLive(refs)) {
+        const end = raw instanceof PdfStream ? w.position - "\nendstream\nendobj\n".length - raw.raw.length : w.position;
+        this.written.set(raw as object, { num, gen, refs, head: w.slice(start, end) });
+      }
     }
     // 読む途中で xref の誤りに気づいて組み立て直した：組み立て直した内容で最初からやり直す
     if (this.recovered !== wasRecovered) return this.rewrite(options);
 
+    const packs: typeof this.writtenPacks = [];
     for (let k = 0; k < packed.length; k += OBJECTS_PER_STREAM) {
       const group = packed.slice(k, k + OBJECTS_PER_STREAM);
       const num = size++;
-      const stream = objectStream(group);
+      const known = reuse ? this.writtenPacks[packs.length] : undefined;
+      const same = known && known.entries.length === group.length && known.entries.every(([n, v], i) => group[i]![0] === n && group[i]![1] === v) && stillLive(known.refs);
+      const stream = same ? known.stream : objectStream(group.map(([n, v]) => [n, this.withoutDanglingRefs(v, live)]));
+      const refs = same ? known.refs : group.flatMap(([, v]) => refsIn(v));
+      // 中の参照を null にしたまとめは、覚えない（参照が書くものになると変わる）
+      packs.push(same ? known : stillLive(refs) ? { entries: group, refs, stream } : { entries: [], refs: [], stream });
       group.forEach(([n], index) => rows.set(n, { type: 2, stream: num, index }));
       rows.set(num, { type: 1, offset: w.position, gen: 0 });
       writeIndirect(w, num, 0, stream, this.encryptionHooks(num, 0, stream, random));
     }
+    if (reuse) this.writtenPacks = packs;
     const xrefNum = size;
     if (pack) size++;
     const trailer = new PdfDict();
@@ -869,4 +903,11 @@ function mergeTrailers(newestFirst: PdfDict[]): PdfDict {
   return out;
 }
 
-
+/** 値 o の中の参照（辞書・配列・ストリームの辞書の中まで） */
+function refsIn(o: PdfObject, out: PdfRef[] = []): PdfRef[] {
+  if (o instanceof PdfRef) out.push(o);
+  else if (Array.isArray(o)) for (const x of o) refsIn(x, out);
+  else if (o instanceof PdfDict) for (const x of o.map.values()) refsIn(x, out);
+  else if (o instanceof PdfStream) refsIn(o.dict, out);
+  return out;
+}

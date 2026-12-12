@@ -130,6 +130,87 @@ describe("rewrite: leaves no earlier version in the file", () => {
   });
 });
 
+describe("rewrite: writing again after edits", () => {
+  // 書き直しは、変わらないオブジェクトを前に書いたバイト列で書く（編集のたびに画面のために書き直すので）。前に書いた
+  // ことのない文書で同じ編集をして書き直したものと、1バイトも違わないこと
+  const plain = () => {
+    const b = new PdfBuilder();
+    b.obj(1, "<< /Type /Catalog /Pages 2 0 R >>");
+    b.obj(2, "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>");
+    b.obj(3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>");
+    b.obj(4, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 7 0 R >>");
+    b.obj(5, "<< /Title (Info) /Note 6 0 R /Later 9 0 R >>");
+    b.stream(6, "/Kind /Note", enc("note data"));
+    b.stream(7, "", enc("q Q"));
+    b.xrefTable("<< /Size 8 /Root 1 0 R /Info 5 0 R >>");
+    return b.bytes();
+  };
+  const packed = () => {
+    const b = new PdfBuilder("%PDF-1.5\n");
+    b.obj(1, "<< /Type /Catalog /Pages 2 0 R /G 9 1 R >>");
+    b.obj(2, "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>");
+    b.obj(9, "<< /Generation (one) >>", 1);
+    b.objStm(5, [
+      [3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 7 0 R >>"],
+      [4, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 7 0 R /Info 10 0 R >>"],
+      [10, "<< /Note (shared) /Later 12 0 R >>"],
+    ]);
+    b.stream(7, "", enc("q Q"));
+    const rows = b.rows();
+    rows.set(3, [2, 5, 0]);
+    rows.set(4, [2, 5, 1]);
+    rows.set(10, [2, 5, 2]);
+    rows.set(9, [1, b.offsets.get(9)!, 1]);
+    b.xrefStream(6, "/Root 1 0 R", rows);
+    return b.bytes();
+  };
+  /**
+   * 編集の続き：変えた値・作った値・消した値（変えていないオブジェクトの参照が、書かないものを指すようになる）・
+   * 無かった番号の値（変えていないオブジェクトの、どこも指していなかった参照が、書くものを指すようになる）
+   */
+  const steps: ((doc: PdfDocument) => void)[] = [
+    (doc) => {
+      const page = doc.getPages()[0]!;
+      const pd = new PdfDict(new Map(page.dict.map));
+      pd.map.set("Extra", doc.createObject(new PdfDict(new Map([["Made", new PdfString(enc("new"), false)]]))));
+      doc.setObject(page.ref!, pd);
+    },
+    (doc) => {
+      // 2ページ目は変えずに、その中身（/Contents が指すもの）を消す
+      const second = doc.getPages()[1]!.dict;
+      const target = second.get("Contents") as PdfRef;
+      doc.setObject(target, null);
+    },
+    (doc) => {
+      // 次に作る番号（文書の /Size と、1つ目の編集で作った番号の次）は、変えていないオブジェクトがすでに指している
+      const made = doc.createObject(new PdfDict(new Map([["Arrived", new PdfString(enc("later"), false)]])));
+      expect([9, 12]).toContain(made.num);
+    },
+    (doc) => {
+      const info = doc.trailer.get("Info");
+      if (info instanceof PdfRef) doc.setObject(info, new PdfDict(new Map([["Title", new PdfString(enc("changed"), false)]])));
+      else doc.setObject(new PdfRef(10, 0), new PdfDict(new Map([["Note", new PdfString(enc("changed"), false)]])));
+    },
+  ];
+
+  for (const [name, make] of [["xref table", plain], ["object streams", packed]] as const) {
+    it(`gives the same bytes as a first rewrite, after each edit (${name})`, () => {
+      const warm = PdfDocument.load(make());
+      warm.rewrite(deterministic());
+      for (let k = 0; k < steps.length; k++) {
+        steps[k]!(warm);
+        const again = warm.rewrite(deterministic());
+        const cold = PdfDocument.load(make());
+        for (const step of steps.slice(0, k + 1)) step(cold);
+        expect(text(again)).toBe(text(cold.rewrite(deterministic())));
+        const read = expectClean(again);
+        // 前は null と書いた参照が、作った値を指す
+        if (k === 2) expect([9, 12].some((n) => read.getObject(n, 0) instanceof PdfDict)).toBe(true);
+      }
+    });
+  }
+});
+
 describe("rewrite: file structure", () => {
   it("packs objects into new object streams when the original used them, and drops the old containers and the /Length object", () => {
     const b = new PdfBuilder("%PDF-1.5\n");
