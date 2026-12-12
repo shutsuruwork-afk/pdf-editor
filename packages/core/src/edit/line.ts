@@ -10,6 +10,7 @@ import { bidiClass, bidiClassIndex } from "../text/bidi";
 import { glyphAdvance, type PageText, type TextChar, type TextRun } from "../text/extract";
 import { drawsNothing, type TextLayout, type TextLine, type Vector } from "../text/layout";
 import { codeBytes, type EncodedGlyph, type FontEncoders } from "./encode";
+import { kernOf, pageKerning } from "./kerning";
 import { EditError, type PlacedGlyph } from "./patch";
 
 export interface LineCell {
@@ -654,8 +655,38 @@ export function planLineEdit(chars: readonly TextChar[], line: EditableLine, cha
   elements.forEach((e, i) => before.set(e, elements[i - 1] ?? null));
   // 新しく隣り合う字と字の間：字の続く所の中のいちばん近い元の字の、語の字間。分からなければ、行のふつうの字間
   // （監査役の pdf-editor#20）
-  const usual = usualLead(elements);
-  const words = wordLeads(elements);
+  // 字詰め（Phase 3。edit/kerning.ts）：新しく隣り合う同じ書体・大きさの2字が、ページの中でいつも同じ値で詰めてある組
+  // なら、その値も（打った「To」「Ve」を、元の文書と同じに詰める）
+  const kerning = pageKerning(chars);
+  const glyphAt = (e: Planned): { readonly font: PdfFont; readonly code: number; readonly run: TextRun } | null => {
+    if (e.kind === "cell") {
+      const c = chars[e.chars[0]!];
+      return c ? { font: c.font, code: c.glyph.code, run: c.run } : null;
+    }
+    if (e.kind === "new" && model) {
+      const c = chars[model.chars[0]!]!;
+      return { font: c.font, code: e.glyphs[0]!.glyph.code, run: c.run };
+    }
+    return null;
+  };
+  const kernBetween = (a: Planned, b: Planned): number => {
+    const [x, y] = [glyphAt(a), glyphAt(b)];
+    if (!x || !y || x.font !== y.font || x.font.vertical) return 0;
+    if (Math.abs(x.run.fontSize * x.run.hScale - y.run.fontSize * y.run.hScale) > 1e-6 * Math.abs(y.run.fontSize)) return 0;
+    const k = kernOf(kerning, x.font, x.code, y.code);
+    return k === 0 ? 0 : (-k / 1000) * y.run.fontSize * y.run.hScale * penScale(y.run, d);
+  };
+  // ふつうの字間・語の字間は、字詰めを除いた間隔で測る（詰めた組の多い語で、詰めを2度入れない）
+  const plain = elements.map((e, i) => {
+    const p = elements[i - 1];
+    if (e.kind !== "cell" || !p || p.kind !== "cell") return e;
+    const k = kernBetween(p, e);
+    return k === 0 ? e : { ...e, lead: e.lead - k };
+  });
+  const usual = usualLead(plain);
+  const words = new Map<LineElement, number>();
+  const original = new Map(plain.map((e, i) => [e, elements[i]!] as const));
+  for (const [e, v] of wordLeads(plain)) words.set(original.get(e)!, v);
   const leadsInRuns = runLeads(next, spacedLetter, (e) => (e.kind === "new" ? undefined : words.get(e)));
   const position = new Map<Planned, number>();
   const origin = elements[0]?.start ?? 0;
@@ -664,7 +695,7 @@ export function planLineEdit(chars: readonly TextChar[], line: EditableLine, cha
     const previous = next[i - 1] ?? null;
     let lead = 0;
     if (e.kind === "cell" && previous && before.get(e) === previous) lead = e.lead;
-    else if (previous && isLetter(e) && isLetter(previous)) lead = leadsInRuns.get(e) ?? usual;
+    else if (previous && isLetter(e) && isLetter(previous)) lead = (leadsInRuns.get(e) ?? usual) + kernBetween(previous, e);
     position.set(e, cursor + lead);
     cursor += lead + (e.kind === "gap" ? e.width : e.advance);
   });
