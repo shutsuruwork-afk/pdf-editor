@@ -11,6 +11,7 @@
 import type { PdfFont } from "../font/font";
 import { bidiClass, bidiClassIndex, bidiMirror, bracketPairs, readingOrder, type ReadingOrder } from "./bidi";
 import type { PageShape, TextChar } from "./extract";
+import { centeredPair, fieldGap, fieldReading, type Neighbours } from "./fields";
 import { pageRules } from "./rules";
 
 export type Vector = readonly [number, number];
@@ -53,8 +54,8 @@ export interface TextParagraph {
  * 隣り合う2行の間を、分けた・つないだ理由。
  * 分けた：size（字の大きさが変わる）・spacing（行送りが前後より広い）・rule（間に罫線、閉じたマス）・marker（項目の印：
  * チェックの枠・箇条の点から始まる）・branches（行ごとの枠）・room（次の行の最初の語が、この行に収まった）・
- * column（表の欄）・leader（点線で終わる行）・word（改行できる所のない行）・indent（字下げが変わる）。
- * つないだ：full（行が埋まっていて、分ける理由がない）・sentence（次の語が収まった・表の欄に見えるが、文が続いている）・
+ * column（表の欄・独立した記入項目）・leader（点線で終わる行）・word（改行できる所のない行）・indent（字下げ・両端ぞろえの端が変わる）。
+ * つないだ：full（行が埋まっていて、分ける理由がない）・sentence（収まった・欄に見えるが、一続きの文・注記・見出し）・
  * continued（段をまたいで続く）。段をまたぐ所で分けた：typeface（2つの段落の、いちばん多くの字の書体の系統が違う）。
  */
 export type BreakReason = "size" | "spacing" | "rule" | "marker" | "branches" | "room" | "column" | "leader" | "word" | "indent" | "full" | "sentence" | "continued" | "typeface";
@@ -87,7 +88,8 @@ export interface TextBreak {
    * - 行が埋まっているからつないだが、幅の限りが同じ見立てで、文が続いているとも分からない：長さのそろった別々の
    *   行（住所・項目の並び）かもしれない。前の行がコロンで終わるときも（続くのが値か、次の見出しか）
    * - 1語だけの行の後で分けた
-   * - 段をまたいでつないだ
+   * - 狭い欄・図で一続きと読んだ注記や見出し、幅の見立てに頼る項目の区切り、両端ぞろえの1行だけがわずかに短い所
+   * - 段をまたいでつないだ、または中央に組んだ2行のラベルと読んで分けた
    */
   readonly open: boolean;
 }
@@ -583,6 +585,8 @@ interface Building {
   position: number;
   /** 項目の番号を、後ろの文につないだ行（joinEnumerators） */
   item?: boolean;
+  /** 点線のない目次でも、ページ番号までを1項目とした */
+  paged?: boolean;
 }
 
 function measure(glyphs: Glyph[], dir: Vector): Building {
@@ -684,7 +688,8 @@ function mergeRows(frags: Fragment[], chars: readonly TextChar[], ruled: RuledFo
     while (head < ink.length && leader(ink[head]!)) head++;
     let tail = 0;
     while (tail < ink.length && leader(ink[ink.length - 1 - tail]!)) tail++;
-    return { head, tail, only: head === ink.length };
+    const only = head === ink.length;
+    return { head, tail, only, mark: only && ink.length ? chars[ink[0]!.index]!.text : "" };
   });
   const dots = unionFind();
   eachPair((p, q, gap, em) => {
@@ -697,18 +702,26 @@ function mergeRows(frags: Fragment[], chars: readonly TextChar[], ruled: RuledFo
   const head = (i: number) => (ends[i]!.only ? run.get(dots.find(i))! : ends[i]!.head);
   const tail = (i: number) => (ends[i]!.only ? run.get(dots.find(i))! : ends[i]!.tail);
 
+  // 同じ位置のほかの行で3字以上の点線になっている点。行末に1、2字分しか残らなかった点線の見本。
+  const pattern = new Map<Building, string>();
+  lines.forEach((l, i) => {
+    const mark = ends[i]!.mark;
+    if (mark && mark !== "-" && mark !== "_" && head(i) >= 3) pattern.set(l, mark);
+  });
   const merged = unionFind();
   eachPair((pi, qi, gap, em) => {
     const [p, q] = [lines[pi]!, lines[qi]!];
-    const gutter = () => {
+    const gutter = (dot = false) => {
       for (let k = lowerBound(byStart, (r) => r.start, q.start - 0.1 * em); k < byStart.length && byStart[k]!.start <= q.start + 0.1 * em; k++) {
         const r = byStart[k]!;
         const away = Math.abs(r.position - q.position);
-        if (r !== p && r !== q && same(r.dir, q.dir) && away > 0.5 * em && away <= 5 * em) return true;
+        if (r === p || r === q || !same(r.dir, q.dir) || away <= 0.5 * em || away > 5 * em) continue;
+        if (!dot || pattern.get(r) === ends[qi]!.mark) return true;
       }
       return false;
     };
-    const dotted = ends[pi]!.only && ends[qi]!.only ? head(qi) >= 3 : head(qi) >= 1 && tail(pi) + head(qi) >= 3;
+    const runOfDots = ends[pi]!.only && ends[qi]!.only ? head(qi) >= 3 : head(qi) >= 1 && tail(pi) + head(qi) >= 3;
+    const dotted = runOfDots || (ends[qi]!.only && gap <= 2 * em && gutter(true));
     if (!(gap <= 0.5 * em || (dotted && gap <= 2 * em) || (gap <= 1.5 * em && !gutter()))) return;
     // 間を線が区切っていれば、別の欄
     const at = (p.position + q.position) / 2;
@@ -875,6 +888,8 @@ const isBody = (text: string) => /\p{L}/u.test(text) && !isEnumerator(text) && !
  *   近くのほかの 2 行の終わりとそろう：段の右の端の外に続く字（余白の注記。両端ぞろえの段の行は、どれも同じ所で
  *   終わる。その先に、語の間より広く空けて続く字は、段の行の続きではない：監査役の pdf-editor#17）。左の片が短い
  *   もの（終わりのそろった印・見出しの欄）は、ここでは分けない。
+ * - 書体が変わる広い空きが項目の始まり（fieldGap）。狭い空きでも、手前の短い語が、
+ *   近くのほかの2行で、それだけで同じ位置に並ぶ（選択肢）。
  * 点線の手前（点線は上下でそろう）では、分けない。項目の番号と文の間は、ここでは欄の境目（joinEnumerators がつなぐ）。
  */
 function splitColumns(lines: Building[], chars: readonly TextChar[]): Building[] {
@@ -890,6 +905,8 @@ function splitColumns(lines: Building[], chars: readonly TextChar[]): Building[]
     /** 左の片の幅（行の始まりから、左の字の終わりまで） */
     readonly width: number;
     readonly em: number;
+    /** 語の間ほどの空き。独立して並ぶ選択肢と同じ字のときだけ分ける */
+    readonly option?: string;
     readonly wide: boolean;
   }
   const cuts: Cut[] = [];
@@ -912,9 +929,15 @@ function splitColumns(lines: Building[], chars: readonly TextChar[]): Building[]
       const b0 = at.get(q)![0];
       // CJK の字どうしは、1em まで語の中（字を均等に割り付けた行・字の表）
       const least = (p.cjk && q.cjk ? 1 : 0.6) * em;
-      if (b0 - a1 < least) continue;
-      if (LEADER.test(chars[q.index]!.text)) continue;
-      const wide = b0 - a1 >= 3 * Math.max(p.size, q.size);
+      const gap = b0 - a1;
+      if (gap < 0.45 * em || LEADER.test(chars[q.index]!.text)) continue;
+      const changed = chars[p.index]!.font !== chars[q.index]!.font;
+      if (gap < least && !changed) continue;
+      const next = inks[k + 1];
+      const nextGap = next ? at.get(next)![0] - at.get(q)![1] : 0;
+      const wide = gap >= 3 * Math.max(p.size, q.size) ||
+        (changed && gap >= least && fieldGap(inks, chars, k, gap, nextGap, BULLET.test(chars[q.index]!.text)));
+      const cut = { line: li, at: b0, after: a1, gap, widest: gap >= top ? second : top, width: a1 - l.start, em, wide };
       if (!wide) {
         blanks ??= l.glyphs.filter((g) => !g.ink).sort((x, y) => at.get(x)![0] - at.get(y)![0]);
         let reach = a1;
@@ -922,9 +945,14 @@ function splitColumns(lines: Building[], chars: readonly TextChar[]): Building[]
           const w1 = at.get(blanks[i]!)![1];
           if (w1 > reach && w1 <= b0 + 0.5 * em) reach = w1;
         }
-        if (b0 - reach < least) continue;
+        if (b0 - reach < least) {
+          if (!changed || k > 12 || cut.width > 5 * em) continue;
+          const option = inks.slice(0, k).map((g) => chars[g.index]!.text).join("");
+          if (/^\p{L}[\p{L}\p{M}]*$/u.test(option)) cuts.push({ ...cut, option });
+          continue;
+        }
       }
-      cuts.push({ line: li, at: b0, after: a1, gap: b0 - a1, widest: b0 - a1 >= top ? second : top, width: a1 - l.start, em, wide });
+      cuts.push(cut);
     }
   });
   if (cuts.length === 0) return lines;
@@ -943,7 +971,7 @@ function splitColumns(lines: Building[], chars: readonly TextChar[]): Building[]
     return map;
   };
   const starts = index(lines.map((l, li) => ({ at: l.start, line: li })));
-  const inner = index(cuts.map((c) => ({ at: c.at, line: c.line })));
+  const inner = index(cuts.filter((c) => !c.option).map((c) => ({ at: c.at, line: c.line })));
   const ends = index(lines.map((l, li) => ({ at: l.end, line: li })));
   /** c の隙間の右の字の始まり（左の字の終わり）とそろう片のある、近くのほかの行を found に足す（3 行あれば足りる） */
   const aligned = (c: Cut, among: ReadonlyMap<number, { at: number; line: number }[]>, found: Set<number>, at = c.at) => {
@@ -955,13 +983,21 @@ function splitColumns(lines: Building[], chars: readonly TextChar[]): Building[]
       for (let i = lowerBound(list, (piece) => lines[piece.line]!.position, l.position - 5 * c.em); i < list.length && found.size < 3; i++) {
         const o = lines[list[i]!.line]!;
         if (o.position > l.position + 5 * c.em) break;
-        if (list[i]!.line !== c.line && Math.abs(list[i]!.at - at) <= tolerance && same(o.dir, l.dir) && Math.abs(o.position - l.position) > 0.5 * c.em) found.add(list[i]!.line);
+        if (list[i]!.line === c.line || Math.abs(list[i]!.at - at) > tolerance || !same(o.dir, l.dir) || Math.abs(o.position - l.position) <= 0.5 * c.em) continue;
+        if (c.option && (Math.abs(o.end - c.after) > tolerance || inkTexts(o, chars, false)[0] !== c.option)) continue;
+        found.add(list[i]!.line);
       }
     }
   };
   const chosen = new Map<number, number[]>();
   for (const c of cuts) {
     let cut = c.wide;
+    if (c.option) {
+      const rows = new Set<number>();
+      aligned(c, starts, rows, lines[c.line]!.start);
+      if (rows.size < 2) continue;
+      cut = true;
+    }
     if (!cut) {
       const rows = new Set<number>();
       aligned(c, starts, rows);
@@ -1074,6 +1110,26 @@ function joinEnumerators(lines: Building[], chars: readonly TextChar[], ruled: R
     for (let k = lowerBound(cells, (c) => c.start, l.start - 0.1 * l.size); k < cells.length && cells[k]!.start <= l.start + 0.1 * l.size && !alike; k++) alike = same(cells[k]!.dir, l.dir);
     if (!alike) into.set(q, p);
   }
+  // 目次で字下げした小項目だけに点線がある場合。番号を付けた項目の先で、数字の終わりが近くの
+  // ほかの2つのページ番号と同じ位置にある。数字のそろいだけで、隣の欄の数字を取り込まない。
+  if (pages.size >= 2 && into.size) {
+    const numbers = [...pages.keys()].map((i) => lines[i]!).filter((l) => some(l, (t) => /^\p{Nd}+$/u.test(t))).sort((a, b) => a.position - b.position);
+    for (const i of into.keys()) {
+      const p = lines[i]!;
+      const j = nearest[i]!.next;
+      const q = lines[j];
+      if (!q || pages.has(j) || !drawnNext(p, q) || !some(q, (s) => /^\p{Nd}+$/u.test(s)) || ruled(p.dir)?.crossed(p.end, q.start, ...band(q))) continue;
+      let count = 0;
+      for (let k = lowerBound(numbers, (x) => x.position, q.position - 5 * q.size); k < numbers.length; k++) {
+        const r = numbers[k]!;
+        if (r.position > q.position + 5 * q.size) break;
+        if (same(q.dir, r.dir) && Math.abs(q.end - r.end) < 0.1 * q.size && ++count >= 2) {
+          pages.set(j, i);
+          break;
+        }
+      }
+    }
+  }
   if (into.size === 0 && pages.size === 0) return lines;
   // 行ごとに、つなぐ片を集める（番号 → 文 → ページ番号）
   const root = lines.map((_, i) => i);
@@ -1088,10 +1144,12 @@ function joinEnumerators(lines: Building[], chars: readonly TextChar[], ruled: R
     else groups.set(r, [...l.glyphs]);
   });
   const numbered = new Set([...into.values()].map(find));
+  const paged = new Set([...pages.values()].map(find));
   return [...groups.entries()].map(([r, glyphs]) => {
     if (glyphs.length === lines[r]!.glyphs.length) return lines[r]!;
     const b = measure(glyphs, lines[r]!.dir);
     if (numbered.has(r)) b.item = true;
+    if (paged.has(r)) b.paged = true;
     return b;
   });
 }
@@ -1226,7 +1284,9 @@ function scan(b: Building, chars: readonly TextChar[], mirror: boolean): Scanned
   if (dotted >= 0) {
     const rest = inks.slice(dotted + 1).filter((r) => !LEADER.test(chars[r.index]!.text));
     const one = rest.every((r, k) => k === 0 || (at.get(r)![0] - at.get(rest[k - 1]!)![1]) / Math.max(r.size, rest[k - 1]!.size) <= 0.6);
-    leader = rest.length === 0 || (one && rest.some((r) => /\p{Nd}/u.test(chars[r.index]!.text)));
+    // 記入用の点線の直後に付いた上付きの注番号は、項目のページ番号・金額ではない。
+    const raised = rest.every((g) => g.size < 0.85 * b.size && dot(g.center, clockwise(d)) < b.position - 0.15 * b.size);
+    leader = rest.length === 0 || (one && !raised && rest.some((r) => /\p{Nd}/u.test(chars[r.index]!.text)));
   }
   const bidi = mirror || inks.some((g) => rightToLeftChar(g) || g.bidi === BIDI_AN);
   return { b, mirror, sorted, inks, tokens, gaps: implied, firstWord: firstWordEnd - b.start, breakable, apartFromHead, leader, seen: bidi ? seenOf(tokens, chars, d, mirror) : null };
@@ -1279,7 +1339,7 @@ function finish(s: Scanned, chars: readonly TextChar[], shaped: boolean): Line {
     firstWord: s.firstWord,
     cjkStart: inks[0]?.cjk ?? false,
     breakable: s.breakable,
-    leader: s.leader,
+    leader: s.leader || b.paged === true,
     unfinished: UNFINISHED.test(tail),
     lower: inks.length > 1 && LOWER_WORD.test(text.split(/\s/u, 1)[0]!),
     colon: /[:\uff1a]$/u.test(tail),
@@ -1355,7 +1415,7 @@ function paragraphsOf(
   frame: (start: number, right: number) => number | null,
   beside: ReadonlySet<Line>,
   within: ReadonlySet<Line>,
-  neighbours: ReadonlyMap<Line, { before: number | null; after: number | null }>,
+  neighbours: ReadonlyMap<Line, Neighbours>,
   ruled: Ruled | null,
 ): { paragraphs: Line[][]; end: number | null; decisions: Decision[]; rooms: Map<Line, LineRoom> } {
   const out: Line[][] = [];
@@ -1367,8 +1427,8 @@ function paragraphsOf(
     if (c) return c;
     c = ruled ? ruled.cell(l) : { left: null, right: null };
     const n = neighbours.get(l);
-    if (n && c.left !== null && n.before !== null && n.before > c.left) c = { left: null, right: c.right };
-    if (n && c.right !== null && n.after !== null && n.after < c.right) c = { left: c.left, right: null };
+    if (n && c.left !== null && n.before !== null && n.before.end > c.left) c = { left: null, right: c.right };
+    if (n && c.right !== null && n.after !== null && n.after.start < c.right) c = { left: c.left, right: null };
     cells.set(l, c);
     return c;
   };
@@ -1408,6 +1468,12 @@ function paragraphsOf(
         if (pitch(i) > ref * 1.1 && pitch(i) - ref > 0.15 * em) why = "spacing";
       }
     }
+    // 字下げして始まる本文で、行末が正確にそろい、文が続く。少し広い行送りは上付きの注などでも起きる。
+    const next = chain[i + 2];
+    const spaced = why === "spacing" && next && para.length === 1 && long(a) && long(b) && a.start > b.start + tol &&
+      a.breakable && a.unfinished && b.lower && pitch(i) < pitch(i + 1) * 1.25 && Math.abs(b.start - next.start) < 0.1 * em &&
+      Math.abs(a.end - b.end) < 0.1 * em && Math.abs(b.end - next.end) < 0.1 * em;
+    if (spaced) why = null;
     // この行の幅の手がかり：同じ段落の行と、次の行と、前後の行のうち始まりがそろうもの
     // （罫線の向こうの行は、別のマス：手がかりにしない）
     const scope = [...para, b];
@@ -1451,7 +1517,7 @@ function paragraphsOf(
       // 右の線より先には書けない
       if (ca.right !== null && (limit === null || limit > ca.right - 0.25 * em)) limit = ca.right - 0.25 * em;
       // 同じ高さの先に並ぶ行（隣の欄）の手前まで
-      const beyond = neighbours.get(a)?.after ?? null;
+      const beyond = neighbours.get(a)?.after?.start ?? null;
       if (beyond !== null && (limit === null || limit > beyond - em)) limit = beyond - em;
       if (limit !== null && scope.filter((l) => long(l) && right - l.end < 0.3 * l.size).length < 2) widen(limit, "frame");
     }
@@ -1494,14 +1560,18 @@ function paragraphsOf(
     }
     // 字下げ：本文の行（2行目から）の次が、字下げ・字上げしている（最初の行の字下げとぶら下げは段落の中）
     if (!why && para.length >= 2 && !startsAligned && !centered && !rightAligned) why = "indent";
-    // どちらとも言える切れ目（TextBreak.open）：幅の限りが見立てのときの「収まった」「埋まっている」、1語だけの行、
-    // コロンで終わる行の後ろをつないだ所（続くのが値か、次の見出しか）
+    // 行末だけでは区別できない欄の並び、欄の中の折り返し。罫線・項目の印などで決めた所は変えない。
     const source = width as WidthSource;
     const guessed = source === "frame" || source === "centered";
     const open =
-      why === "room" ? guessed && slack < 8 && !a.colon : why === "word" ? true : why === null && !held ? (guessed && !flows) || a.colon : false;
-    decisions.push({ a, b, split: why !== null, reason: why ?? (held ? "sentence" : "full"), width: source, slack, open });
-    if (why) {
+      why === null ? !!spaced || (!held && ((guessed && !flows) || a.colon)) :
+      why === "room" ? guessed && slack < 8 && !a.colon : why === "word";
+    const field = (!held || !why) && fieldReading(chain, i, neighbours, beside, {
+      why, first: para.length === 1, centered, boxed, sentence, flows, source, settled, slack,
+    });
+    const reading = field || { split: why !== null, reason: why ?? (held ? "sentence" : "full"), open };
+    decisions.push({ a, b, width: source, slack, ...reading });
+    if (reading.split) {
       out.push(para);
       para = [b];
     } else para.push(b);
@@ -1515,7 +1585,7 @@ function paragraphsOf(
     const c = cellOf(l);
     let limit = frame(l.start, l.end);
     if (c.right !== null && (limit === null || limit > c.right - 0.25 * l.size)) limit = c.right - 0.25 * l.size;
-    const beyond = neighbours.get(l)?.after ?? null;
+    const beyond = neighbours.get(l)?.after?.start ?? null;
     if (beyond !== null && (limit === null || limit > beyond - l.size)) limit = beyond - l.size;
     rooms.set(l, { before: c.left, after: c.right, block: blockRight(l), frame: limit });
   }
@@ -1547,9 +1617,9 @@ function besideLines(lines: readonly Line[], ruled: RuledFor): { beside: Set<Lin
   return { beside: out, within };
 }
 
-/** 同じ高さ（中心の差が 0.5em 以内）で、行の向きの手前と先に並ぶ、最も近い行の終わりと始まり */
-function rowNeighbours(lines: readonly Line[]): Map<Line, { before: number | null; after: number | null }> {
-  const out = new Map<Line, { before: number | null; after: number | null }>(lines.map((l) => [l, { before: null, after: null }]));
+/** 同じ高さ（中心の差が 0.5em 以内）で、行の向きの手前と先に並ぶ、最も近い行 */
+function rowNeighbours(lines: readonly Line[]): Map<Line, Neighbours> {
+  const out = new Map<Line, Neighbours>(lines.map((l) => [l, { before: null, after: null }]));
   const order = [...lines].sort((a, b) => a.position - b.position);
   const largest = Math.max(0, maxOf(lines, (l) => l.size));
   for (let i = 0; i < order.length; i++) {
@@ -1560,8 +1630,8 @@ function rowNeighbours(lines: readonly Line[]): Map<Line, { before: number | nul
       if (!same(a.direction, b.direction) || b.position - a.position > 0.5 * Math.max(a.size, b.size)) continue;
       const [p, q] = a.start <= b.start ? [a, b] : [b, a];
       const [np, nq] = [out.get(p)!, out.get(q)!];
-      if (np.after === null || q.start < np.after) np.after = q.start;
-      if (nq.before === null || p.end > nq.before) nq.before = p.end;
+      if (np.after === null || q.start < np.after.start) np.after = q;
+      if (nq.before === null || p.end > nq.before.end) nq.before = p;
     }
   }
   return out;
@@ -1806,7 +1876,7 @@ export function layoutText(chars: readonly TextChar[], options: LayoutOptions = 
       if (!r) return false;
       const { left, right } = r.cell(l);
       const n = neighbours.get(l)!;
-      if (left === null || right === null || (n.before !== null && n.before > left) || (n.after !== null && n.after < right)) return false;
+      if (left === null || right === null || (n.before !== null && n.before.end > left) || (n.after !== null && n.after.start < right)) return false;
       const lid = r.lid(l.position, left, right, after);
       if (lid === null) return false;
       const [lo, hi] = after ? [l.position, lid] : [lid, l.position];
@@ -1849,7 +1919,8 @@ export function layoutText(chars: readonly TextChar[], options: LayoutOptions = 
         // 同じ連なりの上の行へは続かない（連なりの中で、もう分けると決めている）
         if (chainOf.get(a) === chainOf.get(b)) break;
         const slack = (p.end - a.end - need(a, b) - 0.1 * em) / em;
-        const decide = (split: boolean, reason: BreakReason) => decisions.push({ a, b, split, reason, width: "block", slack, open: reason === "continued" });
+        const decide = (split: boolean, reason: BreakReason) =>
+          decisions.push({ a, b, split, reason, width: "block", slack, open: reason === "continued" || reason === "column" });
         // 罫線で閉じたマス（両脇と、行の先に線があり、線までに字がない）の中の字は、マスの外へ続かない
         if (closed(a, true) || closed(b, false)) {
           decide(true, "rule");
@@ -1862,6 +1933,16 @@ export function layoutText(chars: readonly TextChar[], options: LayoutOptions = 
         }
         if (need(a, b) + 0.1 * em <= p.end - a.end) {
           decide(true, "room");
+          break;
+        }
+        // 正確に中央でそろうごく短い2行は、段の本文よりもその場所に付いたラベルに見える。
+        // 段落の行ごとに1語ずつ並ぶ、隣の欄の印・番号は、本文の次の段ではない。
+        const first = p.lines[0]!;
+        const other = neighbours.get(a)?.after;
+        const lane = q.lines.length === 1 && p.lines.length >= 2 && neighbours.get(first)?.after === b && other && other !== b &&
+          !b.breakable && !other.breakable && Math.abs(other.start - b.start) < 0.15 * em && other.end - other.start < 10 * em;
+        if (b.end - b.start < 10 * em && (lane || (p.lines.length === 2 && centeredPair(first, a)))) {
+          decide(true, "column");
           break;
         }
         decide(false, "continued");
