@@ -587,6 +587,8 @@ interface Building {
   item?: boolean;
   /** 点線のない目次でも、ページ番号までを1項目とした */
   paged?: boolean;
+  /** 選択肢と同じ位置に続いた問いを切り出したとき、その問いの始まり */
+  prompt?: number;
 }
 
 function measure(glyphs: Glyph[], dir: Vector): Building {
@@ -990,12 +992,14 @@ function splitColumns(lines: Building[], chars: readonly TextChar[]): Building[]
     }
   };
   const chosen = new Map<number, number[]>();
+  const prompts = new Map<number, number>();
   for (const c of cuts) {
     let cut = c.wide;
     if (c.option) {
       const rows = new Set<number>();
       aligned(c, starts, rows, lines[c.line]!.start);
       if (rows.size < 2) continue;
+      prompts.set(c.line, c.at);
       cut = true;
     }
     if (!cut) {
@@ -1034,7 +1038,11 @@ function splitColumns(lines: Building[], chars: readonly TextChar[]): Building[]
       while (k < at.length && s >= at[k]! - 0.01 * g.size) k++;
       parts[k]!.push(g);
     }
-    for (const part of parts) out.push(measure(part, l.dir));
+    for (const part of parts) {
+      const b = measure(part, l.dir);
+      if (part === parts[0] && prompts.get(li) === at[0]) b.prompt = at[0]!;
+      out.push(b);
+    }
   });
   return out;
 }
@@ -1155,6 +1163,8 @@ function joinEnumerators(lines: Building[], chars: readonly TextChar[], ruled: R
 }
 
 interface Line extends TextLine {
+  /** 繰り返す選択肢の後に付く問いの始まり（splitColumns） */
+  readonly prompt?: number;
   /** 最初の語の、行の向きの長さ（意図した改行の判定に使う） */
   readonly firstWord: number;
   readonly cjkStart: boolean;
@@ -1340,6 +1350,7 @@ function finish(s: Scanned, chars: readonly TextChar[], shaped: boolean): Line {
     cjkStart: inks[0]?.cjk ?? false,
     breakable: s.breakable,
     leader: s.leader || b.paged === true,
+    ...(b.prompt !== undefined ? { prompt: b.prompt } : {}),
     unfinished: UNFINISHED.test(tail),
     lower: inks.length > 1 && LOWER_WORD.test(text.split(/\s/u, 1)[0]!),
     colon: /[:\uff1a]$/u.test(tail),
@@ -1581,15 +1592,10 @@ function paragraphsOf(
   const end = blockRight(last) ?? (para.length >= 2 ? maxOf(para, (l) => l.end) : null);
   // 行ごとの、幅の限りの手がかり（上の「行の幅の限り」と同じ材料：マスの線・同じ組みの行の終わり・見立て）
   const rooms = new Map<Line, LineRoom>();
-  // 同じ位置に並ぶ短い答えの、次の欄の始まり。答えだけの行にも、隣の欄が埋まった行の間隔を使える。
-  const nextField = new Map<string, number>();
+  // 選択肢にだけ付く問いの位置。隣り合う数字・数式など、ただ同じ字が繰り返す列には使わない。
+  const prompts = new Map<string, number>();
+  for (const l of chain) if (l.prompt !== undefined) prompts.set(l.text, Math.min(l.prompt, prompts.get(l.text) ?? Infinity));
   for (const l of chain) {
-    const next = neighbours.get(l)?.after;
-    if (next && l.end - l.start < 10 * l.size && next.start - l.end < 2 * l.size) {
-      nextField.set(l.text, Math.min(next.start, nextField.get(l.text) ?? Infinity));
-    }
-  }
-  for (const [i, l] of chain.entries()) {
     const c = cellOf(l);
     let limit = frame(l.start, l.end);
     if (c.right !== null && (limit === null || limit > c.right - 0.25 * l.size)) limit = c.right - 0.25 * l.size;
@@ -1597,11 +1603,9 @@ function paragraphsOf(
     if (beyond !== null && (limit === null || limit > beyond - l.size)) limit = beyond - l.size;
     // 段間の見立てが、繰り返し収まった答えに食い込むなら、欄間の空きを折半する。
     // 途中に限りを置くと、編集では幅が不明とされ、次の行の文が折り返さずに続く。
-    const next = nextField.get(l.text);
+    const next = prompts.get(l.text);
     if (limit !== null && limit < l.end && c.right === null && next !== undefined && next > l.end && next - l.end < 2 * l.size) {
-      const repeated = [chain[i - 1], chain[i + 1]].some((o) =>
-        o && o.text === l.text && Math.abs(o.start - l.start) < 0.15 * l.size && Math.abs(o.end - l.end) < 0.15 * l.size);
-      if (repeated) limit = (l.end + next) / 2;
+      limit = (l.end + next) / 2;
     }
     rooms.set(l, { before: c.left, after: c.right, block: blockRight(l), frame: limit });
   }
