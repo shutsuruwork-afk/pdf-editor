@@ -420,7 +420,7 @@ export class DocumentEditor {
    * 取り消し・やり直しは、読まずにページを替えるので、すべてを捨てて読み直す。編集のたびに文書のすべてのページを
    * 読み直していた（166 ページの文書で、1字足すのに 0.5 秒）のを、まだ読んでいないページだけを読む形にした
    */
-  private readonly pageCodes = new Map<number, Map<string, Set<number>>>();
+  private readonly pageCodes = new Map<number, readonly TextChar[] | Map<string, Set<number>>>();
   /** 版：文書が変わる（編集・取り消し・やり直し）たびに増える */
   revision = 0;
   private readonly done: Step[] = [];
@@ -508,7 +508,8 @@ export class DocumentEditor {
     if (!e) {
       const text = this.extractor.page(page);
       for (const c of text.chars) this.encoders.of(c.font).observe(c.glyph);
-      this.pageCodes.set(index, this.codesOf(text.chars));
+      // コードは、字形を足すときに集める（打つたびに読むページで、字を数えない）
+      this.pageCodes.set(index, text.chars);
       e = { text, layout: layoutText(text.chars, { bounds, shapes: text.shapes }) };
       this.extracted.set(index, e);
     }
@@ -723,13 +724,14 @@ export class DocumentEditor {
   /** 文書の中で、このフォントで描かれているコード（すべてのページ・フォーム・注釈の外観） */
   private codesInUse(font: PdfFont): Set<number> {
     this.pages.forEach((page, i) => {
-      if (!this.pageCodes.has(i)) this.pageCodes.set(i, this.codesOf(this.extractor.page(page.dict).chars));
+      const known = this.pageCodes.get(i);
+      if (!(known instanceof Map)) this.pageCodes.set(i, this.codesOf(known ?? this.extractor.page(page.dict).chars));
     });
     const ref = this.extractor.fonts.refOf(font);
     const out = new Set<number>();
     if (!ref) return out;
     const key = `${ref.num} ${ref.gen}`;
-    for (const byFont of this.pageCodes.values()) for (const code of byFont.get(key) ?? []) out.add(code);
+    for (const byFont of this.pageCodes.values()) if (byFont instanceof Map) for (const code of byFont.get(key) ?? []) out.add(code);
     return out;
   }
 
