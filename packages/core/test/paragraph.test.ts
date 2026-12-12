@@ -2,7 +2,7 @@
 // 編集して、行の切れ目と字の位置を確かめる。行の中だけの編集（折り返さない）は edit.test.ts。
 import { describe, expect, it } from "vitest";
 import { lineText, type DocumentEditor, type EditResult, type PageEditor } from "../src";
-import { contentOf, open, type Objects } from "./helpers/edit";
+import { contentOf, open, saved, type Objects } from "./helpers/edit";
 
 /** 行を、行送り 12 で積む（1つのテキストオブジェクト。行ごとに Td） */
 const stack = (x: number, y: number, lines: readonly string[], font = "F2", size = 10) =>
@@ -1102,10 +1102,15 @@ describe("editing a paragraph: the edge of the page", () => {
     expect(Math.max(...ink(editor).map(([, x]) => (x as number) + 6))).toBeLessThanOrEqual(510);
   });
 
-  it("refuses when the wrapped line would leave the page, and when a word cannot be wrapped", () => {
-    // ページの下の端の行：折り返した行は、ページの下へ出る
+  it("wraps a line at the bottom of its page onto a page added after it, and refuses when a word cannot be wrapped", () => {
+    // ページの下の端の行：折り返した行は、ページの下へ出る。続きのページへ行く（本文の上の端：1ページだけの文書では、
+    // この行の所）
     const low = open(stack(100, 8, [LONG]));
-    refuses(low, () => insert(low, "pppp", " zzzz", 4), { outside: true });
+    expect(insert(low, "pppp", " zzzz", 4)).toMatchObject({ changed: true, added: 1, sheets: { before: 1, after: 2 } });
+    expect(saved(low)).toEqual([[`8:${LONG}`], ["8:zzzz"]]);
+    // 続きのページを足せないページ（ページ木の中の場所が読めない：/Parent がない）では、断る
+    const alone = open(stack(100, 8, [LONG]), {}, undefined, false);
+    refuses(alone, () => insert(alone, "pppp", " zzzz", 4), { outside: true });
     // 切れ目のない1語：折り返せずに、ページの右へ出る
     const word = open(stack(100, 700, ["a".repeat(79)]));
     expect(insert(word, "a", "bb")).toMatchObject({ changed: true, added: 0 });

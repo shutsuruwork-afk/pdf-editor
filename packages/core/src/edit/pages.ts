@@ -17,11 +17,14 @@
 //   - 書き戻し：計画は1枚の上で立て、動かす長さだけを、ページでの長さに直す（1枚の上の動き −（ずれの変わった分））。
 //     書き戻しと確かめは、原本の実際の位置で行う。
 
-import type { PdfRef } from "../objects";
+import type { PdfDocument } from "../document";
+import { PdfDict, PdfRef, type PdfObject } from "../objects";
 import type { Box, PageImage, PageShape, PageText, TextChar, TextRun } from "../text/extract";
 import { layoutText, type TextBreak, type TextLayout, type Vector } from "../text/layout";
 import type { PlacedAnnotation } from "./annotations";
+import { markText } from "./flow";
 import type { PageGraphics } from "./graphics";
+import type { EditableLine } from "./line";
 
 /** ページ分けの単位：切れ目が、またがないもの（行・図形と画像のまとまり・注釈）。位置は、縦に続く1枚の上（行送りの向き） */
 export interface PageUnit {
@@ -345,13 +348,15 @@ const sameMark = (a: BodyMark, b: BodyMark): boolean => {
 /**
  * 本文の範囲（決定 7）：このページ own と、前後のページ others の、どのページにも同じ所にある行（柱・ページ番号）を
  * 除いた行の、いちばん上・いちばん下（作者が、そこまで使った。ページの端からの余白で比べる）。
- * - 下：前後のページより浅いページ（章の終わり）は、前後の深さまで。下に柱・ページ番号がなければ、いちばん狭い余白
- *   （上・左・右）を下の余白に映した深さまで（短いページばかりの文書・1ページだけの文書で、場所があるのにページを
- *   増やさない）。あれば、作者の使った深さまでで、柱・ページ番号は越えない。
+ * - 下：作者の使った深さ（前後のページより浅いページ：章の終わりは、前後の深さ）と、このページのいちばん狭い余白
+ *   （上・左・右）を下の余白に映した深さの、深いほうまで。柱・ページ番号は越えない。
+ *   作者の使った深さは「そこまでは使った」という下の限りで、「そこで終わり」の証拠ではない（短いページばかりの文書・
+ *   1ページだけの文書・スライド）：場所があるのにページを増やすと、ページが増えたこと（収まらなかった印）が嘘に
+ *   なる。迷ったら、このページに置く。
  * - 上：前後のページの、いちばん上まで。上の柱は越えない。
- * 行がなければ null
+ * 行がなければ null。depth は、このページの本文の、いちばん下
  */
-export function bodyRange(own: BodyPage, others: readonly BodyPage[]): PageBody | null {
+export function bodyRange(own: BodyPage, others: readonly BodyPage[]): (PageBody & { readonly depth: number }) | null {
   const pages = [own, ...others];
   /** どのページにも同じ所にある行（ほかのページの同じ所に、数のほかは同じ文の行がある） */
   const repeated = (page: BodyPage, m: BodyMark) => m.text !== "" && pages.some((p) => p !== page && p.marks.some((x) => sameMark(m, x)));
@@ -367,12 +372,112 @@ export function bodyRange(own: BodyPage, others: readonly BodyPage[]): PageBody 
   const pinned = own.marks.filter((m) => repeated(own, m));
   const footer = Math.min(Infinity, ...pinned.filter((m) => m.top >= ownBottom).map((m) => m.top));
   const header = Math.max(-Infinity, ...pinned.filter((m) => m.bottom <= ownTop).map((m) => m.bottom));
-  if (footer === Infinity) {
-    const sides = Math.min(...bodies[0]!.map((m) => Math.min(m.start - own.left, own.right - m.end)));
-    const narrow = Math.min(ownTop - own.top, sides);
-    if (narrow >= 0) below = Math.min(below, narrow);
-  }
+  const sides = Math.min(...bodies[0]!.map((m) => Math.min(m.start - own.left, own.right - m.end)));
+  const narrow = Math.min(ownTop - own.top, sides);
+  if (narrow >= 0) below = Math.min(below, narrow);
   const top = Math.max(own.top, own.top + Math.max(0, above), header);
   const bottom = Math.min(own.bottom, own.bottom - Math.max(0, below), footer);
-  return bottom > top ? { top, bottom } : null;
+  return bottom > top ? { top, bottom, depth: ownBottom } : null;
+}
+
+/** ページの行の、本文の範囲を読むための覚え（何も直していないときの行から。向きは、行ごと） */
+export interface AuthoredLine {
+  readonly text: string;
+  readonly size: number;
+  readonly direction: Vector;
+  readonly normal: Vector;
+  readonly baseline: number;
+  readonly start: number;
+  readonly end: number;
+  readonly ascent: number;
+  readonly descent: number;
+}
+
+/** 見える行の覚え（見えない字だけの行・注釈の外観の字だけの行は、本文を決めない） */
+export function authoredBodyLines(lines: readonly EditableLine[], fromAnnotation: (line: EditableLine) => boolean): AuthoredLine[] {
+  return lines
+    .filter((l) => l.locked !== "invisible" && !fromAnnotation(l))
+    .map((l) => ({ text: markText(l), size: l.line.size, direction: l.direction, normal: l.normal, baseline: l.baseline, start: l.stops[0] ?? 0, end: l.stops[l.stops.length - 1] ?? 0, ascent: l.ascent, descent: l.descent }));
+}
+
+/** 行送りの向き normal の行の印と、ページの範囲 bounds（ユーザー空間）を、その向きで */
+export function bodyPage(lines: readonly AuthoredLine[], bounds: readonly [number, number, number, number], normal: Vector): BodyPage {
+  const d: Vector = [-normal[1], normal[0]];
+  const corners = [[bounds[0], bounds[1]], [bounds[2], bounds[1]], [bounds[0], bounds[3]], [bounds[2], bounds[3]]] as const;
+  const ts = corners.map(([x, y]) => x * normal[0] + y * normal[1]);
+  const marks: BodyMark[] = [];
+  let along: Vector | null = null;
+  for (const l of lines) {
+    if (l.normal[0] * normal[0] + l.normal[1] * normal[1] < 0.9999) continue;
+    along ??= l.direction;
+    marks.push({ text: l.text, size: l.size, start: Math.min(l.start, l.end), end: Math.max(l.start, l.end), baseline: l.baseline, top: l.baseline - l.ascent, bottom: l.baseline + l.descent });
+  }
+  // 行の向きの範囲は、行の向き（行の座標の向き）で測る
+  const [ax, ay] = along ?? d;
+  const ss = corners.map(([x, y]) => x * ax + y * ay);
+  return { marks, top: Math.min(...ts), bottom: Math.max(...ts), left: Math.min(...ss), right: Math.max(...ss) };
+}
+
+/** ページ木（§7.7.3）の中の、ページ home の場所：親の節・その /Kids（配列。間接オブジェクトなら、その参照）・上の節（親から根へ） */
+export interface PageSpot {
+  readonly home: PdfRef;
+  readonly parent: PdfRef;
+  readonly kids: readonly PdfObject[];
+  readonly kidsRef: PdfRef | null;
+  /** 親から根までの節と、その /Count */
+  readonly chain: readonly { readonly ref: PdfRef; readonly dict: PdfDict; readonly count: number }[];
+}
+
+const sameRef = (a: PdfObject | undefined, b: PdfRef): boolean => a instanceof PdfRef && a.num === b.num && a.gen === b.gen;
+
+/**
+ * ページ home の、ページ木の中の場所。続きのページを足せる形でなければ null：親が間接オブジェクトの節で、その /Kids が
+ * home を1度だけ指し、根までの節の /Count が、どれも数であること
+ */
+export function pageSpot(doc: PdfDocument, home: PdfRef): PageSpot | null {
+  const page = doc.resolve(home);
+  if (!(page instanceof PdfDict)) return null;
+  const parent = page.get("Parent");
+  if (!(parent instanceof PdfRef)) return null;
+  const chain: { ref: PdfRef; dict: PdfDict; count: number }[] = [];
+  const seen = new Set<number>();
+  for (let at: PdfObject | undefined = parent; at !== undefined && at !== null; ) {
+    if (!(at instanceof PdfRef) || seen.has(at.num) || chain.length > 64) return null;
+    seen.add(at.num);
+    const dict = doc.resolve(at);
+    if (!(dict instanceof PdfDict)) return null;
+    const count = doc.resolve(dict.get("Count"));
+    if (typeof count !== "number" || !Number.isInteger(count) || count < 1) return null;
+    chain.push({ ref: at, dict, count });
+    at = dict.get("Parent");
+  }
+  const listed = chain[0]!.dict.get("Kids");
+  const kids = doc.resolve(listed);
+  if (!Array.isArray(kids) || kids.filter((k) => sameRef(k, home)).length !== 1) return null;
+  return { home, parent, kids, kidsRef: listed instanceof PdfRef ? listed : null, chain };
+}
+
+/**
+ * ページ home のすぐ後ろの続きのページを、was から now に替える、ページ木の書き換え（オブジェクトの参照 → 新しい値）：
+ * 親の /Kids と、根までの節の /Count。変わらなければ空
+ */
+export function relistPages(spot: PageSpot, was: readonly PdfRef[], now: readonly PdfRef[]): { ref: PdfRef; value: PdfObject }[] {
+  if (was.length === now.length && was.every((r, k) => sameRef(now[k], r))) return [];
+  const kids: PdfObject[] = [];
+  for (const k of spot.kids) {
+    if (was.some((r) => sameRef(k, r))) continue;
+    kids.push(k);
+    if (sameRef(k, spot.home)) kids.push(...now);
+  }
+  const delta = now.length - was.length;
+  const out: { ref: PdfRef; value: PdfObject }[] = [];
+  if (spot.kidsRef) out.push({ ref: spot.kidsRef, value: kids });
+  spot.chain.forEach((node, k) => {
+    if (delta === 0 && !(k === 0 && !spot.kidsRef)) return;
+    const dict = new PdfDict(new Map(node.dict.map));
+    if (k === 0 && !spot.kidsRef) dict.map.set("Kids", kids);
+    dict.map.set("Count", node.count + delta);
+    out.push({ ref: node.ref, value: dict });
+  });
+  return out;
 }

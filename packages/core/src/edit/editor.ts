@@ -9,6 +9,11 @@
 // - 書き戻すたびに、ページを読み直して確かめる：変えていない字はすべて元の位置に、書き換えた字は決めた位置に、
 //   元の書体である。そうでなければ文書を元に戻して EditError を投げる（壊れた結果を残さない）。
 // - 取り消し・やり直しは、替えたオブジェクトの前後の値を覚えて戻す。
+// - 行が増えて、ページの本文に収まらない分は、すぐ後ろに足した続きのページに載せる（pages.ts・sheets.ts）。編集器は、
+//   元のページと続きのページを、縦に続く1枚のページとして読み、直す。文書では、どちらのページも、原本（内容の
+//   すべてを持つページのオブジェクト。ページ木の外）から、載らないものを消した写し：編集のたびに、原本を書き換え、
+//   写しを作り直して、読み直して確かめる。ページの番号（DocumentEditor.page の index）は、元のページのもの：
+//   ページが増えても変わらない。
 
 import { pageContent } from "../content/page";
 import { parseContent } from "../content/parse";
@@ -31,8 +36,10 @@ import type { PdfFont } from "../font/font";
 import { editableLine, elementText, inferAnchor, lineText, planLineEdit, withGaps, withHeld, type Anchor, type EditableLine, type HeldGap, type LineChange } from "./line";
 import { clipped, flowBelow, glyphBox, graphicMarks, jointShifts, lineMarks, pinnedGraphics, pinnedLines, type FlowOrigin, type FlowProp, type FlowRef, type FlowStop, type PageMarks } from "./flow";
 import { carrierShift, moveGraphics, readGraphics, redrawPath, stretchPath, type PageGraphics } from "./graphics";
-import { attachedDecor, authoredExtents, flowMatches, jointHome, jointOf, lacksRoom, lineLeaves, offsetOf, pageText, planParagraphEdit, positionAt, textBetween, waitingExtent, widestPlan, type AuthoredExtent, type FlowEntry, type WaitingParagraph, type ComposedLine, type Composition, type DecorMemory, type FlowMemory, type MovedBlock, type ParagraphPlan, type PlannedDecor, type Position, type ReflowProblem } from "./paragraph";
+import { authoredBodyLines, bodyPage, bodyRange, charRanges, charSheets, pageSpot, relistPages, sheetLookup, spreadLayout, tallAnnotations, tallGraphics, tallText, type AuthoredLine, type PageBody, type SheetLookup, type Spread } from "./pages";
+import { attachedDecor, authoredExtents, flowMatches, jointHome, jointOf, lacksRoom, lineLeaves, lineLift, offsetOf, pageText, planParagraphEdit, positionAt, sheetHomes, textBetween, waitingExtent, widestPlan, type AuthoredExtent, type FlowEntry, type WaitingParagraph, type ComposedLine, type Composition, type DecorMemory, type FlowMemory, type MovedBlock, type PagePaging, type ParagraphPlan, type PlannedDecor, type Position, type ReflowProblem } from "./paragraph";
 import { EditError, contentStream, originalGlyphs, patchContent, type PlacedGlyph } from "./patch";
+import { deriveSheet, verifySheet, type SheetKeep } from "./sheets";
 import { linePoint, locateLine, nearestStop, neighbourLine, paragraphIndex } from "./view";
 
 /** オブジェクトの置き換え（取り消しの単位） */
@@ -130,6 +137,12 @@ export interface EditResult {
    * 2026-12-11。docs/decisions.md の「収まらない編集は断る」）
    */
   readonly refused?: ReflowProblem | "room";
+  /**
+   * ページを分けてあるページ（行が増えて、本文に収まらない分を、すぐ後ろに足した続きのページに載せた：pages.ts）の、
+   * ページの数（元のページと、続きのページ）：編集の前と後。前も後も分けていなければ、ない。数が変われば、文書の
+   * ページが増えた・減った（画面は、ページの並びを取り直す。警告は出さない：ページが増えることで分かる）
+   */
+  readonly sheets?: { readonly before: number; readonly after: number };
 }
 
 /** 字と一緒に動かした飾り（図形・見える注釈）の、編集の前後の範囲と見た目 */
@@ -307,7 +320,63 @@ function reindexFlow(flow: StoredFlow, shape: (i: number) => number, annotation:
 export interface Reading {
   readonly pins: readonly Pin[];
   readonly composed: readonly Composed[];
+  /** ページを分けてあるとき（pages.ts）：原本と続きのページ・ページごとのずれ・ものの載るページ。取り消しと一緒に戻る */
+  readonly spread?: Spread;
 }
+
+/** ページの読み取り：字（文書の内容だけで決まる）と、要るときに推定する行 */
+interface Extracted {
+  readonly text: PageText;
+  layout?: TextLayout;
+  /** ページを分けてあるページの、縦に続く1枚の読み取り（分け方ごと） */
+  tall?: TallRead;
+}
+
+/** 縦に続く1枚の読み取り（pages.ts）：原本の読み取り real の、続きのページのものを、そのページのずれだけ移したもの */
+interface TallRead {
+  readonly spread: Spread;
+  readonly at: SheetLookup;
+  readonly real: PageText;
+  readonly text: PageText;
+  readonly layout: TextLayout;
+}
+
+/**
+ * ページ分けを、文書に映せなかった（ページごとの写しを作れない・読み直すと合わない・ページ木に足せない）。編集は、
+ * ページを分け直さない計画でやり直す
+ */
+class SheetError extends EditError {}
+
+/**
+ * 作り直す飾りの頂点を、ページでの位置に：計画の頂点は、縦に続く1枚の上のもの。続きのページに載る飾りは、その
+ * ページのずれ（PlannedDecor.lift）を引く
+ */
+function decorOnSheets(decor: PlannedDecor, normal: Vector): Pick<PlannedDecor, "shapes" | "annotations"> {
+  if (decor.lift.shapes.size + decor.lift.annotations.size === 0) return decor;
+  const lower = (points: readonly number[], by: number) => (by === 0 ? points : points.map((v, k) => v - by * normal[k % 2]!));
+  return {
+    shapes: new Map([...decor.shapes].map(([i, parts]) => [i, parts.map((x) => ({ like: x.like, points: lower(x.points, decor.lift.shapes.get(i) ?? 0) }))])),
+    annotations: new Map([...decor.annotations].map(([i, quads]) => [i, quads.map((q) => lower(q, decor.lift.annotations.get(i) ?? 0))])),
+  };
+}
+
+/**
+ * 書き戻した後の、ものの載るページ（番号は、書き戻す前のもの。字は、書き戻す前の字ごと。新しく置く字は placed）と、
+ * ページごとのずれ。body は、本文の範囲（ページを分け直していなければ null：前からのまま）
+ */
+interface SheetPlan {
+  readonly normal: Vector;
+  readonly body: PageBody | null;
+  readonly offsets: readonly number[];
+  readonly chars: ArrayLike<number>;
+  readonly placed: ReadonlyMap<PlacedGlyph, number>;
+  readonly shapes: ReadonlyMap<number, number>;
+  readonly images: ReadonlyMap<number, number>;
+  readonly annotations: ReadonlyMap<number, number>;
+}
+
+/** 続きのページに、元のページから受け継がせない項目（§7.7.3.3）：縮小画・記事の糸の区切り・ページを開閉したときの動作 */
+const HOME_ONLY = ["Thumb", "B", "AA"];
 
 const UNREAD: Reading = { pins: [], composed: [] };
 /** 送ると読み方が変わると分かって、落ち着かせる行を減らしてやり直す回数の限り（1回ごとに、書き戻して読み直す） */
@@ -452,7 +521,12 @@ export class DocumentEditor {
    * ときは、読み直さない（1つの編集で、ページの編集器は3回作り直す：書き戻しの確かめ・読み方を覚えた後・隙間を
    * 覚えた後。内容の解析と字の抽出が、その時間の大半）
    */
-  private readonly extracted = new Map<number, { readonly text: PageText; readonly layout: TextLayout }>();
+  private readonly extracted = new Map<number, Extracted>();
+  /**
+   * ページの行の、本文の範囲を読むための覚え（pages.ts の bodyRange）と、ページの範囲：ページを初めて読んだとき
+   * （まだ何も直していない）のもの。読めないページは null
+   */
+  private readonly authoredBody = new Map<number, { readonly lines: readonly AuthoredLine[]; readonly bounds: readonly [number, number, number, number] } | null>();
   /**
    * 行の終わりの、まだ文書に書けていない隙間（空白の字のない書体で、行の終わりに打った空白など）。
    * char はその行の最後の字（ページの chars の添字）。文書が次に変わるまで覚えていて、その行の要素として見せる。
@@ -488,8 +562,45 @@ export class DocumentEditor {
       e = new PageEditor(this, index, entry);
       this.editors.set(index, e);
       if (!this.authoredLines.has(index)) this.authoredLines.set(index, authoredExtents(e.lines));
+      if (!this.authoredBody.has(index)) this.authoredBody.set(index, { lines: e.bodyLines(), bounds: e.bounds });
     }
     return e;
+  }
+
+  /**
+   * ページ（0 から）の、何も直していないときの行（本文の範囲を読む）と、ページの範囲。ページがない・読めなければ null
+   * （隣のページが読めないことで、このページの編集を止めない）
+   */
+  authoredBodyOf(index: number): { readonly lines: readonly AuthoredLine[]; readonly bounds: readonly [number, number, number, number] } | null {
+    if (!this.pages[index]) return null;
+    if (!this.authoredBody.has(index)) {
+      try {
+        this.page(index);
+      } catch (e) {
+        if (!(e instanceof PdfError)) throw e;
+        this.authoredBody.set(index, null);
+      }
+    }
+    return this.authoredBody.get(index) ?? null;
+  }
+
+  /** 元のページ index の、ページの数（元のページと、続きのページ：pages.ts。分けていなければ 1） */
+  sheetCount(index: number): number {
+    return this.reading(index).spread?.offsets.length ?? 1;
+  }
+
+  /** 文書のページ（ページ木の順）ごとの、元のページの番号と、その何枚目か（0 は元のページ） */
+  documentPages(): { readonly page: number; readonly sheet: number }[] {
+    const out: { page: number; sheet: number }[] = [];
+    this.pages.forEach((_, page) => {
+      for (let sheet = 0; sheet < this.sheetCount(page); sheet++) out.push({ page, sheet });
+    });
+    return out;
+  }
+
+  /** ページ（0 から）の、今の辞書（ページを分けてあるページは、原本） */
+  entryOf(index: number): PageEntry | undefined {
+    return this.pages[index];
   }
 
   /** ページ（0 から）の、何も直していないときの行の範囲（まだ読んでいなければ null） */
@@ -512,21 +623,42 @@ export class DocumentEditor {
   written(index: number): { readonly text: PageText; readonly annotations: readonly PlacedAnnotation[] } {
     const entry = this.pages[index];
     if (!entry) throw new EditError(`page ${index + 1} does not exist`);
-    return { text: this.read(index, entry.dict, pageBounds(this.doc, entry.dict)).text, annotations: pageAnnotations(this.doc, entry.dict) };
+    return { text: this.extract(index, entry.dict).text, annotations: pageAnnotations(this.doc, entry.dict) };
   }
 
-  /** ページ（0 から）の字と、推定した行・段落。文書が変わるまで同じものを返す */
-  read(index: number, page: PdfDict, bounds: readonly [number, number, number, number]): { readonly text: PageText; readonly layout: TextLayout } {
+  /** ページ（0 から）の字。文書が変わるまで同じものを返す */
+  private extract(index: number, page: PdfDict): Extracted {
     let e = this.extracted.get(index);
     if (!e) {
       const text = this.extractor.page(page);
       for (const c of text.chars) this.encoders.of(c.font).observe(c.glyph);
       // コードは、字形を足すときに集める（打つたびに読むページで、字を数えない）
       this.pageCodes.set(index, text.chars);
-      e = { text, layout: layoutText(text.chars, { bounds, shapes: text.shapes }) };
+      e = { text };
       this.extracted.set(index, e);
     }
     return e;
+  }
+
+  /** ページ（0 から）の字と、推定した行・段落。文書が変わるまで同じものを返す */
+  read(index: number, page: PdfDict, bounds: readonly [number, number, number, number]): { readonly text: PageText; readonly layout: TextLayout } {
+    const e = this.extract(index, page);
+    e.layout ??= layoutText(e.text.chars, { bounds, shapes: e.text.shapes });
+    return { text: e.text, layout: e.layout };
+  }
+
+  /**
+   * ページを分けてあるページ（0 から。page は原本）の、縦に続く1枚の読み取り（pages.ts）と、その行・段落。文書と
+   * 分け方が変わるまで同じものを返す
+   */
+  tall(index: number, page: PdfDict, bounds: readonly [number, number, number, number], spread: Spread): TallRead {
+    const e = this.extract(index, page);
+    if (e.tall?.spread !== spread) {
+      const at = sheetLookup(spread, e.text.chars.length);
+      const text = tallText(e.text, at);
+      e.tall = { spread, at, real: e.text, text, layout: spreadLayout(text, bounds, at, spread.body, spread.normal) };
+    }
+    return e.tall;
   }
 
   get canUndo(): boolean {
@@ -544,7 +676,9 @@ export class DocumentEditor {
     this.unwritten = null;
     this.pageCodes.clear();
     const changes = step.changes;
-    for (let i = changes.length - 1; i >= 0; i--) this.doc.setObject(changes[i]!.ref, changes[i]!.before);
+    // 文書は、変更の記録の印で戻す：印は、その時の記録の全部（置き換えた値も、作ったオブジェクトも）。置き換えを
+    // 1つずつ戻さない：まとめた編集（settle）は、前の編集で作ったオブジェクト（ページを分けた原本・続きのページ）を
+    // 記録から消している。それを置き換えた編集を1つずつ戻そうとすると、ないオブジェクトに当たる
     this.restoreMark(step.marks.before);
     for (let i = step.reading.length - 1; i >= 0; i--) this.readings.set(step.reading[i]!.page, step.reading[i]!.before);
     this.undone.push(step);
@@ -559,7 +693,6 @@ export class DocumentEditor {
     this.unwritten = null;
     this.pageCodes.clear();
     const changes = step.changes;
-    for (const c of changes) this.doc.setObject(c.ref, c.after);
     this.restoreMark(step.marks.after);
     for (const r of step.reading) this.readings.set(r.page, r.after);
     this.done.push(step);
@@ -571,6 +704,19 @@ export class DocumentEditor {
   apply(changes: readonly Change[]): void {
     for (const c of changes) this.doc.setObject(c.ref, c.after);
     this.refresh(changes);
+  }
+
+  /**
+   * apply の続き：同じ編集の中で、さらにオブジェクトを置き換える（ページごとの写しとページ木：ページの内容は
+   * 変わらない）。版は進めない。続けて commit すること（元のページの並びは、commit が読み直す）
+   */
+  extend(changes: readonly Change[]): void {
+    for (const c of changes) this.doc.setObject(c.ref, c.after);
+  }
+
+  /** 版を revision に戻す：1つの編集の中で、書いて戻してから、計画を替えてやり直すとき（途中の版は、外から見えていない） */
+  rewind(revision: number): void {
+    this.revision = revision;
   }
 
   /** apply した置き換えを戻す（確かめて合わなかったとき） */
@@ -765,17 +911,22 @@ export class DocumentEditor {
    * （文書は変わらず、読み方だけが変わる編集もある：そのときも版を進め、ページの編集器を作り直す）。
    * 版は、1つの編集で1つ進む（置き換えがあれば apply が進めている）
    */
-  commit(changes: Change[], reading?: { readonly page: number } & Reading, edited?: { readonly page: number; readonly real: string; readonly edit: TextEdit; readonly held: boolean; readonly state: SettledState }): void {
-    const after: Reading | null = reading ? { pins: reading.pins, composed: reading.composed } : null;
+  commit(changes: Change[], reading?: { readonly page: number; readonly pins: readonly Pin[]; readonly composed: readonly Composed[]; readonly spread?: Spread | null }, edited?: { readonly page: number; readonly real: string; readonly edit: TextEdit; readonly held: boolean; readonly state: SettledState }): void {
+    // ページの分け方（spread）は、渡さなければ、前からのまま。null なら、分けるのをやめた
+    const before = reading ? this.reading(reading.page) : null;
+    const spread = reading && before ? (reading.spread === undefined ? before.spread : (reading.spread ?? undefined)) : undefined;
+    const after: Reading | null = reading ? { pins: reading.pins, composed: reading.composed, ...(spread ? { spread } : {}) } : null;
     const marks = { before: this.mark, after: this.doc.changeMark() };
     const text = edited ? { ...this.textAfter(edited.page, edited.real, edited.edit, edited.held), state: edited.state } : undefined;
     this.unwritten = null;
     this.mark = marks.after;
-    const step: Step = { changes, reading: reading && after ? [{ page: reading.page, before: this.reading(reading.page), after }] : [], marks, ...(text ? { text } : {}) };
-    if (reading && after) {
+    const step: Step = { changes, reading: reading && after && before ? [{ page: reading.page, before, after }] : [], marks, ...(text ? { text } : {}) };
+    if (reading && after && before) {
       this.readings.set(reading.page, after);
       if (changes.length === 0) this.revision++;
       this.editors.delete(reading.page);
+      // ページの分け方が変わった：元のページの並びを読み直す（続きのページは、元のページに数えない）
+      if (after.spread !== before.spread) this.pages = this.originals();
     }
     this.done.push(step);
     this.undone.length = 0;
@@ -928,6 +1079,27 @@ export class DocumentEditor {
     return this.pending?.page === page ? this.pending.gaps : [];
   }
 
+  /**
+   * 元のページ（ページ木の順）。続きのページ（pages.ts）は数えず、ページを分けてある元のページは、その原本（内容の
+   * すべてを持つ）で読む：ページの番号は、ページが増えても変わらない
+   */
+  private originals(): PageEntry[] {
+    const all = this.doc.getPages();
+    const spreads = [...this.readings.values()].map((r) => r.spread).filter((x): x is Spread => x !== undefined);
+    if (spreads.length === 0) return all;
+    const key = (r: PdfRef) => `${r.num} ${r.gen}`;
+    const continued = new Set(spreads.flatMap((x) => x.pages.map(key)));
+    const masters = new Map(spreads.map((x) => [key(x.home), x.master]));
+    const out: PageEntry[] = [];
+    for (const e of all) {
+      if (e.ref && continued.has(key(e.ref))) continue;
+      const master = e.ref ? masters.get(key(e.ref)) : undefined;
+      const dict = master ? this.doc.resolve(master) : null;
+      out.push(master && dict instanceof PdfDict ? { ref: master, dict } : e);
+    }
+    return out;
+  }
+
   private refresh(changes: readonly Change[] = [], fonts = changes.some((c) => c.font)): void {
     if (fonts) {
       // フォントが変わった：読んだフォント・書き方・取り寄せ元を作り直す
@@ -939,7 +1111,7 @@ export class DocumentEditor {
       for (const f of this.similarFonts) this.sources.addSimilarFont(f);
     }
     this.revision++;
-    this.pages = this.doc.getPages();
+    this.pages = this.originals();
     this.editors.clear();
     this.extracted.clear();
     this.pending = null;
@@ -948,7 +1120,16 @@ export class DocumentEditor {
 
 /** 1ページの字・行と、その編集 */
 export class PageEditor {
+  /**
+   * ページの字・図形・画像。ページを分けてあるページ（pages.ts）では、縦に続く1枚の上のもの：続きのページのものは、
+   * そのページのずれ（sheetVector）だけ先にある。行・段落・注釈・図形の運び手も、同じ
+   */
   readonly text: PageText;
+  /** 原本の読み取り（文書での、実際の位置。書き戻しと確かめは、これで行う）。分けていなければ、text と同じもの */
+  private readonly real: PageText;
+  /** ページの分け方（分けていなければ null）と、ものの載るページ */
+  private readonly spread: Spread | null;
+  private readonly at: SheetLookup | null;
   /** 行と段落の読み方：推定に、覚えた読み方（DocumentEditor.reading）を当てたもの */
   readonly layout: TextLayout;
   /** 行（読む順。layout.lines と同じ並び） */
@@ -965,8 +1146,13 @@ export class PageEditor {
   private idle: (WaitingParagraph & { paragraph: number })[] | null = null;
   /** 実行ごとの、動かせる図形・画像（読めなければ null）と、そのうち、どのページにも同じ所にあるもの */
   private readonly drawn = new Map<number, PageGraphics | null>();
+  private readonly drawnReal = new Map<number, PageGraphics | null>();
   private readonly fixedGraphics = new Map<number, ReadonlySet<number>>();
+  /** 注釈（縦に続く1枚の上のもの）と、文書での実際の位置のもの */
   private readonly placed: readonly PlacedAnnotation[];
+  private readonly placedReal: readonly PlacedAnnotation[];
+  private pager: PagePaging | null | undefined;
+  private readonly bodies = new Map<string, PageBody | null>();
   /** 段落（paragraphs の番号）ごとの、覚えた組みの形と、その項目（覚えた読み方の composed の番号） */
   private readonly compositions = new Map<number, Composition>();
   /** ページの文（fullText） */
@@ -981,10 +1167,20 @@ export class PageEditor {
     const doc = editor.doc;
     this.bounds = pageBounds(doc, entry.dict);
     // 注釈は、文書が変わる前に読んでおく（辞書は、後の編集で置き換わる）
-    this.placed = pageAnnotations(doc, entry.dict);
-    const read = editor.read(index, entry.dict, this.bounds);
-    this.text = read.text;
+    this.placedReal = pageAnnotations(doc, entry.dict);
     const reading = editor.reading(index);
+    this.spread = reading.spread ?? null;
+    let read: { readonly text: PageText; readonly layout: TextLayout };
+    if (this.spread) {
+      // ページを分けてある：原本（entry）を、縦に続く1枚として読む
+      const tall = editor.tall(index, entry.dict, this.bounds, this.spread);
+      [read, this.real, this.at] = [tall, tall.real, tall.at];
+      this.placed = tallAnnotations(this.placedReal, tall.at);
+    } else {
+      read = editor.read(index, entry.dict, this.bounds);
+      [this.real, this.at, this.placed] = [read.text, null, this.placedReal];
+    }
+    this.text = read.text;
     // 組み直した行は、どの字がどの行かを覚えている：推定が別の読み方をしていても（語の間を広げた行を欄の並びに・
     // 行の終わりの空白の先の隣の字や、重ねて描かれた行の字と1行に）、覚えた行のとおりに読む
     const known = relineText(
@@ -1039,6 +1235,103 @@ export class PageEditor {
   /** ページの注釈（後ろを送るときに、流れのものとして扱う）。この編集器を作ったときの文書のもの */
   annotations(): readonly PlacedAnnotation[] {
     return this.placed;
+  }
+
+  /** 本文の範囲を読むための、行の覚え（DocumentEditor が、何も直していないときに覚える：pages.ts） */
+  bodyLines(): AuthoredLine[] {
+    const chars = this.text.chars;
+    return authoredBodyLines(this.lines, (l) => l.line.chars.length > 0 && l.line.chars.every((c) => chars[c]!.source.fromAnnotation));
+  }
+
+  /** ページの数（元のページと、続きのページ。分けていなければ 1） */
+  get sheetCount(): number {
+    return this.spread?.offsets.length ?? 1;
+  }
+
+  /** 行（lines の番号）の載るページ（0 は元のページ） */
+  sheetOf(line: number): number {
+    const { at } = this;
+    if (!at) return 0;
+    for (const e of this.lines[line]?.elements ?? []) if (e.kind === "cell" && e.chars.length > 0) return at.char(e.chars[0]!);
+    return 0;
+  }
+
+  /**
+   * ページ sheet のずれ（ユーザー空間）：続きのページのもの（行・字・注釈）は、この編集器では、そのページでの位置から、
+   * この分だけ先にある。画面は、この分を引いて、続きのページに描く
+   */
+  sheetVector(sheet: number): Vector {
+    return this.at?.vector(sheet) ?? [0, 0];
+  }
+
+  /**
+   * ページ分けに要るもの（paragraph.ts の PagePaging）。続きのページを足せないページは null：内容を最後まで、推測
+   * なしに読めていて（写しを作るには、内容を書き直す）、ページ木の中の場所が分かること
+   */
+  paging(): PagePaging | null {
+    if (this.pager === undefined) {
+      const { spread, at, real } = this;
+      const ref = this.entry.ref;
+      const able = spread !== null || (ref !== null && real.complete && !real.executions.some((e) => e.guessed) && pageSpot(this.editor.doc, ref) !== null);
+      this.pager = !able
+        ? null
+        : {
+            body: (normal) => this.body(normal),
+            offsets: spread?.offsets ?? [0],
+            vector: (sheet) => this.sheetVector(sheet),
+            line: (i) => this.sheetOf(i),
+            char: (i) => at?.char(i) ?? 0,
+            shape: (i) => at?.shape(i) ?? 0,
+            image: (i) => at?.image(i) ?? 0,
+            annotation: (i) => at?.annotation(i) ?? 0,
+          };
+    }
+    return this.pager;
+  }
+
+  /**
+   * 本文の範囲（行送りの向き normal の位置）。ページを分けてあれば、分けたときのもの（向きが違えば null）。まだなら、
+   * 何も直していないときの行から読む（pages.ts の bodyRange：このページと、前後2ページまで。直した後の行から
+   * 読まない：打つ順で変わる）。本文より下の、どのページにも同じ所にある図形・画像（柱の罫線・ロゴ）は、越えない
+   */
+  private body(normal: Vector): PageBody | null {
+    const { spread, editor } = this;
+    if (spread) return spread.normal[0] * normal[0] + spread.normal[1] * normal[1] > 0.9999 ? spread.body : null;
+    const key = `${normal[0]} ${normal[1]}`;
+    let found = this.bodies.get(key);
+    if (found === undefined) {
+      found = null;
+      const own = editor.authoredBodyOf(this.index);
+      const others = [-2, -1, 1, 2].map((k) => editor.authoredBodyOf(this.index + k)).filter((x) => x !== null);
+      const range = own ? bodyRange(bodyPage(own.lines, own.bounds, normal), others.map((o) => bodyPage(o.lines, o.bounds, normal))) : null;
+      if (range) {
+        let bottom = range.bottom;
+        const graphics = this.graphics(0);
+        if (graphics) {
+          for (const k of this.pinnedGraphics(0)) {
+            const box = graphics.carriers[k]?.box;
+            if (!box) continue;
+            const top = Math.min(...[[box[0], box[1]], [box[2], box[1]], [box[0], box[3]], [box[2], box[3]]].map(([x, y]) => x! * normal[0] + y! * normal[1]));
+            if (top >= range.depth) bottom = Math.min(bottom, top);
+          }
+        }
+        if (bottom > range.top) found = { top: range.top, bottom };
+      }
+      this.bodies.set(key, found);
+    }
+    return found;
+  }
+
+  /**
+   * ページを分けてあるページ：字 char の載るページのずれ − その字の命令の切り抜きを移してあるずれ（flow.ts の FlowPage）。
+   * 切り抜きは、命令の最初の字のページのずれだけ移してある（pages.ts の tallText）
+   */
+  clipLift(char: number): Vector | null {
+    const { at } = this;
+    const c = this.text.chars[char];
+    if (!at || !c || c.run.count === 0) return null;
+    const [a, b] = [at.vector(at.char(char)), at.vector(at.char(c.run.first))];
+    return a[0] === b[0] && a[1] === b[1] ? null : [a[0] - b[0], a[1] - b[1]];
   }
 
   /**
@@ -1145,15 +1438,26 @@ export class PageEditor {
   graphics(execution: number): PageGraphics | null {
     let found = this.drawn.get(execution);
     if (found === undefined) {
+      const real = this.realGraphics(execution);
+      found = real && this.at ? tallGraphics(real, this.real, this.at) : real;
+      this.drawn.set(execution, found);
+    }
+    return found;
+  }
+
+  /** graphics と同じ。文書での、実際の位置のもの（書き戻しは、これで行う） */
+  private realGraphics(execution: number): PageGraphics | null {
+    let found = this.drawnReal.get(execution);
+    if (found === undefined) {
       found = null;
-      const at = this.text.executions[execution];
+      const at = this.real.executions[execution];
       try {
-        if (execution === 0) found = readGraphics(this.text, parseContent(this.content()), 0);
-        else if (at?.stream && at.caller && !at.fromAnnotation) found = readGraphics(this.text, parseContent(this.decode(at.stream)), execution);
+        if (execution === 0) found = readGraphics(this.real, parseContent(this.content()), 0);
+        else if (at?.stream && at.caller && !at.fromAnnotation) found = readGraphics(this.real, parseContent(this.decode(at.stream)), execution);
       } catch (e) {
         if (!(e instanceof EditError)) throw e;
       }
-      this.drawn.set(execution, found);
+      this.drawnReal.set(execution, found);
     }
     return found;
   }
@@ -1216,6 +1520,18 @@ export class PageEditor {
    * DocumentEditor.page() で取り直すこと。
    */
   replace(lineIndex: number, change: LineChange, options: { anchor?: Anchor; supplement?: boolean; similar?: boolean } = {}): EditResult {
+    return this.counted(() => this.replaceOnce(lineIndex, change, options));
+  }
+
+  /** 編集の結果に、ページの数（EditResult.sheets）を付ける：編集の前か後に、ページを分けてあるとき */
+  private counted(edit: () => EditResult): EditResult {
+    const before = this.editor.sheetCount(this.index);
+    const result = edit();
+    const after = this.editor.sheetCount(this.index);
+    return before > 1 || after > 1 ? { ...result, sheets: { before, after } } : result;
+  }
+
+  private replaceOnce(lineIndex: number, change: LineChange, options: { anchor?: Anchor; supplement?: boolean; similar?: boolean } = {}): EditResult {
     const line = this.lines[lineIndex];
     if (!line) throw new EditError("no such line");
     const { editor, text } = this;
@@ -1257,7 +1573,7 @@ export class PageEditor {
     if (!plan.changed) return { changed: false, rejected: plan.rejected, caret, index };
     // 伸びた行の字が、ページの外へ出る：何も変えずに断る（行の中の編集は、折り返せない。元の行が、もう外へ出て
     // いたら、数えない：作者が、そう書いた）。監査役の pdf-editor#30
-    if (plan.rejected.length === 0 && lineLeaves(this, line, plan.span, plan.was)) {
+    if (plan.rejected.length === 0 && lineLeaves(this, line, plan.span, plan.was, lineLift(this, lineIndex))) {
       return { changed: false, rejected: [], caret: PageEditor.point(line, line.stops[Math.min(change.from, line.stops.length - 1)] ?? 0, line.baseline), index: change.from, added: 0, overlap: false, outside: true, grown: true, sent: 0, refused: "room" };
     }
     /** 文書は変わらない：変わるのは、文書に書けない隙間（行の終わりの隙間・並んだ隙間）だけ */
@@ -1271,19 +1587,21 @@ export class PageEditor {
       return { changed: false, rejected: plan.rejected, caret, index };
     };
 
-    const written = this.write(plan.patches);
+    // ページを分けてあるページでは、ページごとの写しも作り直す（どのものも、今のページのまま）
+    const written = this.write(plan.patches, undefined, undefined, undefined, undefined, this.sheetsKept(lineIndex, plan.patches));
     if (!written) return unwritten();
+    const spread = written.spread !== undefined ? { spread: written.spread } : {};
     // 覚えた組みの字の番号を、書き換えた後のものに付け直す。1行だけを伸び縮みさせた行は、組み直したときの形では
     // ない：その段落の組みは忘れる（次は、行から読む）
     const current = editor.reading(this.index);
     // ページの文の直し（DocumentEditor.settle が辿る）
     const textEdit = { page: this.index, real: this.fullText().text, edit: this.textEdit({ line: lineIndex, index: change.from }, { line: lineIndex, index: change.to }, change.text, 0), held: holding, state: { overlap: false, outside: false } };
-    if (current.composed.length > 0) {
+    if (current.composed.length > 0 || written.spread !== undefined) {
       const to = charsAfter(this.text, plan.patches, written.placedAt);
       const edited = new Set(line.elements.flatMap((e) => (e.kind === "cell" ? e.chars : [])));
       // ほかの段落の覚えた流れは、残す（ページの流れの帳簿）：直した行は、伸び縮みしても、流れの中の同じもの
       const now = [...new Set([...[...edited].map((c) => to[c] ?? -1), ...[...written.placedAt].filter(([g]) => g.source === undefined || edited.has(g.source)).map(([, at]) => at)])].filter((c) => c >= 0);
-      editor.commit(written.changes, { page: this.index, pins: current.pins, composed: carried(current.composed, edited, to, false, true, now) }, textEdit);
+      editor.commit(written.changes, { page: this.index, pins: current.pins, composed: carried(current.composed, edited, to, false, true, now), ...spread }, textEdit);
     } else editor.commit(written.changes, undefined, textEdit);
     // 文書に書けない隙間：行の終わりに残った隙間は、書き戻した行の最後の字につけて、並んだ隙間は、後ろの字につけて覚える
     const gaps: HeldGap[] = [];
@@ -1313,7 +1631,11 @@ export class PageEditor {
    * 行をまたぐ編集・改行は、何も変えずに refused を返す。書き戻した後、この PageEditor は古い。
    * 書体にない字の補い方（supplement・similar）は、replace と同じ。
    */
-  edit(from: Position, to: Position, text: string, options: { supplement?: boolean; similar?: boolean; erase?: -1 | 1; unsent?: FlowStop; rows?: number; again?: number; plain?: boolean; follow?: boolean } = {}): EditResult {
+  edit(from: Position, to: Position, text: string, options: { supplement?: boolean; similar?: boolean; erase?: -1 | 1; unsent?: FlowStop; rows?: number; again?: number; plain?: boolean; follow?: boolean; unpaged?: boolean } = {}): EditResult {
+    return this.counted(() => this.editOnce(from, to, text, options));
+  }
+
+  private editOnce(from: Position, to: Position, text: string, options: { supplement?: boolean; similar?: boolean; erase?: -1 | 1; unsent?: FlowStop; rows?: number; again?: number; plain?: boolean; follow?: boolean; unpaged?: boolean }): EditResult {
     const { editor } = this;
     const origin = this.lines[from.line];
     if (!origin || !this.lines[to.line]) throw new EditError("no such line");
@@ -1326,9 +1648,10 @@ export class PageEditor {
     // 送ると読み方が変わると分かって、やり直すとき：rows は、落ち着かせてよい行の数（again は、やり直した回数）。
     // unsent は、後ろを送らずに組み直す（送れなかった理由として返す）
     // plain は、字に付いた飾りを作り直さない（作り直す書き戻しが、決めたとおりにならなかった後のやり直し）
+    // unpaged は、ページを分け直さない（ページごとの写しを、文書に映せなかった後のやり直し：流れは、ページの下で止まる）
     let widen = false;
     const planned = (extra: { flow?: boolean; decor?: boolean } = {}) =>
-      planParagraphEdit(this, from, to, text, editor.encoders, options.erase ?? 0, { ...(options.unsent ? { flow: false } : options.rows !== undefined ? { rows: options.rows } : {}), ...(options.plain ? { decor: false } : {}), ...(widen ? { widen: true } : {}), ...(options.follow ? { follow: true } : {}), ...extra });
+      planParagraphEdit(this, from, to, text, editor.encoders, options.erase ?? 0, { ...(options.unsent ? { flow: false } : options.rows !== undefined ? { rows: options.rows } : {}), ...(options.plain ? { decor: false } : {}), ...(widen ? { widen: true } : {}), ...(options.follow ? { follow: true } : {}), ...(options.unpaged ? { pages: false } : {}), ...extra });
     // 足した行がほかのものに重なる（後ろを送れない）なら、広げて組み直したものを試す（widestPlan）
     const chosen = widestPlan((wide) => ((widen = wide), planned()));
     let plan = chosen.plan;
@@ -1369,7 +1692,7 @@ export class PageEditor {
       if (supplied) {
         let result: EditResult;
         try {
-          result = editor.page(this.index).edit(from, to, text, { supplement: false, ...(options.unsent ? { unsent: options.unsent } : {}), ...(options.rows !== undefined ? { rows: options.rows, again: options.again ?? 0 } : {}), ...(options.plain ? { plain: true } : {}) });
+          result = editor.page(this.index).edit(from, to, text, { supplement: false, ...(options.unsent ? { unsent: options.unsent } : {}), ...(options.rows !== undefined ? { rows: options.rows, again: options.again ?? 0 } : {}), ...(options.plain ? { plain: true } : {}), ...(options.unpaged ? { unpaged: true } : {}) });
         } catch (e) {
           editor.discardLast();
           throw e;
@@ -1393,10 +1716,29 @@ export class PageEditor {
     let written: ReturnType<PageEditor["write"]>;
     const sending = () => plan.carried.size > 0 || plan.annotations.size > 0 || plan.graphics.size > 0 || plan.stretched.size > 0;
     const decorating = () => plan.decor.shapes.size > 0 || plan.decor.annotations.size > 0;
-    const attempt = () => (plan.patches.size > 0 ? this.write(plan.patches, plan.annotations, plan.graphics, { shapes: plan.stretched, normal: origin.normal }, plan.decor) : null);
+    /** 計画のページ分け（書き戻した後の、ものの載るページ）。新しく置く字は、組んだ行のページ */
+    const sheeted = (): SheetPlan | undefined => {
+      const sheets = plan.sheets;
+      if (!sheets) return undefined;
+      const placed = new Map<PlacedGlyph, number>();
+      plan.lines.forEach((l, k) => {
+        for (const g of l.placed) placed.set(g, sheets.rows[k] ?? 0);
+      });
+      return { normal: sheets.normal, body: sheets.body, offsets: sheets.offsets, chars: sheets.chars, placed, shapes: sheets.shapes, images: sheets.images, annotations: sheets.annotations };
+    };
+    // 注釈・図形と画像を動かす長さは、ページでのもの（ページを分けてあれば、縦に続く1枚の上の動きとは違う）
+    const attempt = () => (plan.patches.size > 0 ? this.write(plan.patches, plan.sheets?.moves.annotations ?? plan.annotations, plan.sheets?.moves.graphics ?? plan.graphics, { shapes: plan.stretched, normal: origin.normal }, decorOnSheets(plan.decor, origin.normal), sheeted()) : null);
+    /** ページごとの写しを、文書に映せなかった：ページを分け直さない計画で、やり直す（もうそうしていたら、編集できない） */
+    const unpaged = (e: unknown): EditResult | null => {
+      if (!(e instanceof SheetError) || options.unpaged) return null;
+      editor.rewind(revision);
+      return editor.page(this.index).edit(from, to, text, { ...options, unpaged: true });
+    };
     try {
       written = attempt();
     } catch (e) {
+      const again = unpaged(e);
+      if (again) return again;
       if (!(e instanceof EditError) || (!sending() && !decorating())) throw e;
       let done = false;
       written = null;
@@ -1409,6 +1751,8 @@ export class PageEditor {
           written = attempt();
           done = true;
         } catch (again) {
+          const retried = unpaged(again);
+          if (retried) return retried;
           if (!(again instanceof EditError) || !sending()) throw again;
         }
       }
@@ -1418,7 +1762,13 @@ export class PageEditor {
         unsent = true;
         const still = noRoom();
         if (still) return still;
-        written = plan.patches.size > 0 ? this.write(plan.patches) : null;
+        try {
+          written = attempt();
+        } catch (last) {
+          const retried = unpaged(last);
+          if (retried) return retried;
+          throw last;
+        }
       }
     }
     // 組んだ行の字の、書き戻した後の番号（元からある字は付け直し、新しい字は書き戻して読んだ番号）
@@ -1451,7 +1801,7 @@ export class PageEditor {
       annotations: plan.decor.kept.annotations,
       beyond: plan.decor.kept.beyond.map((x) => ({ kind: x.kind, index: x.index, chars: x.chars.map(charOf).filter((i) => i >= 0) })).filter((x) => x.chars.length > 0),
     };
-    editor.commit(written?.changes ?? [], { page: this.index, ...unlisted(this.readingFor(plan, rows, prefer, origins, anchors, moved, from.line, to.line, gaps, decor, options.unsent !== undefined || unsent), gone(plan.decor.shapes), gone(plan.decor.annotations)) }, { page: this.index, real: this.fullText().text, edit: options.follow ? { at: 0, removed: "", inserted: "" } : this.textEdit(from, to, text, options.erase ?? 0), held: holding, state: { overlap: plan.overlap, outside: plan.outside, ...(stopped ? { held: stopped } : {}) } });
+    editor.commit(written?.changes ?? [], { page: this.index, ...unlisted(this.readingFor(plan, rows, prefer, origins, anchors, moved, from.line, to.line, gaps, decor, options.unsent !== undefined || unsent), gone(plan.decor.shapes), gone(plan.decor.annotations)), ...(written && written.spread !== undefined ? { spread: written.spread } : {}) }, { page: this.index, real: this.fullText().text, edit: options.follow ? { at: 0, removed: "", inserted: "" } : this.textEdit(from, to, text, options.erase ?? 0), held: holding, state: { overlap: plan.overlap, outside: plan.outside, ...(stopped ? { held: stopped } : {}) } });
     editor.hold(this.index, options.follow ? keptGaps.map((g) => ({ ...g, char: moved ? (moved[g.char] ?? -1) : g.char })) : gaps);
     const page = editor.page(this.index);
     // 送ったものは、次の編集でも、同じ流れとして読めること（打って消すと、元の位置に戻る）。流れは、送ってある
@@ -1627,9 +1977,12 @@ export class PageEditor {
     // ページの帳簿：ほかの段落の流れを先に、この段落の流れを最後に
     const memories = [...entries.filter((e) => e !== mine).map((e) => e.memory), memory];
     const own = new Set([...after.paragraphs[paragraph]!, ...memory.origin.own]);
-    const home = jointHome(memories, memory, after.waiting(), own);
+    const settled = jointHome(memories, memory, after.waiting(), own);
     const shifts = jointShifts(memories.map(jointOf));
-    if (!home || !shifts) return false;
+    if (!settled || !shifts) return false;
+    // 続きのページにあるものは、切り抜きの窓の中で動かせる長さを、ページでの位置から読む（計画と同じ）
+    const lifted = sheetHomes(after);
+    const home = lifted ? { ...settled, sheets: lifted } : settled;
     const size = memory.origin.size;
     const flow = flowBelow(after, { ...memory.origin, own }, after.pinned(), after.pinnedGraphics(memory.origin.execution), home, attachedDecor(after, [...own], memory.origin.execution, memory.origin.direction, memory.origin.normal));
     if (!flowMatches(after, flow, memory)) return false;
@@ -1886,20 +2239,30 @@ export class PageEditor {
    * annotations は、一緒に送る注釈（annotations() の番号 → 送る向きと長さ）：辞書の、場所を表す項目をずらす。
    * graphics は、一緒に送る図形・画像（graphics(実行) の運び手の番号 → 送る向きと長さ）：描く命令の前で、座標系を移す。
    * stretched は、伸ばす図形（shapes の番号 → 境目と、動かす長さ。normal は行送りの向き）：経路の、境目より下の
-   * 頂点を動かす
+   * 頂点を動かす。
+   * ページを分けてあるページ・この編集で分けるページ（sheets：書き戻した後の、ものの載るページ）では、書き戻すのは
+   * 原本。動かす長さ（字の位置・annotations・graphics）は、どれも、ページでのもの（縦に続く1枚の上の動きから、
+   * ページのずれの変わった分を引いたもの：paragraph.ts の PlannedSheets.moves）。確かめた後、ページごとの写しを
+   * 作り直す（resheet）。写しを文書に映せなければ、元に戻して SheetError。spread は、書いた後の分け方（分けるのを
+   * やめたら null。分けていない・分けないページでは、ない）
    */
   private write(
-    patches: Map<TextRun, PlacedGlyph[]>,
+    planned: Map<TextRun, PlacedGlyph[]>,
     annotations: ReadonlyMap<number, readonly [number, number]> = new Map(),
     graphics: ReadonlyMap<number, readonly [number, number]> = new Map(),
     stretched: { readonly shapes: ReadonlyMap<number, { readonly level: number; readonly by: number }>; readonly normal: Vector } = { shapes: new Map(), normal: [0, -1] },
     decor: Pick<PlannedDecor, "shapes" | "annotations"> = { shapes: new Map(), annotations: new Map() },
-  ): { changes: Change[]; placedAt: Map<PlacedGlyph, number>; gone: ReadonlySet<string> } | null {
-    const { editor, text } = this;
+    sheets?: SheetPlan,
+  ): { changes: Change[]; placedAt: Map<PlacedGlyph, number>; gone: ReadonlySet<string>; spread?: Spread | null } | null {
+    const { editor } = this;
     const doc = editor.doc;
+    // 計画の命令・字の状態（PlacedGlyph.style）は、縦に続く1枚の読み取りのもの：原本の読み取りのものに替える
+    const text = this.real;
+    const { patches, copies } = this.realPatches(planned);
     // 書き換える命令のあるコンテンツ：ページの内容（最初の実行）か、フォームの1回の描画
     const first = patches.keys().next().value as TextRun | undefined;
     if (!first) return null;
+    if (this.spread && !sheets) throw new EditError("the sheets of the page are not planned");
     const pageRef = this.entry.ref;
     if (!pageRef) throw new EditError("the page is not an indirect object");
     const execution = first.execution;
@@ -1907,7 +2270,7 @@ export class PageEditor {
     const page = new PdfDict(new Map(this.entry.dict.map));
     // 図形・画像を動かす書き換えと、動いた先（書いた値は丸めてある：確かめは、書いた値から）
     const drawing = graphics.size > 0 || stretched.shapes.size > 0 || decor.shapes.size > 0;
-    const drawn = drawing ? this.graphics(execution) : null;
+    const drawn = drawing ? this.realGraphics(execution) : null;
     if (drawing && !drawn) throw new EditError("the shapes to send on cannot be read");
     const edits = drawn ? moveGraphics(drawn, graphics) : [];
     const borne: SentGraphics = { shapes: new Map(), images: new Map(), executions: new Map(), stretched: new Map(), redrawn: new Map() };
@@ -1971,7 +2334,7 @@ export class PageEditor {
       }
     }
     // 字に付いた注釈：範囲を、字の所へ。字が残らなければ、ページの注釈の並び（/Annots）から外す
-    const reshaped = [...decor.annotations].map(([index, quads]) => ({ annotation: this.annotations()[index]!, quads }));
+    const reshaped = [...decor.annotations].map(([index, quads]) => ({ annotation: this.placedReal[index]!, quads }));
     const gone = new Set(reshaped.filter((x) => x.quads.length === 0).map((x) => `${x.annotation.ref?.num} ${x.annotation.ref?.gen}`));
     const extra: Change[] = [];
     if (gone.size > 0) {
@@ -1989,7 +2352,7 @@ export class PageEditor {
       if (!ref || !(before instanceof PdfDict)) throw new EditError("an annotation cannot follow its text");
       if (quads.length > 0) changes.push({ ref, before, after: reshapedAnnotation(doc, before, quads) });
     }
-    const sent = [...annotations].map(([index, by]) => ({ annotation: this.annotations()[index]!, by }));
+    const sent = [...annotations].map(([index, by]) => ({ annotation: this.placedReal[index]!, by }));
     for (const { annotation, by } of sent) {
       const ref = annotation.ref;
       const before = ref ? doc.getObject(ref.num, ref.gen) : null;
@@ -1999,13 +2362,14 @@ export class PageEditor {
 
     editor.apply(changes);
     const placedAt = new Map<PlacedGlyph, number>();
+    let spread: Spread | null | undefined;
     try {
       const after = editor.written(this.index);
       const shifts = new Map(sent.map(({ annotation, by }) => [`${annotation.ref!.num} ${annotation.ref!.gen}`, by]));
       const moved = new Map(sent.map(({ annotation, by }) => [annotation, by]));
       const placed = new Map(reshaped.map(({ annotation, quads }) => [annotation, quads]));
       const now = after.annotations;
-      const was = this.annotations().filter((a) => placed.get(a)?.length !== 0);
+      const was = this.placedReal.filter((a) => placed.get(a)?.length !== 0);
       // 字に付いた注釈の外観は、範囲（/Rect）に合わせて描かれる：元の範囲を、新しい範囲へ移す伸び縮みと平行移動
       const fitted = new Map<string, readonly [number, number, number, number]>();
       if (now.length === was.length) {
@@ -2043,12 +2407,167 @@ export class PageEditor {
         if (!was[i]!.box.every((v, k) => Math.abs(v + by[k % 2]! - now[i]!.box[k]!) <= 1e-6 * Math.max(1, Math.abs(v)))) problem = "an annotation is not where it was sent";
       }
       if (problem) throw new EditError(`the edit was not written back as planned: ${problem}`);
+      // 状態を付け替えた字の番号は、計画の字に付ける
+      for (const [copy, original] of copies) {
+        const at = placedAt.get(copy);
+        if (at === undefined) continue;
+        placedAt.delete(copy);
+        placedAt.set(original, at);
+      }
+      if (sheets) {
+        // ページごとの写しを、書いた後の原本から作り直す
+        const removed = (plan: ReadonlyMap<number, readonly unknown[]>) => [...plan].filter(([, parts]) => parts.length === 0).map(([i]) => i);
+        const made = this.resheet(after, charsAfter(this.text, planned, placedAt, gone), placedAt, sheets, removed(decor.shapes), removed(decor.annotations));
+        if (made) {
+          editor.extend(made.changes);
+          changes.push(...made.changes);
+          spread = made.spread;
+        }
+      }
     } catch (e) {
       editor.revert(changes);
       if (e instanceof PdfError) throw e instanceof EditError ? e : new EditError(e.message);
       throw e;
     }
-    return { changes, placedAt, gone };
+    return { changes, placedAt, gone, ...(spread !== undefined ? { spread } : {}) };
+  }
+
+  /**
+   * 計画の書き換え（命令 → 字の並び。縦に続く1枚の読み取りの命令で引く）を、原本の読み取りの命令で引くものにする。
+   * 字の状態（PlacedGlyph.style）も、原本の読み取りの命令に替える：替えた字の写し → 計画の字 を copies に返す
+   */
+  private realPatches(planned: Map<TextRun, PlacedGlyph[]>): { patches: Map<TextRun, PlacedGlyph[]>; copies: Map<PlacedGlyph, PlacedGlyph> } {
+    const copies = new Map<PlacedGlyph, PlacedGlyph>();
+    if (this.text === this.real) return { patches: planned, copies };
+    const realOf = new Map<TextRun, TextRun>();
+    this.text.runs.forEach((r, k) => realOf.set(r, this.real.runs[k]!));
+    const patches = new Map<TextRun, PlacedGlyph[]>();
+    for (const [run, glyphs] of planned) {
+      patches.set(
+        realOf.get(run) ?? run,
+        glyphs.map((g) => {
+          const style = g.style ? realOf.get(g.style) : undefined;
+          if (!style || style === g.style) return g;
+          const copy: PlacedGlyph = { ...g, style };
+          copies.set(copy, g);
+          return copy;
+        }),
+      );
+    }
+    return { patches, copies };
+  }
+
+  /**
+   * 行の中の編集（replace）の、ページ分け：どのものも、今のページのまま。新しく置く字は、行 line のページ。
+   * ページを分けていなければ、ない
+   */
+  private sheetsKept(line: number, patches: ReadonlyMap<TextRun, readonly PlacedGlyph[]>): SheetPlan | undefined {
+    const { spread } = this;
+    if (!spread) return undefined;
+    const sheet = this.sheetOf(line);
+    const placed = new Map<PlacedGlyph, number>();
+    for (const glyphs of patches.values()) for (const g of glyphs) if (g.source === undefined) placed.set(g, sheet);
+    return { normal: spread.normal, body: null, offsets: spread.offsets, chars: charSheets(spread, this.real.chars.length), placed, shapes: spread.shapes, images: spread.images, annotations: spread.annotations };
+  }
+
+  /**
+   * ページごとの写しを、書き戻した後の原本（after：その読み取り。もう文書にある）から作り直し、ページ木に映す
+   * （sheets.ts・pages.ts）。置き換えるオブジェクトと、書いた後の分け方を返す（まだ文書には当てない。作った
+   * オブジェクト：原本・続きのページ・書き直したコンテンツは、もう文書にある）。分けていないページを、分けないなら null。
+   * - sheets は、ものの載るページ（番号は、書き戻す前のもの）。to は、書き戻す前の字の、後の番号。placedAt は、
+   *   新しく置いた字の番号。removedShapes・removedAnnotations は、この編集で外した飾り（前の番号）。
+   * - どのページも、原本から、載らないものを消して作り（deriveSheet）、読み直して確かめる（verifySheet）。
+   * - 元のページのオブジェクトは、前からのもの（しおり・リンクの行き先が指す）：中身を、元のページの写しに替える。
+   *   続きのページは、すぐ後ろに足す。何も載らなくなった終わりのページは、ページ木から外す。すべてが元のページに
+   *   収まったら、元のページを、内容のすべてを持つページに戻す（分けるのをやめる）。
+   * 作れない・合わないときは SheetError
+   */
+  private resheet(
+    after: { readonly text: PageText; readonly annotations: readonly PlacedAnnotation[] },
+    to: Int32Array,
+    placedAt: ReadonlyMap<PlacedGlyph, number>,
+    sheets: SheetPlan,
+    removedShapes: readonly number[],
+    removedAnnotations: readonly number[],
+  ): { changes: Change[]; spread: Spread | null } | null {
+    const { editor, spread: was } = this;
+    const doc = editor.doc;
+    const fail = (why: string): never => {
+      throw new SheetError(`the page cannot be continued on another page: ${why}`);
+    };
+    // 書いた後の番号での、ものの載るページ
+    const count = after.text.chars.length;
+    const of = new Int32Array(count).fill(-1);
+    for (let i = 0; i < to.length; i++) if (to[i]! >= 0 && to[i]! < count) of[to[i]!] = sheets.chars[i] ?? 0;
+    for (const [g, k] of sheets.placed) {
+      const at = placedAt.get(g);
+      if (at !== undefined && at < count) of[at] = k;
+    }
+    // どちらでもない字はないはず：あれば、前の字と同じページ
+    for (let i = 0; i < count; i++) if (of[i]! < 0) of[i] = i > 0 ? of[i - 1]! : 0;
+    const renumber = (map: ReadonlyMap<number, number>, gone: readonly number[]) => {
+      const out = new Map<number, number>();
+      for (const [i, k] of map) if (k > 0 && !gone.includes(i)) out.set(i - gone.filter((x) => x < i).length, k);
+      return out;
+    };
+    const shapes = renumber(sheets.shapes, removedShapes);
+    const images = renumber(sheets.images, []);
+    const annotations = renumber(sheets.annotations, removedAnnotations);
+    // 何も載らなくなった終わりのページは、なくす
+    let last = 0;
+    for (let i = 0; i < count; i++) if (of[i]! > last) last = of[i]!;
+    for (const k of [...shapes.values(), ...images.values(), ...annotations.values()]) last = Math.max(last, k);
+    if (last >= sheets.offsets.length) fail("something is on a page that is not planned");
+    const offsets = sheets.offsets.slice(0, last + 1);
+    const entry = editor.entryOf(this.index);
+    if (!entry) return fail("the page is not found");
+    const master = entry.dict;
+    const value = (ref: PdfRef) => doc.getObject(ref.num, ref.gen);
+    const changes: Change[] = [];
+    const relist = (home: PdfRef, now: readonly PdfRef[]) => {
+      const spot = pageSpot(doc, home);
+      if (!spot) return fail("the page tree cannot take another page");
+      for (const { ref, value: next } of relistPages(spot, was?.pages ?? [], now)) changes.push({ ref, before: value(ref), after: next });
+    };
+    if (offsets.length < 2) {
+      if (!was) return null;
+      // すべてが、元のページに収まった：元のページを、内容のすべてを持つページに戻す
+      changes.push({ ref: was.home, before: value(was.home), after: master });
+      relist(was.home, []);
+      return { changes, spread: null };
+    }
+    const home = was?.home ?? entry.ref;
+    const body = sheets.body ?? was?.body;
+    if (!home || !body) return fail("the page is not an indirect object");
+    const keep = (k: number): SheetKeep => ({ char: (i) => of[i] === k, shape: (i) => (shapes.get(i) ?? 0) === k, image: (i) => (images.get(i) ?? 0) === k, annotation: (i) => (annotations.get(i) ?? 0) === k, others: k === 0 });
+    const dicts = offsets.map((_, k) => {
+      let dict: PdfDict;
+      try {
+        dict = deriveSheet(doc, master, after.text, after.annotations, keep(k));
+      } catch (e) {
+        if (e instanceof EditError) return fail(e.message);
+        throw e;
+      }
+      if (k > 0) {
+        // 続きのページは、元のページの辞書を受け継ぐ（大きさ・資源・回転…）。元のページだけのものは除く
+        dict = new PdfDict(new Map(dict.map));
+        for (const name of HOME_ONLY) dict.map.delete(name);
+      }
+      const read = editor.extractor.page(dict);
+      const problem = read.complete ? verifySheet(after.text, read, after.annotations, keep(k), 1e-9) : "the sheet is not read to the end";
+      return problem ? fail(problem) : dict;
+    });
+    // 原本：内容のすべてを持つページ。ページ木の外に置く（保存されない）
+    const masterRef = was?.master ?? doc.createObject(master);
+    const pages: PdfRef[] = [];
+    for (let k = 1; k < dicts.length; k++) {
+      const ref = was?.pages[k - 1];
+      if (ref) changes.push({ ref, before: value(ref), after: dicts[k]! });
+      pages.push(ref ?? doc.createObject(dicts[k]!));
+    }
+    changes.push({ ref: home, before: value(home), after: dicts[0]! });
+    relist(home, pages);
+    return { changes, spread: { master: masterRef, home, pages, normal: sheets.body ? sheets.normal : (was?.normal ?? sheets.normal), body, offsets, chars: charRanges(of), shapes, images, annotations } };
   }
 
   /** ページの内容（展開してつないだもの） */

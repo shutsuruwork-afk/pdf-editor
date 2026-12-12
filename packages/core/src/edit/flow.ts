@@ -1211,11 +1211,14 @@ export interface LineMark {
 
 const ROMAN = /^[ivxlcdm]+$/i;
 
+/** 行の文の印：数（とローマ数字だけの行）を "0" に置き換えた文 */
+export function markText(l: EditableLine): string {
+  const t = l.line.text.trim();
+  return ROMAN.test(t) ? "0" : t.replace(/\d+/g, "0");
+}
+
 export function lineMarks(lines: readonly EditableLine[]): LineMark[] {
-  return lines.map((l) => {
-    const t = l.line.text.trim();
-    return { text: ROMAN.test(t) ? "0" : t.replace(/\d+/g, "0"), size: l.line.size, direction: l.direction, baseline: l.baseline, start: l.stops[0] ?? 0, end: l.stops[l.stops.length - 1] ?? 0 };
-  });
+  return lines.map((l) => ({ text: markText(l), size: l.line.size, direction: l.direction, baseline: l.baseline, start: l.stops[0] ?? 0, end: l.stops[l.stops.length - 1] ?? 0 }));
 }
 
 /**

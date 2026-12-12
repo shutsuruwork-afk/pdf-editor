@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { DocumentEditor, PdfDict, PdfDocument, lineText, type EditResult, type PageEditor, type PdfObject } from "../src";
 import { PdfBuilder, enc } from "./helpers/build";
-import { COURIER, HELVETICA, contentOf, open, type Objects } from "./helpers/edit";
+import { COURIER, HELVETICA, contentOf, open, saved, type Objects } from "./helpers/edit";
 import { empty, font as trueTypeFont, simple, square } from "./helpers/truetype";
 import { findDecorations, type DecorCandidate } from "../src/edit/decor";
 
@@ -535,19 +535,61 @@ describe("decorations attached to characters", () => {
     });
 
     it("leaves a link as it is when the row its words would need is refused", () => {
-      // ページの下の端：段落（58〜22）のすぐ下（10）に、次の行。足す行は、後ろを送れずに、次の行に重なる：編集を断る
-      const editor = withAnnotations(`${stack(100, 58, BODY)} BT /F2 10 Tf 100 10 Td (Caption) Tj ET`, "30 0 R", { 30: `<< /Type /Annot /Subtype /Link /Rect [140 19 174 32] /Border [0 0 0] ${URI} >>` });
+      // 段落（700〜664）のすぐ下（656）に、動かせない罫線（パターンで引いた線）。足す行は、罫線に重なる：編集を断る
+      const editor = withAnnotations(`${body} /Pattern CS /P1 SCN 0 w 100 656 m 244 656 l S`, "30 0 R", { 30: `<< /Type /Annot /Subtype /Link /Rect [140 661 174 674] /Border [0 0 0] ${URI} >>` });
       // "qqqq."（142〜172）のリンクの後ろに打つ語は、リンクの字："tttt" は、足す行へ。文書も、リンクも変えない
-      expect(insert(editor, "qqqq.", " rrrr ssss tttt", 5)).toMatchObject({ changed: false, refused: "room", overlap: true, held: "page" });
-      expect(read(editor).slice(3)).toEqual(["pppppp qqqq.", "Caption"]);
-      expect(numbers(editor, 30, "Rect")).toEqual([140, 19, 174, 32]);
+      expect(insert(editor, "qqqq.", " rrrr ssss tttt", 5)).toMatchObject({ changed: false, refused: "room", overlap: true, held: "fixed" });
+      expect(read(editor).slice(3)).toEqual(["pppppp qqqq."]);
+      expect(numbers(editor, 30, "Rect")).toEqual([140, 661, 174, 674]);
       expect(numbers(editor, 30, "QuadPoints")).toBeNull();
       // 行が増えない語は入り、リンクは、打った字まで伸びる。消すと、元の範囲
       expect(insert(editor, "qqqq.", " rrrr ssss", 5)).toMatchObject({ changed: true, added: 0, overlap: false });
-      expect(numbers(editor, 30, "Rect")).toEqual([140, 19, 234, 32]);
+      expect(numbers(editor, 30, "Rect")).toEqual([140, 661, 234, 674]);
       remove(editor, " rrrr", "ssss");
-      expect(read(editor).slice(3)).toEqual(["pppppp qqqq.", "Caption"]);
-      expect(numbers(editor, 30, "Rect")).toEqual([140, 19, 174, 32]);
+      expect(read(editor).slice(3)).toEqual(["pppppp qqqq."]);
+      expect(numbers(editor, 30, "Rect")).toEqual([140, 661, 174, 674]);
+    });
+
+    it("takes the link and the underline of a word to the page added after the page, with the word", () => {
+      // ページの下の端の近くの段落（58〜22。本文は、下の端 20 まで）。最後の行の "qqqq."（142〜172）に、リンクと下線
+      const editor = withAnnotations(`${stack(100, 58, BODY)} 0 0 1 RG 0.5 w 142 20.5 m 172 20.5 l S`, "30 0 R", { 30: `<< /Type /Annot /Subtype /Link /Rect [140 19 174 32] /Border [0 0 0] ${URI} >>` });
+      const bytes = editor.doc.save();
+      /** 文書のページごとの、注釈の数と、図形の範囲 */
+      const pages = () =>
+        editor.doc.getPages().map((p) => {
+          const annots = editor.doc.resolve(p.dict.get("Annots"));
+          return { annotations: Array.isArray(annots) ? annots.length : 0, shapes: editor.extractor.page(p.dict).shapes.map((x) => x.box.map(round)) };
+        });
+      // 行の頭に語を打つ："qqqq." は、次の行へ：本文の下の端を越えるので、続きのページ（本文の上の端から：58）。
+      // リンクも下線も、語と一緒に、そのページへ（ページでの位置に）
+      const r = insert(editor, "pppppp", "xxxx yyyy zzzz ");
+      expect(r).toMatchObject({ changed: true, added: 1, sheets: { before: 1, after: 2 } });
+      expect(r.left).toBeUndefined();
+      expect(saved(editor)).toEqual([["58:aaaa bbbb cccc dddd eeee", "46:ffff gggg hhhh iiiiiii", "34:kkkk llll mmmm nnnn oo", "22:xxxx yyyy zzzz pppppp"], ["58:qqqq."]]);
+      expect(numbers(editor, 30, "Rect")).toEqual([98, 55, 132, 68]);
+      expect(pages()).toEqual([{ annotations: 0, shapes: [] }, { annotations: 1, shapes: [[100, 56.5, 130, 56.5]] }]);
+      // 続きのページで、リンクの語の後ろに打つ：リンクと下線は、打った字まで伸びる
+      expect(insert(editor, "qqqq.", " rrrr", 5)).toMatchObject({ changed: true, added: 0, sheets: { before: 2, after: 2 } });
+      expect(numbers(editor, 30, "Rect")).toEqual([98, 55, 162, 68]);
+      expect(pages()[1]).toEqual({ annotations: 1, shapes: [[100, 56.5, 160, 56.5]] });
+      // 先に打った語を消す：語は、元のページの、元の行へ戻る。リンクと下線も
+      const page = editor.page(0);
+      expect(page.edit(find(page, "xxxx"), find(page, "zzzz ", 5), "")).toMatchObject({ changed: true, sheets: { before: 2, after: 1 } });
+      expect(numbers(editor, 30, "Rect")).toEqual([140, 19, 204, 32]);
+      expect(pages()).toEqual([{ annotations: 1, shapes: [[142, 20.5, 202, 20.5]] }]);
+      // 残りも消すと、元のバイト列
+      remove(editor, " rrrr", "rrrr");
+      expect(editor.doc.save()).toEqual(bytes);
+    });
+
+    it("leaves a link whose words come to stand on two pages where it is", () => {
+      // "pppppp qqqq."（100〜172）のリンク。行の頭に語を打つと、"pppppp" は元のページの行に残り、"qqqq." は続きのページへ：
+      // 1つの注釈を、2つのページには載せられない。元の所に残して、知らせる（left）
+      const editor = withAnnotations(stack(100, 58, BODY), "30 0 R", { 30: `<< /Type /Annot /Subtype /Link /Rect [100 19 174 32] /Border [0 0 0] ${URI} >>` });
+      expect(insert(editor, "pppppp", "xxxx yyyy zzzz ")).toMatchObject({ changed: true, added: 1, left: 1, sheets: { before: 1, after: 2 } });
+      expect(saved(editor)[1]).toEqual(["58:qqqq."]);
+      expect(numbers(editor, 30, "Rect")).toEqual([100, 19, 174, 32]);
+      expect(editor.doc.getPages().map((p) => Array.isArray(editor.doc.resolve(p.dict.get("Annots"))))).toEqual([true, false]);
     });
 
     it("tells the screen that a highlight moved, and that it cannot be painted as a plain colour", () => {

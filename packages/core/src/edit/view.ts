@@ -9,7 +9,7 @@ import type { Matrix } from "../text/extract";
 import type { Vector } from "../text/layout";
 import type { FontEncoders } from "./encode";
 import { inferAnchor, planLineEdit, type EditableLine } from "./line";
-import { lacksRoom, lineLeaves, planParagraphEdit, widestPlan, type ParagraphPage, type ParagraphPlan, type Position } from "./paragraph";
+import { lacksRoom, lineLeaves, lineLift, planParagraphEdit, widestPlan, type ParagraphPage, type ParagraphPlan, type Position } from "./paragraph";
 
 /** 写しの字：描くのに要るものだけ */
 export interface ViewChar {
@@ -264,7 +264,7 @@ export function caretRoom(page: ParagraphPage, pos: Position, encoders: FontEnco
     const stays = (k: number): boolean => {
       if (!within) return true;
       const p = planLineEdit(page.text.chars, line, { from: pos.index, to: pos.index, text: probe.repeat(k) }, encoders, lineAnchor);
-      return !(p.changed && p.rejected.length === 0 && lineLeaves(page, line, p.span, p.was));
+      return !(p.changed && p.rejected.length === 0 && lineLeaves(page, line, p.span, p.was, lineLift(page, pos.line)));
     };
     const fit = most(stays);
     return { limit: fit * advance, anchor: "start", ...(fit < ROOM_PROBES ? { full: true } : {}) };
