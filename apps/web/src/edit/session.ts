@@ -848,13 +848,18 @@ const normalize = (name: string) => name.replace(/[^A-Za-z0-9]/g, "").toLowerCas
 
 /**
  * 似た書体で補った知らせ。手本の字との形の違いが大きいとき（16/1000 em 以上：コーパスで本物との違いが平均 25/1000 em）は、
- * 形が違って見えうることも書く
+ * 形が違って見えうることも書く。アクセントだけを似た書体から取った字（é の e は元の書体）は、そう書く
  */
-function similarNotice(used: readonly { readonly char: string; readonly typeface: string; readonly difference: number }[]): string {
-  const chars = used.map((u) => `「${u.char}」`).join("");
-  const typefaces = [...new Set(used.map((u) => u.typeface))].join("・");
-  const rough = used.some((u) => u.difference >= 0.016);
-  return `${chars}は、この書体に字形がないため、似た書体（${typefaces}）の形を合わせて補いました。${rough ? "形が少し違って見えることがあります。" : ""}`;
+function similarNotice(used: readonly { readonly char: string; readonly typeface: string; readonly difference: number; readonly accentOnly?: boolean }[]): string {
+  const chars = (list: typeof used) => list.map((u) => `「${u.char}」`).join("");
+  const typefaces = (list: typeof used) => [...new Set(list.map((u) => u.typeface))].join("・");
+  const whole = used.filter((u) => !u.accentOnly);
+  const accent = used.filter((u) => u.accentOnly);
+  const rough = whole.some((u) => u.difference >= 0.016);
+  return [
+    whole.length > 0 ? `${chars(whole)}は、この書体に字形がないため、似た書体（${typefaces(whole)}）の形を合わせて補いました。${rough ? "形が少し違って見えることがあります。" : ""}` : "",
+    accent.length > 0 ? `${chars(accent)}は、この書体にアクセントの字形がないため、似た書体（${typefaces(accent)}）のアクセントを形を合わせて付けました。` : "",
+  ].join("");
 }
 
 function missing(chars: readonly string[], similar: boolean): string {

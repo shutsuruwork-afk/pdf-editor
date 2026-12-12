@@ -89,6 +89,8 @@ bug1057544.pdf	14 0	HelveticaNeue-Light	i	DidactGothic-Regular	29.5	10.2
 bug1057544.pdf	14 0	HelveticaNeue-Light	r	Roboto[wdth,wght]	8.5	9.7
 bug1132849.pdf	9 0	LiberationSansNarrow	K	Arimo[wght]	0.4	0.7
 bug1132849.pdf	9 0	LiberationSansNarrow	f	Arimo[wght]	0.0	0.3
+bug1186827.pdf	9 0	Another	K	Cousine-Italic	28.7	35.9
+bug1186827.pdf	9 0	Another	f	Cousine-Italic	41.8	35.2
 bug1200096.pdf	4 0	Times New Roman	K	Tinos-Regular	13.0	10.3
 bug1200096.pdf	4 0	Times New Roman	g	Tinos-Regular	11.6	10.2
 bug1252420.pdf	3 0	Garamond,Italic	K	SourceSerif4-Italic[opsz,wght]	10.6	19.4
@@ -109,6 +111,8 @@ bug1529502.pdf	46 0	RobotoMono-Regular	J	NotoSansMono[wdth,wght]	34.4	11.7
 bug1529502.pdf	46 0	RobotoMono-Regular	e	NotoSansMono[wdth,wght]	7.5	13.0
 bug1650302_reduced.pdf	24 0	DejaVuSansCondensed-Bold	K	OpenSans[wdth,wght]	9.2	12.6
 bug1650302_reduced.pdf	24 0	DejaVuSansCondensed-Bold	f	Roboto[wdth,wght]	8.3	10.5
+bug1669099.pdf	11 0	OCRA	e	Cousine-Regular	19.3	21.1
+bug1669099.pdf	11 0	OCRA	l	Cousine-Regular	16.4	21.4
 bug1669099.pdf	16 0	OpenSans-Italic	c	OpenSans-Italic[wdth,wght]	1.2	1.2
 bug1669099.pdf	16 0	OpenSans-Italic	o	OpenSans-Italic[wdth,wght]	1.1	1.2
 bug1669099.pdf	21 0	OpenSans-Regular	K	OpenSans[wdth,wght]	0.4	0.8
@@ -253,6 +257,8 @@ bug2021583.pdf	5 0	CMR17	Y	NotoSansMono[wdth,wght]	33.6	31.8
 bug2021583.pdf	5 0	CMR17	n	NotoSansMono[wdth,wght]	25.1	31.7
 bug793632.pdf	97 0	Calibri	g	Carlito-Regular	8.0	6.5
 bug793632.pdf	97 0	Calibri	o	OpenSans[wdth,wght]	6.4	6.7
+bug816075.pdf	8 0	PATOLIN+Alegreya	L	CrimsonPro[wght]	14.6	17.2
+bug816075.pdf	8 0	PATOLIN+Alegreya	g	SourceSerif4[opsz,wght]	14.5	15.2
 bug854315.pdf	5 0	Albany	S	Arimo[wght]	7.9	7.6
 bug854315.pdf	5 0	Albany	l	Arimo[wght]	0.9	8.2
 bug854315.pdf	21 0	Calibri	c	OpenSans[wdth,wght]	9.1	6.1
@@ -271,12 +277,16 @@ bug893730.pdf	193 0	Times-Roman	H	Tinos-Regular	2.8	10.4
 bug893730.pdf	193 0	Times-Roman	h	Tinos-Regular	6.1	9.4
 bug894572.pdf	9 0	TSCInaimathi	K	Tinos-Regular	13.6	8.9
 bug894572.pdf	9 0	TSCInaimathi	f	Tinos-Regular	16.6	9.0
+bug898853.pdf	70 0	FrutigerLTStd-Light	K	Roboto[wdth,wght]	17.4	12.3
+bug898853.pdf	70 0	FrutigerLTStd-Light	f	OpenSans[wdth,wght]	13.0	10.5
 bug900822.pdf	8 0	CourierNew-WinCharSetFFFF	5	CourierPrime-Regular	17.1	18.8
 bug900822.pdf	8 0	CourierNew-WinCharSetFFFF	d	CourierPrime-Regular	18.2	19.1
 bug903856.pdf	57 0	Skia-Regular	G	Caladea-Regular	28.4	40.9
 bug903856.pdf	57 0	Skia-Regular	i	Cousine-Regular	59.8	41.1
 bug911034.pdf	10 0	ArialUnicodeMS-WinCharSetFFFF-H2	E	Arimo[wght]	2.5	5.9
 bug911034.pdf	10 0	ArialUnicodeMS-WinCharSetFFFF-H2	S	Arimo[wght]	7.6	5.2
+bug921409.pdf	54 0	MyriadPro-Regular	K	OpenSans[wdth,wght]	11.7	9.6
+bug921409.pdf	54 0	MyriadPro-Regular	f	OpenSans[wdth,wght]	11.7	9.8
 canvas.pdf	8 0	TrebuchetMS	a	Carlito-Regular	12.7	13.2
 canvas.pdf	8 0	TrebuchetMS	n	SourceSans3[wght]	6.3	13.9
 canvas.pdf	10 0	TrebuchetMS	T	OpenSans[wdth,wght]	26.8	13.1
@@ -795,8 +805,12 @@ issue4881.pdf	8 0	Code2000	L	Caladea-Regular	12.5	21.8
 issue4881.pdf	8 0	Code2000	h	SourceSerif4[opsz,wght]	16.0	23.8
 issue4909.pdf	5 0	Arial??????????	b	Arimo[wght]	3.4	6.7
 issue4909.pdf	5 0	Arial??????????	l	Arimo[wght]	0.0	6.9
+issue5084.pdf	9 0	Generic0-Regular	K	Arimo[wght]	6.7	7.4
+issue5084.pdf	9 0	Generic0-Regular	f	Arimo[wght]	11.9	7.4
 issue5256.pdf	7 0	ArialMT	G	Arimo[wght]	12.8	8.6
 issue5256.pdf	7 0	ArialMT	i	Arimo[wght]	5.4	8.0
+issue5334.pdf	4 0	MyriadPro,Bold	P	OpenSans[wdth,wght]	8.7	10.7
+issue5334.pdf	4 0	MyriadPro,Bold	i	NotoSans[wdth,wght]	9.4	11.4
 issue5540.pdf	11 0	Brill-Bold	f	Gelasio[wght]	12.1	10.3
 issue5540.pdf	11 0	Brill-Bold	p	SourceSerif4[opsz,wght]	9.7	10.9
 issue5677.pdf	6 0	Nimo+undefined	K	Arimo[wght]	6.8	7.3
@@ -805,6 +819,8 @@ issue5686.pdf	8 0	LetterGothic-Bold-Bold	9	Cousine-Bold	18.5	15.2
 issue5686.pdf	8 0	LetterGothic-Bold-Bold	M	Cousine-Bold	14.5	15.8
 issue5734.pdf	8 0	GuardianTextEgypGR-Regular	L	NotoSerif[wdth,wght]	6.1	14.4
 issue5734.pdf	8 0	GuardianTextEgypGR-Regular	g	NotoSerif[wdth,wght]	13.2	15.0
+issue5751.pdf	8 0	MyriadArabic-Regular+FPEF	K	Carlito-Regular	6.7	9.0
+issue5751.pdf	8 0	MyriadArabic-Regular+FPEF	f	Carlito-Regular	2.2	7.9
 issue5874.pdf	4 0	Jameel Noori Nastaleeq	L	Tinos-Regular	4.0	10.4
 issue5874.pdf	4 0	Jameel Noori Nastaleeq	k	Tinos-Regular	13.9	10.8
 issue5946.pdf	11 0	Arial	K	Arimo[wght]	6.8	7.3
@@ -909,6 +925,8 @@ issue7769.pdf	18 0	TT3Do00	e	Tinos-Regular	14.1	9.4
 issue7769.pdf	18 0	TT3Do00	m	Tinos-Regular	7.8	9.9
 issue7855.pdf	5 0	Calibri	I	Carlito-Regular	6.0	10.4
 issue7855.pdf	5 0	Calibri	e	OpenSans[wdth,wght]	5.4	6.4
+issue7901.pdf	10 0	TravelingTypewriter	K	SourceSerif4[opsz,wght]	38.1	38.1
+issue7901.pdf	10 0	TravelingTypewriter	f	SourceSerif4[opsz,wght]	34.8	37.5
 issue8061.pdf	4 0	TrebuchetMS	K	OpenSans[wdth,wght]	10.4	14.7
 issue8061.pdf	4 0	TrebuchetMS	f	Roboto[wdth,wght]	7.3	11.2
 issue8097_reduced.pdf	5 0	AdvTT2ffda40f.B	K	Carlito-Bold	10.6	8.7
@@ -941,8 +959,12 @@ issue9278.pdf	6 0	NotoSerifCJKjp-Bold	h	SourceSerif4[opsz,wght]	4.3	5.7
 issue9278.pdf	6 0	NotoSerifCJKjp-Bold	o	SourceSerif4[opsz,wght]	3.7	4.7
 issue9458.pdf	10 0	RobotoSlab-Bold	K	Roboto[wdth,wght]	21.4	14.6
 issue9458.pdf	10 0	RobotoSlab-Bold	f	SourceSerif4[opsz,wght]	11.2	15.0
+issue9534_reduced.pdf	5 0	EugenioSerif-Regular-F2043+0	I	Caladea-Regular	20.1	16.7
+issue9534_reduced.pdf	5 0	EugenioSerif-Regular-F2043+0	l	CrimsonPro[wght]	11.8	20.4
 issue9713.pdf	12 0	Helvetica	K	Arimo[wght]	8.8	8.5
 issue9713.pdf	12 0	Helvetica	f	Arimo[wght]	9.0	7.9
+issue9915_reduced.pdf	7 0	OCRB	K	CourierPrime-Regular	35.0	28.5
+issue9915_reduced.pdf	7 0	OCRB	f	CourierPrime-Regular	36.5	28.5
 issue9940.pdf	61 0	HelveticaNeue-Condensed	S	Roboto[wdth,wght]	13.0	11.0
 issue9940.pdf	61 0	HelveticaNeue-Condensed	l	Roboto[wdth,wght]	7.7	10.2
 issue9940.pdf	63 0	HelveticaNeue-CondensedObl	d	Roboto[wdth,wght]	7.0	10.3

@@ -28,6 +28,7 @@ import { codeBytes, type FontEncoders } from "./encode";
 import { clipped as seenBox, flowBelow, jointExceeds, jointShifts, lineCarry, type Flow, type FlowAnnotation, type FlowHome, type FlowOrigin, type FlowProp, type FlowRef, type FlowStop, type JointFlow, type JointShifts } from "./flow";
 import { lineCore, paginate, sheetAt, sheetOffsets, type PageBody, type PageUnit } from "./pages";
 import { subpaths, type PageGraphics } from "./graphics";
+import { chooseModel } from "./script";
 import { UNSPACED, elementText, encodeIn, inferAnchor, penScale, runLeads, steadyLead, usualLead, wordLeads, type EditableLine, type LineCell, type LineElement } from "./line";
 import { EditError, type PlacedGlyph } from "./patch";
 
@@ -94,6 +95,12 @@ export interface ParagraphShape {
   readonly overrun?: readonly (readonly [baseline: number, end: number])[];
   /** 語の間の、ふつうの幅（両端ぞろえでは、広げる前の幅） */
   readonly space: number;
+  /**
+   * 字と字の間の、ふつうの間隔（元の段落の全体で測った字詰めの中央値：line.ts の usualLead）。打った字は数えない：
+   * 字の位置を画素に丸めた文書では、間隔が2つの値に分かれ、1字打つだけで中央値が入れ替わる（打つ順で組みが変わる）。
+   * 覚えた形にないとき（この値を持つ前に覚えたもの）は、今の行で測る
+   */
+  readonly lead?: number;
   /** 段落が、語の間に空白の字を描いているか（描いていなければ、隙間で空ける） */
   readonly spaceGlyph: boolean;
   /** 両端ぞろえ：語の間を、ふつうの幅の何倍まで詰めてよいか（元の行でいちばん詰めた行の倍率。1 以下） */
@@ -887,10 +894,6 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
   let lo = offsetOf(from);
   let hi = offsetOf(to);
 
-  // 字と字の間のふつうの間隔：段落（元の）の全体で測ったものと、行が決まった字間で組んであれば、その行のもの
-  const leadOf = new Map<number, number>();
-  const common = group.map((g) => leadOf.get(g.para) ?? leadOf.set(g.para, usualLead(...group.filter((o) => o.para === g.para).map((o) => o.line.elements))).get(g.para)!);
-  const usual = group.map((g, i) => steadyLead(g.line.elements) ?? common[i]!);
   // 段落（元の）ごとの組みの形と、行を置く場所
   const count = pb - pa + 1;
   const linesOf = (p: number) => group.filter((g) => g.para === p);
@@ -916,6 +919,11 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
       if (shape.align === "justify") lines.forEach((_, k) => (stretch[first + k] = memos[p]!.stretch[k] ?? 1));
     }
   }
+  // 字と字の間のふつうの間隔：段落（元の）の全体で測ったもの（組みの形に覚えたもの。なければ今の行で）と、行が決まった
+  // 字間で組んであれば、その行のもの
+  const leadOf = new Map<number, number>();
+  const common = group.map((g) => shapes[g.para]!.lead ?? leadOf.get(g.para) ?? leadOf.set(g.para, usualLead(...group.filter((o) => o.para === g.para).map((o) => o.line.elements))).get(g.para)!);
+  const usual = group.map((g, i) => steadyLead(g.line.elements) ?? common[i]!);
   const bodyStart = (slot: Slot) => slot.start - (slot.wasFirst ? slot.indent : 0);
   const ownSlot = (gi: number): Slot => {
     const g = group[gi]!;
@@ -1241,12 +1249,35 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     for (let i = hi; i < stream.length && !model; i++) if (cell(stream[i])) [model, side] = [stream[i] as OldCell, "before"];
     if (!model) throw new EditError("the paragraph has no glyph to take the font from");
     const g = group[model.line]!;
+    // 字ごとの手本（Phase 3。edit/script.ts）：打つ字の書き方（和文・欧文）が手本の字と違えば、同じ段落の、同じ大きさ・色の
+    // 字のうち、書き方の同じ字のいちばん近いもの（Word の和文の文書で、和文の行の終わりの欧文の空白から、漢字を打つ）
+    const candidates: { cell: OldCell; side: "before" | "after" }[] = [];
+    for (let a = lo - 1, b = hi; (a >= 0 && stream[a]!.kind !== "para") || (b < stream.length && stream[b]!.kind !== "para"); ) {
+      if (a >= 0 && stream[a]!.kind !== "para") {
+        if (cell(stream[a]) && stream[a] !== model) candidates.push({ cell: stream[a] as OldCell, side: "after" });
+        a--;
+      }
+      if (b < stream.length && stream[b]!.kind !== "para") {
+        if (cell(stream[b]) && stream[b] !== model) candidates.push({ cell: stream[b] as OldCell, side: "before" });
+        b++;
+      }
+    }
+    const primaryChar = (m: { cell: OldCell }) => chars[m.cell.e.chars[0]!]!;
+    // 既定の手本は、前に入れた字の手本（1字ずつ打てば、前に打った字が手本になる：まとめて入れても同じに選ぶ）
+    let fallback = { cell: model, side };
     for (const ch of insert) {
       if (ch === "\n") {
         fresh.push({ kind: "para" });
         continue;
       }
-      const item = encode(ch, model, side);
+      const chosen = chooseModel(ch, fallback, candidates, {
+        text: (m) => m.cell.e.text,
+        style: primaryChar,
+        writes: (m) => encode(ch, m.cell, m.side) !== null,
+        blank: (m) => m.cell.e.blank,
+      });
+      const item = chosen.write ? encode(ch, chosen.write.cell, chosen.write.side) : null;
+      if (item) fallback = chosen.write!;
       if (item) fresh.push(item);
       else if (ch === " " || ch === "\u00a0" || ch === "\u3000") {
         // 空白の字のない書体：字を置かずに、隙間を空ける。幅は段落の、広げる前の語の間（組みの形の space）：手本の字の
@@ -1254,7 +1285,8 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
         fresh.push({ kind: "gap", width: ch === "\u3000" ? g.line.line.size : shapes[g.para]!.space });
       } else if (!rejected.includes(ch)) {
         rejected.push(ch);
-        model.e.chars.forEach((i) => {
+        // 字形を足すのは、書き方の同じ手本の書体（なければ既定の手本の書体）
+        chosen.supply.cell.e.chars.forEach((i) => {
           const font = chars[i]!.font;
           if (encodeIn(encoders, font, ch) !== null) return;
           const list = missing.get(font) ?? missing.set(font, []).get(font)!;
@@ -3255,7 +3287,7 @@ function shapeOf(page: ParagraphPage, lines: readonly EditableLine[], stretch: n
     }
   }
   const measure = lines.length >= 2 ? (align === "end" || align === "center" ? Math.max(...lines.map((l) => inkEnd(l) - start(l))) : Math.max(...extent)) : null;
-  return { align, indent, pitch, measure, space, spaceGlyph, shrink, loose: 1 };
+  return { align, indent, pitch, measure, space, lead: usualLead(...lines.map((l) => l.elements)), spaceGlyph, shrink, loose: 1 };
 }
 
 /**

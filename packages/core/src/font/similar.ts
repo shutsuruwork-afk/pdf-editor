@@ -467,30 +467,50 @@ function bounds(polys: Pt[][]): [number, number, number, number] | null {
 }
 
 /** 塗った画素（非ゼロの規則）。範囲は em で x -0.5〜1.7、y -0.5〜1.3、resolution 画素 / em */
+/** 行ごとの、輪郭が横切る所（x と、向き）を集める入れ物（使い回す：配列を字ごと・行ごとに作ると、合わせるのに時間がかかった） */
+let crossX = new Float64Array(64);
+let crossDir = new Int8Array(64);
+
 function raster(polys: Pt[][], resolution: number): Uint8Array {
   const [x0, x1, y0, y1] = [-0.5, 1.7, -0.5, 1.3];
   const w = Math.round((x1 - x0) * resolution);
   const h = Math.round((y1 - y0) * resolution);
   const img = new Uint8Array(w * h);
-  const crossings: [number, number][] = [];
   for (let row = 0; row < h; row++) {
     const yy = y1 - (row + 0.5) / resolution;
-    crossings.length = 0;
+    let n = 0;
     for (const c of polys) {
       for (let i = 0; i < c.length; i++) {
         const [ax, ay] = c[i]!;
         const [bx, by] = c[(i + 1) % c.length]!;
-        if ((ay <= yy && by > yy) || (by <= yy && ay > yy)) crossings.push([ax + ((yy - ay) / (by - ay)) * (bx - ax), by > ay ? 1 : -1]);
+        if ((ay <= yy && by > yy) || (by <= yy && ay > yy)) {
+          if (n === crossX.length) {
+            const [xs, ds] = [new Float64Array(n * 2), new Int8Array(n * 2)];
+            xs.set(crossX);
+            ds.set(crossDir);
+            [crossX, crossDir] = [xs, ds];
+          }
+          // x の順に入れる（1行の横切りは少ないので、挿入で並べる。同じ x の順は、塗る所を変えない）
+          const x = ax + ((yy - ay) / (by - ay)) * (bx - ax);
+          const dir = by > ay ? 1 : -1;
+          let k = n++;
+          while (k > 0 && crossX[k - 1]! > x) {
+            crossX[k] = crossX[k - 1]!;
+            crossDir[k] = crossDir[k - 1]!;
+            k--;
+          }
+          crossX[k] = x;
+          crossDir[k] = dir;
+        }
       }
     }
-    crossings.sort((p, q) => p[0] - q[0]);
     let wind = 0;
-    for (let i = 0; i < crossings.length; i++) {
+    for (let i = 0; i < n; i++) {
       const before = wind;
-      wind += crossings[i]![1];
+      wind += crossDir[i]!;
       if (before === 0 || i === 0) continue;
-      const from = Math.max(0, Math.ceil((crossings[i - 1]![0] - x0) * resolution - 0.5));
-      const to = Math.min(w - 1, Math.floor((crossings[i]![0] - x0) * resolution - 0.5));
+      const from = Math.max(0, Math.ceil((crossX[i - 1]! - x0) * resolution - 0.5));
+      const to = Math.min(w - 1, Math.floor((crossX[i]! - x0) * resolution - 0.5));
       for (let x = from; x <= to; x++) img[row * w + x] = 1;
     }
   }
@@ -501,13 +521,25 @@ const area = (img: Uint8Array) => img.reduce((s, v) => s + v, 0);
 
 const perimeter = (polys: Pt[][]) => polys.reduce((s, c) => s + c.reduce((t, p, i) => t + Math.hypot(c[(i + 1) % c.length]![0] - p[0], c[(i + 1) % c.length]![1] - p[1]), 0), 0);
 
-/** 形の違い：違う画素の面積 / 輪郭の長さ（em あたりの、輪郭の平均のずれ） */
+/**
+ * 手本の字（a に渡す、同じ配列）の画と輪郭の長さの覚え：合わせる間、手本の字は変わらないので、描き直さない（傾きを
+ * 探すたびに、手本の字を描き直していた）
+ */
+const drawn = new WeakMap<Pt[][], Map<number, { readonly img: Uint8Array; readonly length: number }>>();
+const drawnOf = (polys: Pt[][], resolution: number) => {
+  const byResolution = drawn.get(polys) ?? (drawn.set(polys, new Map()), drawn.get(polys)!);
+  let known = byResolution.get(resolution);
+  if (!known) byResolution.set(resolution, (known = { img: raster(polys, resolution), length: perimeter(polys) }));
+  return known;
+};
+
+/** 形の違い：違う画素の面積 / 輪郭の長さ（em あたりの、輪郭の平均のずれ）。a は手本の字（描いた画を覚える） */
 function outlineDifference(a: Pt[][], b: Pt[][], resolution: number): number {
-  const ra = raster(a, resolution);
+  const { img: ra, length: la } = drawnOf(a, resolution);
   const rb = raster(b, resolution);
   let d = 0;
   for (let i = 0; i < ra.length; i++) if (ra[i] !== rb[i]) d++;
-  const length = (perimeter(a) + perimeter(b)) / 2;
+  const length = (la + perimeter(b)) / 2;
   return length > 0 ? d / (resolution * resolution) / length : 0;
 }
 

@@ -25,7 +25,7 @@ import { parseSfnt } from "../font/sfnt";
 import { SimilarFont, type SimilarSignature } from "../font/similar";
 import { PdfDict, PdfName, PdfRef, PdfStream, type PdfObject } from "../objects";
 import { pageAnnotations, reshapedAnnotation, shiftedAnnotation, type PlacedAnnotation } from "./annotations";
-import { TextExtractor, inherited, type Box, type PageText, type TextExecution, type TextRun } from "../text/extract";
+import { TextExtractor, inherited, type Box, type PageText, type TextChar, type TextExecution, type TextRun } from "../text/extract";
 import { formatName } from "../writer";
 import { BLACK, sameColor, type Color } from "../text/color";
 import { layoutText, relineText, type TextLayout, type TextLine, type Vector } from "../text/layout";
@@ -460,6 +460,8 @@ export interface SimilarUse {
   readonly typeface: string;
   /** 元の書体の字（手本）との形の違い（em あたりの輪郭の平均のずれ） */
   readonly difference: number;
+  /** 似た書体から取ったのはアクセントだけ（é の e は元の書体のもの） */
+  readonly accentOnly?: boolean;
 }
 
 /** 文書を編集する。ページごとの PageEditor を作り、取り消しの履歴を持つ */
@@ -482,7 +484,13 @@ export class DocumentEditor {
     return this.wantedSimilar;
   }
   /** 版ごとの、フォントで描かれているコード */
-  private used: { revision: number; byFont: Map<PdfFont, Set<number>> } | null = null;
+  /**
+   * ページごとの、字のフォント（参照 "番号 世代"）ごとのコード（そのページを最後に読んだときのもの）。字形を足すとき、
+   * 文書で使っているコードを避けるのに使う。編集は、書いたページを書いた後に読み直すので、そのページの値が新しくなる。
+   * 取り消し・やり直しは、読まずにページを替えるので、すべてを捨てて読み直す。編集のたびに文書のすべてのページを
+   * 読み直していた（166 ページの文書で、1字足すのに 0.5 秒）のを、まだ読んでいないページだけを読む形にした
+   */
+  private readonly pageCodes = new Map<number, readonly TextChar[] | Map<string, Set<number>>>();
   /** 版：文書が変わる（編集・取り消し・やり直し）たびに増える */
   revision = 0;
   private readonly done: Step[] = [];
@@ -624,6 +632,8 @@ export class DocumentEditor {
     if (!e) {
       const text = this.extractor.page(page);
       for (const c of text.chars) this.encoders.of(c.font).observe(c.glyph);
+      // コードは、字形を足すときに集める（打つたびに読むページで、字を数えない）
+      this.pageCodes.set(index, text.chars);
       e = { text };
       this.extracted.set(index, e);
     }
@@ -664,6 +674,7 @@ export class DocumentEditor {
     const step = this.done.pop();
     if (!step) return false;
     this.unwritten = null;
+    this.pageCodes.clear();
     const changes = step.changes;
     // 文書は、変更の記録の印で戻す：印は、その時の記録の全部（置き換えた値も、作ったオブジェクトも）。置き換えを
     // 1つずつ戻さない：まとめた編集（settle）は、前の編集で作ったオブジェクト（ページを分けた原本・続きのページ）を
@@ -680,6 +691,7 @@ export class DocumentEditor {
     const step = this.undone.pop();
     if (!step) return false;
     this.unwritten = null;
+    this.pageCodes.clear();
     const changes = step.changes;
     this.restoreMark(step.marks.after);
     for (const r of step.reading) this.readings.set(r.page, r.after);
@@ -705,7 +717,6 @@ export class DocumentEditor {
   /** 版を revision に戻す：1つの編集の中で、書いて戻してから、計画を替えてやり直すとき（途中の版は、外から見えていない） */
   rewind(revision: number): void {
     this.revision = revision;
-    this.used = null;
   }
 
   /** apply した置き換えを戻す（確かめて合わなかったとき） */
@@ -719,6 +730,7 @@ export class DocumentEditor {
     const step = this.done.pop();
     if (!step) return;
     this.unwritten = null;
+    this.pageCodes.clear();
     for (let i = step.reading.length - 1; i >= 0; i--) this.readings.set(step.reading[i]!.page, step.reading[i]!.before);
     this.revert(step.changes);
     this.restoreMark(step.marks.before);
@@ -737,7 +749,6 @@ export class DocumentEditor {
   retract(revision: number): void {
     this.discardLast();
     this.revision = revision;
-    this.used = null;
   }
 
   /**
@@ -747,7 +758,6 @@ export class DocumentEditor {
   absorb(revision: number): void {
     this.joinLast(true);
     this.revision = revision;
-    this.used = null;
   }
 
   /**
@@ -771,8 +781,9 @@ export class DocumentEditor {
       if (forbidsEditing(font.permission)) return give("the font's licence forbids editing documents with it");
       const additions: FontAddition[] = [];
       for (const ch of chars) {
-        // 同じ書体（文書の中・パソコン）を先に。なければ、頼まれたときだけ似た書体から
-        let source = this.sources.find(ref, ch);
+        // 同じ書体（文書の中・パソコン）を先に。なければ同じ書体の部品から組み立て（é = e + ´）、それもできなければ、
+        // 頼まれたときだけ似た書体から
+        let source = this.sources.find(ref, ch) ?? this.sources.compose(ref, ch);
         if (!source && options.similar) {
           source = this.sources.findSimilar(ref, ch);
           if (!source) {
@@ -790,7 +801,7 @@ export class DocumentEditor {
         }
         if (!source) return give(`no source for ${JSON.stringify(ch)}`);
         additions.push({ text: ch, glyph: source });
-        if (source.kind === "similar") similar.push({ char: ch, typeface: source.typeface ?? "", difference: source.difference ?? 0 });
+        if (source.kind === "similar") similar.push({ char: ch, typeface: source.typeface ?? "", difference: source.difference ?? 0, ...(source.accentOnly ? { accentOnly: true } : {}) });
       }
       plans.push({ ref, font, additions });
     }
@@ -871,14 +882,28 @@ export class DocumentEditor {
 
   /** 文書の中で、このフォントで描かれているコード（すべてのページ・フォーム・注釈の外観） */
   private codesInUse(font: PdfFont): Set<number> {
-    if (!this.used || this.used.revision !== this.revision) {
-      const byFont = new Map<PdfFont, Set<number>>();
-      for (const page of this.pages) {
-        for (const c of this.extractor.page(page.dict).chars) (byFont.get(c.font) ?? byFont.set(c.font, new Set()).get(c.font)!).add(c.glyph.code);
-      }
-      this.used = { revision: this.revision, byFont };
+    this.pages.forEach((page, i) => {
+      const known = this.pageCodes.get(i);
+      if (!(known instanceof Map)) this.pageCodes.set(i, this.codesOf(known ?? this.extractor.page(page.dict).chars));
+    });
+    const ref = this.extractor.fonts.refOf(font);
+    const out = new Set<number>();
+    if (!ref) return out;
+    const key = `${ref.num} ${ref.gen}`;
+    for (const byFont of this.pageCodes.values()) if (byFont instanceof Map) for (const code of byFont.get(key) ?? []) out.add(code);
+    return out;
+  }
+
+  /** 字のコードを、フォントの参照ごとに */
+  private codesOf(chars: readonly TextChar[]): Map<string, Set<number>> {
+    const out = new Map<string, Set<number>>();
+    for (const c of chars) {
+      const ref = this.extractor.fonts.refOf(c.font);
+      if (!ref) continue;
+      const key = `${ref.num} ${ref.gen}`;
+      (out.get(key) ?? out.set(key, new Set()).get(key)!).add(c.glyph.code);
     }
-    return this.used.byFont.get(font) ?? new Set();
+    return out;
   }
 
   /**
@@ -1010,7 +1035,6 @@ export class DocumentEditor {
     const revision = this.revision;
     this.refresh(changes, steps.some((s) => s.changes.some((c) => c.font)));
     this.revision = revision;
-    this.used = null;
     this.joinLast();
     return state;
   }
@@ -1081,7 +1105,7 @@ export class DocumentEditor {
       // フォントが変わった：読んだフォント・書き方・取り寄せ元を作り直す
       this.extractor = new TextExtractor(this.doc);
       this.encoders = new FontEncoders();
-      this.sources = new GlyphSources(this.doc, this.extractor.fonts, this.encoders);
+      this.sources = new GlyphSources(this.doc, this.extractor.fonts, this.encoders, this.sources.memories);
       for (const data of this.external) this.sources.addFont(data, "installed");
       this.sources.setSimilarIndex(this.similarIndex);
       for (const f of this.similarFonts) this.sources.addSimilarFont(f);

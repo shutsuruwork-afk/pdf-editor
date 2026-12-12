@@ -18,11 +18,14 @@
 // 字形は、表示するソフトがその字のコードで描くグリフ（PdfFont.trueType・PdfFont.cff）から取る：cmap の Unicode や
 // グリフ名を持たない部分集合（記号のフォント・CID のフォント）でも同じに引ける。形式の違う字形は、足すときに輪郭を
 // 写しかえる（font/outline.ts）。
-// 同じ書体がどこにもなければ、同梱の似た書体から、書体の字を手本に形を合わせて作れる（findSimilar。font/similar.ts）。
+// 同じ書体に字がなくても、アクセントの付いた字は、同じ書体の元の字とアクセントから組み立てられる（compose。
+// font/compose.ts）。同じ書体がどこにもなければ、同梱の似た書体から、書体の字を手本に形を合わせて作れる
+// （findSimilar。font/similar.ts）。
 
 import type { PdfDocument } from "../document";
 import { PdfError } from "../errors";
 import { parseCff, type Cff } from "../font/cff";
+import { accentsOf, composeAccented, letterParts } from "../font/compose";
 import type { FontGlyph, FontLoader, PdfFont } from "../font/font";
 import { glyphNameOf } from "../font/glyphs";
 import { programPermission } from "../font/license";
@@ -36,13 +39,30 @@ import { trueTypeOutline } from "../font/truetype-write";
 import { runType2 } from "../font/type2";
 import { PdfDict, PdfName, PdfRef, type PdfObject } from "../objects";
 import type { FontEncoders } from "./encode";
-import type { SourceGlyph } from "./supplement";
+import { glyphOutline, type SourceGlyph } from "./supplement";
 
 /**
  * 字形の取り寄せ元：グリフ（TrueType か CFF、または形を合わせた字形）と、どこから取ったか（同じ文書の同じ書体・
  * パソコンに入っている同じ書体・同梱の似た書体）。似た書体なら、その名前と、手本の字との形の違い（em）
  */
-export type GlyphSource = SourceGlyph & { readonly kind: "document" | "installed" | "similar"; readonly typeface?: string; readonly difference?: number };
+export type GlyphSource = SourceGlyph & {
+  readonly kind: "document" | "installed" | "composed" | "similar";
+  readonly typeface?: string;
+  readonly difference?: number;
+  /** 似た書体から取ったのはアクセントだけ（字は元の書体のもの） */
+  readonly accentOnly?: boolean;
+};
+
+/** 字の高さ（x の高さ・大文字の高さ）を測る、平らな字（font/compose.ts） */
+const HEIGHT_LETTERS = "xzvwyuHIETLFNKMZ";
+
+/** フォントの参照（"番号 世代 書き方"）ごとの、似た書体の手本と、候補（key）と合わせ方 */
+export type SimilarMemory = Map<string, { readonly samples: SimilarSamples | null; key: string; match: SimilarMatch | null }>;
+/** 取り寄せ元を作り直しても使い続ける覚え：似た書体の合わせ方と、文書のフォントの辞書（間接オブジェクト）の一覧 */
+export interface SourcesMemory {
+  readonly similar: SimilarMemory;
+  fonts: PdfRef[] | null;
+}
 
 /** 形式の違う書体どうしの、形の違い・送り幅の違いの許容（1 em あたり） */
 const ACROSS_SHAPE = 8 / 1000;
@@ -115,16 +135,37 @@ export class GlyphSources {
   private readonly similarFonts = new Map<string, SimilarFont>();
   /** 書体と、補う字の書き方（英字・和文）ごとの手本と合わせ方 */
   private readonly samples = new WeakMap<PdfFont, Map<SimilarScript, SimilarSamples | null>>();
-  private readonly matches = new WeakMap<PdfFont, Map<SimilarScript, { readonly key: string; readonly match: SimilarMatch | null }>>();
+  /**
+   * フォントの参照（"番号 世代"）と書き方ごとの、手本（元の書体の字）と、似た書体の合わせ方。字形を足すとフォントの辞書が
+   * 替わり、読み直したフォントは別のものになるが、同じ参照のフォントは同じ書体：合わせ直さない（1つの書体に足す
+   * 2字目からも、合わせるのに 1 秒あまりかかっていた）。手本も、字形を足す前の元の書体の字のまま（足した字を手本にしない）
+   */
+  private readonly matches: SimilarMemory;
+  private readonly memory: SourcesMemory;
   private readonly verdicts = new Map<Sfnt | Cff | Type1Program, Map<Sfnt | Cff | Type1Program, boolean>>();
   private readonly faces = new WeakMap<PdfFont, Face | null>();
+  private readonly dictionaries = new Map<string, { readonly name: string; readonly program: string | null }>();
   private readonly externals: External[] = [];
 
+  /**
+   * memory：似た書体の手本と合わせ方と、文書のフォントの辞書の一覧の覚え。字形を足すと、編集器はフォントを読み直して
+   * 取り寄せ元を作り直すが、同じ書体の合わせ方は変わらず、字形を足してもフォントの辞書は増えないので、前の取り寄せ元の
+   * 覚えを渡して使い続ける
+   */
   constructor(
     private readonly doc: PdfDocument,
     private readonly loader: FontLoader,
     private readonly encoders: FontEncoders,
-  ) {}
+    memory: SourcesMemory = { similar: new Map(), fonts: null },
+  ) {
+    this.memory = memory;
+    this.matches = memory.similar;
+  }
+
+  /** 取り寄せ元の覚え（作り直す取り寄せ元に渡す） */
+  get memories(): SourcesMemory {
+    return this.memory;
+  }
 
   /**
    * 外のフォント（TrueType・OpenType・TrueType Collection のファイル）を取り寄せ元に加える。使えるのは、TrueType か
@@ -179,7 +220,12 @@ export class GlyphSources {
     if (present(face, self)) return sourceOf(face, self, "document", true);
     const family = familyOf(target.name);
     const characters = () => this.encoders.of(target).characters();
+    const mine = this.dictionaryOf(fontRef);
     for (const ref of this.fontRefs()) {
+      // 読み込む前に、辞書だけで絞る：名前の書体が違い、プログラムも共有しないフォントは、どちらの道にも合わない
+      // （文書のすべてのフォントを読んで書ける字の表を作ると、1字足すのに 0.5 秒かかった）
+      const info = this.dictionaryOf(ref);
+      if (familyOf(info.name) !== family && (mine.program === null || info.program !== mine.program)) continue;
       const other = this.loader.load(ref);
       if (other === target) continue;
       const of = this.faceOf(other);
@@ -207,6 +253,96 @@ export class GlyphSources {
     return null;
   }
 
+  /**
+   * フォント fontRef（の書体）にないアクセントの付いた字 ch（é）を、同じ書体の元の字（e）とアクセント（´、または
+   * á のような同じ印の字）から組み立てる（font/compose.ts）。部品は、そのフォントが書ける字・自分のプログラムにある
+   * 字・同じ書体の別の埋め込み・外のフォントから（find と同じ）。組み立てられなければ null
+   */
+  compose(fontRef: PdfRef, ch: string): GlyphSource | null {
+    const outline = this.composeWith(fontRef, ch, () => null);
+    return outline ? { format: "outline", outline, kind: "composed" } : null;
+  }
+
+  /**
+   * 字 ch を、同じ書体の部品（同じ書体にない字は other から）で組み立てる。組み立てられなければ null。
+   * 同じ書体の字形は、1回の組み立ての間だけ覚える
+   */
+  private composeWith(fontRef: PdfRef, ch: string, other: (c: string) => GlyphOutline | null): GlyphOutline | null {
+    const same = this.sameTypeface(fontRef);
+    if (!same) return null;
+    try {
+      return composeAccented(ch, { glyph: (c) => same(c) ?? other(c), ...this.describedMetrics(fontRef) });
+    } catch (e) {
+      if (!(e instanceof PdfError)) throw e;
+      return null;
+    }
+  }
+
+  /**
+   * フォント fontRef と同じ書体の字形を引く関数：そのフォントが書ける字・自分のプログラムにある字・同じ書体の別の
+   * 埋め込み・外のフォント（find と同じ）から。引いた字形は覚える。字形を取れるプログラムがなければ null
+   */
+  private sameTypeface(fontRef: PdfRef): ((c: string) => GlyphOutline | null) | null {
+    const target = this.loader.load(fontRef);
+    const face = this.faceOf(target);
+    if (!face) return null;
+    const known = new Map<string, GlyphOutline | null>();
+    return (c) => {
+      if (known.has(c)) return known.get(c)!;
+      let out: GlyphOutline | null = null;
+      try {
+        const own = face.glyph(c);
+        if (own > 0) out = outlineOf(face, own);
+        else {
+          const found = this.find(fontRef, c);
+          if (found) out = glyphOutline(found);
+        }
+      } catch (e) {
+        if (!(e instanceof PdfError)) throw e;
+      }
+      known.set(c, out);
+      return out;
+    };
+  }
+
+  /**
+   * アクセントの付いた字 ch を、元の書体の字と、似た書体のアクセント（形を合わせたもの）から組み立てる計画：
+   * 組み立てた字形、似た書体のまだ加えていない部分が要るならその番号、元の書体に元の字がない・似た書体にアクセントが
+   * なければ null
+   */
+  private accentFromSimilar(fontRef: PdfRef, ch: string, match: SimilarMatch): { readonly outline: GlyphOutline } | { readonly part: number } | null {
+    const accents = accentsOf(ch);
+    if (accents.length === 0) return null;
+    // 元の書体で高さを測る字（x・H など）がなければ、似た書体の、形を合わせた字で測る
+    const outline = this.composeWith(fontRef, ch, (c) => (accents.includes(c) || HEIGHT_LETTERS.includes(c) ? similarGlyph(match, c) : null));
+    if (outline) return { outline };
+    const parts = letterParts(ch)!;
+    const same = this.sameTypeface(fontRef);
+    if (!same || !(same(parts.base) || (parts.base === "i" && same("\u0131")))) return null;
+    for (const a of accents) {
+      const part = match.font.wantedPart(a);
+      if (part !== null) return { part };
+      if (match.font.glyph(a)) return null;
+    }
+    return null;
+  }
+
+  /** フォントの記述（FontDescriptor。合成フォントは子孫の）の x の高さ・大文字の高さ（1 em = 1000）と傾き */
+  private describedMetrics(fontRef: PdfRef): { xHeight: number | null; capHeight: number | null; slant: number } {
+    const dict = asDict(this.doc.resolve(fontRef));
+    const kids = dict ? this.doc.resolve(dict.get("DescendantFonts")) : null;
+    const owner = Array.isArray(kids) ? asDict(this.doc.resolve(kids[0])) : dict;
+    const descriptor = owner ? asDict(this.doc.resolve(owner.get("FontDescriptor"))) : null;
+    const value = (key: string): number | null => {
+      const v = descriptor ? this.doc.resolve(descriptor.get(key)) : null;
+      return typeof v === "number" && Number.isFinite(v) ? v : null;
+    };
+    const angle = value("ItalicAngle") ?? 0;
+    // 傾きは ±45° まで（それより大きい値は、読み違いか、傾けた字ではない）
+    const slant = Math.abs(angle) < 45 ? Math.tan((-angle * Math.PI) / 180) : 0;
+    return { xHeight: value("XHeight"), capHeight: value("CapHeight"), slant };
+  }
+
   /** 似た書体の目録（同梱の書体の、絞るための値。書体のファイルを読まずに候補を絞る） */
   setSimilarIndex(index: readonly SimilarSignature[]): void {
     this.similarIndex = [...index];
@@ -220,7 +356,7 @@ export class GlyphSources {
 
   /** フォント fontRef の字 ch に似た書体の候補（絞ったもの）のうち、まだ加えられていないものの id。手本の字が足りなければ空 */
   similarWanted(fontRef: PdfRef, ch: string): string[] {
-    const samples = this.samplesOf(this.loader.load(fontRef), similarScript(ch));
+    const samples = this.remembered(fontRef, similarScript(ch)).samples;
     return samples ? rankSimilar(samples, this.similarIndex, SIMILAR_CANDIDATES).filter((id) => !this.similarFonts.has(id)) : [];
   }
 
@@ -230,8 +366,13 @@ export class GlyphSources {
    */
   findSimilar(fontRef: PdfRef, ch: string): GlyphSource | null {
     const match = this.similarMatch(fontRef, similarScript(ch));
-    const outline = match ? similarGlyph(match, ch) : null;
-    if (!match || !outline) return null;
+    if (!match) return null;
+    // アクセントの付いた字は、元の書体の字に、似た書体のアクセントだけを付ける（字の形は元の書体のまま）
+    const accent = this.accentFromSimilar(fontRef, ch, match);
+    if (accent && "outline" in accent) return { format: "outline", outline: accent.outline, kind: "similar", typeface: match.font.name, difference: match.difference, accentOnly: true };
+    if (accent) return null;
+    const outline = similarGlyph(match, ch);
+    if (!outline) return null;
     return { format: "outline", outline, kind: "similar", typeface: match.font.name, difference: match.difference };
   }
 
@@ -241,25 +382,35 @@ export class GlyphSources {
    */
   similarPartWanted(fontRef: PdfRef, ch: string): string | null {
     const match = this.similarMatch(fontRef, similarScript(ch));
-    const part = match?.font.wantedPart(ch) ?? null;
+    const accent = match ? this.accentFromSimilar(fontRef, ch, match) : null;
+    const part = accent && "part" in accent ? accent.part : (match?.font.wantedPart(ch) ?? null);
     return match && part !== null ? `${match.font.id}#${part}` : null;
   }
 
   /** フォント fontRef に、書き方 script の字で最もよく合う似た書体と合わせ方（候補がそろっていなければ null） */
   private similarMatch(fontRef: PdfRef, script: SimilarScript): SimilarMatch | null {
-    const target = this.loader.load(fontRef);
-    const samples = this.samplesOf(target, script);
+    const known = this.remembered(fontRef, script);
+    const samples = known.samples;
     if (!samples) return null;
     const ids = rankSimilar(samples, this.similarIndex, SIMILAR_CANDIDATES);
     if (ids.length === 0 || ids.some((id) => !this.similarFonts.has(id))) return null;
     const key = ids.join("\n");
-    const byScript = this.matches.get(target) ?? (this.matches.set(target, new Map()), this.matches.get(target)!);
-    let known = byScript.get(script);
-    if (!known || known.key !== key) {
-      known = { key, match: matchSimilar(samples, ids.map((id) => this.similarFonts.get(id)!)) };
-      byScript.set(script, known);
+    if (known.key !== key) {
+      known.match = matchSimilar(samples, ids.map((id) => this.similarFonts.get(id)!));
+      known.key = key;
     }
     return known.match;
+  }
+
+  /** フォント fontRef の、書き方 script の手本と合わせ方の覚え（初めて引くときに、今の書体の字から手本を作る） */
+  private remembered(fontRef: PdfRef, script: SimilarScript): { readonly samples: SimilarSamples | null; key: string; match: SimilarMatch | null } {
+    const at = `${fontRef.num} ${fontRef.gen} ${script}`;
+    let known = this.matches.get(at);
+    if (!known) {
+      known = { samples: this.samplesOf(this.loader.load(fontRef), script), key: "", match: null };
+      this.matches.set(at, known);
+    }
+    return known;
   }
 
   /** 書き方 script の字を補う手本：書体の英字・数字・かなの字形と、全角の送り幅を測る漢字（16 字まで） */
@@ -335,8 +486,25 @@ export class GlyphSources {
   }
 
   /** 文書から辿れるフォントの辞書（間接オブジェクト） */
+  /** フォントの辞書の名前（BaseFont）と、プログラムのストリーム（合成フォントは子孫の記述子の。"番号 世代"）：読み込まずに */
+  private dictionaryOf(ref: PdfRef): { readonly name: string; readonly program: string | null } {
+    const key = `${ref.num} ${ref.gen}`;
+    const known = this.dictionaries.get(key);
+    if (known) return known;
+    const dict = asDict(this.doc.resolve(ref));
+    const name = dict ? this.doc.resolve(dict.get("BaseFont")) : null;
+    const kids = dict ? this.doc.resolve(dict.get("DescendantFonts")) : null;
+    const owner = Array.isArray(kids) ? asDict(this.doc.resolve(kids[0])) : dict;
+    const descriptor = owner ? asDict(this.doc.resolve(owner.get("FontDescriptor"))) : null;
+    const file = descriptor ? (["FontFile", "FontFile2", "FontFile3"].map((k) => descriptor.get(k)).find((v) => v !== undefined) ?? null) : null;
+    const out = { name: name instanceof PdfName ? name.name : "", program: file instanceof PdfRef ? `${file.num} ${file.gen}` : null };
+    this.dictionaries.set(key, out);
+    return out;
+  }
+
   private fontRefs(): PdfRef[] {
     if (this.refs) return this.refs;
+    if (this.memory.fonts) return (this.refs = this.memory.fonts);
     const out: PdfRef[] = [];
     for (const [num, gen] of this.doc.reachableObjects()) {
       const dict = asDict(this.doc.getObject(num, gen));
@@ -346,6 +514,7 @@ export class GlyphSources {
       if (type instanceof PdfName && type.name === "Font" && !(subtype instanceof PdfName && subtype.name.startsWith("CIDFontType"))) out.push(new PdfRef(num, gen));
     }
     this.refs = out;
+    this.memory.fonts = out;
     return out;
   }
 }
