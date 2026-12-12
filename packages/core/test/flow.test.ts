@@ -1295,9 +1295,10 @@ describe("the flows of a page, decided together", () => {
 
   it("keeps what a paragraph has sent while another paragraph is edited", () => {
     // 下の行（640）は、送った先（628）で、隣の段の行と同じ高さに並ぶ。ほかの段落を直しても、流れの覚えは残る：
-    // 消せば、送ったものだけが、元の位置に戻る（今の配置から読み直すと、隣の段の行まで引き上げる）
+    // 消せば、送ったものだけが、元の位置に戻る（今の配置から読み直すと、隣の段の行まで引き上げる）。ほかの段落
+    // （Elsewhere）は、1字入れても折り返さない長さ（ページの行が使っている幅の内）
     for (const x of [262, 300]) {
-      const editor = open(`${body} BT /F2 10 Tf 100 640 Td (Left note is quite long) Tj ET BT /F2 10 Tf ${x} 628 Td (Right) Tj 0 -12 Td (column) Tj ET BT /F2 10 Tf 400 400 Td (Elsewhere on the page) Tj ET`);
+      const editor = open(`${body} BT /F2 10 Tf 100 640 Td (Left note is quite long) Tj ET BT /F2 10 Tf ${x} 628 Td (Right) Tj 0 -12 Td (column) Tj ET BT /F2 10 Tf 400 400 Td (Elsewhere here) Tj ET`);
       const before = ink(editor);
       expect(insert(editor, "qqqq.", ONE, 5)).toMatchObject({ changed: true, sent: 12 });
       expect(insert(editor, "Elsewhere", "X")).toMatchObject({ changed: true, sent: 0 });

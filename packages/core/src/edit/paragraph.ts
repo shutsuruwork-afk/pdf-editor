@@ -109,6 +109,12 @@ export interface ParagraphShape {
    * この倍までに収まるとき（元の行でいちばん広げた行の倍率。1 以上）。超えるなら、後ろの語を引き上げる
    */
   readonly loose: number;
+  /**
+   * 幅の限り（measure）が、ページの端まで：作者の余白の手がかりがなかった（1行だけの段落で、手がかりが当てにならず、
+   * この行だけが、ページでいちばん端に寄っている：ほかに、同じだけ端に寄った行がない）。行ごとに使える幅も、ページの
+   * 端まで。読んだときに決めて、覚える（行が伸びた後の配置から、決め直さない）
+   */
+  readonly toEdge?: boolean;
 }
 
 /**
@@ -394,7 +400,24 @@ export interface ParagraphPage {
   waiting?(): readonly WaitingParagraph[];
   /** 段落（paragraphs の番号）の、覚えた飾り（まだ組み直していない段落は null：今の配置から読む） */
   decorMemory?(paragraph: number): DecorMemory | null;
+  /** 何も直していないときのページの行の範囲（なければ、今の行から読む） */
+  authored?(): readonly AuthoredExtent[];
 }
+
+/**
+ * 行の、行の向きの範囲（字のある所）。編集器は、ページを初めて読んだとき（まだ何も直していない）のものを覚える
+ * （DocumentEditor.authored）：作者がページの端からどれだけ空けて書いたか（marginRoom）を、直した後の行から
+ * 読まない（読むと、ほかの段落を先に直したかどうかで、幅が変わる）
+ */
+export interface AuthoredExtent {
+  readonly direction: Vector;
+  readonly start: number;
+  readonly end: number;
+}
+
+/** 見えている行の範囲 */
+export const authoredExtents = (lines: readonly EditableLine[]): AuthoredExtent[] =>
+  lines.filter((l) => l.locked !== "invisible").map((l) => ({ direction: l.direction, start: l.stops[0] ?? 0, end: inkEnd(l) }));
 
 export interface ParagraphPlan {
   /** 組み直せない理由。あれば、ほかの項目は空（呼ぶ側は、行の中の編集に切り替えるか、断る） */
@@ -431,8 +454,12 @@ export interface ParagraphPlan {
   /** この編集で足した行の数と、足した行（前の編集で足したものも）のうち後ろを送れていないものが、ほかの字や図形に重なるか */
   readonly added: number;
   readonly overlap: boolean;
-  /** 足した行（前の編集で足したものも）が、ページの範囲に収まっていない：描いても、見えないか切れる */
+  /**
+   * 足した行（前の編集で足したものも）が、ページの範囲に収まっていない：描いても、見えないか切れる。元の行の場所で
+   * 伸びた行（折り返せない語・行）の字が、ページの外へ出るとき（grown）も
+   */
   readonly outside: boolean;
+  readonly grown: boolean;
   /**
    * 後ろに続くものを送った長さ（行送りの向き。下へが正、送っていなければ 0。層ごとに違うときは、いちばん大きいもの）と、
    * 送った行（lines の番号 → 送った長さ。patches に入っている）。足した行の後ろを送りきれなかったときは、流れを
@@ -725,7 +752,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     const lines = page.paragraphs[p]!;
     lines.forEach((index, k) => group.push({ line: page.lines[index]!, index, para: p - pa, first: k === 0, last: k === lines.length - 1 }));
   }
-  const failed = (problem: ReflowProblem): ParagraphPlan => ({ problem, patches: new Map(), rejected: [], missing: new Map(), caret: [0, 0], caretAt: { line: 0, index: 0 }, lines: [], shapes: [], prefer: [], origins: [], anchors: [], open: 0, anchor: [0, 0], added: 0, overlap: false, outside: false, sent: 0, carried: new Map(), annotations: new Map(), graphics: new Map(), borne: new Map(), stretched: new Map(), moved: [], stop: null, decor: NO_DECOR, flow: null, scattered: false, trailing: [], last: null, splits: [] });
+  const failed = (problem: ReflowProblem): ParagraphPlan => ({ problem, patches: new Map(), rejected: [], missing: new Map(), caret: [0, 0], caretAt: { line: 0, index: 0 }, lines: [], shapes: [], prefer: [], origins: [], anchors: [], open: 0, anchor: [0, 0], added: 0, overlap: false, outside: false, grown: false, sent: 0, carried: new Map(), annotations: new Map(), graphics: new Map(), borne: new Map(), stretched: new Map(), moved: [], stop: null, decor: NO_DECOR, flow: null, scattered: false, trailing: [], last: null, splits: [] });
   if (group.some((g) => g.line.locked)) return failed("locked");
   const d = group[0]!.line.direction;
   const n = group[0]!.line.normal;
@@ -807,13 +834,24 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
   };
   /** 行の始まり（始まりぞろえ・両端ぞろえ）。元の行と同じ役（最初の行か）なら、元の行の始まりそのもの */
   const startOf = (slot: Slot, first: boolean, shape: Shape) => (slot.wasFirst === first && slot.indent === shape.indent ? slot.start : bodyStart(slot) + (first ? shape.indent : 0));
-  /** 行に使える幅。限りが分からなければ null */
+  /** ページの端と、作者の余白（段落の行の向き。1度だけ読む） */
+  let edgeRead: PageEdge | null = null;
+  const edgeOf = (): PageEdge => (edgeRead ??= pageEdge(page, group[0]!.line.direction));
+  /**
+   * 行に使える幅。限りが分からなければ null。どの行も、作者がページの端から空けた余白の内まで（marginRoom）：
+   * 段落の形の幅（measure）は、行の始まりからの幅なので、始まりの違う行（別の段落とつないだ行・そろい方を読み違えた
+   * 段落の行）では、ページの外まで届きうる。元の行が、ページの外へ出ている所は、限らない
+   */
   const available = (slot: Slot, first: boolean, shape: Shape): number | null => {
     if (shape.measure === null) return null;
-    if (shape.align === "end" || shape.align === "center") return shape.measure;
+    const within = (room: number, from: number): number => {
+      const cap = marginRoom(edgeOf(), slot.start, slot.end, shape.align, from, shape.toEdge === true);
+      return cap === null ? room : Math.min(room, cap);
+    };
+    if (shape.align === "end" || shape.align === "center") return within(shape.measure, 0);
     const room = bodyStart(slot) + shape.measure - startOf(slot, first, shape);
     const over = shape.overrun?.find(([b]) => Math.abs(b - slot.baseline) <= 0.25 * Math.abs(shape.pitch));
-    return over ? Math.max(room, over[1] - startOf(slot, first, shape)) : room;
+    return within(over ? Math.max(room, over[1] - startOf(slot, first, shape)) : room, startOf(slot, first, shape));
   };
 
   const words = new Map<LineElement, number>();
@@ -959,13 +997,45 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     const eps = 1e-6 * size;
     const candidate = roomOf(page, lines.map((g) => g.line), shape, lines.map((_, k) => bodyStart(ownSlot(gi0 + k))));
     const reaches = lines.map((_, k) => reach[gi0 + k]).filter((v): v is number => v !== null && v !== undefined);
+    /**
+     * 限りを上げるときの上の端：作者がページの端から空けた余白の内まで（marginRoom。どの行も）。手がかりが当てに
+     * ならないとき、限りは「次の語が入らなかった切れ目の、次の語まで入れた幅」まで上がる：その幅は、ページの外まで
+     * 届きうる（中央ぞろえの題を、始まりぞろえと読んだときなど）。ページの外に出ている行があれば、上の端はない
+     */
+    const edge = (): number | null => {
+      let cap: number | null = null;
+      for (const [k, g] of lines.entries()) {
+        const v = marginRoom(edgeOf(), g.line.stops[0] ?? 0, inkEnd(g.line), shape.align, bodyStart(ownSlot(gi0 + k)));
+        if (v === null) return null;
+        cap = cap === null ? v : Math.min(cap, v);
+      }
+      return cap;
+    };
     if (shape.measure === null) {
-      // 1行だけの段落：手がかりの限りが、今の行より手前なら、手がかりが当てにならない（折り返さない）
+      // 1行だけの段落：手がかりの限りが、今の行より手前なら、手がかりが当てにならない。そのときは、ページの端から、
+      // ページの行がどれも空けている余白（marginRoom）だけ内側まで：行は、ページの外へは伸びない（監査役の
+      // pdf-editor#30）。今の行が、もうページの外へ出ているときだけ、分からないまま（折り返さない）
       const g = lines[0]!;
       const slot = ownSlot(gi0);
       const extent = shape.align === "end" || shape.align === "center" ? inkEnd(g.line) - (g.line.stops[0] ?? 0) : inkEnd(g.line) - bodyStart(slot);
-      shape.measure = lines.length === 1 && candidate !== null && candidate >= extent - eps ? candidate : null;
-    } else if (shape.align === "center" || shape.align === "end") raise(shape, reaches, candidate, eps);
+      const [s0, s1] = [g.line.stops[0] ?? 0, inkEnd(g.line)];
+      if (lines.length !== 1) shape.measure = null;
+      else {
+        // この行だけが、ページでいちばん端に寄っている（同じだけ寄った行が、ほかにない）なら、作者の余白の手がかりは
+        // ない：行の終わりは、作者が折り返した所ではない（表紙の題・1行だけのページ）。そこで折り返すと、1字足すだけで
+        // 語が次の行へ落ち、後ろが動く（下に場所がなければ、断ることになる）。手がかりのない所は、伸ばす：折り返すのは、
+        // ページの端（行を切るのは、ユーザーにできる。つなぐのは、できない）
+        const alone = !margined(page, edgeOf(), g.line.direction, s0, s1, 0.25 * size);
+        const toEdge = marginRoom(edgeOf(), s0, s1, shape.align, bodyStart(slot), true);
+        if (candidate !== null && candidate >= extent - eps) shape.measure = candidate;
+        else {
+          const within = alone ? toEdge : marginRoom(edgeOf(), s0, s1, shape.align, bodyStart(slot));
+          shape.measure = within !== null && within >= extent - eps ? within : null;
+        }
+        // 幅の限りが、ページの端まで届く：行ごとに使える幅（available）も、ページの端まで（この行の余白を、数えない）
+        if (alone && shape.measure !== null && toEdge !== null && shape.measure >= toEdge - eps) shape.toEdge = true;
+      }
+    } else if (shape.align === "center" || shape.align === "end") raise(shape, reaches, candidate, eps, edge());
     else {
       // 始まりぞろえ：行の幅の限りは、行が実際に使えた幅。同じ高さの先の字に重なる行・ページの外へ出る行は、その幅を
       // 使えたのではない（はみ出した行：段の幅を字の数で決めて組んだ文書の、幅の広い書体の行など）。その行に合わせると、
@@ -983,7 +1053,10 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
         }
       }
       // 行ごとに切り抜いて描いた段落は、切り抜きの内まで（その先へ動かした字は、切り抜かれる）
-      if (shape.align === "start") raise(shape, reaches, candidate, eps, clipRoom(page, lines.map((g) => g.line), lines.map((_, k) => bodyStart(ownSlot(gi0 + k)))));
+      if (shape.align === "start") {
+        const [clip, margin] = [clipRoom(page, lines.map((g) => g.line), lines.map((_, k) => bodyStart(ownSlot(gi0 + k)))), edge()];
+        raise(shape, reaches, candidate, eps, clip === null ? margin : margin === null ? clip : Math.min(clip, margin));
+      }
     }
     lines.forEach((_, k) => {
       const r = reach[gi0 + k];
@@ -1941,7 +2014,19 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
   const sentShape = (i: number) => sentBy(sentGraphics?.ofShape.get(i));
   const sentImage = (i: number) => sentBy(sentGraphics?.ofImage.get(i));
   const overlap = addedRows.some((r) => overlaps(page, r, d, n, new Set(group.map((g) => g.index)), movedLines, sentShape, sentImage, (i) => stretchedShapes.get(i), attached.shapes));
-  const outside = addedRows.some((r) => leaves(page, r, d, n));
+  // 元の行の場所で伸びた行：字が、ページの外へ出るか（元の行が、もう外へ出ていたものは、数えない：作者が、そう
+  // 書いた）。行の終わりの空白・隙間は、字ではない
+  const grownOut = rows.some((r) => {
+    if (unsettled(r) || r.kept) return false;
+    let [s0, s1] = [Infinity, -Infinity];
+    for (const x of r.items) {
+      const at = isInk(x) ? r.at.get(x) : undefined;
+      if (at !== undefined) [s0, s1] = [Math.min(s0, at), Math.max(s1, at + advanceOf(x))];
+    }
+    const [t0, t1] = [r.slot.baseline - r.slot.ascent, r.slot.baseline + r.slot.descent];
+    return s1 > s0 && bandLeaves(page, d, n, s0, s1, t0, t1) && !bandLeaves(page, d, n, r.slot.start, r.slot.end, t0, t1);
+  });
+  const outside = grownOut || addedRows.some((r) => leaves(page, r, d, n));
 
   // キャレットのある行の終わりの、文書に書けない隙間
   const { point: caret, ...caretRowAt } = caretOf();
@@ -2020,7 +2105,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
   });
   // 覚える飾り：覆えなかった字は、書き戻した後の探し方で
   const decor: PlannedDecor = { ...redone.plan, kept: { shapes: redone.shapes, annotations: redone.annotations, beyond: redone.beyond.map((x) => ({ kind: x.kind, index: x.index, chars: x.items.filter(isCell).map(refOf) })) } };
-  return { problem: null, patches, rejected, missing: new Map(), caret, caretAt: caretRowAt, lines: composed, shapes: composedShapes, prefer, origins, anchors: anchorsOut, open, anchor, added: rows.filter((r) => r.slot.own === null).length, overlap, outside, sent, carried: carriedLines, annotations: carriedAnnotations, graphics: carriedGraphics, borne: borneLines, stretched: stretchedShapes, moved: movedBlocks, stop, decor, flow: flowed, scattered, trailing: last ? trailing : [], last, splits };
+  return { problem: null, patches, rejected, missing: new Map(), caret, caretAt: caretRowAt, lines: composed, shapes: composedShapes, prefer, origins, anchors: anchorsOut, open, anchor, added: rows.filter((r) => r.slot.own === null).length, overlap, outside, grown: grownOut, sent, carried: carriedLines, annotations: carriedAnnotations, graphics: carriedGraphics, borne: borneLines, stretched: stretchedShapes, moved: movedBlocks, stop, decor, flow: flowed, scattered, trailing: last ? trailing : [], last, splits };
 }
 
 /**
@@ -2519,7 +2604,11 @@ function shapeOf(page: ParagraphPage, lines: readonly EditableLine[], stretch: n
     const body = lines.slice(1);
     const aligned = lines.length >= 3 ? body.every((l) => near(start(l), start(body[0]!))) : near(start(lines[0]!), start(lines[1]!));
     const block = lines.some((l) => page.layout.rooms.get(l.line)?.block != null);
-    if (aligned || (lines.length === 2 && block)) align = "start";
+    // 2行の段落：始まりがそろわなくても、同じ組みの行がある（block）なら、最初の行を下げた始まりぞろえ。下げ幅と
+    // 読めないほど始まりが離れていれば（中央にそろえた題の1行目が、たまたま本文の始まりにそろう）、終わり・中央の
+    // そろい方を先に見る
+    const indented = Math.abs(start(lines[0]!) - start(lines[1]!)) <= 6 * size;
+    if (aligned || (lines.length === 2 && block && indented)) align = "start";
     else if (lines.every((l) => near(inkEnd(l), inkEnd(lines[0]!)))) align = "end";
     else if (lines.every((l) => near(middle(l), middle(lines[0]!)))) align = "center";
     else align = "start";
@@ -2694,12 +2783,10 @@ function roomOf(page: ParagraphPage, lines: readonly EditableLine[], shape: Shap
   const along = [x0 * d[0] + y0 * d[1], x1 * d[0] + y0 * d[1], x0 * d[0] + y1 * d[1], x1 * d[0] + y1 * d[1]];
   const [lo, hi] = [Math.min(...along), Math.max(...along)];
   // 段落の自分の行は数えない：自分の行から測ると、限りが今の行の幅そのものになる（1行の題は、字が少し広がっただけで
-  // 折り返す）。ほかに行がなければ、ページの端まで
+  // 折り返す）。ほかに行がなければ、ページの端まで。ほかの行は、何も直していないときのもの（直した後の行から読むと、
+  // ほかの行を先に伸ばしたかどうかで、幅が変わる）
   let margin = Infinity;
-  for (const l of page.lines) {
-    if (l.direction[0] * d[0] + l.direction[1] * d[1] < 0.9999 || lines.includes(l)) continue;
-    margin = Math.min(margin, (l.stops[0] ?? 0) - lo, hi - inkEnd(l));
-  }
+  for (const l of otherExtents(page, d, lines.map((o) => [o.stops[0] ?? 0, inkEnd(o)]))) margin = Math.min(margin, l.start - lo, hi - l.end);
   if (!(margin >= 0) || !Number.isFinite(margin)) margin = 0;
   let width = Infinity;
   lines.forEach((l, k) => {
@@ -2712,14 +2799,91 @@ function roomOf(page: ParagraphPage, lines: readonly EditableLine[], shape: Shap
   return Number.isFinite(width) && width > 0 ? width : null;
 }
 
-/** 足した行（row）の帯が、ページの範囲に収まっていないか */
-function leaves(page: ParagraphPage, row: Row, d: Vector, n: Vector): boolean {
+/** ページの端（行の向き d の座標）と、作者がページの端から空けた余白 */
+interface PageEdge {
+  readonly lo: number;
+  readonly hi: number;
+  readonly margin: number;
+}
+
+/**
+ * ページの端と、作者の余白：ページの中にある、向き d の行（何も直していないときの行）が、行の向きの両側に空けて
+ * いる幅の、いちばん狭いもの。作者は、どの行も、そこまでは端に寄せていない
+ */
+function pageEdge(page: ParagraphPage, d: Vector): PageEdge {
+  const [x0, y0, x1, y1] = page.bounds;
+  const along = [x0 * d[0] + y0 * d[1], x1 * d[0] + y0 * d[1], x0 * d[0] + y1 * d[1], x1 * d[0] + y1 * d[1]];
+  const [lo, hi] = [Math.min(...along), Math.max(...along)];
+  let margin = Infinity;
+  for (const l of page.authored?.() ?? authoredExtents(page.lines)) {
+    if (l.direction[0] * d[0] + l.direction[1] * d[1] < 0.9999 || !(l.start >= lo && l.end <= hi && l.end > l.start)) continue;
+    margin = Math.min(margin, l.start - lo, hi - l.end);
+  }
+  return { lo, hi, margin };
+}
+
+/**
+ * ページの端から、作者の余白だけ内側までの、行の幅の限り（roomOf と同じ測り方：始まりぞろえ・両端ぞろえは from
+ * からの幅、終わりぞろえは終わりまでの幅、中央ぞろえは中央の両側）。行（字の範囲 start〜end）の余白も数える：
+ * この行がいちばん端に寄っていれば、いまの終わりまで。行がページの中になければ null（限りは、ここからは分からない）。
+ * toEdge（作者の余白の手がかりがない段落：ParagraphShape.toEdge）なら、ページの端まで
+ */
+function marginRoom(edge: PageEdge, start: number, end: number, align: Shape["align"], from: number, toEdge = false): number | null {
+  const { lo, hi } = edge;
+  if (!(start >= lo && end <= hi && end > start)) return null;
+  const margin = toEdge ? 0 : Math.min(edge.margin, start - lo, hi - end);
+  if (align === "end") return end - (lo + margin);
+  if (align === "center") return 2 * Math.min((start + end) / 2 - (lo + margin), hi - margin - (start + end) / 2);
+  return hi - margin - from;
+}
+
+/**
+ * 行（字の範囲 start〜end。何も直していないときのもの）のほかに、同じだけページの端に寄った行（何も直していない
+ * ときの、向き d の行。余白の差が tolerance の内）があるか：あれば、その余白は、作者が空けたもの（2つの行が、同じ
+ * 所まで）。なければ、この行の終わりは、余白の手がかりにならない（行が、たまたま、そこで終わっている）
+ */
+function margined(page: ParagraphPage, edge: PageEdge, d: Vector, start: number, end: number, tolerance: number): boolean {
+  const { lo, hi } = edge;
+  const own = Math.min(start - lo, hi - end);
+  return otherExtents(page, d, [[start, end]]).some((l) => l.start >= lo && l.end <= hi && l.end > l.start && Math.min(l.start - lo, hi - l.end) <= own + tolerance);
+}
+
+/**
+ * 何も直していないときの、向き d の行の範囲（DocumentEditor.authored）のうち、own（段落の自分の行の、字の範囲）の
+ * ほかのもの。自分の行は、範囲の同じものを、1つずつ除く（同じ範囲の行がもう1つあれば、それは、ほかの行）
+ */
+function otherExtents(page: ParagraphPage, d: Vector, own: readonly (readonly [number, number])[]): AuthoredExtent[] {
+  const same = (a: number, b: number) => Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(a), Math.abs(b));
+  const left = [...own];
+  return (page.authored?.() ?? authoredExtents(page.lines)).filter((l) => {
+    if (l.direction[0] * d[0] + l.direction[1] * d[1] < 0.9999) return false;
+    const k = left.findIndex(([a, b]) => same(a, l.start) && same(b, l.end));
+    if (k < 0) return true;
+    left.splice(k, 1);
+    return false;
+  });
+}
+
+/**
+ * 行の中の編集（planLineEdit：折り返せない）で、行の字が、行の向きの span に来るとき、ページの外へ出るか。元の範囲
+ * （was）が、もう外へ出ていたら、数えない（作者が、そう書いた）。編集（PageEditor.replace）と、キャレットの見本
+ * （caretRoom）が、同じものを使う
+ */
+export function lineLeaves(page: Pick<ParagraphPage, "bounds">, line: EditableLine, span: readonly [number, number], was: readonly [number, number]): boolean {
+  const [t0, t1] = [line.baseline - line.ascent, line.baseline + line.descent];
+  return bandLeaves(page, line.direction, line.normal, span[0], span[1], t0, t1) && !bandLeaves(page, line.direction, line.normal, was[0], was[1], t0, t1);
+}
+
+/** 行の帯（行の向きの s0〜s1 × 行送りの向きの t0〜t1）が、ページの範囲に収まっていないか */
+function bandLeaves(page: Pick<ParagraphPage, "bounds">, d: Vector, n: Vector, s0: number, s1: number, t0: number, t1: number): boolean {
   const [x0, y0, x1, y1] = page.bounds;
   const tol = 1e-6 * Math.max(1, Math.abs(x0), Math.abs(y0), Math.abs(x1), Math.abs(y1));
-  const [t0, t1] = [row.slot.baseline - row.slot.ascent, row.slot.baseline + row.slot.descent];
-  return [point2(d, n, row.start, t0), point2(d, n, row.end, t0), point2(d, n, row.start, t1), point2(d, n, row.end, t1)].some(
-    ([x, y]) => x < x0 - tol || x > x1 + tol || y < y0 - tol || y > y1 + tol,
-  );
+  return [point2(d, n, s0, t0), point2(d, n, s1, t0), point2(d, n, s0, t1), point2(d, n, s1, t1)].some(([x, y]) => x < x0 - tol || x > x1 + tol || y < y0 - tol || y > y1 + tol);
+}
+
+/** 足した行（row）の帯が、ページの範囲に収まっていないか */
+function leaves(page: ParagraphPage, row: Row, d: Vector, n: Vector): boolean {
+  return bandLeaves(page, d, n, row.start, row.end, row.slot.baseline - row.slot.ascent, row.slot.baseline + row.slot.descent);
 }
 
 /** 足した行（row）の帯が、ほかの行の字か、図形・画像に重なるか */
