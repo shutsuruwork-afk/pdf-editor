@@ -285,6 +285,11 @@ export function PageOverlay({ session, page, geometry }: Props) {
             {echo.glyphs.map((g, i) => (
               <path key={i} d={g.d} fill={g.fill} />
             ))}
+            {echo.texts.map((t, i) => (
+              <text key={`text-${i}`} data-stand-in="" transform={t.transform} fill={t.fill} fontSize={100} fontFamily="serif">
+                {t.text}
+              </text>
+            ))}
             {echo.over.map((r, i) => (
               <rect key={`over-${i}`} x={r.x} y={r.y} width={r.width} height={r.height} fill={r.fill} />
             ))}

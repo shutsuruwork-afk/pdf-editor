@@ -8,7 +8,7 @@ import { appendFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { DocumentEditor, PdfDocument, loadPredefined } from "@pdf-editor/core";
-import { pdfDir } from "../../../packages/core/test/helpers/corpus";
+import { documentsDir, pdfDir } from "../../../packages/core/test/helpers/corpus";
 import type { Page } from "playwright";
 import { openApp, slot, startApp, upload, waitRendered, type App } from "./helpers/app";
 
@@ -461,6 +461,84 @@ describe("comfort", () => {
     expect(typed).toBeGreaterThan(0);
     expect(ahead).toBe(typed);
     expect(refused).toEqual({ ahead: 0, revision: refused?.before, before: refused?.before });
+  }, 600_000);
+
+  it("shows at once a typed character the font lacks, until its glyph is added", async () => {
+    // 部分だけ埋め込んだ和文の書体にない漢字は、core が似た書体から字形を足すまで待つ（大きな文書で 1 秒ほど）。その間は
+    // 仮の字（ブラウザの書体。predict.ts の standIn）で、すぐ映す。段落の終わりの短い行の中ほどに打つ（行が埋まった
+    // 段落では、足すと行が増えてページに収まらず、断られる編集もある：断られる字は映さない）。描き直しの後は、仮の字は
+    // 残らない
+    const file = "mhlw-5fa64dc4dd5e.pdf";
+    const KANJI = "桜";
+    const data = readFileSync(join(documentsDir, file));
+    await loadPredefined("all");
+    const editor = new DocumentEditor(PdfDocument.load(new Uint8Array(data)));
+    const p0 = editor.page(0);
+    const cjk = /\p{Script=Han}|\p{Script=Hiragana}/u;
+    // 2行以上の段落の終わりの行で、段落のいちばん長い行の 6 割より短く、和文の字が 4 字以上あるもの
+    const li =
+      p0.paragraphs
+        .filter((para) => para.length >= 2)
+        .map((para) => {
+          const last = para[para.length - 1]!;
+          const width = (i: number) => p0.lines[i]!.line.end - p0.lines[i]!.line.start;
+          const l = p0.lines[last]!;
+          const ok = !l.locked && width(last) <= 0.6 * Math.max(...para.map(width)) && l.elements.filter((e) => e.kind === "cell" && cjk.test(e.text)).length >= 4;
+          return ok ? last : -1;
+        })
+        .find((i) => i >= 0) ?? -1;
+    expect(li).toBeGreaterThanOrEqual(0);
+    const line = p0.lines[li]!;
+    const mid = line.elements[Math.floor(line.elements.length / 2)]!;
+    expect(mid.kind).toBe("cell");
+    const c = p0.text.chars[mid.kind === "cell" ? mid.chars[0]! : -1]!;
+    expect(editor.encoders.of(c.font).encode(KANJI)).toBeNull();
+    const s = await openApp(app, { width: 1100, height: 900 });
+    const page = s.page;
+    await upload(page, file, data);
+    await waitRendered(page, 1);
+    await page.getByText("文字をクリックすると、その行を書き換えられます").waitFor({ timeout: 60_000 });
+    const [x0, , x1, y1] = p0.bounds;
+    const size = Math.hypot(c.matrix[0], c.matrix[1]);
+    const point = async () => {
+      const box = (await slot(page, 1).boundingBox())!;
+      const scale = box.width / (x1! - x0!);
+      return [box.x + (c.matrix[4] - x0! + size * 0.2) * scale, box.y + (y1! - c.matrix[5] - size * 0.3) * scale] as const;
+    };
+    // 打つ所が画面の下にあれば、画面の中ほどまで送る
+    const [, y] = await point();
+    if (y > 450) {
+      await page.mouse.move(550, 450);
+      await page.mouse.wheel(0, y - 450);
+      await page.waitForTimeout(300);
+    }
+    const [px, py] = await point();
+    await page.mouse.click(px, py);
+    await page.waitForSelector("[data-caret]", { state: "attached", timeout: 10_000 });
+    // 見本（キャレットの書体の字と、折り返さない幅）が届くのを待つ
+    await page.waitForTimeout(500);
+    const before = await page.evaluate(() => Number(document.querySelector("main")!.getAttribute("data-revision")));
+    const started = Date.now();
+    await page.keyboard.insertText(KANJI);
+    await page.waitForSelector('[data-overlay="1"] [data-stand-in]', { state: "attached", timeout: 10_000 });
+    const shown = Date.now() - started;
+    await page.waitForFunction(
+      (b) => {
+        const r = Number(document.querySelector("main")!.getAttribute("data-revision"));
+        return r > b && Number(document.querySelector('[data-page="1"]')!.getAttribute("data-rendered-revision")) >= r;
+      },
+      before,
+      { timeout: 60_000 },
+    );
+    await page.waitForSelector('[data-overlay="1"] [data-echo]', { state: "detached", timeout: 10_000 });
+    const left = await page.locator("[data-stand-in]").count();
+    const report = `### 書体にない字の仮の映し\n\n${file}：打ってから映るまで ${shown} ms\n`;
+    if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, report);
+    else process.stderr.write(report);
+    expect(s.problems).toEqual([]);
+    await s.context.close();
+    expect(shown).toBeLessThanOrEqual(BUDGET.keyToScreen);
+    expect(left).toBe(0);
   }, 600_000);
 
   it("measures a line break that sends on the lines that follow", async () => {

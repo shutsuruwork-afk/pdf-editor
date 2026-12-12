@@ -2,6 +2,8 @@
 // 描くのは保存したバイト列（見えているもの＝保存されるもの）。見えているあたりのページだけを描き、
 // 離れたページの画素は捨てる（ページ数が多くてもメモリが増え続けないように）。
 // 同じ文書の新しい版（編集のあと）は、裏で読み込んで描き終えてから、ページごとに差し替える（画面を消さない）。
+// 新しい版は、直しているページ（focus）を先に描き、見えているほかのページは、その後に描く（pdf.js は1ページずつ描く：
+// 大きな文書で、直したページが、隣のページの描き直しを待っていた）。
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Opened, PDFDocumentProxy } from "./pdfjs";
 import { timedAsync } from "../perf";
@@ -53,10 +55,42 @@ export interface PdfViewProps {
   revision?: number;
   /** ページ（0 から）の上に重ねるもの（キャレットや選択） */
   overlay?: (page: number, geometry: PageGeometry) => React.ReactNode;
+  /** 直しているページ（0 から）。新しい版では、このページを先に描く */
+  focus?: number | null;
 }
 
-export function PdfView({ data, password, pages, source, revision = 0, overlay }: PdfViewProps) {
+/** 版ごとの、直しているページを描き終えた（描かないと決まった）ことの知らせ */
+class FirstDrawn {
+  private readonly waits = new Map<number, { promise: Promise<void>; resolve: () => void }>();
+  private of(revision: number) {
+    let w = this.waits.get(revision);
+    if (!w) {
+      let resolve = () => {};
+      const promise = new Promise<void>((r) => (resolve = r));
+      w = { promise, resolve };
+      this.waits.set(revision, w);
+      // 古い版の知らせは捨てる
+      for (const k of this.waits.keys()) if (k < revision - 8) this.waits.delete(k);
+    }
+    return w;
+  }
+  wait(revision: number): Promise<void> {
+    return this.of(revision).promise;
+  }
+  done(revision: number): void {
+    this.of(revision).resolve();
+  }
+}
+
+/** 直しているページを待つ長さの上限（ms）：描けないまま止まっても、ほかのページは描く */
+const FOCUS_WAIT = 1500;
+
+export function PdfView({ data, password, pages, source, revision = 0, overlay, focus = null }: PdfViewProps) {
   const [state, setState] = useState<State>({ status: "loading" });
+  const first = useRef(new FirstDrawn());
+  // 直しているページは、描き方を決めるときに読む（変わっただけでは、描き直さない）
+  const focused = useRef(focus);
+  focused.current = focus;
   const box = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
 
@@ -110,7 +144,7 @@ export function PdfView({ data, password, pages, source, revision = 0, overlay }
     const widest = Math.max(...state.slots.map((s) => s.width));
     const scale = Math.min(MAX_SCALE, width / widest);
     body = state.slots.map((slot, i) => (
-      <PageSlot key={i} pdfjs={state.pdfjs} pdf={state.pdf} slot={slot} number={i + 1} scale={scale} revision={state.revision} overlay={overlay} />
+      <PageSlot key={i} pdfjs={state.pdfjs} pdf={state.pdf} slot={slot} number={i + 1} scale={scale} revision={state.revision} overlay={overlay} focus={focused} first={first.current} />
     ));
   }
   return (
@@ -146,9 +180,12 @@ interface PageSlotProps {
   scale: number;
   revision: number;
   overlay: PdfViewProps["overlay"];
+  /** 直しているページ（0 から） */
+  focus: { readonly current: number | null };
+  first: FirstDrawn;
 }
 
-function PageSlot({ pdfjs, pdf, slot, number, scale, revision, overlay }: PageSlotProps) {
+function PageSlot({ pdfjs, pdf, slot, number, scale, revision, overlay, focus, first }: PageSlotProps) {
   const holder = useRef<HTMLDivElement>(null);
   const [near, setNear] = useState(false);
   const [status, setStatus] = useState<"pending" | "rendered" | "error">("pending");
@@ -169,11 +206,14 @@ function PageSlot({ pdfjs, pdf, slot, number, scale, revision, overlay }: PageSl
 
   useEffect(() => {
     const el = holder.current!;
+    const focused = focus.current === number - 1;
     if (!near || index === null) {
       el.replaceChildren();
       drawn.current = null;
       setStatus("pending");
       setRendered(null);
+      // 直しているページが見えていなければ、ほかのページは待たない
+      if (focused) first.done(revision);
       return;
     }
     let stopped = false;
@@ -181,9 +221,13 @@ function PageSlot({ pdfjs, pdf, slot, number, scale, revision, overlay }: PageSl
     // 大きさが変わったときの描き直しは、変化が落ち着くまで少し待つ（それまでは前の画を伸び縮みさせて見せる）。
     // 文書が変わったとき（編集のあと）は、すぐに描く。描き終えるまでは前の版の画が見えている。
     const resized = drawn.current !== null && drawn.current.pdf === pdf && drawn.current.scale !== scale;
+    // 新しい版（前の版の画がある）で、ほかのページを直しているなら、そのページを描き終えるまで待つ
+    const later = !resized && drawn.current !== null && drawn.current.pdf !== pdf && focus.current !== null && !focused;
     const timer = setTimeout(
       async () => {
         try {
+          if (later) await Promise.race([first.wait(revision), new Promise((r) => setTimeout(r, FOCUS_WAIT))]);
+          if (stopped) return;
           const started = performance.now();
           const page = await pdf.getPage(index + 1);
           if (stopped) return;
@@ -202,7 +246,9 @@ function PageSlot({ pdfjs, pdf, slot, number, scale, revision, overlay }: PageSl
           drawn.current = { pdf, scale };
           setStatus("rendered");
           setRendered(revision);
+          if (focused) first.done(revision);
         } catch (err) {
+          if (focused) first.done(revision);
           if (!stopped && !pdfjs.isCancelled(err)) setStatus("error");
         }
       },
@@ -213,7 +259,7 @@ function PageSlot({ pdfjs, pdf, slot, number, scale, revision, overlay }: PageSl
       clearTimeout(timer);
       cancel();
     };
-  }, [near, pdfjs, pdf, index, scale, cssWidth, cssHeight, revision]);
+  }, [near, pdfjs, pdf, index, scale, cssWidth, cssHeight, revision, focus, first]);
 
   const state = index === null ? "missing" : status;
   const t = slot.transform;

@@ -5,14 +5,18 @@
 // 行の寄せ方と、どこまで足しても折り返さないか（caretRoom）は、worker が段落の組み直しを文書に書かずに試して決めた
 // もの：始まりぞろえは後ろの字を送り、終わり・中央ぞろえは前の字を戻し（中央は半分ずつ）、両端ぞろえ（最後でない行）は
 // 行の両端を保って、語の間を同じだけ詰める。足すと折り返す行（始まり・両端ぞろえ）では、打った字は映し、行に入り
-// きらない行末の語は映さない（次の行へ移るのは、worker の答えで映る）。打った字の語ごと折り返すなら、予測しない。
+// きらない行末の語は映さない（次の行へ移るのは、worker の答えで映る）。和文の字（漢字・かな）は、1字ごとに折り返せる
+// 語とみる。打った字の語ごと折り返すなら、予測しない。
 // 折り返して増える行が収まらず、編集が断られる（caretRoom の full）なら、予測しない（知らせは、worker の答えで出る）。
 // worker の答え（その打鍵までを行った編集の状態）が届けば、その打鍵の予測は捨て、残りの打鍵だけを、届いた状態の
 // キャレットに差し込み直す。
 // 予測は core の実際の編集と違いうる（字詰め・書体の選び方）：違えば、答えが届いたときに本当の形に置き換わる。
-// 予測しないとき：見本にない字（その書体で書けない字・空白）・選択の範囲を置き換える・キャレットの行の字が届いて
-// いない・ページの画が今の版より古いのに映しがない（drawEcho が確かめる）。
-import type { CaretPalette, EditableLine, LineElement, PaletteChar, ViewChar } from "@pdf-editor/core";
+// 見本にない全角の字（書体に字形のない漢字・かななど。打つと core が似た書体などから字形を足す：大きな和文の書体では
+// 1 秒ほどかかる）は、仮の字で映す：キャレットの書体の字の大きさで1字送り（1 em）の所に、ブラウザの書体で描く
+// （standIn。echo.ts）。形は、字形を足した後の描き直しで置き換わる。
+// 予測しないとき：見本にない字（全角の字のほか：その書体で書けない字・空白）・選択の範囲を置き換える・キャレットの
+// 行の字が届いていない・ページの画が今の版より古いのに映しがない（drawEcho が確かめる）。
+import type { CaretPalette, EditableLine, LineElement, PaletteChar, Vector, ViewChar } from "@pdf-editor/core";
 import type { PageView } from "./client";
 import { lineKey, lineQuad, samePosition } from "./lines";
 import type { Echo, EchoCover, Snapshot } from "./session";
@@ -23,8 +27,37 @@ export interface Prediction {
   readonly view: PageView;
 }
 
+/** 仮の字：書体に字形のない全角の字を、キャレットの書体の字の大きさで、ブラウザの書体で描く（echo.ts） */
+export type StandIn = PaletteChar & { readonly standIn: true };
+
+export const isStandIn = (c: ViewChar): c is StandIn => (c as Partial<StandIn>).standIn === true;
+
+/** 1字送り（1 em）で組まれる全角の字：漢字・かな・全角の記号と英数字 */
+const FULL_WIDTH = /^[\u3000-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff01-\uff60\uffe0-\uffe6\u{20000}-\u{3134f}]$/u;
+
+/**
+ * 見本にない字 t の仮の字（横書きの行の、全角の字だけ）。形と位置の手本は、見本の字（キャレットの書体・大きさ・色）。
+ * 送りは、その書体の 1 em（字の行列の、行の向きの長さ）
+ */
+export function standIn(t: string, palette: CaretPalette, direction: Vector): StandIn | null {
+  if (!FULL_WIDTH.test(t) || Math.abs(direction[1]) > 1e-6 || direction[0] <= 0) return null;
+  const template = palette.chars[0]?.[1];
+  if (!template) return null;
+  const [a, b] = template.matrix;
+  const advance = a * direction[0] + b * direction[1];
+  if (!(advance > 0)) return null;
+  return { ...template, text: t, outline: -1, advance, standIn: true };
+}
+
 /** 語の区切り（隙間・空白の字） */
 const isSpace = (e: LineElement) => e.kind === "gap" || /^\s+$/u.test(e.text);
+
+/** 前後で行を折り返せる字：漢字・かななど（和文は語の間を空けない。行頭・行末の禁則は、予測では見ない） */
+const CJK = /^[\u3000-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff01-\uff60\u{20000}-\u{3134f}]/u;
+const isCjk = (e: LineElement | undefined) => e?.kind === "cell" && CJK.test(e.text);
+
+/** 要素 k の前（k − 1 と k の間）で折り返せるか */
+const breakable = (elements: readonly LineElement[], k: number) => isSpace(elements[k]!) || isCjk(elements[k]) || isCjk(elements[k - 1]);
 
 /**
  * 届いた編集の状態 real と、そのページの写し view・キャレットの見本 palette に、まだ答えの届いていない打鍵 typed
@@ -42,7 +75,7 @@ export function predictTyping(real: Snapshot, view: PageView, palette: CaretPale
   const templates = new Map(palette.chars);
   const added: PaletteChar[] = [];
   for (const t of typed) {
-    const p = templates.get(t);
+    const p = templates.get(t) ?? standIn(t, palette, line.direction);
     if (!p) return null;
     added.push(p);
   }
@@ -134,9 +167,9 @@ export function predictTyping(real: Snapshot, view: PageView, palette: CaretPale
     const limit = line.stops[n]! + Math.max(0, palette.room.limit - used);
     let end = elements.length;
     while (end > 0 && stops[end]! > limit + 1e-6) {
-      // 1語ぶん戻る：語の区切りまで
+      // 1語ぶん戻る：折り返せる所まで（語の区切り。和文の字は1字ごと）。行末の空白は残さない
       let k = end - 1;
-      while (k > 0 && !isSpace(elements[k]!)) k--;
+      while (k > 0 && !breakable(elements, k)) k--;
       while (k > 0 && isSpace(elements[k - 1]!)) k--;
       end = k;
     }
