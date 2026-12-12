@@ -1358,7 +1358,7 @@ export class PageEditor {
     if (!this.displaced) {
       const out: NonNullable<PageEditor["displaced"]> = { lines: new Map(), shapes: new Map(), images: new Map() };
       const memories = this.flows().map((e) => e.memory);
-      const shifts = memories.length > 0 ? jointShifts(memories.map(jointOf)) : null;
+      const shifts = memories.length > 0 ? jointShifts(memories.map((m) => jointOf(m, this.lines))) : null;
       const n = memories[0]?.origin.normal ?? [0, -1];
       if (shifts) {
         for (const [i, by] of shifts.lines) {
@@ -1984,8 +1984,8 @@ export class PageEditor {
     // ページの帳簿：ほかの段落の流れを先に、この段落の流れを最後に
     const memories = [...entries.filter((e) => e !== mine).map((e) => e.memory), memory];
     const own = new Set([...after.paragraphs[paragraph]!, ...memory.origin.own]);
-    const settled = jointHome(memories, memory, after.waiting(), own);
-    const shifts = jointShifts(memories.map(jointOf));
+    const settled = jointHome(after.lines, memories, memory, after.waiting(), own);
+    const shifts = jointShifts(memories.map((m) => jointOf(m, after.lines)));
     if (!settled || !shifts) return false;
     // 続きのページにあるものは、切り抜きの窓の中で動かせる長さを、ページでの位置から読む（計画と同じ）
     const lifted = sheetHomes(after);
@@ -3109,16 +3109,22 @@ export function verifyWritten(
     const carried = borne.shapes.get(i);
     const pulled = borne.stretched?.get(i);
     if (pulled) {
-      // 伸ばした図形：直線の辺の端は、境目より先にあれば、動いた分だけ先に。ほかは、元のまま。色・切り抜きも元のまま
+      // 伸ばした図形：直線の辺の端は、境目より先にあれば、動いた分だけ先に。ほかは、元のまま。色・切り抜きも元のまま。
+      // 運び手ごと送ってもいれば（上の段落の流れが送り、中の段落が伸ばす枠）、どの端も、その分だけ先（境目は、
+      // 送る前の位置のもの）。切り抜きは、元のまま（動かない窓）か、運び手と一緒に動いたもの
       const { normal, level, by } = pulled;
-      const same = (now: number, was: number) => Math.abs(was - now) <= 1e-9 * Math.max(1, Math.abs(was), Math.abs(by[0]), Math.abs(by[1]));
-      let ok = executionAfter[a.execution] === b.execution && paint(a.fill, b.fill) && paint(a.stroke, b.stroke) && a.lines.length === b.lines.length && a.curves === b.curves && a.throughText === b.throughText && a.hidden === b.hidden && boxes(undefined)(a.clip, b.clip);
+      const [cx, cy] = carried ?? [0, 0];
+      const same = (now: number, was: number) => Math.abs(was - now) <= 1e-9 * Math.max(1, Math.abs(was), Math.abs(by[0]), Math.abs(by[1]), Math.abs(cx), Math.abs(cy));
+      let ok = executionAfter[a.execution] === b.execution && paint(a.fill, b.fill) && paint(a.stroke, b.stroke) && a.lines.length === b.lines.length && a.curves === b.curves && a.throughText === b.throughText && a.hidden === b.hidden && (boxes(undefined)(a.clip, b.clip) || (carried !== undefined && boxes(shift(carried))(a.clip, b.clip)));
       for (let k = 0; k + 1 < a.lines.length && ok; k += 2) {
         const far = a.lines[k]! * normal[0] + a.lines[k + 1]! * normal[1] >= level;
-        ok = same(b.lines[k]!, a.lines[k]! + (far ? by[0] : 0)) && same(b.lines[k + 1]!, a.lines[k + 1]! + (far ? by[1] : 0));
+        ok = same(b.lines[k]!, a.lines[k]! + cx + (far ? by[0] : 0)) && same(b.lines[k + 1]!, a.lines[k + 1]! + cy + (far ? by[1] : 0));
       }
       // 範囲：それぞれの端は、元のままか、動いた分だけ先（曲線の制御点も、頂点と同じに動く）
-      for (let k = 0; k < 4 && ok; k++) ok = same(b.box[k]!, a.box[k]!) || same(b.box[k]!, a.box[k]! + by[k % 2]!);
+      for (let k = 0; k < 4 && ok; k++) {
+        const c = k % 2 === 0 ? cx : cy;
+        ok = same(b.box[k]!, a.box[k]! + c) || same(b.box[k]!, a.box[k]! + c + by[k % 2]!);
+      }
       if (!ok) return `shape ${i} is not stretched as planned`;
       continue;
     }

@@ -1497,4 +1497,54 @@ describe("the flows of a page, decided together", () => {
     expect(r.scattered).toBeUndefined();
     expect([where(editor, "Second")[1], where(editor, "wrap")[1], where(editor, "Caption")[1]]).toEqual([628, 604, 592]);
   });
+
+  it("takes how far a paragraph over two columns is carried from the column it ends in", () => {
+    // 2つの欄（左 100〜、右 300〜）。B は、左の欄の下から、右の欄の上へ続く段落。A（左の欄の上）が伸びると、B の
+    // 左の欄の行は送られるが、B の終わり（右の欄）は動かない：B が伸びたとき、後ろに続く行は、B の伸びた分だけ動く
+    // （B の行の多くが送られていても、流れの始まりは、段落の終わりの欄）
+    const content = `${stack(100, 72, ["Alpha beta gamma delta", "epsilon zeta."])} ${stack(100, 36, ["The paragraph that runs", "over two columns and its"])} ${stack(300, 72, ["second part is over here", "in the next column."])} BT /F2 10 Tf 300 36 Td (After the paragraph.) Tj ET`;
+    const growA = (e: DocumentEditor) => insert(e, "zeta.", " eta theta iota kappa", 5);
+    const growB = (e: DocumentEditor) => insert(e, "column.", " and more words go here", 7);
+    const [ab, ba, a, b] = [open(content), open(content), open(content), open(content)];
+    expect(ab.page(0).paragraphs.map((p) => p.length)).toEqual([2, 4, 1]);
+    expect(growA(ab)).toMatchObject({ changed: true, added: 1, sent: 12 });
+    expect([where(ab, "runs")[1], where(ab, "its")[1], where(ab, "second")[1], where(ab, "After")[1]]).toEqual([24, 12, 72, 36]);
+    expect(growB(ab)).toMatchObject({ changed: true, added: 1, sent: 12 });
+    expect([where(ab, "runs")[1], where(ab, "second")[1], where(ab, "more")[1], where(ab, "After")[1]]).toEqual([24, 72, 48, 24]);
+    // 直す順によらない。片方を戻せば、もう片方だけを直したページ
+    growB(ba);
+    growA(ba);
+    expect(drawn(ba)).toEqual(drawn(ab));
+    growA(a);
+    growB(b);
+    expect(remove(ab, " eta", "kappa")).toMatchObject({ changed: true });
+    expect(drawn(ab)).toEqual(drawn(b));
+    expect(ba.page(0).edit(find(ba.page(0), "column.", 7), find(ba.page(0), "go here", 7), "")).toMatchObject({ changed: true });
+    expect(drawn(ba)).toEqual(drawn(a));
+  });
+
+  it("sends a frame that a paragraph above it carries and a paragraph in it stretches, whichever was edited first", () => {
+    // A（枠の上）と、枠の中の B。A が伸びると、枠は丸ごと送られる。B が伸びると、枠は、B より下だけが伸びる。両方なら、
+    // 枠の上の辺は A の分だけ、下の辺は A と B の分だけ動く（伸びた長さは、下の部分の動き − 枠ごとの動き）
+    const content = `${stack(100, 700, ["aaaa bbbb cccc dddd eeee", "ffff gggg."])} 90 500 170 100 re S ${stack(100, 580, ["kkkk llll mmmm nnnn oooo", "pppp qqqq."])} BT /F2 10 Tf 100 520 Td (inside the frame) Tj ET BT /F2 10 Tf 100 480 Td (outside the frame) Tj ET`;
+    const growA = (e: DocumentEditor) => insert(e, "gggg.", " hhhh iiii jjjj xxxx", 5);
+    const growB = (e: DocumentEditor) => insert(e, "qqqq.", " rrrr ssss tttt uuuu", 5);
+    const frame = (e: DocumentEditor) => e.page(0).text.shapes[0]!.box.map(round);
+    const [ab, ba, a, b] = [open(content), open(content), open(content), open(content)];
+    expect(growA(a)).toMatchObject({ changed: true, added: 1, sent: 12 });
+    expect([frame(a), where(a, "inside")[1], where(a, "outside")[1]]).toEqual([[90, 488, 260, 588], 508, 468]);
+    expect(growB(b)).toMatchObject({ changed: true, added: 1 });
+    expect([frame(b), where(b, "inside")[1], where(b, "outside")[1]]).toEqual([[90, 494, 260, 600], 508, 474]);
+    growA(ab);
+    expect(growB(ab)).toMatchObject({ changed: true, added: 1 });
+    expect([frame(ab), where(ab, "kkkk")[1], where(ab, "inside")[1], where(ab, "outside")[1]]).toEqual([[90, 482, 260, 588], 568, 496, 462]);
+    growB(ba);
+    expect(growA(ba)).toMatchObject({ changed: true, added: 1 });
+    expect([frame(ba), drawn(ba)]).toEqual([frame(ab), drawn(ab)]);
+    // 片方を戻せば、もう片方だけを直したページ
+    expect(remove(ab, " hhhh", "xxxx")).toMatchObject({ changed: true });
+    expect([frame(ab), drawn(ab)]).toEqual([frame(b), drawn(b)]);
+    expect(remove(ba, " rrrr", "uuuu")).toMatchObject({ changed: true });
+    expect([frame(ba), drawn(ba)]).toEqual([frame(a), drawn(a)]);
+  });
 });
