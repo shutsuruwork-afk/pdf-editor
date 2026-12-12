@@ -28,6 +28,12 @@ interface ObjectStream {
 export interface SaveOptions {
   /** 乱数（AES の初期化ベクトルと文書 ID）。省くと crypto.getRandomValues を使う。 */
   randomBytes?: (n: number) => Uint8Array;
+  /**
+   * 増分保存（save）で、作ったが今の版で辿れないオブジェクトを書かない：編集器（edit/editor.ts）が、編集の途中で
+   * 作って使わなくなったもの・ページを分けている間の、ページの内容の原本（edit/pages.ts。文書のどこからも指されない）。
+   * 省くと、作ったオブジェクトは、すべて書く（呼ぶ側が作った）
+   */
+  live?: boolean;
 }
 
 const TRAILER_KEYS = ["Size", "Root", "Info", "Encrypt", "ID"];
@@ -604,8 +610,12 @@ export class PdfDocument {
      */
     const streamed = this.recovered ? [...this.entries.values()].some((e) => e.type === 2) : this.xrefKind === "stream";
     const packed: [number, PdfObject][] = [];
+    // options.live：作ったが、今の版で辿れないオブジェクトは、書かない
+    const fresh = (num: number) => (this.entries.get(num)?.type ?? 0) === 0;
+    const live = options.live && [...changes.keys()].some(fresh) ? this.liveObjects() : null;
     for (const num of [...changes.keys()].sort((a, b) => a - b)) {
       const { gen, value } = changes.get(num)!;
+      if (live && fresh(num) && !live.has(num)) continue;
       if (streamed && this.entries.get(num)?.type === 2 && gen === 0 && !this.encryptionObjects.has(num) && !(value instanceof PdfStream)) {
         packed.push([num, value]);
         continue;

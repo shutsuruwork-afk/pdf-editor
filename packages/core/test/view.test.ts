@@ -169,17 +169,20 @@ describe("page views", () => {
 
   it("tells when a character past the room would be refused, as the edit itself decides", () => {
     // 幅を1字越えると行が増える段落：下が空いていれば足せる。ページの下の端（1行だけの段落は、ページの反対側の
-    // 余白までが幅）なら、編集は断られる
+    // 余白までが幅）でも、足した行は、続きのページへ行く。続きのページを足せないページ（ページ木の中の場所が
+    // 読めない：/Parent がない）では、編集は断られる
     // （refused "room"）。見本の full は、その編集の答えと同じ（画面は、断られる字を先に映さない）
     const paraResources = "<< /Font << /F2 11 0 R >> >>";
     const adv = (556 / 1000) * 10;
     const stack = (y: number) => `BT /F2 10 Tf 100 ${y} Td (aaa bbb ccc) Tj 0 -12 Td (ddd eee fff) Tj 0 -12 Td (ggg hhh iii) Tj ET`;
     const seen: Record<string, boolean[]> = {};
-    for (const [name, c] of [["free", stack(600)], ["bottom", stack(30)], ["alone at the bottom", `BT /F2 10 Tf 100 4 Td (${"aaa bbb ccc ".repeat(6).trim()}) Tj ET`]] as const) {
-      const lines = open(c, { 11: HELVETICA }, paraResources).page(0).lines.length;
+    const alone = `BT /F2 10 Tf 100 4 Td (${"aaa bbb ccc ".repeat(6).trim()}) Tj ET`;
+    const cases = [["free", stack(600), true], ["bottom", stack(30), true], ["alone at the bottom", alone, true], ["bottom, no page to add", stack(30), false], ["alone at the bottom, no page to add", alone, false]] as const;
+    for (const [name, c, parent] of cases) {
+      const lines = open(c, { 11: HELVETICA }, paraResources, parent).page(0).lines.length;
       for (let l = 0; l < lines; l++) {
         for (const where of ["start", "end"] as const) {
-          const e = open(c, { 11: HELVETICA }, paraResources);
+          const e = open(c, { 11: HELVETICA }, paraResources, parent);
           const p = e.page(0);
           const at = { line: l, index: where === "start" ? 0 : p.lines[l]!.elements.length };
           const room = caretRoom(p, at, e.encoders, "a", adv)!;
@@ -188,7 +191,7 @@ describe("page views", () => {
           expect(fit, label).toBeLessThan(32);
           const before = p.lines.map(lineText);
           // 幅までは、断られない
-          if (fit >= 1) expect(open(c, { 11: HELVETICA }, paraResources).page(0).edit(at, at, "a".repeat(fit)), label).toMatchObject({ changed: true });
+          if (fit >= 1) expect(open(c, { 11: HELVETICA }, paraResources, parent).page(0).edit(at, at, "a".repeat(fit)), label).toMatchObject({ changed: true });
           const r = e.page(0).edit(at, at, "a".repeat(fit + 1));
           expect(room.full ?? false, label).toBe(r.refused === "room");
           if (room.full) {
@@ -200,11 +203,14 @@ describe("page views", () => {
         }
       }
     }
-    // 下が空いていれば、どこに打っても断られない。下の端の段落は、行が増える所で断られる（上の行の頭は、終わりの語が
-    // 次の行へ移るだけで、行は増えない）
+    // 下が空いていれば、どこに打っても断られない。下の端の段落も、断られない（足した行は、続きのページへ）
     expect(seen["free"]).toEqual([false, false, false, false, false, false]);
-    expect(seen["bottom"]).toEqual([false, true, false, true, true, true]);
-    expect(seen["alone at the bottom"]).toEqual([true, true]);
+    expect(seen["bottom"]).toEqual([false, false, false, false, false, false]);
+    expect(seen["alone at the bottom"]).toEqual([false, false]);
+    // 続きのページを足せないページの、下の端の段落は、行が増える所で断られる（上の行の頭は、終わりの語が次の行へ
+    // 移るだけで、行は増えない）
+    expect(seen["bottom, no page to add"]).toEqual([false, true, false, true, true, true]);
+    expect(seen["alone at the bottom, no page to add"]).toEqual([true, true]);
   });
 
   it("stops before a line that cannot wrap would leave the page, as the edit itself decides", () => {
