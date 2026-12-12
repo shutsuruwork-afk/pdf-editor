@@ -1987,6 +1987,10 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
       return any;
     };
     const borneOf = new Map<number, number[]>();
+    // 段落の欄の、行の向きの終わり（columnEnd）の先に並ぶ、流れの外の本文の行は、読む順で、この欄の後（段組みの次の欄・
+    // 表の右の欄）：この欄の続きを次のページへ送ると、読む順が、次のページ → 元のページの次の欄、になる。分けない
+    // （次の欄へ流す仕組みは、まだない）
+    let later = false;
     page.lines.forEach((l, i) => {
       if (read.own.has(i) || ofAppearance(l)) return;
       const from = paging.line(i);
@@ -2011,8 +2015,12 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
       if (l.locked === "invisible") {
         if (rides) loose.push({ at: (core[0] + core[1]) / 2, put });
       } else if (rides) unit(t0, t1, core, true, put);
-      else if (!pinnedLinesOf.has(i) && !apart(t0, t1, false)) unit(t0, t1, core, false, put);
+      else if (!pinnedLinesOf.has(i) && !apart(t0, t1, false)) {
+        unit(t0, t1, core, false, put);
+        if (l.direction[0] * d[0] + l.direction[1] * d[1] > 0.9999 && Math.min(l.stops[0] ?? Infinity, l.stops[l.stops.length - 1] ?? Infinity) >= columnEnd - fit) later = true;
+      }
     });
+    if (later) return false;
     // 図形・画像の運び手（運ぶ行も）。伸ばす図形は、元のページに、丸ごと残る（切れ目を、またがせない）
     graphics?.carriers.forEach((c, k) => {
       if (attached.carriers.has(k)) return;
