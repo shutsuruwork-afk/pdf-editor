@@ -24,6 +24,8 @@ export interface Selection {
 /** 字のない所のキャレット（字のない行は文書に書けないので、行のモデルにはない。点で描く） */
 export interface Ghost {
   readonly page: number;
+  /** 載るページ（元のページの何枚目か。0 は元のページ）：位置は、縦に続く1枚の上（PageEditor.sheetVector） */
+  readonly sheet: number;
   /** キャレットの上端と下端（ユーザー空間） */
   readonly top: Vector;
   readonly bottom: Vector;
@@ -44,6 +46,11 @@ export interface Notice {
  */
 export interface Echo {
   readonly page: number;
+  /**
+   * 映す行の載るページ（元のページの何枚目か。分けていないページは 0）：映しは、1つのページ（枠）の画の上に描く。
+   * 変わった行が、2つのページに載るときは、映さずに描き直しを待つ
+   */
+  readonly sheet: number;
   /** 続けて編集し始める前の版。ページの画がこれより古いあいだは、映さない（画と、ここに持つ行の形が合わない） */
   readonly since: number;
   /**
@@ -391,9 +398,9 @@ export class EditSession {
   }
 
   /** 点（ユーザー空間）にある行。reach は行の枠からの許す距離 */
-  hit(page: number, point: Vector, reach: number): { line: number; index: number; locked: LineLock | null } | null {
+  hit(page: number, point: Vector, reach: number, sheet = 0): { line: number; index: number; locked: LineLock | null } | null {
     const p = this.page(page);
-    const at = p?.locate(point, reach);
+    const at = p?.locate(point, reach, sheet);
     if (!p || !at) return null;
     return { ...at, locked: p.lines[at.line]!.locked };
   }
@@ -405,14 +412,17 @@ export class EditSession {
     this.show(nav.selection, nav.locked ? this.say(LOCKED[nav.locked]) : null);
   }
 
-  /** 押した：キャレットを置く（extend は選択を伸ばす、word は語、paragraph は段落を選ぶ） */
-  press(page: number, point: Vector, reach: number, mode: "caret" | "extend" | "word" | "paragraph"): void {
-    this.navigate(navPress(this.page(page), page, point, reach, mode, this.snapshot.selection));
+  /**
+   * 押した：キャレットを置く（extend は選択を伸ばす、word は語、paragraph は段落を選ぶ）。sheet は、押したページ
+   * （元のページの何枚目か。点は、縦に続く1枚の上の位置）
+   */
+  press(page: number, point: Vector, reach: number, mode: "caret" | "extend" | "word" | "paragraph", sheet = 0): void {
+    this.navigate(navPress(this.page(page), page, point, reach, mode, this.snapshot.selection, sheet));
   }
 
   /** 押したまま動かした：選択を、ポインターにいちばん近い行の、いちばん近い境目まで伸ばす */
-  drag(page: number, point: Vector): void {
-    this.navigate(navDrag(this.snapshot.selection?.page === page ? this.page(page) : null, page, point, this.snapshot.selection));
+  drag(page: number, point: Vector, sheet = 0): void {
+    this.navigate(navDrag(this.snapshot.selection?.page === page ? this.page(page) : null, page, point, this.snapshot.selection, sheet));
   }
 
   clear(): void {
@@ -512,7 +522,8 @@ export class EditSession {
     // 字がすべてなくなったときに、打ち直す範囲：選んで消したならその範囲、1つずつ消したなら最後の字のあった行の全体
     const whole = from.line === to.line ? { from: { line: from.line, index: 0 }, to: { line: from.line, index: origin.elements.length } } : { from, to };
     // 即時の映しのために、編集の前の行の形と枠を覚える
-    const shapes = page.lines.map((l) => ({ key: lineKey(l), line: l }));
+    const shapes = page.lines.map((l, i) => ({ key: lineKey(l), line: l, sheet: page.sheetOf(i) }));
+    const sheetBefore = page.sheetOf(from.line);
     const textBefore = page.text;
     const revisionBefore = this.editor.revision;
     let result: EditResult;
@@ -538,11 +549,11 @@ export class EditSession {
       // 終わりに続く空の段落：文書には書けない。次に打つ字と一緒に入れる
       selection = null;
       next = { kind: "open", page: pageIndex, anchor: result.anchor, open: result.open };
-      ghost = ghostAt(pageIndex, after?.lines[result.anchor.line] ?? origin, result.caret);
+      ghost = ghostAt(pageIndex, after?.lines[result.anchor.line] ?? origin, result.caret, after?.lines[result.anchor.line] ? after.sheetOf(result.anchor.line) : sheetBefore);
     } else if (emptied) {
       // 段落の字をすべて消した：段落の始まりにキャレットを残し、続けて打てるようにする
       next = { kind: "emptied", page: pageIndex, ...whole };
-      ghost = ghostAt(pageIndex, origin, result.caret);
+      ghost = ghostAt(pageIndex, origin, result.caret, sheetBefore);
     }
     if (!result.changed) {
       // 文書は変わらない：同じ字への置き換え、行の終わりの（あとに字がなく、文書に書けない）空白、空の段落
@@ -563,16 +574,19 @@ export class EditSession {
     this.pending = next;
     // 送ったものを、かたまりで言い表せない編集（ほかの段落の流れのものも動いた：EditResult.scattered）は、映さない：
     // 描き直しを待つ（映しがなければ、打つ手が止まるのを待たない）
-    const echo = result.scattered ? null : timed("echo", () => this.echoed(pageIndex, revisionBefore, shapes, textBefore, after, result.moved ?? [], result.decorated ?? []));
+    const echo = result.scattered ? null : timed("echo", () => this.echoed(pageIndex, sheetBefore, revisionBefore, shapes, textBefore, after, result.moved ?? [], result.decorated ?? []));
     this.set({ selection, ghost, notice: this.told(result), dirty: true, echo });
   }
 
-  /** ページの画（pdf.js が描いたもの）が、どの版まで届いたか（ページ → 版）。画面が知らせる */
-  private readonly drawn = new Map<number, number>();
+  /**
+   * ページの画（pdf.js が描いたもの）が、どの版まで届いたか（ページと、その何枚目か → 版）。画面が知らせる。
+   * 続きのページは、元のページとは別の画
+   */
+  private readonly drawn = new Map<string, number>();
 
-  /** ページ page の画が、版 revision のものになった（画面が、描き直しが届くたびに呼ぶ） */
-  rendered(page: number, revision: number): void {
-    this.drawn.set(page, revision);
+  /** ページ page の sheet 枚目の画が、版 revision のものになった（画面が、描き直しが届くたびに呼ぶ） */
+  rendered(page: number, revision: number, sheet = 0): void {
+    this.drawn.set(`${page}:${sheet}`, revision);
   }
 
   /**
@@ -596,8 +610,11 @@ export class EditSession {
    *   消して描き直す（画の中の字が欠けない）
    * - ページの画が届いた版より前の操作は、もう要らない：忘れる
    */
-  private echoed(page: number, before: number, shapes: readonly { key: string; line: EditableLine }[], textBefore: PageText, after: PageEditor | null, moved: NonNullable<EditResult["moved"]>, decorated: NonNullable<EditResult["decorated"]>): Echo | null {
+  private echoed(page: number, sheet: number, before: number, shapes: readonly { key: string; line: EditableLine; sheet: number }[], textBefore: PageText, after: PageEditor | null, moved: NonNullable<EditResult["moved"]>, decorated: NonNullable<EditResult["decorated"]>): Echo | null {
     if (decorated.some((x) => !x.plain || exactColor(x.color) === null)) return null;
+    // ページを分けてあるページ：映しは、直した行の載るページ（sheet）の画の上に描く。前の映しが別のページのもの・
+    // 変わった行が別のページにも載る（下で確かめる）なら、映さずに描き直しを待つ
+    if (this.snapshot.echo?.page === page && this.snapshot.echo.sheet !== sheet) return null;
     // 飾りの、変わった部分（同じ所に残る部分は、画のまま）
     const quadKey = (q: readonly Vector[]) => q.map((p) => `${p[0].toFixed(4)},${p[1].toFixed(4)}`).join(" ");
     const changes = decorated.map((x) => {
@@ -622,7 +639,7 @@ export class EditSession {
       });
     const [wiped, painted] = [changes.flatMap((x) => x.from), changes.flatMap((x) => x.to)];
     const revision = this.editor.revision;
-    const drawn = this.drawn.get(page) ?? -1;
+    const drawn = this.drawn.get(`${page}:${sheet}`) ?? -1;
     const shown = this.snapshot.echo?.page === page ? this.snapshot.echo : null;
     const since = shown?.since ?? before;
     const lines = after?.lines ?? [];
@@ -662,15 +679,18 @@ export class EditSession {
         if (by[0] !== 0 || by[1] !== 0) return null;
         fresh.set(lineKey(lines[j]!), revision);
       }
+      if (x.sheet !== sheet) return null;
       covers.push({ born: born ?? since, revision, quad: lineQuad(x.line), glyphs: lineGlyphs(textBefore, x.line) });
     }
     if (covers.length > MAX_COVERS) return null;
-    lines.forEach((l, j) => {
-      if (!taken.has(j)) fresh.set(lineKey(l), revision);
-    });
+    for (const [j, l] of lines.entries()) {
+      if (taken.has(j)) continue;
+      if (after && after.sheetOf(j) !== sheet) return null;
+      fresh.set(lineKey(l), revision);
+    }
     const moves = [...(shown?.moves ?? []).filter((m) => m.revision > drawn), ...moved.map((m) => ({ revision, quad: m.quad, by: m.by, ...(m.stretch ? { stretch: m.stretch } : {}) }))];
     const marks = [...(shown?.marks ?? []).filter((m) => m.revision > drawn), ...changes.filter((x) => x.from.length + x.to.length > 0).map((x) => ({ revision, ...x, paper: x.paper.map((p) => p!) }))];
-    return { page, since, fresh, covers, moves, marks };
+    return { page, sheet, since, fresh, covers, moves, marks };
   }
 
   /** 字をすべて消した段落に、打ち直す：消したことを取り消して、消した範囲を置き換える */
@@ -704,7 +724,7 @@ export class EditSession {
     let next: Pending | null = null;
     if (result.open && result.anchor && after) {
       next = { kind: "open", page: pending.page, anchor: result.anchor, open: result.open };
-      ghost = ghostAt(pending.page, after.lines[result.anchor.line]!, result.caret);
+      ghost = ghostAt(pending.page, after.lines[result.anchor.line]!, result.caret, after.sheetOf(result.anchor.line));
     }
     this.done.push({ before: step.before, after: next ? null : selection, ghost, pending: next });
     this.undone.length = 0;
@@ -800,10 +820,10 @@ export class EditSession {
 }
 
 /** 点 at（ベースラインの上）に立つキャレット。高さと向きは、行 line のもの */
-function ghostAt(page: number, line: EditableLine, at: Vector): Ghost {
+function ghostAt(page: number, line: EditableLine, at: Vector, sheet: number): Ghost {
   const s = at[0] * line.direction[0] + at[1] * line.direction[1];
   const t = at[0] * line.normal[0] + at[1] * line.normal[1];
-  return { page, top: PageEditor.point(line, s, t - line.ascent), bottom: PageEditor.point(line, s, t + line.descent) };
+  return { page, sheet, top: PageEditor.point(line, s, t - line.ascent), bottom: PageEditor.point(line, s, t + line.descent) };
 }
 
 /** Local Font Access のフォント（使う分だけ） */

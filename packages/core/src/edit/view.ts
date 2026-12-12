@@ -43,6 +43,25 @@ export interface PageViewData {
    * 送った番号は、入れない（受け取る側が覚えておく）
    */
   readonly outlines: readonly (readonly [number, Float64Array])[];
+  /** ページを分けてあるページだけ：行の載るページ（分けていないページには、ない） */
+  readonly sheets?: ViewSheets;
+}
+
+/**
+ * ページを分けてあるページ（続きのページがある：pages.ts）の、行の載るページ。行の位置は、縦に続く1枚の上の位置
+ * （PageEditor.text と同じ）：画面は、ページ k の枠に、vectors[k] を引いた位置で描く
+ */
+export interface ViewSheets {
+  /** 行（lines の番号）ごとの、載るページ（0 は元のページ） */
+  readonly lines: readonly number[];
+  /** ページごとのずれ（ユーザー空間。[0] は 0） */
+  readonly vectors: readonly Vector[];
+  /**
+   * 行ごとの、続く並びの中にあるか：縦に続く1枚の上で、載るページの範囲（分けた所から、次に分けた所まで）の中に
+   * ある行。元のページの、分けた所より下に残るもの（ページ番号・下の柱…）は、外：1枚の上では、続きのページの行と
+   * 同じ所にある（位置では、比べられない）
+   */
+  readonly flowing: readonly boolean[];
 }
 
 type ViewFont = Parameters<typeof textSpacePath>[0];
@@ -54,6 +73,8 @@ export interface ViewSource {
   readonly bounds: readonly [number, number, number, number];
   readonly lines: readonly EditableLine[];
   readonly paragraphs: readonly (readonly number[])[];
+  /** ページを分けてあるページの、行の載るページ（分けていなければ null） */
+  sheets?(): ViewSheets | null;
   readonly text: {
     readonly chars: readonly {
       readonly text: string;
@@ -119,7 +140,8 @@ export function pageView(page: ViewSource, only?: Iterable<number>, table = new 
     const line = page.lines[l];
     if (line) cells.push([l, line.elements.map((e) => (e.kind === "cell" ? e.chars.map(charOf) : []))]);
   }
-  return { index: page.index, bounds: page.bounds, lines: page.lines.map(withoutChars), paragraphs: page.paragraphs, cells, outlines };
+  const sheets = page.sheets?.() ?? null;
+  return { index: page.index, bounds: page.bounds, lines: page.lines.map(withoutChars), paragraphs: page.paragraphs, cells, outlines, ...(sheets ? { sheets } : {}) };
 }
 
 /**
@@ -377,11 +399,13 @@ export function unpackOutline(packed: Float64Array): PathSegment[] {
 
 /**
  * 点（ユーザー空間）に最も近い行と、その行でいちばん近い境目。行の枠（字の上端から下端、行の始まりから終わり）
- * から reach より離れた行は選ばない。
+ * から reach より離れた行は選ばない。only があれば、それが成り立つ行（lines の番号）だけから選ぶ（ページを分けてある
+ * ページでは、点のあるページの行だけ：縦に続く1枚の上では、別のページの行が、同じ所にありうる）。
  */
-export function locateLine(lines: readonly EditableLine[], point: Vector, reach = 0): { line: number; index: number } | null {
+export function locateLine(lines: readonly EditableLine[], point: Vector, reach = 0, only?: (line: number) => boolean): { line: number; index: number } | null {
   let best: { line: number; distance: number; size: number } | null = null;
   lines.forEach((l, i) => {
+    if (only && !only(i)) return;
     const s = point[0] * l.direction[0] + point[1] * l.direction[1];
     const t = point[0] * l.normal[0] + point[1] * l.normal[1];
     const first = l.stops[0]!;
@@ -411,13 +435,17 @@ export function nearestStop(l: EditableLine, point: Vector): number {
 /**
  * 行送りの向きに隣の行（step が 1 なら次、-1 なら前）と、その行で座標 s（行の向き）にいちばん近い境目。
  * 同じ向きの行のうち、s の真上・真下にあるものを優先して、いちばん近いもの。なければ null。
+ * ページを分けてあるページ（sheets）では、同じページの行か、続く並びの中どうしの行（ページをまたいで、続きの
+ * ページの最初の行・前のページの最後の行へ）だけ：元のページの、分けた所より下に残る行（ページ番号…）と、続きの
+ * ページの行は、縦に続く1枚の上では同じ所にあり、位置では比べられない。
  */
-export function neighbourLine(lines: readonly EditableLine[], line: number, step: 1 | -1, s: number): { line: number; index: number } | null {
+export function neighbourLine(lines: readonly EditableLine[], line: number, step: 1 | -1, s: number, sheets?: ViewSheets | null): { line: number; index: number } | null {
   const from = lines[line];
   if (!from) return null;
   let best: { line: number; score: number } | null = null;
   lines.forEach((l, i) => {
     if (i === line || l.direction[0] * from.direction[0] + l.direction[1] * from.direction[1] < 0.99) return;
+    if (sheets && sheets.lines[i] !== sheets.lines[line] && !(sheets.flowing[i] && sheets.flowing[line])) return;
     const away = (l.baseline - from.baseline) * step;
     if (away < 0.25 * Math.min(l.line.size, from.line.size)) return;
     const first = Math.min(l.stops[0]!, l.stops[l.stops.length - 1]!);

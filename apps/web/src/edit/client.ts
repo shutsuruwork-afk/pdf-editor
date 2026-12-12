@@ -1,11 +1,11 @@
 // 画面の流れの、文書と編集の窓口。文書は worker（worker.ts）が持ち、ここは操作を送り、編集の状態（Snapshot）と
 // ページの写し（PageView）を受け取って、画面に渡す。点から行を探す・選んだ文字列を写すなど、すぐ答えの要るものは、
 // 写しで答える（core の同じ関数。答えは worker と変わらない）。
-import { linePoint, locateLine, nearestStop, neighbourLine, paragraphIndex, textBetween, unpackOutline, type CaretPalette, type EditableLine, type LineLock, type PageViewData, type PathSegment, type Position, type Vector, type ViewChar } from "@pdf-editor/core";
+import { linePoint, locateLine, nearestStop, neighbourLine, paragraphIndex, textBetween, unpackOutline, type CaretPalette, type EditableLine, type LineLock, type PageViewData, type PathSegment, type Position, type Vector, type ViewChar, type ViewSheets } from "@pdf-editor/core";
 import { ordered } from "./lines";
 import { navDrag, navLine, navMove, navParagraph, navPress, navToEdge, type Nav } from "./navigate";
 import { predictTyping, type Prediction } from "./predict";
-import type { DocInfo, FromWorker, LocalFontInfo, SentView, SessionCall, ToWorker } from "./protocol";
+import type { DocInfo, FromWorker, LocalFontInfo, Rendered, SentView, SessionCall, ToWorker } from "./protocol";
 import type { Snapshot } from "./session";
 
 /**
@@ -17,6 +17,11 @@ export class PageView {
   readonly bounds: readonly [number, number, number, number];
   readonly lines: readonly EditableLine[];
   readonly paragraphs: readonly (readonly number[])[];
+  /**
+   * ページを分けてあるページ（続きのページがある）の、行の載るページ。分けていなければ null。行の位置は、縦に続く
+   * 1枚の上の位置：ページ k の枠には、sheetVector(k) を引いた位置で描く
+   */
+  readonly sheets: ViewSheets | null;
   private readonly cells: ReadonlyMap<number, readonly (readonly ViewChar[])[]>;
 
   constructor(
@@ -29,6 +34,7 @@ export class PageView {
     this.bounds = data.bounds;
     this.lines = data.lines;
     this.paragraphs = data.paragraphs;
+    this.sheets = data.sheets ?? null;
     this.cells = new Map(data.cells);
     outlines.add(data.outlines);
   }
@@ -47,15 +53,27 @@ export class PageView {
   withLine(line: number, replaced: EditableLine, chars: readonly (readonly ViewChar[])[]): PageView {
     const lines = this.lines.map((l, i) => (i === line ? replaced : l));
     const cells = new Map(this.cells).set(line, chars);
-    return new PageView({ index: this.index, bounds: this.bounds, lines, paragraphs: this.paragraphs, cells: [...cells], outlines: [] }, this.version, this.outlines);
+    return new PageView({ index: this.index, bounds: this.bounds, lines, paragraphs: this.paragraphs, cells: [...cells], outlines: [], ...(this.sheets ? { sheets: this.sheets } : {}) }, this.version, this.outlines);
+  }
+
+  /** 行 line の載るページ（0 は元のページ） */
+  sheetOf(line: number): number {
+    return this.sheets?.lines[line] ?? 0;
+  }
+
+  /** ページ sheet のずれ（ユーザー空間）：続きのページの行は、そのページでの位置から、この分だけ先にある */
+  sheetVector(sheet: number): Vector {
+    return this.sheets?.vectors[sheet] ?? [0, 0];
   }
 
   paragraphOf(line: number): number {
     return paragraphIndex(this.paragraphs, line);
   }
 
-  locate(point: Vector, reach = 0): { line: number; index: number } | null {
-    return locateLine(this.lines, point, reach);
+  /** 点にある行。sheet があれば、そのページに載る行だけから（PageEditor.locate と同じ） */
+  locate(point: Vector, reach = 0, sheet?: number): { line: number; index: number } | null {
+    const { sheets } = this;
+    return locateLine(this.lines, point, reach, sheet === undefined || !sheets ? undefined : (i) => sheets.lines[i] === sheet);
   }
 
   nearestStop(line: number, point: Vector): number {
@@ -63,7 +81,7 @@ export class PageView {
   }
 
   neighbour(line: number, step: 1 | -1, s: number): { line: number; index: number } | null {
-    return neighbourLine(this.lines, line, step, s);
+    return neighbourLine(this.lines, line, step, s, this.sheets);
   }
 
   textBetween(from: Position, to: Position): string {
@@ -143,7 +161,7 @@ export class DocWorker {
   }
 
   /** 描く・保存するバイト列（前の版を残さない書き直し）と、その版 */
-  render(): Promise<{ data: Uint8Array; revision: number }> {
+  render(): Promise<Rendered> {
     return this.ask((id) => ({ type: "render", id }));
   }
 
@@ -367,29 +385,32 @@ export class SessionClient {
     return known?.view ?? null;
   }
 
-  /** 点（ユーザー空間）にある行。reach は行の枠からの許す距離 */
-  hit(page: number, point: Vector, reach: number): { line: number; index: number; locked: LineLock | null } | null {
+  /**
+   * 点（ユーザー空間）にある行。reach は行の枠からの許す距離。sheet は、点のあるページ（元のページの何枚目か。点は、
+   * 縦に続く1枚の上の位置）
+   */
+  hit(page: number, point: Vector, reach: number, sheet = 0): { line: number; index: number; locked: LineLock | null } | null {
     const p = this.page(page);
-    const at = p?.locate(point, reach);
+    const at = p?.locate(point, reach, sheet);
     if (!p || !at) return null;
     return { ...at, locked: p.lines[at.line]!.locked };
   }
 
   /** 押した。このページの行にキャレット（選択）が置かれるか（写しで答える。置くのは worker）を返す */
-  press(page: number, point: Vector, reach: number, mode: "caret" | "extend" | "word" | "paragraph"): boolean {
-    const at = this.hit(page, point, reach);
-    this.call({ method: "press", args: [page, point, reach, mode] }, () => {
+  press(page: number, point: Vector, reach: number, mode: "caret" | "extend" | "word" | "paragraph", sheet = 0): boolean {
+    const at = this.hit(page, point, reach, sheet);
+    this.call({ method: "press", args: [page, point, reach, mode, sheet] }, () => {
       const p = this.current(page);
-      return p === undefined ? undefined : navPress(p, page, point, reach, mode, this.snapshot.selection);
+      return p === undefined ? undefined : navPress(p, page, point, reach, mode, this.snapshot.selection, sheet);
     });
     return !!at && !at.locked;
   }
 
-  drag(page: number, point: Vector): void {
-    this.call({ method: "drag", args: [page, point] }, () => {
+  drag(page: number, point: Vector, sheet = 0): void {
+    this.call({ method: "drag", args: [page, point, sheet] }, () => {
       const sel = this.snapshot.selection;
       const p = sel?.page === page ? this.current(page) : null;
-      return p === undefined ? undefined : navDrag(p, page, point, sel);
+      return p === undefined ? undefined : navDrag(p, page, point, sel, sheet);
     });
   }
 
@@ -496,8 +517,8 @@ export class SessionClient {
     this.call({ method: "saved", args: [revision] }, "neutral");
   }
 
-  rendered(page: number, revision: number): void {
-    this.call({ method: "rendered", args: [page, revision] }, "neutral");
+  rendered(page: number, revision: number, sheet = 0): void {
+    this.call({ method: "rendered", args: [page, revision, sheet] }, "neutral");
   }
 
   /** 映しを描けなかった。打った字の予測なら、予測をやめて答えを待つ（worker の映しは、そのまま） */

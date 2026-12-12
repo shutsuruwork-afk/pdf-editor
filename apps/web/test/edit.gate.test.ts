@@ -8,6 +8,8 @@
 //   （蛍光ペンなどの注釈）は、映さずに描き直しを待つ。動かしきれなかった飾りは、知らせる。
 // - 入れられない字・編集できない行は、理由を伝えて、文書を変えない。
 // - 空白の字のない書体でも、空白を1字ずつ打てる（行の終わりの空白は、次の字が来るまで編集器が覚えている）。
+// - ページに収まらなくなった分は、すぐ後ろに足したページへ行く。そこでも、同じように打てる・選べる。ページをまたいで
+//   キャレットが動き、選べる。消せば、足したページはなくなる。ほかのページは、番号も画も変わらない。
 // - IME の変換は、確定したときに1つの編集として入る。
 // - 回転したページでも、キャレットと矢印キーは画面の字の向きに従う。
 // - 保存は端末のファイルに書くだけ（開いたファイルへの上書き・別名で保存。File System Access API がなければダウンロード）。
@@ -131,7 +133,7 @@ async function at(page: Page, n: number, x: number, y: number): Promise<[number,
 }
 
 /** キャレットの線（ページの枠の左上からの CSS px）。なければ null */
-const caret = (page: Page, n: number) =>
+const caret = (page: Page, n: number | string) =>
   page.evaluate((n) => {
     const c = document.querySelector(`[data-overlay="${n}"] [data-caret]`);
     return c ? (["x1", "y1", "x2", "y2"].map((k) => Number(c.getAttribute(k))) as [number, number, number, number]) : null;
@@ -149,7 +151,7 @@ const selection = (page: Page, n: number) =>
   }, n);
 
 /** 文書の版 revision を、ページ n に描き終えるまで待つ */
-async function settled(page: Page, n: number, revision: number) {
+async function settled(page: Page, n: number | string, revision: number) {
   await page.waitForSelector(`main[data-revision="${revision}"]`, { timeout: 20_000 });
   await page.waitForSelector(`[data-page="${n}"][data-rendered-revision="${revision}"]`, { timeout: 20_000 });
 }
@@ -157,21 +159,21 @@ async function settled(page: Page, n: number, revision: number) {
 const revision = (page: Page) => page.evaluate(() => Number(document.querySelector("main")!.getAttribute("data-revision")));
 
 /** 文字列を1字ずつ打ち、ページ n に描き終えるまで待つ（1字ごとに文書の版が進む） */
-async function type(page: Page, n: number, text: string) {
+async function type(page: Page, n: number | string, text: string) {
   const from = await revision(page);
   await page.keyboard.type(text);
   await settled(page, n, from + [...text].length);
 }
 
 /** 文書を変えるキーを1つ押し、ページ n に描き終えるまで待つ */
-async function press(page: Page, n: number, key: string) {
+async function press(page: Page, n: number | string, key: string) {
   const from = await revision(page);
   await page.keyboard.press(key);
   await settled(page, n, from + 1);
 }
 
 /** ページ n の画（canvas の全画素） */
-const picture = (page: Page, n: number) => page.evaluate((n) => document.querySelector<HTMLCanvasElement>(`[data-page="${n}"] canvas`)!.toDataURL(), n);
+const picture = (page: Page, n: number | string) => page.evaluate((n) => document.querySelector<HTMLCanvasElement>(`[data-page="${n}"] canvas`)!.toDataURL(), n);
 
 /** ページ n の、PDF の座標の矩形の中の、暗い画素の数 */
 const dark = (page: Page, n: number, x0: number, y0: number, x1: number, y1: number) =>
@@ -210,7 +212,7 @@ async function rowsOf(data: Uint8Array): Promise<[string, number][]> {
 }
 
 /** 選択の枠のすべて（行ごとに1つ。ページの枠の左上からの CSS px の、左・上・右・下） */
-const selections = (page: Page, n: number) =>
+const selections = (page: Page, n: number | string) =>
   page.evaluate(
     (n) =>
       [...document.querySelectorAll(`[data-overlay="${n}"] [data-selection]`)].map((p) => {
@@ -1278,6 +1280,125 @@ describe("editing text in place in a real browser", () => {
       await l.context.close();
     }
   }, 180_000);
+
+  it("carries what no longer fits onto a page added after its page, and edits it there", async () => {
+    // 2ページ（300×200pt）。1ページ目：見出し（20, 170）と、ページの下のほうの段落（埋め込んだ書体の A・B と空白、
+    // 10pt。4行：68・56・44・32。いちばん広い行は 15 語）。余白は、左・上が 20pt ほど：本文の下の端は、下から 20pt
+    // ほど（余白を映す）。5行目（20）は、本文に収まらない
+    const A = simple([square(10, 0, 600, 700)]);
+    const B = simple([square(20, 0, 560, 700)]);
+    const squares = trueTypeFont({ revision: 0x00050000, glyphs: [empty, empty, A, B], advances: [500, 300, 667, 667], cmap: [[3, 1, { 32: 1, 65: 2, 66: 3 }]], post: [".notdef", "space", "A", "B"] });
+    const words = (n: number, k = 0) => Array.from({ length: n }, (_, i) => ((i + k) % 2 ? "BA" : "AB")).join(" ");
+    const rows = [words(15), words(15, 1), words(15), words(13, 1)];
+    const leaf = (contents: number) => `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents ${contents} 0 R /Resources << /Font << /F1 7 0 R >> >> >>`;
+    const data = makePdf([
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+      leaf(5),
+      leaf(6),
+      { dict: "", stream: `BT /F1 12 Tf 20 170 Td (AB) Tj ET BT /F1 10 Tf 20 68 Td ${rows.map((l, i) => `${i ? "0 -12 Td " : ""}(${l}) Tj`).join(" ")} ET` },
+      { dict: "", stream: "BT /F1 12 Tf 20 170 Td (BA BA) Tj ET BT /F1 12 Tf 20 150 Td (AA BB) Tj ET" },
+      `<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+Squares /FirstChar 32 /LastChar 66 /Widths [300 ${"0 ".repeat(32)}667 667] /Encoding /WinAnsiEncoding /FontDescriptor 8 0 R >>`,
+      "<< /Type /FontDescriptor /FontName /ABCDEF+Squares /Flags 32 /FontBBox [0 -200 700 900] /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 /FontFile2 9 0 R >>",
+      { dict: "", stream: String.fromCharCode(...squares) },
+    ]);
+    const s = await openEditor({ init: NO_PICKER, permissions: ["clipboard-read", "clipboard-write"] }, data, 2);
+    const { page } = s;
+    const frames = () => page.locator("[data-page]").evaluateAll((all) => all.map((e) => e.getAttribute("data-page")));
+    const [first, second] = [await picture(page, 1), await picture(page, 2)];
+    /** 字の幅（10pt）：A・B は 6.67、空白は 3 */
+    const wide = (text: string) => [...text].reduce((sum, c) => sum + (c === " " ? 3 : 6.67), 0);
+    /** 続きのページの行（足したページの、本文の上の端：見出しの上の端に、行の上の端が来る）のベースライン */
+    const CONTINUED = 170 + 0.8 * 12 - 0.8 * 10;
+    const caretAt = async (n: number | string, x: number, baseline: number, what: string) => {
+      const c = await caret(page, n);
+      expect(!!c && near(c[0], x * PX, 0.75) && near(c[1], (200 - baseline - 8) * PX), `${what}: caret ${c} on ${n}, expected x ${x}, baseline ${baseline}`).toBe(true);
+    };
+
+    // 最後の行の終わりに打つ：2語は入る。3語目は入らず、次の行へ折り返す。その行は本文に収まらない：1ページ目の
+    // すぐ後ろに足したページの、本文の上の端へ行く。キャレットも、打った字の後ろ（足したページ）へ
+    await page.mouse.click(...(await at(page, 1, 40, 35)));
+    await page.keyboard.press("End");
+    await caretAt(1, 20 + wide(rows[3]!), 32, "at the end of the last row");
+    await type(page, 1, " AB BA");
+    expect(await frames()).toEqual(["1", "2"]);
+    await type(page, 1, " A");
+    // ページの枠：元のページの番号は、変わらない。足したページは、1ページ目の一部（「1.1」）
+    expect(await frames()).toEqual(["1", "1.1", "2"]);
+    await page.waitForSelector('[data-page="1.1"][data-state="rendered"]', { timeout: 20_000 });
+    await caretAt("1.1", 20 + wide("A"), CONTINUED, "after the word went to the added page");
+    expect(await caret(page, 1)).toBeNull();
+    // ほかのページは、描き直しても同じ画。知らせは、出さない（ページが増えたことで分かる）
+    expect(await picture(page, 2)).toBe(second);
+    expect(await notice(page).count()).toBe(0);
+    // 足したページでも、打った字は、描き直しを待たずに映る（そのページの画の上に）
+    {
+      const from = await revision(page);
+      await page.keyboard.type("B");
+      await page.waitForSelector(`[data-overlay="1.1"] [data-echo="${from + 1}"], [data-page="1.1"][data-rendered-revision="${from + 1}"]`, { state: "attached", timeout: 20_000 });
+      expect(await page.locator(`[data-overlay="1.1"] [data-echo="${from + 1}"]`).count(), "the typed character is shown on the added page before it is drawn again").toBe(1);
+      expect(await page.locator(`[data-overlay="1"] [data-echo]`).count(), "nothing is painted on the page the row left").toBe(0);
+      await settled(page, "1.1", from + 1);
+      await page.waitForSelector(`[data-overlay="1.1"] [data-echo]`, { state: "detached", timeout: 10_000 });
+    }
+    await type(page, "1.1", " BA");
+    await caretAt("1.1", 20 + wide("AB BA"), CONTINUED, "after typing on the added page");
+
+    // 上の矢印：前のページの最後の行へ。下の矢印：足したページの行へ戻る
+    await page.keyboard.press("ArrowUp");
+    await caretAt(1, 20 + wide("BA AB"), 32, "up, onto the last row of the page before");
+    expect(await caret(page, "1.1")).toBeNull();
+    await page.keyboard.press("ArrowDown");
+    await caretAt("1.1", 20 + wide("AB BA"), CONTINUED, "down, back onto the added page");
+    // 押す：足したページの行にキャレットが立つ。行のないところ（行の上の余白。1ページ目の最後の行が、縦に続く
+    // 1枚の上では、そこにある）を押しても、ほかのページの行は選ばない
+    const onAdded = async (x: number, y: number): Promise<[number, number]> => {
+      const box = (await page.locator('[data-page="1.1"]').boundingBox())!;
+      return [box.x + x * PX, box.y + (200 - y) * PX];
+    };
+    await page.mouse.click(...(await onAdded(20 + wide("AB"), CONTINUED + 3)));
+    await caretAt("1.1", 20 + wide("AB"), CONTINUED, "clicked on the added page");
+    await page.mouse.click(...(await onAdded(60, CONTINUED + 15)));
+    expect(await caret(page, 1)).toBeNull();
+    expect(await caret(page, "1.1")).toBeNull();
+    // なぞる：1ページ目の最後の行から、足したページの行まで。選択は、それぞれのページに描く。写した文は、続いている
+    const [x0, y0] = await at(page, 1, 20 + wide(words(13, 1)) + 3, 35);
+    const [x1, y1] = await onAdded(20 + wide("AB"), CONTINUED + 3);
+    await page.mouse.move(x0, y0);
+    await page.mouse.down();
+    await page.mouse.move(x0 + 20, y0 + 4, { steps: 3 });
+    await page.mouse.move(x1, y1, { steps: 5 });
+    await page.mouse.up();
+    expect((await selections(page, 1)).length).toBe(1);
+    expect((await selections(page, "1.1")).length).toBe(1);
+    await page.keyboard.press(`${mod}+c`);
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("AB BA AB");
+
+    // 保存：3ページ（足したページは、ふつうのページ）。開き直すと、画面と同じ画
+    const saved = (await download(page)).data;
+    expect(await linesOf(saved)).toEqual([["AB", rows[0], rows[1], rows[2], `${rows[3]} AB BA `], ["AB BA"], ["BA BA", "AA BB"]]);
+    const shown = [await picture(page, 1), await picture(page, "1.1"), await picture(page, 2)];
+    const again = await openEditor({}, saved, 3);
+    expect(await again.page.locator("[data-page]").evaluateAll((all) => all.map((e) => e.getAttribute("data-page")))).toEqual(["1", "2", "3"]);
+    expect([await picture(again.page, 1), await picture(again.page, 2), await picture(again.page, 3)]).toEqual(shown);
+    await again.context.close();
+
+    // 選んだ範囲（足したページの語まで）を消す：行が戻り、足したページはなくなる。取り消すと、足したページも戻る
+    await press(page, 1, "Backspace");
+    expect(await frames()).toEqual(["1", "2"]);
+    await caretAt(1, 20 + wide(`${rows[3]} `), 32, "after erasing across the pages");
+    expect((await linesOf((await download(page)).data))[0]).toEqual(["AB", rows[0], rows[1], rows[2], `${rows[3]}  BA`]);
+    await press(page, 1, `${mod}+z`);
+    expect(await frames()).toEqual(["1", "1.1", "2"]);
+    await page.waitForSelector('[data-page="1.1"][data-state="rendered"]', { timeout: 20_000 });
+    expect([await picture(page, 1), await picture(page, "1.1"), await picture(page, 2)]).toEqual(shown);
+    // すべて取り消す：元の画・元のページの数
+    while (await page.getByRole("button", { name: "元に戻す" }).isEnabled()) await press(page, 1, `${mod}+z`);
+    expect(await frames()).toEqual(["1", "2"]);
+    expect([await picture(page, 1), await picture(page, 2)]).toEqual([first, second]);
+    expect(s.problems).toEqual([]);
+    await s.context.close();
+  }, 120_000);
 
   it("draws the page again at once when the typed character cannot be shown before", async () => {
     // 埋め込まれていない書体（字形の輪郭が分からない）の行：打った字を、描き直しの前には見せられない。そのときは、

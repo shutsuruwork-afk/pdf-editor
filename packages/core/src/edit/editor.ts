@@ -40,7 +40,7 @@ import { authoredBodyLines, bodyPage, bodyRange, charRanges, charSheets, pageSpo
 import { attachedDecor, authoredExtents, flowMatches, jointHome, jointOf, lacksRoom, lineLeaves, lineLift, offsetOf, pageText, planParagraphEdit, positionAt, sheetHomes, textBetween, waitingExtent, widestPlan, type AuthoredExtent, type FlowEntry, type WaitingParagraph, type ComposedLine, type Composition, type DecorMemory, type FlowMemory, type MovedBlock, type PagePaging, type ParagraphPlan, type PlannedDecor, type Position, type ReflowProblem } from "./paragraph";
 import { EditError, contentStream, originalGlyphs, patchContent, type PlacedGlyph } from "./patch";
 import { deriveSheet, verifySheet, type SheetKeep } from "./sheets";
-import { linePoint, locateLine, nearestStop, neighbourLine, paragraphIndex } from "./view";
+import { linePoint, locateLine, nearestStop, neighbourLine, paragraphIndex, type ViewSheets } from "./view";
 
 /** オブジェクトの置き換え（取り消しの単位） */
 export interface Change {
@@ -1265,6 +1265,32 @@ export class PageEditor {
   }
 
   /**
+   * ページを分けてあるページの、行の載るページ（画面の写しに渡す：view.ts の ViewSheets）。分けていなければ null
+   */
+  sheets(): ViewSheets | null {
+    if (this.sheetView === undefined) {
+      const { spread, at } = this;
+      if (!spread || !at || at.count <= 1) this.sheetView = null;
+      else {
+        const n = spread.normal;
+        // 元のページの行が、続く並びの中にあるか：最初に分けた所より上（ベースラインで比べる。分けた所のすぐ上の行は、
+        // ベースラインが、分けた所にほぼ重なる：字の大きさの 1/4 までは、上とみなす。分けた所より下に残る行
+        // ――ページ番号・下の柱――は、本文の下の端より下に、行の高さだけ離れている）
+        const cut = spread.body.top + (spread.offsets[1] ?? Infinity);
+        const lines = this.lines.map((_, i) => this.sheetOf(i));
+        const flowing = this.lines.map((l, i) => {
+          if (lines[i]! > 0) return true;
+          const p = linePoint(l, (l.stops[0]! + l.stops[l.stops.length - 1]!) / 2, l.baseline);
+          return p[0] * n[0] + p[1] * n[1] < cut + 0.25 * l.line.size;
+        });
+        this.sheetView = { lines, vectors: spread.offsets.map((_, k) => this.sheetVector(k)), flowing };
+      }
+    }
+    return this.sheetView;
+  }
+  private sheetView: ViewSheets | null | undefined;
+
+  /**
    * ページ分けに要るもの（paragraph.ts の PagePaging）。続きのページを足せないページは null：内容を最後まで、推測
    * なしに読めていて（写しを作るには、内容を書き直す）、ページ木の中の場所が分かること
    */
@@ -1491,10 +1517,12 @@ export class PageEditor {
 
   /**
    * 点（ユーザー空間）に最も近い行と、その行でいちばん近い境目。行の枠（字の上端から下端、行の始まりから終わり）
-   * から reach より離れた行は選ばない（view.ts。画面の写しも同じ関数で答える）
+   * から reach より離れた行は選ばない（view.ts。画面の写しも同じ関数で答える）。sheet があれば、そのページ（0 は
+   * 元のページ）に載る行だけから選ぶ：ページを分けてあるページでは、点は、縦に続く1枚の上の位置で、別のページの行が
+   * 同じ所にありうる
    */
-  locate(point: Vector, reach = 0): { line: number; index: number } | null {
-    return locateLine(this.lines, point, reach);
+  locate(point: Vector, reach = 0, sheet?: number): { line: number; index: number } | null {
+    return locateLine(this.lines, point, reach, sheet === undefined || !this.at ? undefined : (i) => this.sheetOf(i) === sheet);
   }
 
   /** 行の中で、点にいちばん近い境目 */
@@ -1507,7 +1535,7 @@ export class PageEditor {
    * 同じ向きの行のうち、s の真上・真下にあるものを優先して、いちばん近いもの。なければ null。
    */
   neighbour(line: number, step: 1 | -1, s: number): { line: number; index: number } | null {
-    return neighbourLine(this.lines, line, step, s);
+    return neighbourLine(this.lines, line, step, s, this.sheets());
   }
 
   /** 行の向きの座標 s・行送りの向きの座標 t の点（ユーザー空間） */
@@ -1612,7 +1640,9 @@ export class PageEditor {
     // 文が、続けて直してきたこのページの編集のどれかの前と同じに戻った：その前の文書に戻す（段落の編集と同じ。
     // 行の中の編集にしかできない段落で、打った語を消したとき）
     const page = editor.page(this.index);
-    const position = page.locate(caret, 0.05) ?? page.locate(caret, 0.5 * line.line.size);
+    // （ページを分けてあるページでは、直した行の載るページの行から：行の中の編集は、載るページを変えない）
+    const sheet = this.at ? this.sheetOf(lineIndex) : undefined;
+    const position = page.locate(caret, 0.05, sheet) ?? page.locate(caret, 0.5 * line.line.size, sheet);
     if (editor.settle(this.index, () => page.fullText().text)) {
       const back = editor.page(this.index);
       const at = position ? positionAt(back, back.fullText().starts, offsetOf(page, page.fullText().starts, position)) : null;
@@ -1682,7 +1712,8 @@ export class PageEditor {
         // 行はもうない（null）
         const page = editor.page(this.index);
         const emptied = text === "" && a === 0 && b === origin.elements.length;
-        return { ...r, position: emptied ? null : (page.locate(r.caret, 0.05) ?? page.locate(r.caret, 0.5 * origin.line.size)), emptied };
+        const sheet = this.at ? this.sheetOf(from.line) : undefined;
+        return { ...r, position: emptied ? null : (page.locate(r.caret, 0.05, sheet) ?? page.locate(r.caret, 0.5 * origin.line.size, sheet)), emptied };
       }
       return { changed: false, rejected: [], caret: here, index: from.index, position: from, refused: plan.problem };
     }
