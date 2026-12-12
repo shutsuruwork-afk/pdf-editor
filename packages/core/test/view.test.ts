@@ -206,4 +206,29 @@ describe("page views", () => {
     expect(seen["bottom"]).toEqual([false, true, false, true, true, true]);
     expect(seen["alone at the bottom"]).toEqual([true, true]);
   });
+
+  it("stops before a line that cannot wrap would leave the page, as the edit itself decides", () => {
+    // 折り返せない行：切れ目のない1語（段落として組むが、語は割れない）と、行の中だけを書き換える行（次の行が
+    // 0.5° 傾いた段落は、組み直せない）。伸びた行の字がページ（幅 600）の外へ出る編集は、断られる（refused "room"、
+    // outside・grown）：見本の幅は、その手前まで（画面は、断られる字を先に映さない）
+    const paraResources = "<< /Font << /F2 11 0 R >> >>";
+    const adv = (556 / 1000) * 10;
+    const [c, s] = [Math.cos(Math.PI / 360), Math.sin(Math.PI / 360)];
+    const word = `BT /F2 10 Tf 100 700 Td (${"a".repeat(80)}) Tj ET`;
+    const tilted = `BT /F2 10 Tf 1 0 0 1 400 700 Tm (aaaa bbbb cccc dddd eeee) Tj ${c} ${s} ${-s} ${c} 400 688 Tm (gggg hhhh) Tj ET`;
+    for (const [name, content, fits] of [["a word", word, 9], ["a line edited in place", tilted, 14]] as const) {
+      for (const where of ["start", "end"] as const) {
+        const e = open(content, { 11: HELVETICA }, paraResources);
+        const p = e.page(0);
+        const at = { line: 0, index: where === "start" ? 0 : p.lines[0]!.elements.length };
+        const room = caretRoom(p, at, e.encoders, "a", adv)!;
+        const label = `${name} at the ${where}: room ${JSON.stringify(room)}`;
+        expect([Math.floor(room.limit / adv + 1e-9), room.full], label).toEqual([fits, true]);
+        const before = p.lines.map(lineText);
+        expect(open(content, { 11: HELVETICA }, paraResources).page(0).edit(at, at, "a".repeat(fits)), label).toMatchObject({ changed: true });
+        expect(e.page(0).edit(at, at, "a".repeat(fits + 1)), label).toMatchObject({ changed: false, refused: "room", outside: true, grown: true });
+        expect([e.page(0).lines.map(lineText), e.canUndo], label).toEqual([before, false]);
+      }
+    }
+  });
 });

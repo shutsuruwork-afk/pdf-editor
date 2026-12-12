@@ -103,6 +103,9 @@ export interface PlannedEdit {
    * （推定が、語の間と読むとは限らない）。編集器が、行の終わりの隙間と同じに覚える
    */
   readonly splits: readonly { readonly glyph: PlacedGlyph; readonly widths: readonly number[] }[];
+  /** 編集後の行と、元の行の、字の並ぶ範囲（行の向きの座標。終わりの隙間を除く）。変えなかったときは、どちらも元の行のもの */
+  readonly span: readonly [number, number];
+  readonly was: readonly [number, number];
 }
 
 /**
@@ -583,6 +586,8 @@ export function planLineEdit(chars: readonly TextChar[], line: EditableLine, cha
     trailing: [],
     last: null,
     splits: [],
+    span: [stopAt(0), line.stops[realLength(elements)] ?? stopAt(0)],
+    was: [stopAt(0), line.stops[realLength(elements)] ?? stopAt(0)],
   });
 
   // 同じ字は残す
@@ -754,7 +759,7 @@ export function planLineEdit(chars: readonly TextChar[], line: EditableLine, cha
     if (glyph && run.length > 0) splits.push({ glyph, widths: run.map((g) => g.width) });
     run = [];
   });
-  return { changed: true, patches, rejected, missing: new Map(), caret: { index, position: caret }, trailing, last: final, splits };
+  return { changed: true, patches, rejected, missing: new Map(), caret: { index, position: caret }, trailing, last: final, splits, span: [origin + shift, newEnd + shift], was: [origin, oldEnd] };
 }
 
 /**

@@ -174,12 +174,14 @@ const HELD: Record<NonNullable<EditResult["held"]>, string> = {
 };
 /**
  * 断った編集の知らせ（EditResult.refused）。"room" は、行が増えて、足した行が収まらない：下のものに重なる（後ろを
- * 送りきれない理由を添える）か、ページの外に出る。収まらない編集は、文書を変えずに断る（ユーザーの決定：
+ * 送りきれない理由を添える）か、ページの外に出る。折り返せない行（切れ目のない語・行の中だけを書き換える行）が
+ * 伸びて、ページの外に出るとき（grown）も。収まらない編集は、文書を変えずに断る（ユーザーの決定：
  * docs/decisions.md の「収まらない編集は断る」）。ほかは、段落として組み直せない理由
  */
 const refused = (result: EditResult): string => {
   if (result.refused !== "room") return `${REFUSED[result.refused!]}、改行や行をまたぐ編集はできません（行の中の文字は書き換えられます）。`;
   if (result.overlap) return `行が増えると、下にある文字や図に重なるため、編集しませんでした${result.held ? `（${HELD[result.held]}）` : ""}。`;
+  if (result.grown) return "折り返せない行が、ページの外にはみ出すため、編集しませんでした。";
   return "行が増えると、ページの外にはみ出すため、編集しませんでした。";
 };
 

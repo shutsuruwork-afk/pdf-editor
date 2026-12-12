@@ -31,7 +31,7 @@ import type { PdfFont } from "../font/font";
 import { editableLine, elementText, inferAnchor, lineText, planLineEdit, withGaps, withHeld, type Anchor, type EditableLine, type HeldGap, type LineChange } from "./line";
 import { clipped, flowBelow, glyphBox, graphicMarks, jointShifts, lineMarks, pinnedGraphics, pinnedLines, type FlowOrigin, type FlowProp, type FlowRef, type FlowStop, type PageMarks } from "./flow";
 import { carrierShift, moveGraphics, readGraphics, redrawPath, stretchPath, type PageGraphics } from "./graphics";
-import { attachedDecor, flowMatches, jointHome, jointOf, lacksRoom, offsetOf, pageText, planParagraphEdit, positionAt, textBetween, waitingExtent, widestPlan, type FlowEntry, type WaitingParagraph, type ComposedLine, type Composition, type DecorMemory, type FlowMemory, type MovedBlock, type ParagraphPlan, type PlannedDecor, type Position, type ReflowProblem } from "./paragraph";
+import { attachedDecor, authoredExtents, flowMatches, jointHome, jointOf, lacksRoom, lineLeaves, offsetOf, pageText, planParagraphEdit, positionAt, textBetween, waitingExtent, widestPlan, type AuthoredExtent, type FlowEntry, type WaitingParagraph, type ComposedLine, type Composition, type DecorMemory, type FlowMemory, type MovedBlock, type ParagraphPlan, type PlannedDecor, type Position, type ReflowProblem } from "./paragraph";
 import { EditError, contentStream, originalGlyphs, patchContent, type PlacedGlyph } from "./patch";
 import { linePoint, locateLine, nearestStop, neighbourLine, paragraphIndex } from "./view";
 
@@ -79,10 +79,12 @@ export interface EditResult {
   /**
    * 足した行が収まらないので、編集を断った（refused が "room"。何も変えていない）：足した行（文書の元の行の場所で
    * ない行。前の編集で足して、後ろを送れていないものも）が、ほかの字や図形に重なる（overlap）・ページの範囲に
-   * 収まらない（outside）。後ろに続くものを送れなかった理由は held。書き戻した編集では、どちらも立たない
+   * 収まらない（outside）。元の行の場所で伸びた行（折り返せない語・行の中の編集）の字が、ページの外へ出るときは、
+   * outside と grown。後ろに続くものを送れなかった理由は held。書き戻した編集では、どれも立たない
    */
   readonly overlap?: boolean;
   readonly outside?: boolean;
+  readonly grown?: boolean;
   /**
    * 後ろに続くもの（同じ流れの、段落より下の行）を送った長さ（行送りの向き。下へが正。送っていなければ 0。層ごとに
    * 違うときは、いちばん大きいもの）。足した行の後ろを送りきれなかったときは、held に、流れを止めたもの（送れた分
@@ -432,6 +434,12 @@ export class DocumentEditor {
   private pages: PageEntry[];
   private readonly editors = new Map<number, PageEditor>();
   /**
+   * ページの行の範囲：ページを初めて読んだとき（そのページは、まだ何も直していない）のもの。1行だけの段落の幅の
+   * 限り（paragraph.ts の marginRoom）が読む：ほかの段落を先に直していても、同じ幅になる。取り消し・やり直しでは
+   * 変わらない（直す前の文書のこと）
+   */
+  private readonly authoredLines = new Map<number, readonly AuthoredExtent[]>();
+  /**
    * ページの字と、推定した行（覚えた読み方を当てる前）。文書の内容だけで決まる：読み方・覚えた隙間だけが変わった
    * ときは、読み直さない（1つの編集で、ページの編集器は3回作り直す：書き戻しの確かめ・読み方を覚えた後・隙間を
    * 覚えた後。内容の解析と字の抽出が、その時間の大半）
@@ -471,8 +479,14 @@ export class DocumentEditor {
       if (!entry) throw new EditError(`page ${index + 1} does not exist`);
       e = new PageEditor(this, index, entry);
       this.editors.set(index, e);
+      if (!this.authoredLines.has(index)) this.authoredLines.set(index, authoredExtents(e.lines));
     }
     return e;
+  }
+
+  /** ページ（0 から）の、何も直していないときの行の範囲（まだ読んでいなければ null） */
+  authored(index: number): readonly AuthoredExtent[] | null {
+    return this.authoredLines.get(index) ?? null;
   }
 
   /**
@@ -1081,6 +1095,11 @@ export class PageEditor {
     return { origin: { ...stored.origin, own: new Set(linesOf(stored.own)) }, rest: stored.rest, descent: stored.descent, settled: stored.settled, limit: stored.limit, stop: stored.stop, limitOf: ref(stored.limitOf), tiers };
   }
 
+  /** 何も直していないときの、ページの行の範囲 */
+  authored(): readonly AuthoredExtent[] {
+    return this.editor.authored(this.index) ?? authoredExtents(this.lines);
+  }
+
   /** ページの、覚えた流れのすべて（ページの流れの帳簿）。送った行は、今の lines の番号で */
   flows(): readonly FlowEntry[] {
     if (!this.ledger) {
@@ -1193,7 +1212,8 @@ export class PageEditor {
         }
         if (!result.changed) {
           editor.discardLast();
-          return { ...result, rejected: plan.rejected };
+          // 字形は足せたが、伸びた行が収まらずに断った：そのまま返す（足した字形は、戻した）
+          return result.refused ? result : { ...result, rejected: plan.rejected };
         }
         editor.joinLast();
         return { ...result, supplied: supplied.supplied, ...(supplied.similar.length > 0 ? { similar: supplied.similar } : {}) };
@@ -1210,6 +1230,11 @@ export class PageEditor {
     const caret = PageEditor.point(line, plan.caret.position, line.baseline);
     const index = plan.caret.index;
     if (!plan.changed) return { changed: false, rejected: plan.rejected, caret, index };
+    // 伸びた行の字が、ページの外へ出る：何も変えずに断る（行の中の編集は、折り返せない。元の行が、もう外へ出て
+    // いたら、数えない：作者が、そう書いた）。監査役の pdf-editor#30
+    if (plan.rejected.length === 0 && lineLeaves(this, line, plan.span, plan.was)) {
+      return { changed: false, rejected: [], caret: PageEditor.point(line, line.stops[Math.min(change.from, line.stops.length - 1)] ?? 0, line.baseline), index: change.from, added: 0, overlap: false, outside: true, grown: true, sent: 0, refused: "room" };
+    }
     /** 文書は変わらない：変わるのは、文書に書けない隙間（行の終わりの隙間・並んだ隙間）だけ */
     const unwritten = (): EditResult => {
       // 字の番号は変わらない。この行の隙間を替える（ほかの行の隙間は、覚えたままにする）
@@ -1294,7 +1319,7 @@ export class PageEditor {
       if (!lacksRoom(plan)) return null;
       if (options.follow) return { changed: false, rejected: [], caret: here, index: from.index, position: from };
       const stopped = options.unsent ?? (unsent ? "unwritable" : plan.stop);
-      return { changed: false, rejected: [], caret: here, index: from.index, position: from, added: 0, overlap: plan.overlap, ...(plan.outside ? { outside: true } : {}), sent: 0, ...(stopped ? { held: stopped } : {}), refused: "room" };
+      return { changed: false, rejected: [], caret: here, index: from.index, position: from, added: 0, overlap: plan.overlap, ...(plan.outside ? { outside: true } : {}), ...(plan.grown ? { grown: true } : {}), sent: 0, ...(stopped ? { held: stopped } : {}), refused: "room" };
     };
     // 落ち着かせるのは、行を残したときと同じ流れが読めたときだけ（今の配置から読み直した流れでは、動かさない）
     if (options.follow && (plan.problem || plan.rejected.length > 0 || !plan.flow?.resumed)) return { changed: false, rejected: [], caret: here, index: from.index, position: from };

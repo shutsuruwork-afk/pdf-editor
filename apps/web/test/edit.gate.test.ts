@@ -1045,6 +1045,22 @@ describe("editing text in place in a real browser", () => {
     expect(low.problems).toEqual([]);
     await low.context.close();
 
+    // 折り返せない行（切れ目のない1語：200〜290。ページの幅 300）：伸びた行がページに収まる間は、打てる。次の字は、
+    // 行がページの右の外へ出る：編集を断って、知らせる（行は増えないので、「行が増えると」とは言わない。監査役の
+    // pdf-editor#30）。文書も画も、変わらない
+    const edge = await openEditor({ init: NO_PICKER }, paragraphs(false, "BT /F2 10 Tf 200 100 Td (abcdefghijklmno) Tj ET"), 1);
+    await edge.page.mouse.click(...(await at(edge.page, 1, 200 + 6 * 3, 103)));
+    await type(edge.page, 1, "x");
+    const wide = await picture(edge.page, 1);
+    await edge.page.keyboard.press("y");
+    const past = notice(edge.page).filter({ hasText: "折り返せない行が、ページの外にはみ出すため、編集しませんでした。" });
+    await past.waitFor();
+    expect(await notice(edge.page).filter({ hasText: "行が増えると" }).count()).toBe(0);
+    expect(await picture(edge.page, 1)).toBe(wide);
+    expect((await rowsOf((await download(edge.page)).data)).find(([t]) => t.includes("abc"))).toEqual(["abcxdefghijklmno", 100]);
+    expect(edge.problems).toEqual([]);
+    await edge.context.close();
+
     // 行ごとに切り抜いて描いた段落：字を別の行へ動かせない。改行・行をまたぐ編集は、理由を伝えて、何も変えない
     const c = await openEditor({ init: NO_PICKER }, paragraphs(true), 1);
     const { page } = c;
