@@ -854,3 +854,126 @@ describe("right-to-left lines", () => {
     expect(layout.lines.map((l) => [l.rtl, l.text])).toEqual([[false, he("THE WORDS abc def ARE READ FROM THE RIGHT.")], [false, he("SO IS abc, BUT 2026 IS NOT.")]]);
   });
 });
+
+describe("unruled fields and labels", () => {
+  // 10pt の Courier。1字6pt。PDF を組む所から試し、正解表の文言・座標には頼らない。
+  const fonts = {
+    11: "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>",
+    12: "<< /Type /Font /Subtype /Type1 /BaseFont /Courier-Bold >>",
+  };
+  const form = (...parts: string[]) => page(parts.join(" "), fonts, "<< /Font << /F2 11 0 R /F3 12 0 R >> >>").layout;
+  const put = (x: number, y: number, text: string, font = 2, size = 10) => `BT /F${font} ${size} Tf ${x} ${y} Td (${text}) Tj ET`;
+  const stack = (x: number, lines: string[], y = 700, pitch = 12, font = 2) => lines.map((t, i) => put(x, y - i * pitch, t, font)).join(" ");
+  const lineTexts = (l: TextLayout) => l.lines.map((r) => r.text);
+
+  it("uses an answer on each row, not every nearby word or running line number", () => {
+    const labels = ["Please check the carrier", "Reason for the delivery"];
+    const left = stack(100, labels);
+    const right = stack(263, ["Good", "Good"]);
+    for (const l of [form(left, right), form(right, left)]) {
+      expect(paragraphs(l)).toContainEqual([labels[0]]);
+      expect(paragraphs(l)).toContainEqual([labels[1]]);
+      expect(l.breaks.find((b) => l.lines[b.after]!.text === labels[0])).toMatchObject({ split: true, reason: "column", open: false });
+    }
+    // 同じ位置でも、高さがそろわない別の段や欄外の行番号では本文を切らない。
+    expect(paragraphs(form(left, stack(263, ["Good", "Good"], 697)))[0]).toEqual(labels);
+    const numbers = ["17", "18"];
+    expect(paragraphs(form(left, stack(263, numbers)))[0]).toEqual(labels);
+    const indexed = form(stack(50, numbers), left, stack(263, numbers));
+    expect(paragraphs(indexed)).toContainEqual([labels[0]]);
+    expect(paragraphs(indexed)).toContainEqual([labels[1]]);
+    const fields = form(stack(100, ["Membership information:", "Identification number:"]), stack(263, ["Plus", "Full"]));
+    expect(fields.paragraphs).toHaveLength(4);
+  });
+
+  it("allows a continuation when a repeated answer lines up with two lowercase prompts", () => {
+    const left = stack(100, ["child support expenses", "other support expenses"]);
+    const l = form(left, stack(263, ["Paid", "Paid"]));
+    const i = l.breaks.findIndex((b) => l.lines[b.after]!.text === "child support expenses");
+    expect(l.breaks[i]).toMatchObject({ split: true, reason: "column", open: true });
+    expect(paragraphs(rebreakText(l, new Map([[i, false]])))[0]).toEqual(["child support expenses", "other support expenses"]);
+    // 手前に並べば項目の印になる。後ろの短い記号は、それだけでは答えのくり返しにならない。
+    expect(paragraphs(form(stack(50, ["*", "*"]), left))).toContainEqual(["child support expenses"]);
+    expect(paragraphs(form(left))[0]).toEqual(["child support expenses", "other support expenses"]);
+    const text = ["the food is cooked in a", "very large covered pot"];
+    expect(paragraphs(form(stack(100, text), stack(263, ["-", "-"])))[0]).toEqual(text);
+  });
+
+  it("preserves aligned answers after moving, scaling and rotating the form", () => {
+    const labels = ["Check parcel condition", "Select shipment method"];
+    const body = [stack(100, labels), stack(263, ["Clear", "Clear"])].join(" ");
+    for (const matrix of ["0.7 0 0 0.7 135 64", "0 1 -1 0 800 0", "1.2 0 0 1.2 -42 -108"]) {
+      const l = form(`q ${matrix} cm ${body} Q`);
+      expect(paragraphs(l)).toContainEqual([labels[0]]);
+      expect(paragraphs(l)).toContainEqual([labels[1]]);
+    }
+  });
+
+  it("leaves a choice between two short answers and the ends of another column", () => {
+    const words = ["Please check the carrier", "Reason for the delivery"];
+    const l = form(stack(100, words), stack(263, ["Good", "Bad"]));
+    const i = l.breaks.findIndex((b) => l.lines[b.after]!.text === words[0]);
+    expect(l.breaks[i]).toMatchObject({ split: true, open: true });
+    const joined = rebreakText(l, new Map([[i, false]]));
+    expect(paragraphs(joined)[0]).toEqual(words);
+    expect(paragraphs(rebreakText(joined, new Map([[i, true]])))).toEqual(paragraphs(l));
+  });
+
+  it("separates a recurring option from a differently set prompt, not a word from prose", () => {
+    const choice = (t: string, font = 2) => form(stack(100, ["Off", "Off", t], 700, 12, 3), put(123, 700, "details", font));
+    expect(paragraphs(choice("Off"))).toEqual([["Off"], ["Off"], ["Off"], ["details"]]);
+    expect(lineTexts(choice("Run"))).toContain("Off details"); // 終わりの位置だけが同じ
+    expect(lineTexts(choice("Off", 3))).toContain("Off details"); // 書体も同じ
+  });
+
+  it("recognizes the return to a label after a value, not an ordinary double space", () => {
+    const row = "BT /F3 10 Tf 100 700 Td (Parent:) Tj /F2 10 Tf ( Alpha  ) Tj /F3 10 Tf (Child:) Tj /F2 10 Tf ( Beta) Tj ET";
+    expect(lineTexts(form(row))).toEqual(["Parent: Alpha", "Child: Beta"]);
+    expect(lineTexts(form(row.replaceAll("/F3", "/F2")))).toEqual(["Parent: Alpha Child: Beta"]);
+    expect(lineTexts(form(put(100, 700, "2050", 3, 18), put(150, 700, "Register")))).toEqual(["2050", "Register"]);
+  });
+
+  it("uses leaders on adjacent rows to recover a single remaining dot", () => {
+    const row = (n: number) => form(put(100, 700, "Participation fee"), put(218, 700, "."),
+      ...Array.from({ length: n }, (_, i) => put(218 + i * 12, 688, ".")));
+    expect(lineTexts(row(4))).toContain("Participation fee .");
+    expect(lineTexts(row(1))).toContain("Participation fee");
+  });
+
+  it("pairs a heading with a number only where at least two local leaders end", () => {
+    const contents = (n: number) => form(put(100, 700, "2"), put(126, 700, "Directory"), put(309, 700, "8"),
+      ...Array.from({ length: n }, (_, i) => {
+        const y = 688 - i * 12;
+        return [put(128, y, (i + 1) + "."), put(146, y, "Office ................."), put(309, y, "9")].join(" ");
+      }));
+    expect(paragraphs(contents(2))[0]).toEqual(["2 Directory 8"]);
+    expect(lineTexts(contents(1)).slice(0, 2)).toEqual(["2 Directory", "8"]);
+  });
+
+  it("distinguishes a raised note at a blank from a page number", () => {
+    const end = (y: number, size: number) => form(put(220, 700, "Make a correction ........."), put(382, y, "6", 2, size),
+      put(220, 688, "and put your name here"));
+    expect(end(704, 7).paragraphs).toHaveLength(1);
+    expect(end(700, 10).paragraphs).toHaveLength(2);
+  });
+
+  it("treats a compact caption as a unit and permits the other reading", () => {
+    const l = form(put(100, 700, "Open"), put(91, 688, "Details"));
+    expect(paragraphs(l)).toEqual([["Open", "Details"]]);
+    expect(l.breaks[0]).toMatchObject({ split: false, open: true });
+    expect(paragraphs(rebreakText(l, new Map([[0, true]])))).toEqual([["Open"], ["Details"]]);
+    expect(paragraphs(form(stack(266, ["Single", "Narrow", "Title"], 700, 11)))).toEqual([["Single", "Narrow", "Title"]]);
+    expect(form(stack(266, ["No", "Yes", "No"], 700, 11)).paragraphs).toHaveLength(3);
+  });
+
+  it("separates addresses, right-aligned signatures and repeated records even when the first row looks full", () => {
+    const examples = [
+      form(put(228, 700, "Team directory"), put(219, 688, "help@example.test")),
+      form(put(266, 700, "Suite Five"), put(284, 680, "Central")),
+      form(stack(220, ["Dec. 13 - Radio collection", "Jan. 24 - Music"])),
+      form(stack(220, ["Related event number 100", "Related event number 201"])),
+    ];
+    for (const l of examples) expect(l.breaks[0]).toMatchObject({ split: true, reason: "column" });
+    expect(examples[0]!.breaks[0]!.open).toBe(true);
+  });
+});
