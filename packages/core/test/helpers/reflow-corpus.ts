@@ -138,13 +138,14 @@ const FOLLOWED_AT_LEAST = 25;
 /**
  * inside（編集した段落の字）のほかの字が、編集の後も、元の順に、元のコード・書体のまま残っているか（決まり 3）。
  * 位置は、元のままか、行ごとに同じ長さだけ行送りの向き n に動いたもの。合わなければ説明（problem）を返す。
- * shifts は、動いた行（page.lines の番号）→ 動いた長さ（n の向きが正）
+ * shifts は、動いた行（page.lines の番号）→ 動いた長さ（n の向きが正）。sheetOf は、後の字（after.chars の番号）の載る
+ * ページ（ページを分けてあるページ：位置は、縦に続く1枚の上のもの。なければ、どれも同じページ）
  *
  * 突き合わせは、描く順による：書き戻しは命令をその場で書き換えるので、段落の字が描かれていた所（描く順で、
  * 段落のほかの字の間）にだけ、新しい字が入る。段落のほかの字の続きは、後でも続いたまま並んでいる。
  * 位置から探すと、同じ字が同じ所に重ねて描かれた文書や、同じ行が行送りの間隔で並ぶ文書で、相手を取り違える。
  */
-function outsideMoves(page: PageEditor, inside: ReadonlySet<number>, after: PageText, n: Vec): { problem: string | null; shifts: Map<number, number>; to: Int32Array } {
+function outsideMoves(page: PageEditor, inside: ReadonlySet<number>, after: PageText, n: Vec, sheetOf: ((char: number) => number) | null = null): { problem: string | null; shifts: Map<number, number>; to: Int32Array } {
   const [B, A] = [page.text.chars, after.chars];
   const shifts = new Map<number, number>();
   /** 元の字ごとの、後の字（after.chars の番号。段落の字・突き合わせられなかった字は -1） */
@@ -260,7 +261,15 @@ function outsideMoves(page: PageEditor, inside: ReadonlySet<number>, after: Page
     const first = page.lines[li]!.elements.find((e) => e.kind === "cell") as LineCell;
     if (along(before.chars[first.chars[0]!]!) < top - 0.5 * size(li)) return { problem: `a line above the paragraph moved: ${JSON.stringify(lineText(page.lines[li]!))}`, shifts, to };
   }
-  // 送る前に重なっていなかった行どうしは、送った後も重ならない（段落の行と同じ向きの行。向きは、最初に動いた行のもの）
+  // 送る前に重なっていなかった行どうしは、送った後も重ならない（段落の行と同じ向きの行。向きは、最初に動いた行のもの）。
+  // 比べるのは、編集の後、同じページに載る行どうし：縦に続く1枚の上では、続きのページへ行った行が、元のページの
+  // 本文の下にあるもの（ページ番号・柱）と同じ所に来るが、載るページが違う
+  const sheetAfter = (l: number): number | null => {
+    if (!sheetOf) return 0;
+    const first = page.lines[l]!.elements.find((e) => e.kind === "cell") as LineCell | undefined;
+    const a = first ? to[first.chars[0]!]! : -1;
+    return a >= 0 ? sheetOf(a) : null;
+  };
   const d = page.lines[[...shifts.keys()][0]!]!.direction;
   const bands: ([number, number, number, number] | null)[] = page.lines.map((l) => {
     const cos = l.direction[0] * d[0] + l.direction[1] * d[1];
@@ -279,6 +288,8 @@ function outsideMoves(page: PageEditor, inside: ReadonlySet<number>, after: Page
       if (!q || lj === li) continue;
       const kj = shifts.get(lj) ?? 0;
       if (Math.abs(kj - k) <= 2e-4) continue;
+      const [si, sj] = [sheetAfter(li), sheetAfter(lj)];
+      if (si !== null && sj !== null && si !== sj) continue;
       if (!meet(p, q, 0, 0) && meet(p, q, k, kj)) return { problem: `a line that was sent on now runs into another: ${JSON.stringify(lineText(page.lines[li]!))} into ${JSON.stringify(lineText(page.lines[lj]!))}`, shifts, to };
     }
   }
@@ -856,7 +867,8 @@ export function reflowCorpusShard(shard: number, shards: number, set: CorpusSet 
             /** 決まり 3：段落のほかの字と、図形・画像・注釈。送られたもの（→ 送られた長さ）を返す */
             const outside = (what: string, r: EditResult | null, around: ReadonlySet<number> = inside, edit: EditText = NO_TEXT): Moves => {
               const now = editor.page(p);
-              const { problem, shifts, to } = outsideMoves(page, around, now.text, normal);
+              const nowPaging = now.paging();
+              const { problem, shifts, to } = outsideMoves(page, around, now.text, normal, nowPaging && now.sheetCount > 1 ? (c) => nowPaging.char(c) : null);
               const ownLines = new Set(page.lines.map((_, i) => i).filter((i) => page.lines[i]!.elements.some((e) => e.kind === "cell" && e.chars.some((c) => around.has(c)))));
               const told: EditText = { ...edit, left: r?.left ?? 0 };
               const annotation = problem ? null : annotationsDiffer(page, now, shifts, ownLines, normal, r?.sent ?? 0, told);
