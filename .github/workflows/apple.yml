@@ -18,6 +18,14 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with: { node-version: 22, cache: pnpm }
       - run: pnpm install --frozen-lockfile
+      # 国税庁のサイトは GitHub の機械に 403 を返す：国税庁の文書は、ユーザーの決めた写し（documents-mirror ブランチ。
+      # 一覧と sha256 が同じもの）から先に置く。documents.mts は、sha256 の合うものは取り直さない（gate の
+      # documents-fallback.sh と同じ考え。この検査は pdf.js のコーパスしか使わないが、corpus.sh はすべてを取る）
+      - name: 国税庁の文書を写しから置く
+        run: |
+          git fetch -q --depth 1 origin documents-mirror
+          mkdir -p .corpus/documents
+          for f in $(git ls-tree --name-only FETCH_HEAD | grep '^nta-.*\.pdf$'); do git show "FETCH_HEAD:$f" > ".corpus/documents/$f"; done
       - run: bash scripts/corpus.sh
       - name: Quartz で描く道具を組む
         run: swiftc -O packages/core/test/apple/quartz_render.swift -o "$RUNNER_TEMP/quartz_render"
