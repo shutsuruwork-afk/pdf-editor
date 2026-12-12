@@ -73,9 +73,11 @@ export function predictTyping(real: Snapshot, view: PageView, palette: TypingPal
   if (sel.page !== view.index || palette.page !== view.index || palette.line !== sel.focus.line) return null;
   const echo = real.echo && real.echo.page === view.index ? real.echo : null;
   const L = sel.focus.line;
-  // ページを分けてあるページ：映しは、1つのページ（枠）の画の上に描く。前の映しが別のページのものなら、予測しない
+  // ページを分けてあるページ：映しは、1つのページ（枠）の画の上に描く。前の映しが別のページのものなら、予測しない。
+  // 字だけの続きのページ（ViewSheets.plain）の行は、画面が、行の字形から描く（映しは要らない）：予測の行に置き換えた
+  // 写しを渡すだけ
   const sheet = view.sheetOf(L);
-  if (echo && echo.sheet !== sheet) return null;
+  if (!liveSheet(view, sheet) && echo && echo.sheet !== sheet) return null;
   const line = view.lines[L];
   if (!line || line.locked) return null;
   const templates = new Map(palette.chars);
@@ -224,7 +226,7 @@ export function predictErase(real: Snapshot, view: PageView, palette: TypingPale
   const echo = real.echo && real.echo.page === view.index ? real.echo : null;
   const L = sel.focus.line;
   // ページを分けてあるページ：映しは、1つのページ（枠）の画の上に描く。前の映しが別のページのものなら、予測しない
-  if (echo && echo.sheet !== view.sheetOf(L)) return null;
+  if (!liveSheet(view, view.sheetOf(L)) && echo && echo.sheet !== view.sheetOf(L)) return null;
   const line = view.lines[L];
   const at = sel.focus.index;
   const gone = line?.elements[at - 1];
@@ -273,6 +275,12 @@ export function predictErase(real: Snapshot, view: PageView, palette: TypingPale
 }
 
 /**
+ * 字だけの続きのページ（ViewSheets.plain）か：画面は、描き直しが届くまで、そのページを行の字形から描く（映しは要らない。
+ * 予測の行に置き換えた写しを渡すだけ）
+ */
+const liveSheet = (view: PageView, sheet: number): boolean => sheet > 0 && view.sheets?.plain[sheet] === true;
+
+/**
  * 行 L（元の字 cells）を、予測の行 predicted（字 chars）に置き換えた状態：予測の行を、今の版より後の形として描く。
  * 前の行は、映しが描いている行なら置き換えるだけ、ページの画にある行なら、その字形を消す。キャレットは行 L の index、
  * count は予測している打鍵の数
@@ -285,15 +293,20 @@ function lineReplaced(real: Snapshot, view: PageView, echo: Echo | null, L: numb
   fresh.delete(oldKey);
   fresh.set(lineKey(predicted), revision);
   const cover: EchoCover = { born: born ?? -1, revision, quad: lineQuad(line), glyphs: glyphsOf(view, cells) };
-  const predictedEcho: Echo = {
-    page: view.index,
-    sheet: view.sheetOf(L),
-    since: echo?.since ?? real.revision,
-    fresh,
-    covers: [...(echo?.covers ?? []), cover],
-    moves: echo?.moves ?? [],
-    marks: echo?.marks ?? [],
-  };
+  const sheet = view.sheetOf(L);
+  const live = liveSheet(view, sheet);
+  const predictedEcho: Echo = live
+    ? // 字形から描くページ：映しは、前のもの（元のページの、まだ画に届いていない操作）のまま。なければ、空の映し
+      (echo ?? { page: view.index, sheet, since: real.revision, fresh: new Map(), covers: [], moves: [], marks: [] })
+    : {
+        page: view.index,
+        sheet,
+        since: echo?.since ?? real.revision,
+        fresh,
+        covers: [...(echo?.covers ?? []), cover],
+        moves: echo?.moves ?? [],
+        marks: echo?.marks ?? [],
+      };
   const caret = { line: L, index };
   return {
     snapshot: { ...real, selection: { page: view.index, anchor: caret, focus: caret }, ghost: null, echo: predictedEcho, dirty: true, predicted: count },
