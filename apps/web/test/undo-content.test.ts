@@ -61,7 +61,7 @@ it("undo and redo return to the content of the revision they restore", () => {
   expect(at().content).toBe(content);
 });
 
-const idle: Snapshot = { revision: 2, content: 2, undoContent: 1, redoContent: null, selection: null, ghost: null, notice: null, canUndo: true, canRedo: false, dirty: true, echo: null };
+const idle: Snapshot = { revision: 2, content: 2, undoContent: 1, redoContent: null, selection: null, ghost: null, notice: null, canUndo: true, canRedo: false, dirty: true, echo: null, divided: [] };
 
 function client(first = idle) {
   const sent: { seq: number; method: string }[] = [];

@@ -54,6 +54,11 @@ interface Slot {
   height: number;
   /** ユーザー空間 → 倍率 1 の表示（pt、左上が原点） */
   transform: readonly number[];
+  /**
+   * 編集で足されたばかりで、描くバイト列には、まだないページ（PdfViewProps.ahead）：枠だけを先に出す（元のページと
+   * 同じ大きさ・同じ向き）。画は、描き直しが届いてから。重ねるもの（overlay）は、すぐに置く
+   */
+  provisional?: boolean;
 }
 
 /** 拡大の上限：実寸（1pt = 1/72 インチ、CSS では 96/72 px） */
@@ -88,6 +93,12 @@ export interface PdfViewProps {
    * あれば、描き直しを待たずに見せる
    */
   ahead?: Ahead | null;
+  /**
+   * 今の（data より先の版かもしれない）文書の、続きのページのある元のページと、そのページの数（元のページも数える）。
+   * 編集の状態と一緒に、描くバイト列より先に届く：足されたページの枠を、描き直しを待たずに出し、なくなったページの
+   * 枠を、すぐに外す。なければ、pages のとおり
+   */
+  divided?: readonly (readonly [page: number, sheets: number])[];
   /** 元のページ page（0 から）の sheet 枚目（0 は元のページ）の上に重ねるもの（キャレットや選択） */
   overlay?: (page: number, sheet: number, geometry: PageGeometry) => React.ReactNode;
   /** 直しているページ（0 から）。新しい版では、このページを先に描く */
@@ -130,7 +141,7 @@ class FirstDrawn {
 /** 直しているページを待つ長さの上限（ms）：描けないまま止まっても、ほかのページは描く */
 const FOCUS_WAIT = 1500;
 
-export function PdfView({ data, password, pages, source, revision = 0, content = revision, ahead = null, overlay, focus = null, onDocument }: PdfViewProps) {
+export function PdfView({ data, password, pages, source, revision = 0, content = revision, ahead = null, divided, overlay, focus = null, onDocument }: PdfViewProps) {
   const [state, setState] = useState<State>({ status: "loading" });
   const first = useRef(new FirstDrawn());
   // 直しているページは、描き方を決めるときに読む（変わっただけでは、描き直さない）
@@ -231,7 +242,7 @@ export function PdfView({ data, password, pages, source, revision = 0, content =
     const widest = Math.max(...state.slots.map((s) => s.width));
     const scale = Math.min(MAX_SCALE, width / widest);
     // 枠は、元のページと、その何枚目かで見分ける：続きのページが増え・減りしても、ほかのページの枠（と画）は、そのまま
-    body = state.slots.map((slot) => (
+    body = framesNow(state.slots, divided).map((slot) => (
       <PageSlot key={`${slot.page}.${slot.sheet}`} pdfjs={state.pdfjs} pdf={state.pdf} data={state.data} openSide={openSide} slot={slot} scale={scale} revision={state.revision} content={state.content}
         ahead={focus === slot.page ? ahead : null} pictures={pictures} overlay={overlay} focus={focused} first={first.current} />
     ));
@@ -241,6 +252,29 @@ export function PdfView({ data, password, pages, source, revision = 0, content =
       {body}
     </div>
   );
+}
+
+/**
+ * 今の文書のページの枠：描いたバイト列のページ（slots）を、今の文書の続きのページの数（divided）に合わせる。もうない
+ * 続きのページの枠は外し、まだ描いたバイト列にない続きのページは、元のページのすぐ後ろ（前の続きのページの後ろ）に、
+ * 元のページと同じ大きさの枠を足す（provisional）
+ */
+function framesNow(slots: readonly Slot[], divided: PdfViewProps["divided"]): readonly Slot[] {
+  if (!divided) return slots;
+  const want = new Map(divided);
+  const count = (page: number) => want.get(page) ?? 1;
+  if (slots.every((s) => s.sheet < count(s.page)) && [...want].every(([page, n]) => slots.filter((s) => s.page === page).length >= n)) return slots;
+  const out: Slot[] = [];
+  slots.forEach((slot, i) => {
+    if (slot.sheet < count(slot.page)) out.push(slot);
+    // その元のページの、最後の枠の後ろに、足りない分
+    if (slots[i + 1]?.page === slot.page) return;
+    const home = slots.find((s) => s.page === slot.page && s.sheet === 0) ?? slot;
+    const have = new Set(slots.filter((s) => s.page === slot.page).map((s) => s.sheet));
+    for (let k = 1; k < count(slot.page); k++) if (!have.has(k)) out.push({ ...home, index: null, sheet: k, provisional: true });
+  });
+  // 元のページの枠は、その何枚目かの順に
+  return out.map((slot, i) => ({ slot, i })).sort((p, q) => (p.slot.page === q.slot.page ? p.slot.sheet - q.slot.sheet : p.i - q.i)).map((x) => x.slot);
 }
 
 /** 文書のページを pdf.js のページと、ページのオブジェクトで突き合わせる（ページの数え方が食い違っても取り違えない）。 */
@@ -482,7 +516,8 @@ const PageSlot = memo(function PageSlot({ pdfjs, pdf, data, openSide, slot, scal
     };
   }, [openSide, index, key, scale, cssWidth, cssHeight]);
 
-  const state = index === null ? "missing" : status;
+  // 足されたばかりのページ（provisional）は、画を待っている
+  const state = index === null ? (slot.provisional ? "pending" : "missing") : status;
   const t = slot.transform;
   return (
     <div
@@ -497,13 +532,13 @@ const PageSlot = memo(function PageSlot({ pdfjs, pdf, data, openSide, slot, scal
           {state === "missing" ? "このページは表示できません" : "このページを描けませんでした"}
         </p>
       )}
-      {index !== null &&
+      {(index !== null || slot.provisional) &&
         overlay?.(slot.page, slot.sheet, {
           toView: [t[0]! * scale, t[1]! * scale, t[2]! * scale, t[3]! * scale, t[4]! * scale, t[5]! * scale],
           rendered,
           canvas: () => (holder.current?.firstElementChild instanceof HTMLCanvasElement ? holder.current.firstElementChild : null),
           shown: () => drawn.current?.data ?? null,
-          index,
+          ...(index !== null ? { index } : {}),
           drawAlike,
         })}
     </div>
