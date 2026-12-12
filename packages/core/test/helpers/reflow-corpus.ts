@@ -32,7 +32,8 @@
 //    前後の行の枠の周りに、同じ余白）の外では1画素も変わらない。qpdf --check の判定が元より悪くならない。
 // 9. 送った行は、送った先に、元と同じ画素で描かれる：送る長さがちょうど整数の画素になる解像度で描いて、いちばん
 //    長く送った行の枠の中の画素を、送る前の同じ行の枠の中の画素と比べる（横書きで、行送りがページの下向きの
-//    ときだけ）。
+//    ときだけ）。ページの下の端を越えて、続きのページ（ページをまたぐ流れ）へ行った行は、編集の後の文書の、その
+//    ページを描いて比べる（送る長さは、そのページの上で動いた長さ）。行は、ページの境で分かれない（決まり 3）。
 // 10. 伸ばした欄・枠の跡：編集の結果が、伸ばしたかたまりの動いた跡に続く画の、元にする帯（MovedBlock.stretch.from。
 //    画面の即時の映しが、これを頼りに描く）を返したら、その跡には、帯の画が続いている：決まり 9 と同じ解像度で
 //    描いた編集の後の跡の画素は、どの行も、編集の前の画の、帯の中ほどを横切る1行と同じ（跡に来たもの＝送った字・
@@ -58,7 +59,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
-  DocumentEditor, EditError, PageEditor, PdfDocument, PdfError, clipped, inherited, lineText, loadPredefined, textSpacePath,
+  DocumentEditor, EditError, PageEditor, PdfDict, PdfDocument, PdfError, clipped, inherited, lineText, loadPredefined, textSpacePath,
   type Box, type EditResult, type EditableLine, type LineCell, type MovedBlock, type PageImage, type PageShape, type PageText, type Position, type TextChar,
 } from "../../src";
 import { PDFJS_CORPUS, leastOf, type CorpusSet } from "./corpus";
@@ -109,6 +110,23 @@ function pairAnnotations(was: readonly Placed[], now: readonly Placed[]): (Place
   let k = 0;
   return was.map((a) => (a.ref ? (byRef.get(`${a.ref.num} ${a.ref.gen}`) ?? null) : (loose[k++] ?? null)));
 }
+/**
+ * 注釈の描かれる範囲：外観のない注釈（リンクなど）は、表示する側が、範囲（/Rect）の縁に枠の線を引く（太さは /BS の /W、
+ * なければ /Border の3つ目、なければ 1。§12.5.2・§12.5.4）。線は、範囲の外へ出る：太さだけ広く見る
+ */
+function annotationReach(doc: PdfDocument, a: Placed): Box {
+  if (a.drawn) return a.box;
+  const dict = a.ref ? doc.resolve(a.ref) : null;
+  let width: unknown = 1;
+  if (dict instanceof PdfDict) {
+    const style = doc.resolve(dict.get("BS"));
+    const border = doc.resolve(dict.get("Border"));
+    if (style instanceof PdfDict && typeof doc.resolve(style.get("W")) === "number") width = doc.resolve(style.get("W"));
+    else if (Array.isArray(border) && border.length >= 3) width = doc.resolve(border[2]);
+  }
+  const w = typeof width === "number" && Number.isFinite(width) ? Math.max(0, width) : 1;
+  return [a.box[0] - w, a.box[1] - w, a.box[2] + w, a.box[3] + w];
+}
 /** 検査が空回りしていないことを見る下限（分割ごと）：後ろを送った編集の数・送った行の描画が元と同じだった文書の数 */
 const SENT_AT_LEAST = 60;
 const SHIFTED_AT_LEAST = 5;
@@ -126,9 +144,11 @@ const FOLLOWED_AT_LEAST = 25;
  * 段落のほかの字の間）にだけ、新しい字が入る。段落のほかの字の続きは、後でも続いたまま並んでいる。
  * 位置から探すと、同じ字が同じ所に重ねて描かれた文書や、同じ行が行送りの間隔で並ぶ文書で、相手を取り違える。
  */
-function outsideMoves(page: PageEditor, inside: ReadonlySet<number>, after: PageText, n: Vec): { problem: string | null; shifts: Map<number, number> } {
+function outsideMoves(page: PageEditor, inside: ReadonlySet<number>, after: PageText, n: Vec): { problem: string | null; shifts: Map<number, number>; to: Int32Array } {
   const [B, A] = [page.text.chars, after.chars];
   const shifts = new Map<number, number>();
+  /** 元の字ごとの、後の字（after.chars の番号。段落の字・突き合わせられなかった字は -1） */
+  const to = new Int32Array(B.length).fill(-1);
   const near = (a: number, b: number, tolerance: number) => Math.abs(a - b) <= tolerance * Math.max(1, Math.abs(a), Math.abs(b));
   const show = (c: TextChar) => `${JSON.stringify(c.text)} at ${c.matrix[4]}, ${c.matrix[5]}`;
   /**
@@ -157,7 +177,7 @@ function outsideMoves(page: PageEditor, inside: ReadonlySet<number>, after: Page
   const trailing = gap;
   const kept = segments.reduce((sum, s) => sum + s.length, 0);
   const fresh = A.length - kept; // 後の、段落の字の数
-  if (fresh < 0) return { problem: `characters outside the paragraph are gone: ${kept} before, ${A.length} on the page after`, shifts };
+  if (fresh < 0) return { problem: `characters outside the paragraph are gone: ${kept} before, ${A.length} on the page after`, shifts, to };
   /** 続き s が、後の j 番目から並んでいれば、動いた字の数。並んでいなければ -1 */
   const lies = (s: readonly number[], j: number): number => {
     if (j + s.length > A.length) return -1;
@@ -195,15 +215,20 @@ function outsideMoves(page: PageEditor, inside: ReadonlySet<number>, after: Page
   };
   if (lies(segments[0]!, 0) < 0) {
     const first = segments[0]!.find((ci, t) => moved(B[ci]!, A[t]!) === null)!;
-    return { problem: `a character outside the paragraph changed: ${show(B[first]!)}`, shifts };
+    return { problem: `a character outside the paragraph changed: ${show(B[first]!)}`, shifts, to };
   }
   start[0] = 0;
   if (!place(1, segments[0]!.length, 0)) {
-    return { problem: budget < 0 ? "the characters outside the paragraph could not be followed" : `a character outside the paragraph changed, or is not drawn in its order: ${stuck >= 0 ? show(B[stuck]!) : "(none)"}`, shifts };
+    return { problem: budget < 0 ? "the characters outside the paragraph could not be followed" : `a character outside the paragraph changed, or is not drawn in its order: ${stuck >= 0 ? show(B[stuck]!) : "(none)"}`, shifts, to };
   }
   /** 段落のほかの字が動いた長さ（段落の字は NaN） */
   const by = new Float64Array(B.length).fill(NaN);
-  segments.forEach((s, t) => s.forEach((ci, u) => (by[ci] = moved(B[ci]!, A[start[t]! + u]!)!)));
+  segments.forEach((s, t) =>
+    s.forEach((ci, u) => {
+      to[ci] = start[t]! + u;
+      by[ci] = moved(B[ci]!, A[to[ci]!]!)!;
+    }),
+  );
   // 行は、行ごとに同じ長さだけ動く
   const inLine = new Uint8Array(B.length);
   for (let li = 0; li < page.lines.length; li++) {
@@ -212,7 +237,7 @@ function outsideMoves(page: PageEditor, inside: ReadonlySet<number>, after: Page
     const k = by[chars[0]!]!;
     for (const c of chars) {
       inLine[c] = 1;
-      if (k === 0 ? by[c] !== 0 : Math.abs(by[c]! - k) > 2e-4) return { problem: `a line outside the paragraph did not move as one: ${JSON.stringify(lineText(page.lines[li]!))} (${show(B[c]!)} by ${by[c]}, the line by ${k})`, shifts };
+      if (k === 0 ? by[c] !== 0 : Math.abs(by[c]! - k) > 2e-4) return { problem: `a line outside the paragraph did not move as one: ${JSON.stringify(lineText(page.lines[li]!))} (${show(B[c]!)} by ${by[c]}, the line by ${k})`, shifts, to };
     }
     if (k !== 0) shifts.set(li, k);
   }
@@ -220,20 +245,20 @@ function outsideMoves(page: PageEditor, inside: ReadonlySet<number>, after: Page
   const lengths = [...new Set(shifts.values())];
   for (let ci = 0; ci < B.length; ci++) {
     if (inLine[ci] || inside.has(ci) || by[ci] === 0) continue;
-    if (!lengths.some((l) => Math.abs(l - by[ci]!) <= 2e-4)) return { problem: `a character outside the paragraph and outside the lines moved on its own: ${show(B[ci]!)} by ${by[ci]}`, shifts };
+    if (!lengths.some((l) => Math.abs(l - by[ci]!) <= 2e-4)) return { problem: `a character outside the paragraph and outside the lines moved on its own: ${show(B[ci]!)} by ${by[ci]}`, shifts, to };
   }
   const before = page.text;
-  if (shifts.size === 0) return { problem: null, shifts };
+  if (shifts.size === 0) return { problem: null, shifts, to };
   // 動く向きは1つ。動いた行は、編集した段落の始まりより下
   const signs = new Set([...shifts.values()].map((k) => Math.sign(k)));
-  if (signs.size > 1) return { problem: "lines outside the paragraph moved in both directions", shifts };
+  if (signs.size > 1) return { problem: "lines outside the paragraph moved in both directions", shifts, to };
   const along = (c: TextChar) => c.matrix[4] * n[0] + c.matrix[5] * n[1];
   let top = Infinity;
   for (const ci of inside) top = Math.min(top, along(before.chars[ci]!));
   const size = (li: number) => page.lines[li]!.line.size;
   for (const [li] of shifts) {
     const first = page.lines[li]!.elements.find((e) => e.kind === "cell") as LineCell;
-    if (along(before.chars[first.chars[0]!]!) < top - 0.5 * size(li)) return { problem: `a line above the paragraph moved: ${JSON.stringify(lineText(page.lines[li]!))}`, shifts };
+    if (along(before.chars[first.chars[0]!]!) < top - 0.5 * size(li)) return { problem: `a line above the paragraph moved: ${JSON.stringify(lineText(page.lines[li]!))}`, shifts, to };
   }
   // 送る前に重なっていなかった行どうしは、送った後も重ならない（段落の行と同じ向きの行。向きは、最初に動いた行のもの）
   const d = page.lines[[...shifts.keys()][0]!]!.direction;
@@ -254,10 +279,10 @@ function outsideMoves(page: PageEditor, inside: ReadonlySet<number>, after: Page
       if (!q || lj === li) continue;
       const kj = shifts.get(lj) ?? 0;
       if (Math.abs(kj - k) <= 2e-4) continue;
-      if (!meet(p, q, 0, 0) && meet(p, q, k, kj)) return { problem: `a line that was sent on now runs into another: ${JSON.stringify(lineText(page.lines[li]!))} into ${JSON.stringify(lineText(page.lines[lj]!))}`, shifts };
+      if (!meet(p, q, 0, 0) && meet(p, q, k, kj)) return { problem: `a line that was sent on now runs into another: ${JSON.stringify(lineText(page.lines[li]!))} into ${JSON.stringify(lineText(page.lines[lj]!))}`, shifts, to };
     }
   }
-  return { problem: null, shifts };
+  return { problem: null, shifts, to };
 }
 
 /**
@@ -355,6 +380,11 @@ interface Moves {
   readonly images: readonly number[];
   /** 伸ばした図形（text.shapes の番号）→ 端の動いた長さと、動いた端のいちばん手前（行送りの向きの位置。編集の前） */
   readonly stretched: Map<number, { readonly k: number; readonly from: number }>;
+  /**
+   * 編集の後に載っているページ（0 は元のページ。ページを分けていなければ、どれも 0）：行（page.lines の番号。編集した
+   * 段落の行は入らない）・図形・画像（text.shapes・images の順）
+   */
+  readonly sheets: { readonly lines: Map<number, number>; readonly shapes: number[]; readonly images: number[] };
 }
 const anyMoved = (m: Moves) => m.lines.size > 0 || m.shapes.some((k) => k !== 0) || m.images.some((k) => k !== 0) || m.stretched.size > 0;
 
@@ -376,13 +406,22 @@ const inked = (x: PageShape) => !x.hidden && !x.throughText && ((x.fill !== null
  * 編集した段落の行の字に付いた図形（下線・地の色…）は、決まり 11 で見る：変わったなら、字に付いたまま（edit は、
  * 編集が入れた文字列と、消した字の数）。ページから外れた注釈の外観の図形・画像は、ない
  */
-function graphicMoves(page: PageEditor, now: PageEditor, shifts: ReadonlyMap<number, number>, own: ReadonlySet<number>, bottom: number, n: Vec, edit: EditText): { problem: string | null } & Moves & DecorCount {
+function graphicMoves(page: PageEditor, now: PageEditor, shifts: ReadonlyMap<number, number>, to: Int32Array, own: ReadonlySet<number>, bottom: number, n: Vec, edit: EditText): { problem: string | null } & Moves & DecorCount {
   const [before, after] = [page.text, now.text];
   const shapes = before.shapes.map(() => 0);
   const images = before.images.map(() => 0);
   const stretched = new Map<number, { k: number; from: number }>();
   const count: DecorCount = { followed: 0, stale: 0 };
-  const bad = (problem: string) => ({ problem, lines: new Map<number, number>(), shapes, images, stretched, ...count });
+  const paging = now.paging();
+  const sheets = { lines: new Map<number, number>(), shapes: before.shapes.map(() => 0), images: before.images.map(() => 0) };
+  const bad = (problem: string) => ({ problem, lines: new Map<number, number>(), shapes, images, stretched, sheets, ...count });
+  // 行の載るページ：行の字は、どれも同じページ（ページの境で、行を分けない）
+  for (let li = 0; li < page.lines.length; li++) {
+    if (own.has(li)) continue;
+    const on = new Set(page.lines[li]!.elements.flatMap((e) => (e.kind === "cell" ? e.chars : [])).flatMap((c) => (to[c]! >= 0 ? [paging?.char(to[c]!) ?? 0] : [])));
+    if (on.size > 1) return bad(`a line outside the paragraph stands on more than one page: ${JSON.stringify(lineText(page.lines[li]!))}`);
+    for (const k of on) sheets.lines.set(li, k);
+  }
   const off = (a: number, b: number, tolerance: number) => Math.abs(a - b) > tolerance + 1e-9 * Math.max(Math.abs(a), Math.abs(b));
   const at = (kind: string, box: Box | null) => `the ${kind} at ${box ? box.map((v) => +v.toFixed(3)).join(", ") : "(the whole page)"}`;
   const look = (x: PageShape, outline = true) => JSON.stringify([x.fill, x.stroke && { ...x.stroke, width: 0 }, x.curves, outline ? x.lines.length : 0, x.throughText, x.hidden, x.widget, x.fromAnnotation]);
@@ -471,6 +510,7 @@ function graphicMoves(page: PageEditor, now: PageEditor, shifts: ReadonlyMap<num
     pair.push(-1);
   }
   if (spare !== 0) return bad(`the page drew ${before.shapes.length} shapes, and draws ${after.shapes.length}`);
+  pair.forEach((j, i) => (sheets.shapes[i] = j >= 0 ? (paging?.shape(j) ?? 0) : 0));
   const keptImages = before.images.map((_, i) => i).filter((i) => !dropped(before.images[i]!));
   if (after.images.length !== keptImages.length) return bad(`the page drew ${before.images.length} images, and draws ${after.images.length}`);
   /** 矩形 a が b になったときの、動いた長さ [dx, dy]。大きさが変わっていれば null */
@@ -567,6 +607,7 @@ function graphicMoves(page: PageEditor, now: PageEditor, shifts: ReadonlyMap<num
   for (const [j, i] of keptImages.entries()) {
     const [a, b] = [before.images[i]!, after.images[j]!];
     if (kindOf(a) !== kindOf(b)) return bad(`${at(a.kind, a.box)} is drawn differently`);
+    sheets.images[i] = paging?.image(j) ?? 0;
     if (a.fromAnnotation) continue;
     const k = move(a.box, a.clip, b.box, b.clip);
     if (typeof k === "string") return bad(`${at(a.kind, a.box)} ${k}`);
@@ -614,7 +655,7 @@ function graphicMoves(page: PageEditor, now: PageEditor, shifts: ReadonlyMap<num
       if (within) return bad(`${g.what} moved by ${g.k}, the line it lies in by ${with_}: ${JSON.stringify(lineText(l))}`);
     }
   }
-  return { problem: null, lines: new Map(shifts), shapes, images, stretched, ...count };
+  return { problem: null, lines: new Map(shifts), shapes, images, stretched, sheets, ...count };
 }
 
 /** 空白でない字 */
@@ -815,11 +856,11 @@ export function reflowCorpusShard(shard: number, shards: number, set: CorpusSet 
             /** 決まり 3：段落のほかの字と、図形・画像・注釈。送られたもの（→ 送られた長さ）を返す */
             const outside = (what: string, r: EditResult | null, around: ReadonlySet<number> = inside, edit: EditText = NO_TEXT): Moves => {
               const now = editor.page(p);
-              const { problem, shifts } = outsideMoves(page, around, now.text, normal);
+              const { problem, shifts, to } = outsideMoves(page, around, now.text, normal);
               const ownLines = new Set(page.lines.map((_, i) => i).filter((i) => page.lines[i]!.elements.some((e) => e.kind === "cell" && e.chars.some((c) => around.has(c)))));
               const told: EditText = { ...edit, left: r?.left ?? 0 };
               const annotation = problem ? null : annotationsDiffer(page, now, shifts, ownLines, normal, r?.sent ?? 0, told);
-              const graphics = graphicMoves(page, now, shifts, ownLines, lines[lines.length - 1]!, normal, told);
+              const graphics = graphicMoves(page, now, shifts, to, ownLines, lines[lines.length - 1]!, normal, told);
               if (problem) fail(`${where}, ${what}: ${problem}`);
               else if (annotation?.problem) fail(`${where}, ${what}: ${annotation.problem}`);
               else if (graphics.problem) fail(`${where}, ${what}: ${graphics.problem}`);
@@ -1114,13 +1155,15 @@ export function reflowCorpusShard(shard: number, shards: number, set: CorpusSet 
         }
 
         /**
-         * 後ろへ送ったものが、送った先に、元と同じ画素で描かれているか（決まり 9）。送る長さがちょうど整数の画素になる
-         * 解像度で、編集の前後を描く。いちばん長く送った行の枠（行の始まりから終わり、上端から下端）と、同じだけ
-         * 送った図形・画像の見える範囲の中の画素を、送る前の画の同じ枠の中の画素と比べる。枠が、一緒に動かないもの
-         * （編集の前は own の行と、送らなかった・別の長さだけ送った行・注釈・画像。後は now の行も）の枠と重なる
-         * 画素の行は、比べない：隣のインクが入る。
+         * 後ろへ送ったものが、送った先に、元と同じ画素で描かれているか（決まり 9）。いちばん長く送ったものの載るページ
+         * ごとに（元のページと、続きのページ）、そのページの上で動いた長さ（縦に続く1枚の上で送った長さから、ページの
+         * ずれを引いたもの）がちょうど整数の画素になる解像度で、元の文書のページと、編集の後の文書のそのページを描く。
+         * いちばん長く送った行の枠（行の始まりから終わり、上端から下端）と、同じだけ送った図形・画像の見える範囲の中の
+         * 画素を、送る前の画の同じ枠の中の画素と比べる。枠が、一緒に動かないもの（編集の前は own の行と、送らなかった・
+         * 別の長さだけ送った・別のページへ行った行・注釈・画像。後は、そのページに載っている、そういうものと now の行）
+         * の枠と重なる画素の行は、比べない：隣のインクが入る。
          * trails は、伸ばしたかたまり（跡に続く画の、元の帯のあるもの）：その跡の画素を、編集の前の画の、帯の中ほどを
-         * 横切る1行と比べる（決まり 10）。結果の欄の値を返す
+         * 横切る1行と比べる（決まり 10。跡は、元のページにある）。結果の欄の値を返す
          */
         function shifted(p: number, page: PageEditor, own: readonly number[], now: readonly EditableLine[], moves: Moves, trails: readonly MovedBlock[], n: Vec, what: string): { shifted: string; trail: string } {
           const skip = (why: string) => ({ shifted: why, trail: trails.length > 0 ? why : "-" });
@@ -1129,176 +1172,213 @@ export function reflowCorpusShard(shard: number, shards: number, set: CorpusSet 
           if (!(Math.abs(n[0]) < 1e-9 && n[1] < 0)) return skip("skip:direction");
           const longest = [...shifts.values(), ...moves.shapes, ...moves.images, ...[...moves.stretched.values()].map((x) => x.k)].reduce((a, b) => (Math.abs(b) > Math.abs(a) ? b : a), 0);
           if (Math.abs(longest) < 0.5) return skip("skip:short");
-          const rows = Math.round(Math.abs(longest)) * Math.sign(longest);
-          const dpi = (72 * Math.abs(rows)) / Math.abs(longest);
-          const scale = dpi / 72;
-          const a = render(write(original), password, p, undefined, dpi);
-          const b = render(write(doc.rewrite(fixed())), password, p, undefined, dpi);
-          if (!a || !b) return skip("skip:render");
-          if (b.width !== a.width || b.height !== a.height) return fail(`${what}: the page size changed`), skip("skip:size");
+          const after = editor.page(p);
+          const paging = after.paging();
           const [x0, , , y1] = page.bounds;
-          /** 行の枠の画素（左・右・上・下）。move は、行送りの向きに送った長さ */
-          const pixelsOf = (l: EditableLine, move: number): Rect | null => {
-            if (l.stops.length === 0) return null;
-            const [s0, s1, t0, t1] = [l.stops[0]!, l.stops[l.stops.length - 1]!, l.baseline - l.ascent, l.baseline + l.descent];
-            const corners = [[s0, t0], [s0, t1], [s1, t0], [s1, t1]].map(([s, t]) => PageEditor.point(l, s!, t!));
-            const xs = corners.map((c) => (c[0] + move * n[0] - x0) * scale);
-            const ys = corners.map((c) => (y1 - c[1] - move * n[1]) * scale);
-            return [Math.floor(Math.min(...xs)), Math.ceil(Math.max(...xs)), Math.floor(Math.min(...ys)), Math.ceil(Math.max(...ys))];
-          };
-          // 一緒に動かない行の枠：編集の前と、後
-          const [foreignBefore, foreignAfter]: [Rect[], Rect[]] = [[], []];
           const inside = new Set(own);
-          page.lines.forEach((l, j) => {
-            const k = shifts.get(j) ?? 0;
-            if (!inside.has(j) && Math.abs(k - longest) <= 2e-4) return;
-            const r = pixelsOf(l, 0);
-            if (r) foreignBefore.push(r);
-            const moved = inside.has(j) ? null : pixelsOf(l, k);
-            if (moved) foreignAfter.push(moved);
-          });
-          for (const l of now) {
-            const r = pixelsOf(l, 0);
-            if (r) foreignAfter.push(r);
-          }
-          // 一緒に動かない注釈（枠の線・外観）
-          const [annotationsBefore, annotationsAfter] = [page.annotations(), editor.page(p).annotations()];
-          const boxPixels = (box: readonly number[]): Rect => [Math.floor((box[0]! - x0) * scale), Math.ceil((box[2]! - x0) * scale), Math.floor((y1 - box[3]!) * scale), Math.ceil((y1 - box[1]!) * scale)];
-          annotationShifts(page, editor.page(p), n).forEach((k, i) => {
-            if (Math.abs(k - longest) <= 2e-4) return;
-            foreignBefore.push(boxPixels(annotationsBefore[i]!.box));
-            if (annotationsAfter[i]) foreignAfter.push(boxPixels(annotationsAfter[i]!.box));
-          });
-          // 地が一様でないもの（画像・シェーディング・模様で塗った図形）で、一緒に動かないもの：その上の行は、
-          // 送った先で地が違う
-          const shiftBox = (box: Box, k: number): Box => [box[0] + k * n[0], box[1] + k * n[1], box[2] + k * n[0], box[3] + k * n[1]];
-          const picture = (box: Box | null, k: number) => {
-            if (!box || Math.abs(k - longest) <= 2e-4) return;
-            foreignBefore.push(boxPixels(box));
-            foreignAfter.push(boxPixels(shiftBox(box, k)));
+          /** いちばん長く送った長さか */
+          const far = (k: number) => Math.abs(k - longest) <= 2e-4;
+          /** 続きのページ s のずれ（行送りの向き）：そのページのものは、縦に続く1枚の上の位置から、これだけ手前に描かれる */
+          const lead = (s: number) => {
+            const v = after.sheetVector(s);
+            return v[0] * n[0] + v[1] * n[1];
           };
-          page.text.images.forEach((x, i) => {
-            if (!x.hidden && x.alpha > 0) picture(clipped(x.box ?? page.bounds, x.clip), moves.images[i]!);
-          });
-          page.text.shapes.forEach((x, i) => {
-            if (!x.hidden && ((x.fill !== null && x.fill.alpha > 0 && x.fill.color.space === "Pattern") || (x.stroke !== null && x.stroke.alpha > 0 && x.stroke.color.space === "Pattern"))) picture(clipped(x.box, x.clip), moves.shapes[i]!);
-          });
-          const mixed = (list: readonly Rect[], px0: number, px1: number, y: number) => list.some((r) => r[0] < px1 + 1 && r[1] > px0 - 1 && y >= r[2] - 1 && y < r[3] + 1);
-          const trail = trails.length > 0 ? trailed(a, b) : "-";
-          const result = (value: string) => ({ shifted: value, trail });
-          let compared = 0;
-          for (const [li, k] of shifts) {
-            const l = page.lines[li]!;
-            if (Math.abs(k - longest) > 2e-4 || Math.abs(l.direction[1]) > 1e-9 || l.normal[0] * n[0] + l.normal[1] * n[1] < 0.9999) continue;
-            const rect = pixelsOf(l, 0);
-            if (!rect) continue;
-            const [px0, px1, py0, py1] = [Math.max(0, rect[0]), Math.min(a.width, rect[1]), Math.max(0, rect[2]), Math.min(a.height, rect[3])];
-            if (px1 <= px0 || py1 <= py0 || py0 + rows < 0 || py1 + rows > b.height) continue;
-            for (let y = py0; y < py1; y++) {
-              if (mixed(foreignBefore, px0, px1, y) || mixed(foreignAfter, px0, px1, y + rows)) continue;
-              compared++;
-              const from = a.pixels.subarray((y * a.width + px0) * 3, (y * a.width + px1) * 3);
-              const to = b.pixels.subarray(((y + rows) * b.width + px0) * 3, ((y + rows) * b.width + px1) * 3);
-              if (from.equals(to)) continue;
-              fail(`${what}: a line that was sent on is not drawn as it was: ${JSON.stringify(lineText(l))} (row ${y - py0} of ${py1 - py0}, sent by ${k})`);
-              return result("differs");
-            }
+          const sheetOfLine = (j: number) => moves.sheets.lines.get(j) ?? 0;
+          // いちばん長く送ったものの載るページ（跡を見るなら、元のページも）
+          const holding = new Set<number>(trails.length > 0 ? [0] : []);
+          for (const [li, k] of shifts) if (far(k)) holding.add(sheetOfLine(li));
+          moves.shapes.forEach((k, i) => far(k) && holding.add(moves.sheets.shapes[i]!));
+          moves.images.forEach((k, i) => far(k) && holding.add(moves.sheets.images[i]!));
+          const [originalPath, path] = [write(original), write(doc.rewrite(fixed()))];
+          const order = editor.documentPages();
+          let trail = "-";
+          let [compared, short] = [0, 0];
+          for (const s of [...holding].sort((a, b) => a - b)) {
+            const stop = onSheet(s);
+            if (stop?.startsWith("skip:")) return skip(stop);
+            if (stop) return { shifted: stop, trail };
           }
-          // 同じだけ送った図形・画像：見える範囲（線は、太さの半分を足す）の画素
-          const graphic = (kind: string, box: Box | null, clip: Box | null, k: number, width: number): boolean => {
-            const seen = !box || Math.abs(k - longest) > 2e-4 ? null : clipped(box, clip);
-            if (!seen) return true;
-            const rect = boxPixels([seen[0] - width / 2, seen[1] - width / 2, seen[2] + width / 2, seen[3] + width / 2]);
-            const [px0, px1, py0, py1] = [Math.max(0, rect[0]), Math.min(a.width, rect[1]), Math.max(0, rect[2]), Math.min(a.height, rect[3])];
-            if (px1 <= px0 || py1 <= py0 || py0 + rows < 0 || py1 + rows > b.height) return true;
-            for (let y = py0; y < py1; y++) {
-              if (mixed(foreignBefore, px0, px1, y) || mixed(foreignAfter, px0, px1, y + rows)) continue;
-              compared++;
-              const from = a.pixels.subarray((y * a.width + px0) * 3, (y * a.width + px1) * 3);
-              const to = b.pixels.subarray(((y + rows) * b.width + px0) * 3, ((y + rows) * b.width + px1) * 3);
-              if (from.equals(to)) continue;
-              fail(`${what}: a ${kind} that was sent on is not drawn as it was: at ${seen.map((v) => +v.toFixed(3)).join(", ")} (row ${y - py0} of ${py1 - py0}, sent by ${k})`);
-              return false;
-            }
-            return true;
-          };
-          for (let i = 0; i < page.text.shapes.length; i++) {
-            const x = page.text.shapes[i]!;
-            if (!x.fromAnnotation && inked(x) && !graphic("shape", x.box, x.clip, moves.shapes[i]!, x.stroke?.width ?? 0)) return result("differs");
-          }
-          for (let i = 0; i < page.text.images.length; i++) {
-            const x = page.text.images[i]!;
-            if (!x.fromAnnotation && !x.hidden && !x.throughText && x.alpha > 0 && !graphic(x.kind, x.box, x.clip, moves.images[i]!, 0)) return result("differs");
-          }
-          return result(compared > 0 ? "same" : "skip:none");
+          return { shifted: compared > 0 ? "same" : short > 0 ? "skip:short" : "skip:none", trail };
 
-          /**
-           * 伸ばしたかたまりの跡（決まり 10）：いちばん長く送ったかたまり（跡が、ちょうど整数の画素の行）の、元の上の端
-           * から送った先の上の端までの画素（両端の1行は、縁のぼかしが掛かる：除く）を、帯ごとに、その幅（両端の1列を
-           * 除く）で、編集の前の画の、帯の中ほどの1行と比べる。跡に来たものの所は、比べない
-           */
-          function trailed(a: Image, b: Image): string {
-            if (page.text.chars.some((c) => !c.hidden && c.text.trim() !== "" && textSpacePath(c.font, c.glyph, "glyf") === null)) return "skip:font";
-            const after = editor.page(p);
-            const arrived: Rect[] = [];
+          /** ページ s に載った、いちばん長く送ったものを、送る前の画と比べる。そこで終えるなら、結果の欄の値を返す */
+          function onSheet(s: number): string | null {
+            // このページの上で動いた長さ。0 なら（続きのページの、元と同じ所に来た）、いつもの解像度で、同じ所を比べる
+            const real = longest - lead(s);
+            if (Math.abs(real) > 2e-4 && Math.abs(real) < 0.5) return short++, null;
+            const rows = Math.abs(real) <= 2e-4 ? 0 : Math.round(Math.abs(real)) * Math.sign(real);
+            const dpi = rows === 0 ? DPI : (72 * Math.abs(rows)) / Math.abs(real);
+            const scale = dpi / 72;
+            const at = order.findIndex((x) => x.page === p && x.sheet === s);
+            const a = render(originalPath, password, p, undefined, dpi);
+            const b = at < 0 ? null : render(path, password, at, undefined, dpi);
+            if (!a || !b) return "skip:render";
+            if (b.width !== a.width || b.height !== a.height) return fail(`${what}: the page size changed`), "skip:size";
+            /** 行の枠の画素（左・右・上・下）。move は、行送りの向きに動いた長さ */
+            const pixelsOf = (l: EditableLine, move: number): Rect | null => {
+              if (l.stops.length === 0) return null;
+              const [s0, s1, t0, t1] = [l.stops[0]!, l.stops[l.stops.length - 1]!, l.baseline - l.ascent, l.baseline + l.descent];
+              const corners = [[s0, t0], [s0, t1], [s1, t0], [s1, t1]].map(([s, t]) => PageEditor.point(l, s!, t!));
+              const xs = corners.map((c) => (c[0] + move * n[0] - x0) * scale);
+              const ys = corners.map((c) => (y1 - c[1] - move * n[1]) * scale);
+              return [Math.floor(Math.min(...xs)), Math.ceil(Math.max(...xs)), Math.floor(Math.min(...ys)), Math.ceil(Math.max(...ys))];
+            };
+            // 一緒に動かない行の枠：編集の前と、後（後は、このページに載っているもの。位置は、このページの上のもの）
+            const [foreignBefore, foreignAfter]: [Rect[], Rect[]] = [[], []];
             page.lines.forEach((l, j) => {
               const k = shifts.get(j) ?? 0;
-              const r = inside.has(j) || k === 0 ? null : pixelsOf(l, k);
-              if (r) arrived.push(r);
+              const on = sheetOfLine(j);
+              if (!inside.has(j) && far(k) && on === s) return;
+              const r = pixelsOf(l, 0);
+              if (r) foreignBefore.push(r);
+              const moved = inside.has(j) || on !== s ? null : pixelsOf(l, k - lead(s));
+              if (moved) foreignAfter.push(moved);
             });
             for (const l of now) {
-              const r = pixelsOf(l, 0);
-              if (r) arrived.push(r);
+              const j = after.lines.indexOf(l);
+              const r = (j < 0 ? 0 : after.sheetOf(j)) === s ? pixelsOf(l, -lead(s)) : null;
+              if (r) foreignAfter.push(r);
             }
-            const grown = (box: Box, by: number): Box => [box[0] - by, box[1] - by, box[2] + by, box[3] + by];
-            page.text.shapes.forEach((x, i) => {
-              const half = (x.stroke?.width ?? 0) / 2;
-              const st = moves.stretched.get(i);
-              // 伸ばした図形の、動いた部分（動いた端のいちばん手前から先）の、送った先
-              if (st) arrived.push(boxPixels(grown([x.box[0], x.box[1] - st.k, x.box[2], -st.from - st.k], half)));
-              else if (moves.shapes[i]! !== 0 && inked(x)) arrived.push(boxPixels(shiftBox(grown(x.box, half), moves.shapes[i]!)));
-            });
-            page.text.images.forEach((x, i) => {
-              if (moves.images[i]! !== 0 && !x.hidden) arrived.push(boxPixels(shiftBox(x.box ?? page.bounds, moves.images[i]!)));
-            });
-            const placed = after.annotations();
+            // 一緒に動かない注釈（外観と、表示する側が引く枠の線）
+            const [annotationsBefore, annotationsAfter] = [page.annotations(), after.annotations()];
+            const pairs = pairAnnotations(annotationsBefore, annotationsAfter);
+            const boxPixels = (box: readonly number[]): Rect => [Math.floor((box[0]! - x0) * scale), Math.ceil((box[2]! - x0) * scale), Math.floor((y1 - box[3]!) * scale), Math.ceil((y1 - box[1]!) * scale)];
+            const shiftBox = (box: Box, k: number): Box => [box[0] + k * n[0], box[1] + k * n[1], box[2] + k * n[0], box[3] + k * n[1]];
             annotationShifts(page, after, n).forEach((k, i) => {
-              if (k !== 0 && placed[i]) arrived.push(boxPixels(placed[i]!.box));
+              const to = pairs[i] ?? null;
+              const on = to ? (paging?.annotation(annotationsAfter.indexOf(to)) ?? 0) : 0;
+              if (far(k) && on === s) return;
+              foreignBefore.push(boxPixels(annotationReach(doc, annotationsBefore[i]!)));
+              if (to && on === s) foreignAfter.push(boxPixels(shiftBox(annotationReach(doc, to), -lead(s))));
             });
-            const covered = (x: number, y: number) => arrived.some((r) => x >= r[0] - 1 && x < r[1] + 1 && y >= r[2] - 1 && y < r[3] + 1);
-            let [compared, narrow, other] = [0, 0, 0];
-            for (const m of trails) {
-              if (Math.abs(m.by[0] * n[0] + m.by[1] * n[1] - longest) > 2e-4) {
-                other++;
-                continue;
+            // 地が一様でないもの（画像・シェーディング・模様で塗った図形）で、一緒に動かないもの：その上の行は、
+            // 送った先で地が違う。送らなかったものは、元のページにある。ページの地なら、続きのページにも、同じ所に
+            // ある：そこにあるものとして、その上の行を比べない
+            const picture = (box: Box | null, k: number, on: number) => {
+              if (!box || (far(k) && on === s)) return;
+              foreignBefore.push(boxPixels(box));
+              if (on === s) foreignAfter.push(boxPixels(shiftBox(box, k - lead(s))));
+              else if (on === 0 && k === 0) foreignAfter.push(boxPixels(box));
+            };
+            page.text.images.forEach((x, i) => {
+              if (!x.hidden && x.alpha > 0) picture(clipped(x.box ?? page.bounds, x.clip), moves.images[i]!, moves.sheets.images[i]!);
+            });
+            page.text.shapes.forEach((x, i) => {
+              if (!x.hidden && ((x.fill !== null && x.fill.alpha > 0 && x.fill.color.space === "Pattern") || (x.stroke !== null && x.stroke.alpha > 0 && x.stroke.color.space === "Pattern"))) picture(clipped(x.box, x.clip), moves.shapes[i]!, moves.sheets.shapes[i]!);
+            });
+            const mixed = (list: readonly Rect[], px0: number, px1: number, y: number) => list.some((r) => r[0] < px1 + 1 && r[1] > px0 - 1 && y >= r[2] - 1 && y < r[3] + 1);
+            if (s === 0 && trails.length > 0) trail = trailed(a, b);
+            for (const [li, k] of shifts) {
+              const l = page.lines[li]!;
+              if (!far(k) || sheetOfLine(li) !== s || Math.abs(l.direction[1]) > 1e-9 || l.normal[0] * n[0] + l.normal[1] * n[1] < 0.9999) continue;
+              const rect = pixelsOf(l, 0);
+              if (!rect) continue;
+              const [px0, px1, py0, py1] = [Math.max(0, rect[0]), Math.min(a.width, rect[1]), Math.max(0, rect[2]), Math.min(a.height, rect[3])];
+              if (px1 <= px0 || py1 <= py0 || py0 + rows < 0 || py1 + rows > b.height) continue;
+              for (let y = py0; y < py1; y++) {
+                if (mixed(foreignBefore, px0, px1, y) || mixed(foreignAfter, px0, px1, y + rows)) continue;
+                compared++;
+                const from = a.pixels.subarray((y * a.width + px0) * 3, (y * a.width + px1) * 3);
+                const to = b.pixels.subarray(((y + rows) * b.width + px0) * 3, ((y + rows) * b.width + px1) * 3);
+                if (from.equals(to)) continue;
+                fail(`${what}: a line that was sent on is not drawn as it was: ${JSON.stringify(lineText(l))} (row ${y - py0} of ${py1 - py0}, sent by ${k}${s > 0 ? `, on the page added after the page (${s})` : ""})`);
+                return "differs";
               }
-              const top = Math.min(...m.quad.map((q) => (y1 - q[1]) * scale));
-              const [r0, r1] = [Math.max(0, Math.ceil(top) + 1), Math.min(b.height, Math.floor(top) + rows - 1)];
-              for (const band of m.stretch!.from!) {
-                const xs = band.map((q) => (q[0] - x0) * scale);
-                const ys = band.map((q) => (y1 - q[1]) * scale);
-                const [c0, c1] = [Math.max(0, Math.ceil(Math.min(...xs)) + 1), Math.min(a.width, Math.floor(Math.max(...xs)) - 1)];
-                const [b0, b1] = [Math.min(...ys), Math.max(...ys)];
-                // 画面の映しと同じ：帯が画素 3 つより狭ければ、その1行は取れない
-                if (b1 - b0 < 3) {
-                  narrow++;
+            }
+            // 同じだけ送った図形・画像：見える範囲（線は、太さの半分を足す）の画素
+            const graphic = (kind: string, box: Box | null, clip: Box | null, k: number, on: number, width: number): boolean => {
+              const seen = !box || !far(k) || on !== s ? null : clipped(box, clip);
+              if (!seen) return true;
+              const rect = boxPixels([seen[0] - width / 2, seen[1] - width / 2, seen[2] + width / 2, seen[3] + width / 2]);
+              const [px0, px1, py0, py1] = [Math.max(0, rect[0]), Math.min(a.width, rect[1]), Math.max(0, rect[2]), Math.min(a.height, rect[3])];
+              if (px1 <= px0 || py1 <= py0 || py0 + rows < 0 || py1 + rows > b.height) return true;
+              for (let y = py0; y < py1; y++) {
+                if (mixed(foreignBefore, px0, px1, y) || mixed(foreignAfter, px0, px1, y + rows)) continue;
+                compared++;
+                const from = a.pixels.subarray((y * a.width + px0) * 3, (y * a.width + px1) * 3);
+                const to = b.pixels.subarray(((y + rows) * b.width + px0) * 3, ((y + rows) * b.width + px1) * 3);
+                if (from.equals(to)) continue;
+                fail(`${what}: a ${kind} that was sent on is not drawn as it was: at ${seen.map((v) => +v.toFixed(3)).join(", ")} (row ${y - py0} of ${py1 - py0}, sent by ${k}${s > 0 ? `, on the page added after the page (${s})` : ""})`);
+                return false;
+              }
+              return true;
+            };
+            for (let i = 0; i < page.text.shapes.length; i++) {
+              const x = page.text.shapes[i]!;
+              if (!x.fromAnnotation && inked(x) && !graphic("shape", x.box, x.clip, moves.shapes[i]!, moves.sheets.shapes[i]!, x.stroke?.width ?? 0)) return "differs";
+            }
+            for (let i = 0; i < page.text.images.length; i++) {
+              const x = page.text.images[i]!;
+              if (!x.fromAnnotation && !x.hidden && !x.throughText && x.alpha > 0 && !graphic(x.kind, x.box, x.clip, moves.images[i]!, moves.sheets.images[i]!, 0)) return "differs";
+            }
+            return null;
+
+            /**
+             * 伸ばしたかたまりの跡（決まり 10）：いちばん長く送ったかたまり（跡が、ちょうど整数の画素の行）の、元の上の端
+             * から送った先の上の端までの画素（両端の1行は、縁のぼかしが掛かる：除く）を、帯ごとに、その幅（両端の1列を
+             * 除く）で、編集の前の画の、帯の中ほどの1行と比べる。跡に来たものの所は、比べない
+             */
+            function trailed(a: Image, b: Image): string {
+              if (page.text.chars.some((c) => !c.hidden && c.text.trim() !== "" && textSpacePath(c.font, c.glyph, "glyf") === null)) return "skip:font";
+              const arrived: Rect[] = [];
+              page.lines.forEach((l, j) => {
+                const k = shifts.get(j) ?? 0;
+                const r = inside.has(j) || k === 0 ? null : pixelsOf(l, k);
+                if (r) arrived.push(r);
+              });
+              for (const l of now) {
+                const r = pixelsOf(l, 0);
+                if (r) arrived.push(r);
+              }
+              const grown = (box: Box, by: number): Box => [box[0] - by, box[1] - by, box[2] + by, box[3] + by];
+              page.text.shapes.forEach((x, i) => {
+                const half = (x.stroke?.width ?? 0) / 2;
+                const st = moves.stretched.get(i);
+                // 伸ばした図形の、動いた部分（動いた端のいちばん手前から先）の、送った先
+                if (st) arrived.push(boxPixels(grown([x.box[0], x.box[1] - st.k, x.box[2], -st.from - st.k], half)));
+                else if (moves.shapes[i]! !== 0 && inked(x)) arrived.push(boxPixels(shiftBox(grown(x.box, half), moves.shapes[i]!)));
+              });
+              page.text.images.forEach((x, i) => {
+                if (moves.images[i]! !== 0 && !x.hidden) arrived.push(boxPixels(shiftBox(x.box ?? page.bounds, moves.images[i]!)));
+              });
+              const placed = after.annotations();
+              annotationShifts(page, after, n).forEach((k, i) => {
+                if (k !== 0 && placed[i]) arrived.push(boxPixels(placed[i]!.box));
+              });
+              const covered = (x: number, y: number) => arrived.some((r) => x >= r[0] - 1 && x < r[1] + 1 && y >= r[2] - 1 && y < r[3] + 1);
+              let [compared, narrow, other] = [0, 0, 0];
+              for (const m of trails) {
+                if (Math.abs(m.by[0] * n[0] + m.by[1] * n[1] - longest) > 2e-4) {
+                  other++;
                   continue;
                 }
-                const from = Math.floor((b0 + b1) / 2);
-                if (from < 0 || from >= a.height) continue;
-                for (let y = r0; y < r1; y++) {
-                  for (let x = c0; x < c1; x++) {
-                    if (covered(x, y)) continue;
-                    compared++;
-                    const [i, j] = [(from * a.width + x) * 3, (y * b.width + x) * 3];
-                    if (a.pixels[i] === b.pixels[j] && a.pixels[i + 1] === b.pixels[j + 1] && a.pixels[i + 2] === b.pixels[j + 2]) continue;
-                    fail(`${what}: where a stretched block was sent from, the page does not show the band it was told to: pixel ${x}, ${y} (row ${y - r0} of ${r1 - r0}; the band's row ${from}, of ${b0.toFixed(1)} to ${b1.toFixed(1)}; sent by ${longest})`);
-                    return "differs";
+                const top = Math.min(...m.quad.map((q) => (y1 - q[1]) * scale));
+                const [r0, r1] = [Math.max(0, Math.ceil(top) + 1), Math.min(b.height, Math.floor(top) + rows - 1)];
+                for (const band of m.stretch!.from!) {
+                  const xs = band.map((q) => (q[0] - x0) * scale);
+                  const ys = band.map((q) => (y1 - q[1]) * scale);
+                  const [c0, c1] = [Math.max(0, Math.ceil(Math.min(...xs)) + 1), Math.min(a.width, Math.floor(Math.max(...xs)) - 1)];
+                  const [b0, b1] = [Math.min(...ys), Math.max(...ys)];
+                  // 画面の映しと同じ：帯が画素 3 つより狭ければ、その1行は取れない
+                  if (b1 - b0 < 3) {
+                    narrow++;
+                    continue;
+                  }
+                  const from = Math.floor((b0 + b1) / 2);
+                  if (from < 0 || from >= a.height) continue;
+                  for (let y = r0; y < r1; y++) {
+                    for (let x = c0; x < c1; x++) {
+                      if (covered(x, y)) continue;
+                      compared++;
+                      const [i, j] = [(from * a.width + x) * 3, (y * b.width + x) * 3];
+                      if (a.pixels[i] === b.pixels[j] && a.pixels[i + 1] === b.pixels[j + 1] && a.pixels[i + 2] === b.pixels[j + 2]) continue;
+                      fail(`${what}: where a stretched block was sent from, the page does not show the band it was told to: pixel ${x}, ${y} (row ${y - r0} of ${r1 - r0}; the band's row ${from}, of ${b0.toFixed(1)} to ${b1.toFixed(1)}; sent by ${longest})`);
+                      return "differs";
+                    }
                   }
                 }
               }
+              return compared > 0 ? "same" : narrow > 0 ? "skip:narrow" : other > 0 ? "skip:tier" : "skip:none";
             }
-            return compared > 0 ? "same" : narrow > 0 ? "skip:narrow" : other > 0 ? "skip:tier" : "skip:none";
           }
         }
       }
