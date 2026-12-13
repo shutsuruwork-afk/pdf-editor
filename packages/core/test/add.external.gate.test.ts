@@ -97,3 +97,46 @@ describe("page additions in independent readers", () => {
     }
   }, 60_000);
 });
+
+// 角を順に赤、緑、青、黄にした撮影方向の標本。JPEG はこのテスト用に生成したもの。
+const corners = Buffer.from(
+  "/9j/4AAQSkZJRgABAQAAAQABAAD/4gHYSUNDX1BST0ZJTEUAAQEAAAHIAAAAAAQwAABtbnRyUkdCIFhZWiAH4AABAAEAAAAAAABhY3NwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAA9tYAAQAAAADTLQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAlkZXNjAAAA8AAAACRyWFlaAAABFAAAABRnWFlaAAABKAAAABRiWFlaAAABPAAAABR3dHB0AAABUAAAABRyVFJDAAABZAAAAChnVFJDAAABZAAAAChiVFJDAAABZAAAAChjcHJ0AAABjAAAADxtbHVjAAAAAAAAAAEAAAAMZW5VUwAAAAgAAAAcAHMAUgBHAEJYWVogAAAAAAAAb6IAADj1AAADkFhZWiAAAAAAAABimQAAt4UAABjaWFlaIAAAAAAAACSgAAAPhAAAts9YWVogAAAAAAAA9tYAAQAAAADTLXBhcmEAAAAAAAQAAAACZmYAAPKnAAANWQAAE9AAAApbAAAAAAAAAABtbHVjAAAAAAAAAAEAAAAMZW5VUwAAACAAAAAcAEcAbwBvAGcAbABlACAASQBuAGMALgAgADIAMAAxADb/2wBDAAIBAQEBAQIBAQECAgICAgQDAgICAgUEBAMEBgUGBgYFBgYGBwkIBgcJBwYGCAsICQoKCgoKBggLDAsKDAkKCgr/2wBDAQICAgICAgUDAwUKBwYHCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgr/wAARCAAgAEADASIAAhEBAxEB/8QAFgABAQEAAAAAAAAAAAAAAAAAAAgK/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/EABgBAQADAQAAAAAAAAAAAAAAAAAICQoH/8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAwDAQACEQMRAD8Ak8Bw9dgAAswAZCwAEFgL5EzAAGhgBj/TQAAf/9k=", "base64",
+);
+function photo(orientation: number): Uint8Array {
+  // APP1、Exif、little endian TIFF、IFD0 に Orientation だけ。
+  const app = Buffer.from("ffe1002245786966000049492a0008000000010012010300010000000000000000000000", "hex");
+  app.writeUInt16LE(orientation, 28);
+  return Buffer.concat([corners.subarray(0, 2), app, corners.subarray(2)]);
+}
+function cornerColor(img: Image, x: number, y: number): string {
+  const i = (Math.floor(200 * 2 - 2 * y) * img.width + Math.floor(2 * x)) * 3;
+  const [r, g, b] = [img.pixels[i]!, img.pixels[i + 1]!, img.pixels[i + 2]!];
+  return r > 180 && g > 180 && b < 90 ? "Y" :
+    r > 180 && g < 90 && b < 90 ? "R" :
+      r < 90 && g > 160 && b < 140 ? "G" :
+        r < 90 && g < 110 && b > 180 ? "B" : "?";
+}
+
+it("honors all eight camera orientations without sharing the camera metadata", () => {
+  const expected = ["RGBY", "GRYB", "YBGR", "BYRG", "RBGY", "BRYG", "YGBR", "GYRB"];
+  const items = expected.map((_, i) => ({
+    kind: "image" as const, bytes: photo(i + 1), x: 6 + i % 4 * 48, y: i < 4 ? 130 : 70,
+    width: i < 4 ? 40 : 20, height: i < 4 ? 20 : 40,
+  }));
+  const result = rewriteWithAdditions(PdfDocument.load(original(0)), [{ page: 0, items }]);
+  if (!result.ok) throw Error(result.message);
+  expect(Buffer.from(result.bytes).includes("Exif")).toBe(false);
+  const dir = mkdtempSync(join(tmpdir(), "add-camera-"));
+  try {
+    const path = join(dir, "photo.pdf");
+    writeFileSync(path, result.bytes);
+    execFileSync("qpdf", ["--check", path]);
+    for (const img of render(path)) {
+      expect(items.map(({ x, y, width, height }) =>
+        [[1, 3], [3, 3], [1, 1], [3, 1]].map(([u, v]) => cornerColor(img, x + width * u! / 4, y + height * v! / 4)).join(""),
+      )).toEqual(expected);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 60_000);
