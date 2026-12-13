@@ -18,7 +18,7 @@ export interface Pending {
 export interface View {
   current?: Snapshot;
   pending?: Pending;
-  previous?: { diff: AuthorDiff; source: Pending["source"] };
+  previous?: { from: Snapshot["model"]; diff: AuthorDiff; source: Pending["source"] };
   busy?: string;
   issue?: AuthorIssue;
   status?: string;
@@ -150,7 +150,11 @@ export class Studio {
     this.clearAccess();
     this.set({draft:true,grant:undefined,range:undefined,status:undefined,issue:undefined});
   }
-  resetDraft() { this.resetInput(); }
+  resetDraft() {
+    if (this.state.busy || this.state.pending) return;
+    this.clearAccess();
+    this.set({ draft:false, grant:undefined, editEpoch:this.state.editEpoch+1, issue:undefined, status:undefined });
+  }
   rename(name: string) { this.set({name}); }
   drawer(drawer: View["drawer"]) { this.set({drawer}); }
   page(page: number) {
@@ -226,7 +230,7 @@ export class Studio {
     this.clearAccess();
     this.set({
       current, pending:undefined, grant:undefined, issue:undefined, changed:true,
-      previous: p ? {diff:p.next.diff,source:p.source} : undefined,
+      previous: p ? {from:this.state.current!.model,diff:p.next.diff,source:p.source} : undefined,
       selected:focus ? [focus] : [], page:location(current,focus,diff?.pages[0] ?? page),
       range:undefined, area:undefined, newKind: current.model.blocks.length ? undefined : "paragraph",
       draft:false, before:false, drawer:null, panel:"write", receipt:undefined, editEpoch:editEpoch+1,
