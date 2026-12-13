@@ -27,7 +27,17 @@ export interface AddedText {
   color?: AddColor;
 }
 
-export type PageAddition = AddedStroke | AddedText;
+/** PNG・JPEG。向きを反映した画像を、左下 (x, y) の指定した幅・高さに置く。 */
+export interface AddedImage {
+  kind: "image";
+  bytes: Uint8Array;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export type PageAddition = AddedStroke | AddedText | AddedImage;
 
 export interface PageAdditions {
   /** 先頭は 0。 */
@@ -44,7 +54,7 @@ export interface AddedArea {
 
 export type AdditionFailure = {
   ok: false;
-  reason: "locked" | "signed" | "permission" | "page" | "bounds" | "input" | "content" | "font" | "glyph" | "license" | "rewrite";
+  reason: "locked" | "signed" | "permission" | "page" | "bounds" | "input" | "content" | "image" | "font" | "glyph" | "license" | "rewrite";
   message: string;
 };
 export type AdditionResult = AdditionFailure | { ok: true; areas: AddedArea[] };

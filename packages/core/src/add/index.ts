@@ -4,12 +4,14 @@ import { PdfDict } from "../objects";
 import { fits, overlay, visible } from "./page";
 import { checkDocument } from "./permissions";
 import { CannotAdd, check, strokes, type Painted } from "./primitives";
+import { imageMark, type ImageCache } from "./image";
 import { fontsFor, textMark } from "./text";
 import type { AddedArea, AdditionOutput, AdditionResult, PageAddition, PageAdditions } from "./types";
 
 export type * from "./types";
 
-function paint(item: PageAddition, fonts: ReturnType<typeof fontsFor>): Painted {
+function paint(doc: PdfDocument, item: PageAddition, fonts: ReturnType<typeof fontsFor>, images: ImageCache): Painted {
+  if (item?.kind === "image") return { kind: item.kind, mark: imageMark(doc, item, images) };
   if (item?.kind === "text") return { kind: item.kind, mark: textMark(item, fonts.get(item)!) };
   check(item && item.kind === "stroke", "対応していない書き足しです。");
   return { kind: item.kind, mark: strokes(item.paths, item.width, item.color) };
@@ -29,6 +31,7 @@ function apply(doc: PdfDocument, requests: readonly PageAdditions[]): AddedArea[
   check(groups.size, "書き足すページがありません。");
   check(doc.mayModify, "本文の変更が許可されていません。", "permission");
   const fonts = fontsFor(doc, groups.values());
+  const images: ImageCache = new Map();
   const areas: AddedArea[] = [];
   for (const [page, items] of groups) {
     const { ref, dict } = pages[page]!;
@@ -37,7 +40,7 @@ function apply(doc: PdfDocument, requests: readonly PageAdditions[]): AddedArea[
     const bounds = visible(doc, dict);
     const marks: Painted[] = [];
     for (const item of items) {
-      const entry = paint(item, fonts);
+      const entry = paint(doc, item, fonts, images);
       check(fits(entry.mark.bounds, bounds), "書き足しがページの表示範囲に収まりません。", "bounds");
       areas.push({ page, kind: entry.kind, bounds: entry.mark.bounds });
       marks.push(entry);
