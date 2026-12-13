@@ -71,42 +71,58 @@ export const PageStrip=memo(function PageStrip({doc,studio,current,jumpKey,disab
     size.observe(el);
     return ()=>size.disconnect();
   },[current,jumpKey,doc.revision]);
-  const jump=(page:number,close:boolean)=>{
+  const changed=useMemo(()=>new Set(review),[review]);
+  return <nav className="folio-strip" aria-label="ページ一覧" ref={root}>
+    {Array.from({length:pages},(_,i)=>{
+      const page=i+1;
+      return <Card key={page} page={page} pages={pages} studio={studio} ratio={sheet.width/sheet.height}
+        current={current===page} changed={changed.has(page)} cut={review?undefined:breaks.get(page)}
+        revision={near.has(page)?doc.revision:undefined} disabled={disabled} selecting={selecting}/>;
+    })}
+  </nav>;
+});
+
+type CardProps=Pick<StripProps,"studio"|"disabled"|"selecting">&{
+  page:number;
+  pages:number;
+  ratio:number;
+  current:boolean;
+  changed:boolean;
+  cut:string|undefined;
+  revision:string|undefined;
+};
+
+// Keep every destination keyboard-addressable without rebuilding hundreds
+// of identical controls (or painting all those pages) on each scroll.
+const Card=memo(function Card({page,pages,ratio,current,changed,cut,studio,disabled,selecting,revision}:CardProps){
+  const label=page+"ページを表示"+(changed?"（変更あり）":"");
+  function go(){
     if(disabled)return;
     studio.page(page);
-    if(close&&studio.get().drawer==="list")studio.drawer(null);
-  };
-  function key(e:KeyboardEvent<HTMLButtonElement>,page:number){
+    if(studio.get().drawer==="list")studio.drawer(null);
+  }
+  function key(e:KeyboardEvent<HTMLButtonElement>){
     const to=e.key==="Home"?1:e.key==="End"?pages:
       e.key==="ArrowUp"||e.key==="PageUp"?Math.max(1,page-1):
       e.key==="ArrowDown"||e.key==="PageDown"?Math.min(pages,page+1):null;
     if(to===null || e.altKey || e.metaKey || e.ctrlKey)return;
     e.preventDefault();
-    jump(to,false);
-    root.current?.children[to-1]?.querySelector<HTMLElement>(".folio-pick")?.focus({preventScroll:true});
+    const slots=e.currentTarget.closest("nav")?.children;
+    studio.page(to);
+    slots?.[to-1]?.querySelector<HTMLElement>(".folio-pick")?.focus({preventScroll:true});
   }
-  const ratio=sheet.width/sheet.height;
-  const style={width:Math.min(148,206*ratio),aspectRatio:String(ratio)};
-  return <nav className="folio-strip" aria-label="ページ一覧" ref={root}>
-    {Array.from({length:pages},(_,i)=>{
-      const page=i+1,changed=review?.includes(page);
-      const cut=breaks.get(page);
-      const label=page+"ページを表示"+(changed?"（変更あり）":"");
-      return <div key={page} className="folio-thumb" data-preview={page}>
-        <div className="folio-mini" style={style}>
-          {near.has(page)&&<Mini key={doc.revision} page={page} revision={doc.revision}/>}
-        </div>
-        <button type="button" className="folio-pick" aria-label={label} title={label}
-          disabled={disabled} aria-current={current===page?"page":undefined}
-          tabIndex={current===page?0:-1}
-          onClick={()=>jump(page,true)} onKeyDown={e=>key(e,page)}>
-          <span className="folio-page-no">{page}</span>
-          {changed&&<span className="folio-delta">変更</span>}
-        </button>
-        {cut&&!review&&<Tool className="folio-cut" label={page+"ページの直前の改ページを編集"}
-          disabled={disabled} onClick={()=>studio.select(cut,selecting,!selecting,undefined,page)}>
-          <Icon name="break" size={14}/></Tool>}
-      </div>;
-    })}
-  </nav>;
+  return <div className="folio-thumb" data-preview={page}>
+    <div className="folio-mini" style={{width:Math.min(148,206*ratio),aspectRatio:String(ratio)}}>
+      {revision&&<Mini key={revision} page={page} revision={revision}/>}
+    </div>
+    <button type="button" className="folio-pick" aria-label={label} title={label}
+      disabled={disabled} aria-current={current?"page":undefined}
+      tabIndex={current?0:-1} onClick={go} onKeyDown={key}>
+      <span className="folio-page-no">{page}</span>
+      {changed&&<span className="folio-delta">変更</span>}
+    </button>
+    {cut&&(revision||current)&&<Tool className="folio-cut" label={page+"ページの直前の改ページを編集"}
+      tabIndex={current?0:-1} disabled={disabled} onClick={()=>studio.select(cut,selecting,!selecting,undefined,page)}>
+      <Icon name="break" size={14}/></Tool>}
+  </div>;
 });
