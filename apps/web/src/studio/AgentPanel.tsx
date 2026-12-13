@@ -148,6 +148,8 @@ function Request({studio,s}:Props){
         </details>
       </div>
     </>}
+    {current.model.blocks.length>1&&<Tool icon="check" disabled={!!s.busy} onClick={()=>studio.pickMany(!s.multiple)}>
+      {s.multiple?"複数選択を終える":"紙面で複数選択"}</Tool>}
     <Tool icon="mark" disabled={!!s.busy} onClick={()=>studio.mark()}>用紙に枠を描いて指定</Tool>
     <Coordinates key={s.page} studio={studio} s={s}/>
     <fieldset className="folio-mode"><legend>受け取り方</legend>

@@ -36,6 +36,8 @@ export interface View {
   receipt?: string;
   grant?: Grant;
   marking: boolean;
+  multiple: boolean;
+  jump: number;
   drawer: "list" | "inspector" | null;
   before: boolean;
   rendered?: string;
@@ -84,7 +86,7 @@ export class Studio {
   private api?: ProposalAPI;
   private state: View = {
     name: "無題", page:1, panel:"write", selected:[], drawer:null, editEpoch:0,
-    changed:false, draft:false, marking:false, before:false,
+    changed:false, draft:false, marking:false, multiple:false, jump:0, before:false,
   };
   get = () => this.state;
   subscribe = (listener: () => void) => {
@@ -148,7 +150,7 @@ export class Studio {
     const s = this.state;
     if (s.busy || s.pending || !s.current || (s.draft && !confirm("反映していない入力を破棄しますか？"))) return false;
     this.clearAccess();
-    this.set({draft:false, grant:undefined, editEpoch:s.editEpoch+1, focus:undefined, range:undefined, issue:undefined, status:undefined, marking:false});
+    this.set({draft:false, grant:undefined, editEpoch:s.editEpoch+1, focus:undefined, range:undefined, issue:undefined, status:undefined, marking:false, multiple:false});
     return true;
   }
   /** Revoke synchronously even while an input method is composing text. */
@@ -164,30 +166,37 @@ export class Studio {
   }
   rename(name: string) { this.set({name}); }
   drawer(drawer: View["drawer"]) { this.set({drawer}); }
-  page(page: number) {
+  page(page: number, scrolling=false) {
     const s = this.state;
     const target = shown(s);
     if (!target || page < 1 || page > target.layout.pages || !Number.isInteger(page) || s.busy) return;
-    this.set({page});
+    if (!scrolling || page!==s.page) this.set({page,jump:s.jump+(scrolling?0:1)});
   }
   painted(key: string) {
     const s = this.state;
     if (key === viewKey(shown(s)?.revision ?? "",s.page)) this.set({rendered:key});
   }
-  select(id: string, multi = false, open = true, focus?: AuthorMatch) {
+  /** Multiple selection changes only the scope, never the document. */
+  pickMany(start:boolean) {
+    if(!this.resetInput())return;
+    this.set({multiple:start,area:undefined,selected:start?[]:this.state.selected,
+      panel:"assistant",newKind:undefined,drawer:start?null:"inspector"});
+  }
+  select(id: string, multi = false, open = true, focus?: AuthorMatch, sheet?:number) {
+    const picking=this.state.multiple && multi;
     if (!this.resetInput()) return;
     const { selected, current, page } = this.state;
     const ids = multi ? (selected.includes(id) ? selected.filter(n => n!==id) : [...selected,id]) : [id];
     const fields=id.startsWith("@");
-    const part=focus && !multi ? current!.layout.parts.find(p=>p.id===id) : undefined;
+    const part=focus||sheet ? current!.layout.parts.find(p=>p.id===id) : undefined;
     const row=part?.kind==="table" ? focus?.key.split("/")[0] : undefined;
-    const hit=row ? part?.fragments.find(f=>f.rows?.includes(row)) : undefined;
+    const hit=row ? part?.fragments.find(f=>f.rows?.includes(row)) : part?.fragments.find(f=>f.page===sheet);
     if (fields) {
       this.set({focus,area:undefined,newKind:undefined,panel:"page",drawer:"inspector"});
       return;
     }
     this.set({
-      focus:multi?undefined:focus, page:hit?.page ?? location(current!, id, page), area:undefined, selected:ids, newKind:undefined,
+      multiple:picking, focus:multi?undefined:focus, page:hit?.page ?? location(current!, id, page), area:undefined, selected:ids, newKind:undefined,
       panel:multi ? "assistant" : "write", drawer:open ? "inspector" : this.state.drawer,
     });
   }
@@ -197,7 +206,7 @@ export class Studio {
   }
   panel(panel: Panel) {
     if (this.state.panel !== panel && !this.resetInput()) return;
-    this.set({panel, drawer:"inspector"});
+    this.set({panel, multiple:false, drawer:"inspector"});
   }
   mark() {
     if (this.state.marking) { this.set({marking:false}); return; }
@@ -263,7 +272,7 @@ export class Studio {
       previous: p ? {from:this.state.current!.model,diff:p.next.diff,source:p.source} : undefined,
       selected:focus ? [focus] : [], page:location(current,focus,diff?.pages[0] ?? page),
       focus:undefined, range:undefined, area:undefined, newKind: current.model.blocks.length ? undefined : "paragraph",
-      draft:false, before:false, drawer:null, panel:"write", receipt:undefined, editEpoch:editEpoch+1,
+      draft:false, multiple:false, before:false, drawer:null, panel:"write", receipt:undefined, editEpoch:editEpoch+1,
       status:p ? (p.source==="agent" ? "提案を一括反映しました。" : "反映しました。") : "履歴を反映しました。",
     });
   }
@@ -356,7 +365,7 @@ export class Studio {
       });
       Object.defineProperty(window,"pdfEditorProposal",{value:api,configurable:true});
       this.api = api;
-      this.set({grant:g,issue:undefined,status:"このタブで一度だけ提案を受け取れます。"});
+      this.set({multiple:false,grant:g,issue:undefined,status:"このタブで一度だけ提案を受け取れます。"});
       this.expiry = window.setTimeout(() => this.revoke("許可が切れました。"), Math.max(1,g.expiresAt-Date.now()));
     } catch (e) { this.warn(e); }
   }
