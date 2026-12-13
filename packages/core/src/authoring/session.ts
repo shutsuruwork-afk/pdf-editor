@@ -40,8 +40,10 @@ function diff(a: Compiled, b: Compiled, moves: string[]): AuthorDiff {
     if (JSON.stringify(left.get(k))!==JSON.stringify(right.get(k))) delta.changed.push(k);
     else if (visuals.get(k)!==output.get(k) && !delta.moved.includes(k)) delta.reflowed.push(k);
   }
+  const sheet=a.plan.layout.sheet, target=b.plan.layout.sheet;
+  const resized=sheet.width!==target.width || sheet.height!==target.height;
   for (let i=0;i<Math.max(a.plan.pages.length,b.plan.pages.length);i++) {
-    if (JSON.stringify(a.plan.pages[i])!==JSON.stringify(b.plan.pages[i])) delta.pages.push(i+1);
+    if (resized || JSON.stringify(a.plan.pages[i])!==JSON.stringify(b.plan.pages[i])) delta.pages.push(i+1);
   }
   return delta;
 }
@@ -131,10 +133,14 @@ export class AuthorSession {
   measure(block: AuthorBlock,width: number): AuthorResult<AuthorMeasurement> {
     return attempt(()=>{
       number(width,1,4000,"列幅");
-      const { styles }=this.current.state.model;
-      const m=initialize({blocks:[block],...(styles && {styles})}).model;
+      const { styles,blocks }=this.current.state.model;
+      const source=copy(block);
+      const headings=source?.kind==="contents" ? blocks.filter(b=>b.kind==="heading") : [];
+      const m=initialize({blocks:[...headings,source],...(styles && {styles})}).model;
       const t=prepare(blank(),m,this.lib.fonts);
-      const g=units(m,m.blocks[0]!,t,this.lib,width,this.current.plan.layout.scale,new Map());
+      const {parts,scale}=this.current.plan.layout;
+      const targets=new Map(parts.map(p=>[p.id,p.fragments[0]!.page]));
+      const g=units(m,m.blocks.at(-1)!,t,this.lib,width,scale,targets);
       const height=g.units.reduce((n,u)=>n+u.h,2*g.padding+(g.head?.h??0));
       const lines=g.units.reduce((n,u)=>n+(u.lines??0),g.head?.lines??0);
       return {width,height,lines,heightMm:height*25.4/72,before:g.style.before,after:g.style.after};
