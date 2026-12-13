@@ -88,8 +88,8 @@ export type AuthorOperation =
   | { op: "cell"; id: string; row: string; column: string; value: string | number }
   | { op: "rows"; id: string; rows: AuthorRow[]; append?: boolean }
   | { op: "style"; name: string; fields: TypeStyle }
-  | { op: "paper"; fields: Paper }
-  | { op: "title"; text: string };
+  | { op: "paper"; fields: { [K in keyof Paper]?: Paper[K] | null } }
+  | { op: "title"; text: string | null };
 
 export interface AuthorBatch {
   /** Exact revision read by the client, not just an edit counter. */
