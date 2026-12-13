@@ -5,6 +5,7 @@ import { findStartxref, readXrefSection } from "../xref";
 import { fields, remainder } from "./fields";
 import { content, checkPositions } from "./content";
 import { Scan } from "./graph";
+import { metadata } from "./metadata";
 import type { RemovalAudit, RemovalLocation, TextRemoval } from "./report";
 export type { RemovalArea, RemovalAudit, RemovalDoubt, RemovalLocation, TextRemoval } from "./report";
 
@@ -12,6 +13,7 @@ function inspect(doc: PdfDocument, removed: readonly TextRemoval[]): Scan {
   const scan = new Scan(doc, removed);
   fields(scan);
   content(scan);
+  metadata(scan);
   remainder(scan);
   return scan;
 }
