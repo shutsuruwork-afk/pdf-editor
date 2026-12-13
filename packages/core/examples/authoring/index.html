@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-SCRIPT_HASH' blob:; style-src 'unsafe-inline'; font-src data: blob:; worker-src blob:; img-src data: blob:; object-src 'none'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>文書工房 | 手元で PDF を組む</title>
+<style>
+:root{color-scheme:light;--ink:#192f37;--sea:#0d625f;--line:#d9e2df;--sand:#f2f3ef;--hint:#5d716d;--hot:#ae442e}
+*{box-sizing:border-box}
+body{margin:0;background:var(--sand);font:14px/1.65 system-ui,"Hiragino Sans",sans-serif;color:var(--ink)}
+button,input,select,textarea{font:inherit;color:inherit}
+button,select,.open{border:1px solid var(--line);border-radius:8px;background:white;cursor:pointer;padding:.55em .85em;line-height:1.5}
+button:hover:not(:disabled),.open:hover{background:#e5f1ee}
+button:disabled{opacity:.4;cursor:default}
+button.primary{background:var(--sea);color:white;border-color:var(--sea)}
+button.primary:hover:not(:disabled){background:#0a4643}
+button:focus-visible,select:focus-visible,textarea:focus-visible,.open:focus-within{outline:3px solid #da9c43;outline-offset:2px}
+header,.tools,.group,.tabs{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+header{padding:13px clamp(14px,3vw,50px);background:white;border-bottom:1px solid var(--line);justify-content:space-between}
+h1{display:flex;align-items:center;gap:12px;margin:0;font-size:18px;letter-spacing:.1em}
+h1 svg{width:33px;height:33px}
+h1 small{font-size:11px;letter-spacing:.04em;font-weight:500;color:var(--hint)}
+main{margin:auto;max-width:1540px;display:grid;grid-template-columns:minmax(0,1fr) minmax(320px,370px);min-height:calc(100dvh - 67px)}
+section,aside{min-width:0}
+section{padding:16px clamp(14px,3vw,44px) 40px}
+aside{padding:23px 25px;background:white;border-left:1px solid var(--line)}
+.tools{justify-content:space-between;margin-bottom:16px;min-height:38px}
+.tools output{font-variant-numeric:tabular-nums;min-width:48px;text-align:center}
+#version{font-size:12px;letter-spacing:.07em;color:var(--sea)}
+#paper{position:relative;max-width:680px;background:white;margin:auto;box-shadow:0 4px 20px #18333d20}
+canvas{display:block;width:100%;height:auto;cursor:crosshair}
+#guide{position:absolute;pointer-events:none;border:1.5px solid #0b8075;background:#0b80750a;box-shadow:0 0 0 2px #ffffff99}
+.tabs{border-bottom:1px solid var(--line);margin:0 0 18px;gap:18px}
+.tabs button{border:none;border-radius:0;background:none;padding:7px 0 11px;border-bottom:3px solid transparent;color:var(--hint)}
+.tabs button[aria-pressed=true]{color:var(--sea);font-weight:700;border-color:var(--sea)}
+label:not(.open){display:block;font-weight:600;margin:14px 0 6px;font-size:13px}
+select,textarea{width:100%;max-width:100%;display:block}
+textarea{border:1px solid #b9c9c6;border-radius:8px;background:#fafbf9;padding:12px;resize:vertical;min-height:7em;line-height:1.65}
+#json{font:12px/1.5 ui-monospace,monospace;min-height:255px;overflow-wrap:anywhere}
+p{margin:10px 0 14px}
+.help,.small,details{font-size:12px;color:var(--hint);line-height:1.75}
+.small{margin:10px 0}
+#message{border-left:3px solid var(--sea);background:#edf5f0;margin:14px 0 10px;padding:12px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px}
+#message.error{background:#fff2e7;color:#783124;border-color:var(--hot)}
+#approve{border:1px solid #e8bd90;background:#fff7e9;border-radius:9px;margin:14px 0;padding:12px}
+#approve ul{list-style:none;padding:0;margin:5px 0 10px;font-size:12px;overflow-wrap:anywhere}
+#approve label{font-weight:400}
+#approve li{margin-bottom:5px}
+#approve .sample{border-left:2px solid #ce9c61;padding-left:9px;white-space:pre-wrap}
+#approve details{margin:10px 0;padding:6px 0}
+#payload{white-space:pre-wrap;overflow-wrap:anywhere;max-height:28vh;overflow:auto}
+#propose{display:block;width:100%;margin:16px 0 4px}
+#wait{color:var(--hot);font-size:12px}
+details{margin-top:20px;border-top:1px solid var(--line);padding-top:12px}
+details pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:240px;overflow:auto}
+summary{cursor:pointer}
+#open{width:1px;height:1px;position:absolute;clip-path:inset(50%)}
+[hidden]{display:none!important}
+@media(max-width:760px){
+ main{grid-template-columns:1fr} section{padding-bottom:18px} aside{border-left:0;border-top:1px solid var(--line);padding:18px}
+ header{padding:12px;gap:11px} h1{width:100%} h1 small{margin-left:auto}
+ .group{gap:5px}header button,header .open{font-size:12px;padding:8px}
+ button,select,.open{min-height:39px}textarea{font-size:16px}#paper{max-width: min(100%, 46vh)}
+ .tools{margin-bottom:10px}#version{font-size:11px}
+}
+</style>
+</head>
+<body>
+<header>
+<h1><svg viewBox="0 0 38 38" aria-hidden="true"><rect width="38" height="38" fill="#0d625f" rx="10"/><path d="M10 8h12l6 6v16H10z" fill="#f4efe3"/><path d="M22 8v7h6M14 19h10M14 23h7" fill="none" stroke="#0d625f" stroke-width="2"/></svg>文書工房 <small>ローカル版 ・ 接続不要</small></h1>
+<div class="group">
+<button id="new">新規</button><button id="sample">見本</button>
+<label class="open">開く<input type="file" id="open" accept=".pdf,.json"></label>
+<button id="save" class="primary">編集用に保存</button><button id="publish">配布用</button>
+</div>
+</header>
+<main>
+<section aria-label="PDFの表示">
+<div class="tools"><div class="group"><button id="prev" aria-label="前のページ">←</button><output id="count"></output><button id="next" aria-label="次のページ">→</button></div><span id="wait" role="status"></span><span id="version"></span></div>
+<div id="paper"><canvas id="canvas" aria-label="部品をクリックして選択"></canvas><div id="guide" hidden></div></div>
+</section>
+<aside>
+<div class="tools"><div class="group"><button id="undo">元に戻す</button><button id="redo">やり直す</button></div><button id="verify">検査</button></div>
+<div id="editing"><div class="tabs"><button id="text-tab" aria-pressed="true">本文</button><button id="ops-tab" aria-pressed="false">一括操作</button></div>
+<div id="text-panel">
+<label for="part">部品</label><select id="part"><option value="">末尾に追加</option></select>
+<p class="small" id="position"></p>
+<label for="kind">種類</label><select id="kind"><option value="paragraph">段落</option><option value="heading">見出し</option><option value="equation">数式</option><option value="break">改ページ</option></select>
+<label for="body">内容</label><textarea id="body" rows="5" placeholder="ここに文章を入力"></textarea>
+<p class="help">紙面をクリックするか、一覧で部品を選べます。表や画像の変更は「一括操作」で扱います。</p>
+</div>
+<div id="ops-panel" hidden>
+<label for="json">操作の配列（JSON）</label><textarea spellcheck="false" rows="12" id="json"></textarea>
+<p class="help">一度に下見し、まとめて元に戻せます。古い版への変更は自動で止まります。</p>
+<button id="example">末尾に注記を足す例</button>
+</div>
+<button class="primary" id="propose">変更を下見</button></div>
+<div id="message" role="status"></div>
+<div id="approve" hidden>
+<strong>下見中 ・ まだ未反映です</strong><ul id="diff"></ul>
+<details id="batch"><summary>操作をすべて確認</summary><pre id="payload"></pre></details>
+<label id="consent" hidden><input type="checkbox" id="ack"> 読みやすさを確認しました</label>
+<div class="group"><button class="primary" id="accept">まとめて反映</button><button id="cancel">取り消す</button></div>
+</div>
+<details><summary>この検証例について</summary>
+<p>紙面と保存は共通の原稿から作ります。新規は白紙です。「見本」または編集用PDF、画像素材のない原稿JSONも使えます。一般のPDFは既存エディタで扱ってください。</p>
+<p>配布用には再編集用の原稿がありません。変更と履歴はこのタブ内だけに残ります。保存前に閉じないでください。</p>
+<p>同じタブのプログラムから window.localAuthor を呼べます。外部のAIサービスや他のタブとは接続しません。</p>
+<details><summary>同梱書体の使用条件</summary><pre id="licenses"></pre></details>
+</details>
+</aside></main>
+<script type="application/json" id="assets">LOCAL_ASSETS</script>
+<script type="module">LOCAL_SCRIPT</script>
+</body></html>
