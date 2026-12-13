@@ -13,3 +13,4 @@ export * from "./content";
 export * from "./font";
 export * from "./text";
 export * from "./edit";
+export * from "./add";

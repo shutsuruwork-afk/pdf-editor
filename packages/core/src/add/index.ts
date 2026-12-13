@@ -1,0 +1,78 @@
+import type { PdfDocument } from "../document";
+import { PdfError } from "../errors";
+import { PdfDict } from "../objects";
+import { fits, overlay, visible } from "./page";
+import { checkDocument } from "./permissions";
+import { CannotAdd, check, strokes, type Painted } from "./primitives";
+import type { AddedArea, AdditionOutput, AdditionResult, PageAddition, PageAdditions } from "./types";
+
+export type * from "./types";
+
+function paint(item: PageAddition): Painted {
+  check(item && item.kind === "stroke", "対応していない書き足しです。");
+  return { kind: item.kind, mark: strokes(item.paths, item.width, item.color) };
+}
+
+function apply(doc: PdfDocument, requests: readonly PageAdditions[]): AddedArea[] {
+  checkDocument(doc);
+  const pages = doc.getPages();
+  const groups = new Map<number, PageAddition[]>();
+  for (const { page, items } of requests) {
+    check(Number.isInteger(page) && page >= 0 && page < pages.length, "指定したページがありません。", "page");
+    check(Array.isArray(items) && items.length, "書き足すものがありません。");
+    if (!groups.has(page)) groups.set(page, []);
+    const group = groups.get(page)!;
+    for (const item of items) group.push(item);
+  }
+  check(groups.size, "書き足すページがありません。");
+  const areas: AddedArea[] = [];
+  for (const [page, items] of groups) {
+    const { ref, dict } = pages[page]!;
+    check(ref, "ページに独立した参照がありません。", "page");
+    const updated = new PdfDict(new Map(dict.map));
+    const bounds = visible(doc, dict);
+    const marks: Painted[] = [];
+    for (const item of items) {
+      check(doc.mayModify, "本文の変更が許可されていません。", "permission");
+      const entry = paint(item);
+      check(fits(entry.mark.bounds, bounds), "書き足しがページの表示範囲に収まりません。", "bounds");
+      areas.push({ page, kind: entry.kind, bounds: entry.mark.bounds });
+      marks.push(entry);
+    }
+    overlay(doc, updated, marks);
+    doc.setObject(ref, updated);
+  }
+  return areas;
+}
+
+function failure(e: unknown, saving: boolean): import("./types").AdditionFailure {
+  if (e instanceof CannotAdd) return { ok: false, reason: e.reason, message: e.message };
+  if (e instanceof PdfError) return { ok: false, reason: saving ? "rewrite" : "content", message: e.message };
+  throw e;
+}
+
+/** 成功時だけ、この編集中の文書に反映する。保存は doc.rewrite()。 */
+export function addToPage(doc: PdfDocument, page: number, items: readonly PageAddition[]): AdditionResult {
+  const before = doc.changeMark();
+  try {
+    return { ok: true, areas: apply(doc, [{ page, items }]) };
+  } catch (e) {
+    doc.restoreChanges(before);
+    return failure(e, false);
+  }
+}
+
+/** 全ページ分をまとめて書き直した PDF を返す。成功・失敗を問わず、呼び出し元の変更状態を保つ。 */
+export function rewriteWithAdditions(doc: PdfDocument, requests: readonly PageAdditions[]): AdditionOutput {
+  const before = doc.changeMark();
+  let saving = false;
+  try {
+    const areas = apply(doc, requests);
+    saving = true;
+    return { ok: true, areas, bytes: doc.rewrite() };
+  } catch (e) {
+    return failure(e, saving);
+  } finally {
+    doc.restoreChanges(before);
+  }
+}
