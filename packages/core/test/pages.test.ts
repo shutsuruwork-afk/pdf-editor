@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { PdfDict, PdfDocument, PdfError, PdfName, PdfRef, PdfStream, type PdfObject, deletePages, latin1, reorderPages, rotatePages, splitPdf } from "../src";
+import { PdfDict, PdfDocument, PdfError, PdfName, PdfRef, PdfStream, PdfString, type PdfObject, deletePages, latin1, mergePdfs, reorderPages, rotatePages, splitPdf } from "../src";
 import { PdfBuilder, enc } from "./helpers/build";
 
 function sample(more = "", tail?: (b: PdfBuilder) => void): PdfDocument {
@@ -245,5 +245,85 @@ describe("splitPdf", () => {
       expect(() => splitPdf(doc, [{ first: 0, last: 0 }, bad])).toThrow(PdfError);
     }
     expect(doc.hasChanges).toBe(false);
+  });
+});
+
+describe("mergePdfs", () => {
+  it("keeps identical object numbers, named destinations and fields independent even for repeated input", () => {
+    const original = linked();
+    const mark = original.changeMark();
+    const doc = reopened(mergePdfs([original, sample(), original]));
+    expect(original.changeMark()).toEqual(mark);
+    expect(ink(doc)).toEqual(Array(3).fill(["first", "middle", "last"]).flat());
+    const pages = doc.getPages();
+    expect(new Set(pages.map(p => p.ref!.num)).size).toBe(9);
+    for (const start of [0, 6]) {
+      const annots = A(doc, pages[start]!.dict.get("Annots")).map(a => D(doc, a));
+      expect(annots[0]!.get("P")).toEqual(pages[start]!.ref);
+      expect(A(doc, annots[0]!.get("Dest"))[0]).toEqual(pages[start + 1]!.ref);
+      expect(A(doc, D(doc, annots[1]!.get("A")).get("D"))[0]).toEqual(pages[start + 2]!.ref);
+      expect(A(doc, annots[2]!.get("Dest"))[0]).toEqual(pages[start + 2]!.ref);
+    }
+    const catalog = doc.catalog!;
+    const form = D(doc, catalog.get("AcroForm"));
+    const fields = A(doc, form.get("Fields")).map(f => D(doc, f));
+    expect(fields).toHaveLength(6);
+    expect(fields[0]!.get("T")).not.toEqual(fields[3]!.get("T"));
+    expect(A(doc, fields[3]!.get("Kids"))[0]).toEqual(A(doc, pages[6]!.dict.get("Annots"))[4]);
+    expect(A(doc, fields[0]!.get("Kids"))[0]).not.toEqual(A(doc, fields[3]!.get("Kids"))[0]);
+    const outline = D(doc, catalog.get("Outlines"));
+    expect(outline.get("Count")).toBe(6);
+    expect(A(doc, D(doc, D(doc, outline.get("Last")).get("A")).get("D"))[0]).toEqual(pages[8]!.ref);
+    const tagTree = D(doc, catalog.get("StructTreeRoot"));
+    const top = A(doc, tagTree.get("K")).map(k => D(doc, k));
+    expect(top).toHaveLength(4);
+    expect(top[2]!.get("P")).toEqual(catalog.get("StructTreeRoot"));
+    expect(top[2]!.get("Pg")).toEqual(pages[6]!.ref);
+    expect(top[0]!.get("ID")).not.toEqual(top[2]!.get("ID"));
+    expect(pages[6]!.dict.get("StructParents")).toBe(3);
+    expect(A(doc, D(doc, tagTree.get("ParentTree")).get("Nums"))).toHaveLength(12);
+    expect(A(doc, D(doc, tagTree.get("IDTree")).get("Names"))).toHaveLength(8);
+    expect(doc.changeMark().changes.size).toBe(0);
+  });
+
+  it("does not accidentally show hidden layers or substitute a different form font", () => {
+    const make = (base: string, font: string) => sample(
+      "/AcroForm << /Fields [11 0 R] /DA (/F1 12 Tf 0 g) /DR << /Font << /F1 12 0 R >> >> >> " +
+      "/OCProperties << /OCGs [13 0 R] /D << /BaseState /" + base + " >> >>",
+      b => b.obj(11, "<< /FT /Tx /T (entry) >>")
+        .obj(12, "<< /Type /Font /Subtype /Type1 /BaseFont /" + font + " >>")
+        .obj(13, "<< /Type /OCG /Name (optional) >>"));
+    const doc = reopened(mergePdfs([make("ON", "Helvetica"), make("OFF", "Courier")]));
+    const props = D(doc, doc.catalog!.get("OCProperties"));
+    const layers = A(doc, props.get("OCGs"));
+    expect(D(doc, props.get("D")).get("OFF")).toEqual([layers[1]]);
+    const form = D(doc, doc.catalog!.get("AcroForm"));
+    const field = D(doc, A(doc, form.get("Fields"))[1]);
+    const fonts = D(doc, D(doc, form.get("DR")).get("Font"));
+    expect(D(doc, fonts.get("F1")).get("BaseFont")).toEqual(new PdfName("Helvetica"));
+    expect(D(doc, fonts.get("F1_2")).get("BaseFont")).toEqual(new PdfName("Courier"));
+    expect(latin1((field.get("DA") as PdfString).bytes)).toContain("/F1_2 12 Tf");
+  });
+
+  it("imports non-zero generations and uses the newer catalog version", () => {
+    const b = new PdfBuilder()
+      .obj(1, "<< /Type /Catalog /Pages 2 0 R /Version /2.0 >>")
+      .obj(2, "<< /Type /Pages /Count 1 /Kids [3 4 R] /MediaBox [0 0 20 40] /Resources << >> >>")
+      .obj(3, "<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>", 4)
+      .stream(4, "", enc("1 2 3 4 re f % imported"));
+    b.xrefTable("<< /Root 1 0 R /Size 5 >>", new Map([...b.offsets].map(([n, offset]) => [n, [offset, n === 3 ? 4 : 0, "n"]])));
+    const doc = reopened(mergePdfs([sample(), PdfDocument.load(b.bytes())]));
+    expect(ink(doc).at(-1)).toBe("imported");
+    expect(doc.catalog!.get("Version")).toEqual(new PdfName("2.0"));
+  });
+
+  it("retains encryption on output and refuses to silently strip another document's protection", () => {
+    const secure = PdfDocument.load(readFileSync(new URL("fixtures/aes-128.pdf", import.meta.url)));
+    const doc = reopened(mergePdfs([secure, sample()]));
+    expect(doc.isEncrypted).toBe(true);
+    const page = doc.getPages().at(-1)!;
+    expect(latin1(doc.decodeStream(doc.resolve(page.dict.get("Contents")) as PdfStream))).toContain("% last");
+    expect(() => mergePdfs([sample(), secure])).toThrow(/encrypted/);
+    expect(() => mergePdfs([])).toThrow(PdfError);
   });
 });
