@@ -12,4 +12,5 @@ export * from "./writer";
 export * from "./content";
 export * from "./font";
 export * from "./text";
+export * from "./math";
 export * from "./edit";
