@@ -80,7 +80,10 @@ export function rewriteAfterRemoval(doc: PdfDocument, removed: readonly TextRemo
   const audit = findings(after);
   const result = { removed: scan.report.hidden, audit };
   if (audit.hidden.length || audit.visible.length || audit.unverified.length) {
-    return options.includeReviewCopy ? { ...result, status: "review", reviewCopy: bytes } : { ...result, status: "review" };
+    // JavaScript からの呼び出しでも、文字列 "false" などを同意と解釈しない。
+    return options.includeReviewCopy === true
+      ? { ...result, status: "review", reviewCopy: bytes }
+      : { ...result, status: "review" };
   }
   return { ...result, status: "text-checked", bytes };
 }
