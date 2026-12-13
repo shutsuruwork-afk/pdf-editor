@@ -4,9 +4,10 @@ import { PdfError } from "../errors";
 import { findStartxref, readXrefSection } from "../xref";
 import { fields, remainder } from "./fields";
 import { content, checkPositions } from "./content";
-import { Scan } from "./graph";
+import { Scan, textEditRestriction } from "./graph";
 import { metadata } from "./metadata";
 import type { RemovalAudit, RemovalLocation, TextRemoval } from "./report";
+export { textEditRestriction } from "./graph";
 export type { RemovalArea, RemovalAudit, RemovalDoubt, RemovalLocation, TextRemoval } from "./report";
 
 function inspect(doc: PdfDocument, removed: readonly TextRemoval[]): Scan {
@@ -52,6 +53,20 @@ export type RemovalResult = {
  */
 export function rewriteAfterRemoval(doc: PdfDocument, removed: readonly TextRemoval[],
   options: RemovalSaveOptions = {}): RemovalResult {
+  const { bytes, removed: locations, audit } = checkedRewrite(doc, removed, options);
+  const result = { removed: locations, audit };
+  if (audit.hidden.length || audit.visible.length || audit.unverified.length) {
+    // JavaScript からの呼び出しでも、文字列 "false" などを同意と解釈しない。
+    return options.includeReviewCopy === true
+      ? { ...result, status: "review", reviewCopy: bytes }
+      : { ...result, status: "review" };
+  }
+  return { ...result, status: "text-checked", bytes };
+}
+
+// 編集画面の保存と、呼び出し元で扱う検査は、必ず同じ再読込・再検査を通す。
+// 呼び出し元用の「検討用のコピー」を画面で通常保存に流用しない。
+function checkedRewrite(doc: PdfDocument, removed: readonly TextRemoval[], options: SaveOptions & { password?: string }) {
   const scan = inspect(doc, removed);
   if (scan.signed || !doc.mayModify || doc.recovered || scan.invalidTree) {
     throw new PdfError("cannot rewrite a signed, protected, malformed or recovered document after removal");
@@ -78,12 +93,35 @@ export function rewriteAfterRemoval(doc: PdfDocument, removed: readonly TextRemo
   if (after.invalidTree || next.recovered) throw new PdfError("unverified rewritten page tree");
   for (const problem of scan.report.unverified) after.report.add(problem.reason, problem);
   const audit = findings(after);
-  const result = { removed: scan.report.hidden, audit };
-  if (audit.hidden.length || audit.visible.length || audit.unverified.length) {
-    // JavaScript からの呼び出しでも、文字列 "false" などを同意と解釈しない。
-    return options.includeReviewCopy === true
-      ? { ...result, status: "review", reviewCopy: bytes }
-      : { ...result, status: "review" };
+  return { bytes, removed: scan.report.hidden, audit };
+}
+
+/**
+ * 画面の保存候補。見える複製・範囲外のもの（例：写真の中身）があるときは、利用者が今の版の注意を読んで
+ * 通常の保存を選んだときに限り acceptNotices() を呼ぶ。blocked に保存する経路はない。
+ * ready も機密の抹消を保証しない。同じ文が見える所にあるときは利用者に知らせること。
+ */
+export type TextSavePlan =
+  | { status: "ready"; bytes: Uint8Array; removed: readonly RemovalLocation[]; audit: RemovalAudit | null }
+  | { status: "blocked"; audit: RemovalAudit }
+  | { status: "confirm"; acceptNotices: () => Uint8Array; removed: readonly RemovalLocation[]; audit: RemovalAudit };
+
+export function prepareTextSave(doc: PdfDocument, removed: readonly TextRemoval[],
+  options: SaveOptions & { password?: string } = {}): TextSavePlan {
+  if (!removed.length) {
+    // 文字の追加だけのときも、署名・権限に反して元のファイルを書き直すことはない。
+    if (textEditRestriction(doc)) throw new PdfError("cannot rewrite this document");
+    return { status: "ready", bytes: doc.rewrite({ randomBytes: options.randomBytes }), removed: [], audit: null };
   }
-  return { ...result, status: "text-checked", bytes };
+  const result = checkedRewrite(doc, removed, options);
+  const { audit } = result;
+  // 具体的な一致を曖昧なまま書き出すことと、画像等の読み取り対象外を含むことは別。
+  if (audit.hidden.length || audit.unverified.some(x => x.target !== undefined ||
+    (x.reason !== "uninspected" && x.reason !== "uncertain-text" && x.reason !== "unknown-encoding"))) {
+    return { status: "blocked", audit };
+  }
+  if (audit.visible.length || audit.unverified.length) {
+    return { status: "confirm", audit, removed: result.removed, acceptNotices: () => result.bytes };
+  }
+  return { status: "ready", ...result };
 }

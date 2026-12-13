@@ -21,6 +21,42 @@ export function array(doc: PdfDocument, raw: PdfObject | undefined): PdfObject[]
   return Array.isArray(v) ? v : [];
 }
 
+// §12.8。署名の正しさを判定するものではない。書き直すと無効になるものを、編集前にも検出する。
+function signature(doc: PdfDocument, item: PdfDict): boolean {
+  return item.get("ByteRange") !== undefined || name(doc, item.get("Type")) === "Sig" ||
+    (name(doc, item.get("FT")) === "Sig" && item.get("V") != null);
+}
+
+function permissionsSignature(doc: PdfDocument): boolean {
+  const perms = dictionary(doc, doc.catalog?.get("Perms"));
+  return !!perms && ["DocMDP", "UR", "UR3"].some(k => perms.get(k) != null);
+}
+
+/** 既存の署名を壊す本文の書き直しはしない。空の署名欄は既存の署名と区別する。 */
+export function textEditRestriction(doc: PdfDocument): "permission" | "signature" | "unreadable" | null {
+  if (!doc.mayModify || doc.needsPassword || doc.securityError || (doc.isEncrypted && !doc.security?.hasKey)) return "permission";
+  if (doc.recovered || !doc.catalog) return "unreadable";
+  if (permissionsSignature(doc)) return "signature";
+  const pages = doc.getPages();
+  if (!pages.length || !validTree(doc, pages)) return "unreadable";
+  // /Fields に出ない証明署名・タイムスタンプや、部品の中に直接ある署名辞書も見る。
+  const seen = new Set<object>();
+  const todo: PdfObject[] = [doc.trailer];
+  for (const [num, gen] of doc.reachableObjects()) todo.push(doc.getObject(num, gen));
+  while (todo.length) {
+    const v = todo.pop()!;
+    if (!v || typeof v !== "object" || seen.has(v)) continue;
+    seen.add(v);
+    if (v instanceof PdfDict) {
+      if (signature(doc, v)) return "signature";
+      for (const item of v.map.values()) todo.push(item);
+    } else if (Array.isArray(v)) {
+      for (const item of v) todo.push(item);
+    } else if (v instanceof PdfStream) todo.push(v.dict);
+  }
+  return null;
+}
+
 export class Scan {
   readonly pages: readonly PageEntry[];
   readonly terms: Terms;
@@ -58,8 +94,7 @@ export class Scan {
       this.index(value, ref);
     }
     this.index(doc.trailer);
-    const perms = dictionary(doc, doc.catalog.get("Perms"));
-    if (perms && ["DocMDP", "UR", "UR3"].some(k => perms.get(k) != null)) this.signed = true;
+    if (permissionsSignature(doc)) this.signed = true;
     if (this.signed) this.report.add("signature", { area: "document" });
     if (!doc.mayModify) this.report.add("permission", { area: "document" });
     if (doc.recovered || this.invalidTree) this.report.add("unreadable", { area: "document" });
@@ -99,8 +134,7 @@ export class Scan {
           }
         }
         if (this.doc.resolve(item.get("K")) === true) this.knockout = true;
-        if (item.get("ByteRange") !== undefined || name(this.doc, item.get("Type")) === "Sig" ||
-            (name(this.doc, item.get("FT")) === "Sig" && item.get("V") != null)) this.signed = true;
+        if (signature(this.doc, item)) this.signed = true;
         for (const child of item.map.values()) todo.push(child);
       } else if (Array.isArray(item)) {
         for (const child of item) todo.push(child);
