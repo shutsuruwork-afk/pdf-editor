@@ -88,7 +88,7 @@ bug1937438_from_word.pdf	1	7/7	11/11	0	same	drawn	drawn
 bug1947248_forms.pdf	1	1/1	5/5	0	same	drawn	drawn
 bug1963407.pdf	1	0/0	0/0	0	-	-	-
 bug1980958.pdf	1	0/0	0/0	0	-	-	-
-bug1997343.pdf	2	112/112	19/20	0	same	drawn	drawn
+bug1997343.pdf	2	109/109	19/20	0	same	drawn	drawn
 bug2013793.pdf	1	10/10	11/11	0	same	drawn	drawn
 bug2025674.pdf	1	3/3	9/11	0	same	drawn	drawn
 bug2035197_2.pdf	1	0/0	0/0	0	-	-	-
@@ -131,7 +131,7 @@ issue10175.pdf	1	22/22	11/11	0	same	external	external
 issue10388_reduced.pdf	1	1/1	4/5	0	same	external	external
 issue1045.pdf	1	2/2	8/8	0	same	drawn	drawn
 issue10542_reduced.pdf	1	1/1	5/5	0	same	external	external
-issue10640.pdf	1	34/34	11/11	0	same	drawn	drawn
+issue10640.pdf	1	32/32	9/11	0	same	drawn	drawn
 issue11016_reduced.pdf	1	1/1	4/4	0	same	drawn	drawn
 issue11131_reduced.pdf	1	1/1	2/3	0	-	-	-
 issue11242_reduced.pdf	1	2/2	4/6	0	-	-	-
@@ -295,7 +295,7 @@ issue9252.pdf	1	1/1	5/5	0	same	external	external
 issue9291.pdf	1	1/1	5/5	0	same	external	external
 issue9534_reduced.pdf	1	1/1	5/5	0	same	drawn	drawn
 issue9915_reduced.pdf	1	0/1	0/0	0	-	-	-
-issue9972-1.pdf	1	0/46	0/0	0	-	-	-
+issue9972-1.pdf	1	0/49	0/0	0	-	-	-
 issue_cff_unsigned_bbox.pdf	1	1/1	2/3	0	-	-	-
 jbig2_file_header.pdf	1	0/0	0/0	0	-	-	-
 jpx_numcomps.pdf	1	0/0	0/0	0	-	-	-
