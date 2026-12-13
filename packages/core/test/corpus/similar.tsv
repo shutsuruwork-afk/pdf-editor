@@ -35,6 +35,8 @@ annotation-button-widget.pdf	115 0	MyriadPro-Regular	e	NotoSans[wdth,wght]	6.5	6
 annotation-button-widget.pdf	115 0	MyriadPro-Regular	o	NotoSans[wdth,wght]	7.1	6.7
 annotation-caret-ink.pdf	5 0	Calibri	e	Carlito-Regular	8.1	6.1
 annotation-caret-ink.pdf	5 0	Calibri	o	OpenSans[wdth,wght]	8.0	6.2
+annotation-choice-widget.pdf	60 0	MyriadPro-Regular	K	OpenSans[wdth,wght]	7.1	10.2
+annotation-choice-widget.pdf	60 0	MyriadPro-Regular	f	OpenSans[wdth,wght]	11.5	9.9
 annotation-choice-widget.pdf	65 0	MyriadPro-Regular	e	NotoSans[wdth,wght]	5.7	6.7
 annotation-choice-widget.pdf	65 0	MyriadPro-Regular	p	NotoSans[wdth,wght]	6.3	6.0
 annotation-fileattachment.pdf	5 0	Calibri	c	Carlito-Regular	4.7	6.1
@@ -59,6 +61,8 @@ annotation-strikeout-without-appearance.pdf	9 0	Calibri	e	NotoSans[wdth,wght]	5.
 annotation-strikeout-without-appearance.pdf	9 0	Calibri	o	NotoSans[wdth,wght]	6.7	4.9
 annotation-strikeout.pdf	5 0	Calibri	d	NotoSans[wdth,wght]	3.4	6.0
 annotation-strikeout.pdf	5 0	Calibri	o	Carlito-Regular	3.7	6.4
+annotation-text-widget.pdf	19 0	MyriadPro-Regular	K	OpenSans[wdth,wght]	7.1	10.2
+annotation-text-widget.pdf	19 0	MyriadPro-Regular	f	OpenSans[wdth,wght]	11.5	9.9
 annotation-text-widget.pdf	69 0	MyriadPro-Regular	d	NotoSans[wdth,wght]	10.5	7.1
 annotation-text-widget.pdf	69 0	MyriadPro-Regular	n	NotoSans[wdth,wght]	2.3	7.0
 annotation-text-without-popup.pdf	7 0	BeraSansMono-Roman	M	NotoSansMono[wdth,wght]	9.9	9.2
@@ -511,6 +515,8 @@ issue14117.pdf	5 0	Arial	K	Arimo[wght]	6.8	7.3
 issue14117.pdf	5 0	Arial	f	Arimo[wght]	11.7	9.5
 issue14117.pdf	6 0	Calibri	K	OpenSans[wdth,wght]	11.8	6.9
 issue14117.pdf	6 0	Calibri	f	OpenSans[wdth,wght]	2.5	5.5
+issue14130.pdf	15 0	MyriadPro-Regular	K	OpenSans[wdth,wght]	11.7	9.6
+issue14130.pdf	15 0	MyriadPro-Regular	f	OpenSans[wdth,wght]	11.6	9.8
 issue14297.pdf	14 0	MS-Mincho	C	NotoSansMono[wdth,wght]	17.2	18.1
 issue14297.pdf	14 0	MS-Mincho	i	NotoSansMono[wdth,wght]	12.0	19.5
 issue14297.pdf	17 0	Arial-BoldMT	Y	Roboto[wdth,wght]	13.3	10.1
@@ -921,6 +927,8 @@ issue7507.pdf	343 0	SHREE-DEV7-0982	M	CourierPrime-Regular	39.0	39.0
 issue7507.pdf	343 0	SHREE-DEV7-0982	d	CourierPrime-Italic	30.9	38.6
 issue7544.pdf	7 0	Arial	e	Arimo[wght]	4.5	8.3
 issue7544.pdf	7 0	Arial	o	Roboto[wdth,wght]	7.7	9.2
+issue7598.pdf	7 0	Gotham-Bold	K	Barlow-Bold	2.3	14.5
+issue7598.pdf	7 0	Gotham-Bold	e	Roboto[wdth,wght]	10.0	12.2
 issue7769.pdf	18 0	TT3Do00	e	Tinos-Regular	14.1	9.4
 issue7769.pdf	18 0	TT3Do00	m	Tinos-Regular	7.8	9.9
 issue7855.pdf	5 0	Calibri	I	Carlito-Regular	6.0	10.4
