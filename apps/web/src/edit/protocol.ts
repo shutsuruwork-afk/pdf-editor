@@ -84,7 +84,7 @@ export type FromWorker =
    * 操作 seq までを行った状態の、キャレット（選択が1点）で打つ字の見本（画面が、打った字を先に映すのに使う：
    * predict.ts）。なければ null。編集の状態（snapshot）を送ったあとで作って送る（作るのに、字の多いページで 0.01 秒ほど）
    */
-  | { readonly type: "palette"; readonly seq: number; readonly palette: CaretPalette | null }
+  | { readonly type: "palette"; readonly seq: number; readonly palette: TypingPalette | null }
   /** 操作 seq までを行った（編集の状態は変わらなかった） */
   | { readonly type: "ack"; readonly seq: number }
   | { readonly type: "view"; readonly view: SentView | null; readonly index: number }
@@ -93,6 +93,9 @@ export type FromWorker =
   /** パソコンのフォントを問い合わせる（Local Font Access は画面の流れにしかない） */
   | { readonly type: "localFonts"; readonly id: number; readonly postscriptNames: readonly string[] | null }
   | { readonly type: "localFontData"; readonly id: number; readonly index: number };
+
+/** 図の送りを試さなかった見本は、行内に幅が足りるときにだけ使う。 */
+export type TypingPalette = CaretPalette & { readonly inlineOnly?: true };
 
 export interface LocalFontInfo {
   readonly postscriptName: string;
