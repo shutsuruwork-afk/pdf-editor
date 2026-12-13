@@ -34,7 +34,7 @@ export function mergePdfs(documents: readonly PdfDocument[], options: PageOperat
       return map;
     });
     // 全文書の番号を振り分けてから、先頭の文書を変更する。自分自身と結合しても混ざらない。
-    const inputs = sources.map((s, i) => i === 0 ? s : importDocument(out, s, keys[i]!));
+    const inputs = sources.map((s, i) => i === 0 ? s : importDocument(first, s, keys[i]!));
     const plans = inputs.map(s => new Projection(s, leaves(s)));
     const parts = plans.map(plan => {
       const nav = new Navigation(plan);
@@ -49,7 +49,7 @@ export function mergePdfs(documents: readonly PdfDocument[], options: PageOperat
     const intents = outputIntents(out, catalogs);
     if (intents.perPage) versions.push("2.0");
     const version = versions.filter((v): v is string => !!v && /^[12]\.\d$/.test(v)).sort().at(-1);
-    const tags = combineStructure(out, catalogs, keys);
+    const tags = combineStructure(first, catalogs, keys);
     const catalog = changed(catalogs[0]!, {
       ...combineNames(out, catalogs),
       AcroForm: combineForms(out, catalogs), Outlines: outline, OCProperties: combineLayers(out, catalogs),

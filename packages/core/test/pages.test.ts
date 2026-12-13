@@ -381,3 +381,18 @@ it("keeps a link into the second copy after combining all five operations and re
   expect(links[4]!.get("Parent")).toEqual(roots[0]);
   expect(latin1((D(doc, roots[0]).get("T") as PdfString).bytes)).toBe("shared_2");
 });
+
+it("does not turn pre-existing missing references into references to the imported file", () => {
+  const doc = sample("/Unknown 11 0 R /More [12 0 R 18 0 R]");
+  const merged = reopened(mergePdfs([doc, sample()]));
+  expect(merged.catalog!.get("Unknown")).toBeUndefined();
+  expect(merged.catalog!.get("More")).toEqual([null, null]);
+  expect(ink(merged)).toEqual(["first", "middle", "last", "first", "middle", "last"]);
+});
+
+it("does not emit unrepresentable object numbers when a damaged file mentions a giant object", () => {
+  const doc = sample("", b => b.obj(2_147_483_647, "(unreachable)"));
+  const mark = doc.changeMark();
+  expect(() => mergePdfs([doc, sample()])).toThrow(/object number/);
+  expect(doc.changeMark()).toEqual(mark);
+});

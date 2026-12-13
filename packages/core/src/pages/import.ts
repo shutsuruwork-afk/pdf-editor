@@ -1,16 +1,16 @@
 // ISO 32000-2 §7.3.10・§7.5：間接オブジェクトの番号はファイルの中でだけ通用する。
 // 先に番号をすべて割り当て、値を写すのはその後。共有は共有のまま、循環は循環のまま写せる。
-import type { PdfDocument } from "../document";
 import { PdfError } from "../errors";
 import { PdfDict, PdfRef, PdfStream, type PdfObject } from "../objects";
 import { dict, type Input } from "./common";
 import { checkDepth } from "./projection";
 
-export function importDocument(out: PdfDocument, source: Input, parentKeys: Map<number, number>): Input {
+export function importDocument(target: Input, source: Input, parentKeys: Map<number, number>): Input {
   const { doc } = source;
+  const { doc: out, reserve } = target;
   if (doc.isEncrypted) throw new PdfError("cannot merge another encrypted PDF without removing its protection");
   const refs = new Map<number, { gen: number; to: PdfRef }>();
-  for (const [num, gen] of doc.reachableObjects()) refs.set(num, { gen, to: out.createObject(null) });
+  for (const [num, gen] of doc.reachableObjects()) refs.set(num, { gen, to: reserve() });
 
   function copy(o: PdfObject, depth = 0): PdfObject {
     checkDepth(depth);
@@ -43,5 +43,5 @@ export function importDocument(out: PdfDocument, source: Input, parentKeys: Map<
     return { ref: mapped, dict: item };
   }
   const root = imported(source.root);
-  return { doc: out, root: root.ref, catalog: root.dict, pages: source.pages.map(p => imported(p.ref)) };
+  return { doc: out, reserve, root: root.ref, catalog: root.dict, pages: source.pages.map(p => imported(p.ref)) };
 }

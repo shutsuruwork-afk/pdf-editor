@@ -2,7 +2,7 @@
 import { latin1 } from "../bytes";
 import type { PdfDocument } from "../document";
 import { PdfDict, PdfName, PdfRef, PdfString, type PdfObject } from "../objects";
-import { array, changed, dict, name } from "./common";
+import { array, changed, dict, name, type Input } from "./common";
 import { pairs } from "./tree";
 
 /** 内部の飛び先は既にページ参照。公開名の重複は先に来た文書を優先する。 */
@@ -68,10 +68,11 @@ export function combineLayers(doc: PdfDocument, catalogs: PdfDict[]): PdfObject 
 }
 
 /** 索引・構造要素とも保持する。各文書の最上位だけを新しい共通の構造木の下に付け替える（§14.7）。 */
-export function combineStructure(doc: PdfDocument, catalogs: PdfDict[], keys: Map<number, number>[]): PdfObject | undefined {
+export function combineStructure(first: Input, catalogs: PdfDict[], keys: Map<number, number>[]): PdfObject | undefined {
+  const { doc } = first;
   const trees = catalogs.map(c => dict(doc, c.get("StructTreeRoot")));
   if (!trees.some(Boolean)) return undefined;
-  const root = doc.createObject(null);
+  const root = first.reserve();
   const kids: PdfObject[] = [];
   const parents = new Map<number, PdfObject>();
   const tree = changed(new PdfDict(), { Type: new PdfName("StructTreeRoot"), K: kids });
