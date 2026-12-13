@@ -20,6 +20,7 @@ import type { CaretPalette, EditableLine, LineElement, PaletteChar, Vector, View
 import type { PageView } from "./client";
 import { lineKey, lineQuad, samePosition } from "./lines";
 import type { Echo, EchoCover, Snapshot } from "./session";
+import type { TypingPalette } from "./protocol";
 
 /** 予測した状態：映しと選択を予測の行で置き換えた編集の状態と、予測の行に置き換えたページの写し */
 export interface Prediction {
@@ -64,7 +65,7 @@ const breakable = (elements: readonly LineElement[], k: number) => isSpace(eleme
  * （順に）を当てた状態。used は、見本を作った後に答えの届いた打鍵の送り（見本の、折り返さない幅のうち使った分）。
  * 予測できなければ null
  */
-export function predictTyping(real: Snapshot, view: PageView, palette: CaretPalette | null, typed: readonly string[], used = 0): Prediction | null {
+export function predictTyping(real: Snapshot, view: PageView, palette: TypingPalette | null, typed: readonly string[], used = 0): Prediction | null {
   const sel = real.selection;
   if (!palette?.room || !sel || typed.length === 0 || !samePosition(sel.anchor, sel.focus)) return null;
   if (sel.page !== view.index || palette.page !== view.index || palette.line !== sel.focus.line) return null;
@@ -96,7 +97,8 @@ export function predictTyping(real: Snapshot, view: PageView, palette: CaretPale
   const { anchor } = palette.room;
   const fits = used + total <= palette.room.limit + 1e-9;
   // 折り返すと断られる（足す行が収まらない）なら、映さない：映すと、打った字が、断られて消える
-  if (!fits && (palette.room.full || (anchor !== "start" && anchor !== "justify"))) return null;
+  // 図を送る試し組みを省いた見本は、行の中だけで使い、折り返した先を推測しない。
+  if (!fits && (palette.inlineOnly || palette.room.full || (anchor !== "start" && anchor !== "justify"))) return null;
 
   // 打った字の原点：後ろの字の原点（そこに入る）。なければ前の字の原点に、その送りを足した所
   const next = line.elements[at];

@@ -9,6 +9,9 @@ import type { DocInfo, FromWorker, LocalFontInfo, SentView, ToWorker } from "./p
 import { EditSession } from "./session";
 import { copyMath } from "@pdf-editor/core";
 
+// 画面に見せる打鍵の見本だけ。正式な編集は EditSession がページ全体で行う。
+import { typingPalette } from "./typing-palette";
+
 const scope = self as unknown as DedicatedWorkerGlobalScope;
 const post = (message: FromWorker, transfer: Transferable[] = []) => scope.postMessage(message, transfer);
 
@@ -106,14 +109,14 @@ function viewOf(index: number): PageViewData | null {
 
 /** キャレット（選択が1点）で打つ字の見本（画面が、打った字を先に映すのに使う）と、それを作った編集器・キャレット */
 let lastPalette: { editor: object; line: number; index: number; palette: CaretPalette | null } | null = null;
-function paletteOf(snapshot: ReturnType<EditSession["getSnapshot"]>): CaretPalette | null {
+function paletteOf(snapshot: ReturnType<EditSession["getSnapshot"]>): ReturnType<typeof caretPalette> {
   const sel = snapshot.selection;
   if (!sel || !samePosition(sel.anchor, sel.focus)) return null;
   const page = session!.page(sel.page);
   if (!page) return null;
   const { line, index } = sel.focus;
   if (lastPalette?.editor === page && lastPalette.line === line && lastPalette.index === index) return lastPalette.palette;
-  const palette = timed("palette", () => caretPalette(page, line, index, outlines, session!.editor.encoders));
+  const palette = timed("palette", () => typingPalette(page, line, index, outlines, session!.editor.encoders));
   lastPalette = { editor: page, line, index, palette };
   return palette;
 }
