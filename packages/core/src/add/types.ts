@@ -12,7 +12,22 @@ export interface AddedStroke {
   color?: AddColor;
 }
 
-export type PageAddition = AddedStroke;
+/** x,y は先頭行の基線の始点。font は TrueType の輪郭を持つ書体のファイル。 */
+export interface AddedText {
+  kind: "text";
+  x: number;
+  y: number;
+  text: string;
+  size: number;
+  font: Uint8Array;
+  /** TTC での番号。先頭は 0。 */
+  faceIndex?: number;
+  /** 改行ごとに基線を下げる幅（既定は size の 1.2 倍）。 */
+  lineHeight?: number;
+  color?: AddColor;
+}
+
+export type PageAddition = AddedStroke | AddedText;
 
 export interface PageAdditions {
   /** 先頭は 0。 */
@@ -29,7 +44,7 @@ export interface AddedArea {
 
 export type AdditionFailure = {
   ok: false;
-  reason: "locked" | "signed" | "permission" | "page" | "bounds" | "input" | "content" | "rewrite";
+  reason: "locked" | "signed" | "permission" | "page" | "bounds" | "input" | "content" | "font" | "glyph" | "license" | "rewrite";
   message: string;
 };
 export type AdditionResult = AdditionFailure | { ok: true; areas: AddedArea[] };
