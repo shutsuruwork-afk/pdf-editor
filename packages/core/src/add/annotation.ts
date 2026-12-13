@@ -2,6 +2,7 @@
 // 付箋の文字は利用者が開く /Contents。アイコンをページに焼き込まない。
 import type { PdfDocument } from "../document";
 import { PdfDict, PdfString, type PdfObject, type PdfRef } from "../objects";
+import { inherited } from "../text/extract";
 import { CannotAdd, check, dict, form, name, numbers, point, positive, rgb, strokes, type Mark } from "./primitives";
 import type { AddedAnnotation, AddBox, AddColor, PageAddition } from "./types";
 
@@ -104,6 +105,18 @@ export function addAnnotation(doc: PdfDocument, page: PdfRef, a: AddedAnnotation
   const color = a.color ?? (a.kind === "note" || a.kind === "highlight" ? [1, 0.85, 0.15] : [0.9, 0.1, 0.1]);
   const props: Record<string, PdfObject> = { Type: name("Annot"), P: page, F: 4, C: rgb(color) };
   const mark = appearance(a, props, color);
+  // Poppler は /Text に外観があっても左上を固定して回転を打ち消し、ページ上で
+  // アイコンの幅だけ外に描く。回転ページでは同じ本文と外観を持つ位置固定のメモにする。
+  if (a.kind === "note") {
+    const target = doc.resolve(page);
+    const rotation = target instanceof PdfDict ? doc.resolve(inherited(doc, target, "Rotate")) : 0;
+    if (typeof rotation === "number" && rotation % 360 !== 0) {
+      props.Subtype = name("Stamp");
+      props.Name = name("Comment");
+      props.Subj = text("付箋");
+      delete props.Open;
+    }
+  }
   if (a.contents !== undefined) props.Contents = text(a.contents);
   if (a.author !== undefined) props.T = text(a.author);
   props.Rect = [...mark.bounds];

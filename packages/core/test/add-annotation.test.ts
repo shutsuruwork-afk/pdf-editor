@@ -16,10 +16,10 @@ const annotations: AddedAnnotation[] = [
 const ink: AddedStroke = { kind: "stroke", paths: [[[10, 10], [50, 100]]], width: 2 };
 const fixture = (name: string) => PdfDocument.load(new Uint8Array(readFileSync(new URL("fixtures/" + name, import.meta.url))));
 
-function sample() {
+function sample(rotate = 0) {
   const b = new PdfBuilder()
     .obj(1, "<< /Type /Catalog /Pages 2 0 R >>")
-    .obj(2, "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 422 611] >>")
+    .obj(2, "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /Rotate " + rotate + " /MediaBox [0 0 422 611] >>")
     .obj(3, "<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Annots 6 0 R >>")
     .obj(4, "<< /Type /Page /Parent 2 0 R /Annots 6 0 R >>")
     .stream(5, "", enc("10 10 5 5 re f"))
@@ -62,6 +62,16 @@ describe("annotation additions", () => {
     expect(added[1]!.get("CA")).toBe(0.4);
     expect(added[3]!.get("L")).toEqual([40, 30, 45, 65]);
     expect(added[4]!.get("InkList")).toEqual([[60, 80, 90, 75], [70, 74, 100, 69]]);
+  });
+
+  it.each([90, 180, 270, -90])("keeps a note anchored under inherited Rotate %i", rotate => {
+    const doc = sample(rotate);
+    expect(addToPage(doc, 0, [annotations[0]!]).ok).toBe(true);
+    const refs = doc.resolve(doc.getPages()[0]!.dict.get("Annots")) as PdfRef[];
+    const d = doc.resolve(refs.at(-1)) as PdfDict;
+    expect(d.get("Subtype")).toEqual(new PdfName("Stamp"));
+    expect(d.get("Rect")).toEqual([40, 30, 60, 50]);
+    expect(new TextDecoder("utf-16be").decode((d.get("Contents") as PdfString).bytes)).toBe("確認願い ☑");
   });
 
   it("does not use annotation permission for a content change (or vice versa)", () => {
