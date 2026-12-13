@@ -3,7 +3,7 @@ import { install, leaves } from "./tree";
 import type { PdfDocument } from "../document";
 import { PdfError } from "../errors";
 import { inherited } from "../text/extract";
-import { changed, indices, input, write, type PageOperationOptions } from "./common";
+import { changed, checkIndex, indices, input, write, type PageOperationOptions } from "./common";
 
 export type { PageOperationOptions } from "./common";
 
@@ -48,4 +48,25 @@ export function deletePages(
   const removed = indices(source.pages, selection);
   if (removed.size === source.pages.length) throw new PdfError("cannot remove all pages");
   return select(source, leaves(source).filter((_, i) => !removed.has(i)), options);
+}
+
+/** 先頭も末尾も含むページ範囲（0始まり）。 */
+export interface PageRange {
+  readonly first: number;
+  readonly last: number;
+}
+
+/** 範囲ごとの独立した PDF を指定の順で返す。範囲どうしは重なってもよい。 */
+export function splitPdf(
+  doc: PdfDocument, ranges: readonly PageRange[], options: PageOperationOptions = {},
+): Uint8Array[] {
+  const source = input(doc, options);
+  if (!ranges.length) throw new PdfError("expected at least one page range");
+  for (const { first, last } of ranges) {
+    checkIndex(first, source.pages.length);
+    checkIndex(last, source.pages.length);
+    if (last < first) throw new PdfError("invalid page range");
+  }
+  const pages = leaves(source);
+  return ranges.map(({ first, last }) => select(source, pages.slice(first, last + 1), options));
 }
