@@ -1,10 +1,10 @@
 // 注釈（ISO 32000-2 §12.5）。読める幾何と描ける外観の両方を同じ座標から作る。
 // 付箋の文字は利用者が開く /Contents。アイコンをページに焼き込まない。
 import type { PdfDocument } from "../document";
-import { PdfDict, PdfString, type PdfObject, type PdfRef } from "../objects";
+import { PdfDict, PdfName, PdfString, type PdfObject, type PdfRef } from "../objects";
 import { inherited } from "../text/extract";
 import { CannotAdd, check, dict, form, name, numbers, point, positive, rgb, strokes, type Mark } from "./primitives";
-import type { AddedAnnotation, AddBox, AddColor, PageAddition } from "./types";
+import type { AddedArea, AddedAnnotation, AddBox, AddColor, PageAddition } from "./types";
 
 function text(s: string): PdfString {
   check(typeof s === "string" && !/\p{Cs}/u.test(s), "注釈の文字列が不正です。");
@@ -127,5 +127,37 @@ export function addAnnotation(doc: PdfDocument, page: PdfRef, a: AddedAnnotation
 export function attach(doc: PdfDocument, page: PdfDict, added: PdfRef[]): void {
   const old = doc.resolve(page.get("Annots"));
   check(old === null || Array.isArray(old), "元の注釈配列を読み取れません。", "content");
+  // 巨大な配列は注釈をすべて無視する読み手がある（Annex C の互換範囲）。
+  check((old?.length ?? 0) + added.length <= 32_767, "1 ページの注釈が多すぎます。", "content");
   page.map.set("Annots", [...(old ?? []), ...added]);
+}
+
+/** 本文を注釈の下から上へ移すために、既存のスタンプや入力欄を消したり焼き込んだりはしない。 */
+export function warnIfCovered(doc: PdfDocument, page: PdfDict, areas: AddedArea[]): void {
+  const annotations = doc.resolve(page.get("Annots"));
+  if (!Array.isArray(annotations)) return;
+  for (const ref of annotations) {
+    const a = doc.resolve(ref);
+    if (!(a instanceof PdfDict)) continue;
+    const flags = doc.resolve(a.get("F"));
+    if (typeof flags === "number" && (flags & (2 | 32))) continue; // Hidden または NoView
+    const type = doc.resolve(a.get("Subtype"));
+    if (type instanceof PdfName && type.name === "Popup" && doc.resolve(a.get("Open")) !== true) continue;
+    const rect = doc.resolve(a.get("Rect"));
+    if (!Array.isArray(rect) || rect.length !== 4) continue;
+    const values = rect.map(x => doc.resolve(x));
+    if (!values.every(x => typeof x === "number" && Number.isFinite(x))) continue;
+    const [x, y, u, v] = values as [number, number, number, number];
+    const left = Math.min(x, u), bottom = Math.min(y, v), right = Math.max(x, u), top = Math.max(y, v);
+    for (const placed of areas) {
+      const [l, b, r, t] = placed.bounds;
+      if (placed.warning?.coverage === "full" || left >= r || right <= l || bottom >= t || top <= b) continue;
+      const full = left <= l && bottom <= b && right >= r && top >= t;
+      placed.warning = {
+        reason: "annotation-overlap", coverage: full ? "full" : "partial",
+        message: full ? "注釈の下に入るため、書き足した内容が全て隠れることがあります。" :
+          "注釈と重なるため、書き足した内容の一部が隠れることがあります。",
+      };
+    }
+  }
 }

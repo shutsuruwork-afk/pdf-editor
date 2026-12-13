@@ -63,6 +63,8 @@ export interface AddedArea {
   kind: PageAddition["kind"];
   /** インクの入る範囲。元の図形や字を消すマスクではない。 */
   bounds: AddBox;
+  /** 本文は注釈より下に描かれる。外観が透明かはわからないので、矩形の重なりとして知らせる。 */
+  warning?: { reason: "annotation-overlap"; coverage: "partial" | "full"; message: string };
 }
 
 export type AdditionFailure = {
