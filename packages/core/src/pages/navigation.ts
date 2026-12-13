@@ -140,7 +140,7 @@ export function bookmarks(plan: Projection, nav: Navigation): Bookmark[] {
       // 見出し自身の飛び先が無くなっても、下に生きた見出しがあれば見出しだけを残す。
       if (children.length || item.get("Dest") || item.get("A") ||
           !(original.get("First") || original.get("Dest") || original.get("A"))) {
-        const ref = raw instanceof PdfRef ? raw : doc.createObject(null);
+        const ref = raw instanceof PdfRef ? raw : plan.source.reserve();
         list.push({ ref, item, children, closed: typeof count === "number" && count < 0 });
       } else plan.remove(raw, original);
       raw = original.get("Next");
@@ -152,7 +152,7 @@ export function bookmarks(plan: Projection, nav: Navigation): Bookmark[] {
 
 export function outlines(plan: Projection, list: Bookmark[]): PdfRef | undefined {
   if (!list.length) return undefined;
-  const root = plan.doc.createObject(null);
+  const root = plan.source.reserve();
   function connect(parent: PdfRef, items: Bookmark[]): number {
     let visible = items.length;
     for (const [i, { ref, item, children, closed }] of items.entries()) {

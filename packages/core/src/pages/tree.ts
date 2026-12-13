@@ -49,10 +49,10 @@ export function leaves({ doc, catalog, pages }: Input): Leaf[] {
  * 既存のページ自体の参照はそのまま。ページを指すリンク・注釈・しおりも一緒に動く。
  * 親を替える前に、親から引き継いだ4つの属性を葉の側で確定する（§7.7.3.4）。
  */
-export function install({ doc, root, catalog }: Input, order: readonly Leaf[]): void {
+export function install({ doc, root, catalog, reserve }: Input, order: readonly Leaf[]): void {
   if (!order.length) throw new PdfError("cannot remove all pages");
   const old = catalog.get("Pages");
-  const parent = old instanceof PdfRef ? old : doc.createObject(null);
+  const parent = old instanceof PdfRef ? old : reserve();
   const nums: PdfObject[] = [];
   const labeled = order.some(page => page.label);
   for (const [i, { ref, dict: page, label }] of order.entries()) {
