@@ -28,6 +28,8 @@ export type RemovalDoubt =
   | "signature" | "permission" | "not-removed";
 
 export interface RemovalAudit {
+  /** 調べるのは指定された文。画像認識・輪郭の読解・任意の符号化や隠し方の証明ではない。 */
+  readonly scope: "specified-text";
   readonly pages: number;
   /** 一緒に取り除ける非表示の値。保存後の報告では新たに見つけたものだけ。 */
   readonly hidden: readonly RemovalLocation[];
@@ -38,6 +40,7 @@ export interface RemovalAudit {
 }
 
 export class Findings implements RemovalAudit {
+  readonly scope = "specified-text";
   constructor(readonly pages: number) {}
   readonly hidden: RemovalLocation[] = [];
   readonly visible: RemovalLocation[] = [];
@@ -64,28 +67,28 @@ export class Findings implements RemovalAudit {
 // 自動処理は元の文字列がぴったり一致したときだけ。空白・正規化・不可視の制御文字を
 // 取り除かないと一致しないものは、人の確認に回す。NFKC で似たものを勝手に消してはいけない。
 function fold(s: string): string {
-  return s.normalize("NFKC").replace(/[\s\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/gu, "");
+  return s.normalize("NFKC").replace(/[\s\u0000-\u001f\u007f-\u009f\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/gu, "");
 }
 
 export type Match = { target: number; kind: "exact" | "partial" | "variant" };
 
 export class Terms {
   readonly edited = new Set<number>();
+  readonly byText = new Map<string, number>();
   readonly entriesByIndex = new Map<number, string>();
   readonly entries: { text: string; folded: string; target: number }[] = [];
 
   constructor(deleted: readonly TextRemoval[], pages: number) {
-    const known = new Set<string>();
     if (!deleted.length) throw new PdfError("expected text removed from the document");
     let length = 0;
     for (const [target, { text, page }] of deleted.entries()) {
       if (!Number.isInteger(page) || page < 0 || page >= pages) throw new PdfError("invalid removal page");
       if (!text || !fold(text) || /[\uD800-\uDFFF]/u.test(text)) throw new PdfError("invalid removal text");
       this.edited.add(page);
-      if (known.has(text)) continue;
-      known.add(text);
+      if (this.byText.has(text)) continue;
+      this.byText.set(text, target);
       length += text.length;
-      if (known.size > 512 || length > 1_000_000) throw new PdfError("text removal audit limit reached");
+      if (this.byText.size > 512 || length > 1_000_000) throw new PdfError("text removal audit limit reached");
       this.entriesByIndex.set(target, text);
       this.entries.push({ text, folded: fold(text), target });
     }
@@ -132,4 +135,22 @@ export function suspectText(bytes: Uint8Array): string | null {
   } catch {
     return null;
   }
+}
+
+/** 日付・任意の値・規格にない符号列を、別の読み方でも照合する。自動削除の根拠にはしない。 */
+export function possibleText(value: PdfString): string[] {
+  const texts = new Set<string>();
+  for (const text of [textString(value), suspectText(value.bytes)]) if (text) texts.add(text);
+  const b = value.bytes;
+  if (b.length % 2 === 0 && (b.includes(0) || (b[0] === 255 && b[1] === 254))) {
+    for (const encoding of ["utf-16le", "utf-16be"]) {
+      try {
+        texts.add(new TextDecoder(encoding, { fatal: true }).decode(b));
+      } catch {
+        // 文字の組にならない。辞書の用途を特定できた場合は field でも知らせる。
+      }
+    }
+  }
+  if (!texts.size && b.length) texts.add(latin1(b));
+  return [...texts];
 }

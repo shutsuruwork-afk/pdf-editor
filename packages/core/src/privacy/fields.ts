@@ -2,7 +2,7 @@
 // 辿ってきた木と、編集すると表示や動作が変わるかで扱いを分ける。
 import { PdfDict, PdfName, PdfRef, PdfStream, PdfString, type PdfObject } from "../objects";
 import { array, dictionary, name, type Scan } from "./graph";
-import { suspectText, textString, type RemovalArea, type RemovalLocation } from "./report";
+import { possibleText, type RemovalArea, type RemovalLocation } from "./report";
 
 export function fields(scan: Scan): void {
   const { doc, report } = scan;
@@ -22,12 +22,13 @@ export function fields(scan: Scan): void {
   // §14.7・§14.9 構造要素の説明と代替テキスト。属性・ID・MCID には触らない。
   const tree = dictionary(doc, catalog.get("StructTreeRoot"));
   walk(scan, tree?.get("K"), ["K"], "structure", entry => {
-    if (name(doc, entry.get("Type")) !== "StructElem" && !entry.get("S")) return;
+    const type = name(doc, entry.get("Type"));
+    if (type ? type !== "StructElem" : !name(doc, entry.get("S"))) return;
     for (const key of ["ActualText", "Alt", "E", "T"]) scan.field(entry, key, { area: "structure" }, "remove");
   });
 
   const form = dictionary(doc, catalog.get("AcroForm"));
-  const interactive = !!(form?.get("XFA") || form?.get("CO") || catalog.get("AA") ||
+  const interactive = scan.scripted || !!(form?.get("XFA") || form?.get("CO") || catalog.get("AA") ||
     dictionary(doc, catalog.get("Names"))?.get("JavaScript"));
   const widgets = new Set<PdfDict>();
   for (const [page, { dict }] of scan.pages.entries()) {
@@ -35,12 +36,21 @@ export function fields(scan: Scan): void {
     const thumb = doc.resolve(dict.get("Thumb"));
     if (thumb && scan.terms.edited.has(page)) {
       const at: RemovalLocation = { area: "thumbnail", page, object: scan.number(dict) };
-      if (thumb instanceof PdfStream && name(doc, thumb.dict.get("Subtype")) === "Image" &&
-          scan.replace(dict, "Thumb")) {
+      // /Thumb の画像では /Type と /Subtype は省略できる（§12.3.4）。別用途の指定があれば外さない。
+      const image = thumb instanceof PdfStream && (thumb.dict.get("Type") === undefined ||
+        name(doc, thumb.dict.get("Type")) === "XObject") && (thumb.dict.get("Subtype") === undefined ||
+        name(doc, thumb.dict.get("Subtype")) === "Image") && ["Width", "Height"].every(key => {
+          const size = doc.resolve(thumb.dict.get(key));
+          return typeof size === "number" && Number.isInteger(size) && size > 0;
+        });
+      if (image && scan.replace(dict, "Thumb")) {
         report.add("hidden", at);
         if (!scan.shared(thumb)) scan.readStreams.add(thumb);
         else report.add("shared", at);
       } else report.add("unsupported", at);
+    } else if (thumb) {
+      report.add("uninspected", { area: "thumbnail", page, object: scan.number(dict) });
+      if (thumb instanceof PdfStream && !scan.shared(thumb)) scan.readStreams.add(thumb);
     }
     for (const ref of array(doc, dict.get("Annots"))) {
       const annot = dictionary(doc, ref);
@@ -127,13 +137,16 @@ export function remainder(scan: Scan): void {
     known.add(item);
     const object = scan.number(item);
     if (item instanceof PdfString && !scan.readStrings.has(item)) {
-      const text = textString(item);
-      for (const value of [text, suspectText(item.bytes)]) {
-        if (value) for (const { target } of terms.matches(value)) report.add("unsupported", { area: "other", object, target });
+      for (const value of possibleText(item)) {
+        for (const { target } of terms.matches(value)) report.add("unsupported", { area: "other", object, target });
       }
     } else if (item instanceof PdfDict) {
       if (item.get("JS") || name(doc, item.get("S")) === "JavaScript") report.add("uninspected", { area: "script", object });
       if (item.get("EF") || item.get("EmbeddedFiles")) report.add("uninspected", { area: "attachment", object });
+      for (const key of item.map.keys()) {
+        const target = terms.byText.get(key);
+        if (target !== undefined) report.add("unsupported", { area: "other", object, target });
+      }
       for (const value of item.map.values()) todo.push(value);
     } else if (Array.isArray(item)) {
       for (const child of item) todo.push(child);
@@ -147,9 +160,8 @@ export function remainder(scan: Scan): void {
       report.add("uninspected", { area, object });
     } else if (item instanceof PdfName) {
       // 名前オブジェクトを記入値に使うフォーム等がある。任意の名前を変更しない。
-      for (const { target, kind } of terms.matches(item.name)) {
-        if (kind === "exact") report.add("unsupported", { area: "other", object, target });
-      }
+      const target = terms.byText.get(item.name);
+      if (target !== undefined) report.add("unsupported", { area: "other", object, target });
     }
   }
 }

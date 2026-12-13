@@ -19,8 +19,8 @@ function inspect(doc: PdfDocument, removed: readonly TextRemoval[]): Scan {
 }
 
 function findings(scan: Scan): RemovalAudit {
-  const { pages, hidden, visible, unverified } = scan.report;
-  return { pages, hidden, visible, unverified };
+  const { scope, pages, hidden, visible, unverified } = scan.report;
+  return { scope, pages, hidden, visible, unverified };
 }
 
 /** 変更中の版で調べるだけ。前の版のバイト列や、既に届かなくなったオブジェクトは調べない。 */
@@ -53,8 +53,8 @@ export type RemovalResult = {
 export function rewriteAfterRemoval(doc: PdfDocument, removed: readonly TextRemoval[],
   options: RemovalSaveOptions = {}): RemovalResult {
   const scan = inspect(doc, removed);
-  if (scan.signed || !doc.mayModify || doc.recovered || scan.pages.some(p => !p.ref)) {
-    throw new PdfError("cannot rewrite a signed, protected or recovered document after removal");
+  if (scan.signed || !doc.mayModify || doc.recovered || scan.invalidTree) {
+    throw new PdfError("cannot rewrite a signed, protected, malformed or recovered document after removal");
   }
   const mark = doc.changeMark();
   let bytes: Uint8Array;
@@ -75,6 +75,7 @@ export function rewriteAfterRemoval(doc: PdfDocument, removed: readonly TextRemo
       next.getPages().length !== scan.pages.length) throw new PdfError("cannot verify rewritten document");
   checkPositions(scan, next);
   const after = inspect(next, removed);
+  if (after.invalidTree || next.recovered) throw new PdfError("unverified rewritten page tree");
   for (const problem of scan.report.unverified) after.report.add(problem.reason, problem);
   const audit = findings(after);
   const result = { removed: scan.report.hidden, audit };

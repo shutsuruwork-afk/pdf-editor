@@ -1,13 +1,13 @@
 // §14.6、§14.9.4。フォントで読む字とは別に、読み上げに使う文字列が命令にも入っている。
 import { latin1 } from "../bytes";
-import { writeContent, type ContentOp } from "../content";
+import { OPERATORS, writeContent, type ContentOp } from "../content";
 import type { ContentEdit } from "../edit/graphics";
 import { Lexer } from "../lexer";
 import { PdfDict, PdfName, PdfString, type PdfObject } from "../objects";
-import type { TextExecution } from "../text/extract";
+import type { TextChar, TextExecution, TextRun } from "../text/extract";
 import { dictionary, type Scan } from "./graph";
 import type { Changes } from "./layers";
-import { suspectText, textString, type RemovalLocation } from "./report";
+import { possibleText, suspectText, textString, type RemovalLocation } from "./report";
 
 const labels = ["ActualText", "Alt", "E"];
 const show = new Set(["Tj", "TJ", "'", '"']);
@@ -33,8 +33,8 @@ function comments(scan: Scan, data: Uint8Array, ops: readonly ContentOp[], at: R
 
 function unknown(scan: Scan, item: PdfObject, site: RemovalLocation): void {
   if (item instanceof PdfString) {
-    for (const text of [textString(item), suspectText(item.bytes)]) {
-      if (text) for (const { target } of scan.terms.matches(text)) scan.report.add("unsupported", { ...site, target });
+    for (const text of possibleText(item)) {
+      for (const { target } of scan.terms.matches(text)) scan.report.add("unsupported", { ...site, target });
     }
   } else if (item instanceof PdfDict) {
     for (const child of item.map.values()) unknown(scan, child, site);
@@ -96,4 +96,35 @@ export function marked(scan: Scan, page: number, execution: TextExecution, data:
     }
   }
   return edits;
+}
+
+/** 表示のための寛容な読み方が、余分な文字列や解釈できなかったコードを黙って捨てていないか。 */
+export function accounted(data: Uint8Array, ops: ContentOp[], runs: readonly TextRun[], chars: readonly TextChar[]): boolean {
+  const tail = new Lexer(data, ops.at(-1)?.end ?? 0);
+  if (tail.next().type !== "eof") return false;
+  let next = 0;
+  for (const [index, { operator, operands }] of ops.entries()) {
+    if (!OPERATORS.has(operator)) return false;
+    if (!show.has(operator)) continue;
+    const run = runs[next++];
+    if (!run || run.op !== index) return false;
+    let count = 0;
+    if (operator === "TJ") {
+      if (operands.length !== 1 || !Array.isArray(operands[0])) return false;
+      for (const item of operands[0]) {
+        if (item instanceof PdfString) count += item.bytes.length;
+        else if (typeof item !== "number") return false;
+      }
+    } else {
+      const last = operands.at(-1);
+      if (!(last instanceof PdfString)) return false;
+      if (operator === '"') {
+        if (operands.length !== 3 || typeof operands[0] !== "number" || typeof operands[1] !== "number") return false;
+      } else if (operands.length !== 1) return false;
+      count = last.bytes.length;
+    }
+    for (let i = run.first; i < run.first + run.count; i++) count -= chars[i]!.glyph.length;
+    if (count !== 0) return false;
+  }
+  return next === runs.length;
 }
