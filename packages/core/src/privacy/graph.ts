@@ -1,0 +1,180 @@
+// §7.3、§7.5。見えている版の参照だけを辿る。値の一致と「その場所を変えてよいか」は別の問い。
+// 間接参照された文字列があっても、文字列本体を上書きしない。確認した側の辞書からだけ外す。
+import type { PageEntry, PdfDocument } from "../document";
+import { PdfError } from "../errors";
+import { deflate } from "../filters";
+import { PdfDict, PdfName, PdfRef, PdfStream, PdfString, type PdfObject } from "../objects";
+import { Findings, Terms, suspectText, textString, type RemovalLocation, type TextRemoval } from "./report";
+
+export function dictionary(doc: PdfDocument, raw: PdfObject | undefined): PdfDict | undefined {
+  const v = doc.resolve(raw);
+  return v instanceof PdfDict ? v : undefined;
+}
+
+export function name(doc: PdfDocument, raw: PdfObject | undefined): string | undefined {
+  const v = doc.resolve(raw);
+  return v instanceof PdfName ? v.name : undefined;
+}
+
+export function array(doc: PdfDocument, raw: PdfObject | undefined): PdfObject[] {
+  const v = doc.resolve(raw);
+  return Array.isArray(v) ? v : [];
+}
+
+export class Scan {
+  readonly pages: readonly PageEntry[];
+  readonly terms: Terms;
+  readonly report: Findings;
+  readonly objects = new Map<number, { ref: PdfRef; value: PdfObject }>();
+  readonly readStrings = new Set<PdfString>();
+  readonly readStreams = new Set<PdfStream>();
+  readonly touchedPages = new Map<number, Set<number>>();
+  knockout = false;
+  private readonly owner = new WeakMap<object, PdfRef>();
+  private readonly uses = new Map<number, number>();
+  private readonly changes = new Map<PdfDict, Map<string, PdfObject | undefined>>();
+  private readonly data = new Map<PdfStream, Uint8Array>();
+  private readonly dirty = new Set<number>();
+  signed = false;
+
+  constructor(readonly doc: PdfDocument, removed: readonly TextRemoval[]) {
+    if (doc.isEncrypted && !doc.security?.hasKey) throw new PdfError("authentication is required to check removed text");
+    this.pages = doc.getPages();
+    if (!this.pages.length || !doc.catalog) throw new PdfError("cannot audit a document without a page tree");
+    this.terms = new Terms(removed, this.pages.length);
+    this.report = new Findings(this.pages.length);
+    for (const [num, gen] of doc.reachableObjects()) {
+      const ref = new PdfRef(num, gen);
+      const value = doc.getObject(num, gen);
+      this.objects.set(num, { ref, value });
+      this.index(value, ref);
+    }
+    this.index(doc.trailer);
+    if (doc.catalog.get("Perms")) this.signed = true;
+    if (this.signed) this.report.add("signature", { area: "document" });
+    if (!doc.mayModify) this.report.add("permission", { area: "document" });
+    if (doc.recovered || this.pages.some(p => !p.ref)) this.report.add("unreadable", { area: "document" });
+  }
+
+  // 探索を間接オブジェクトの境界で止める。循環・同じ辞書を共有する親子があっても一度だけ読む。
+  private index(value: PdfObject, ref?: PdfRef): void {
+    const todo = [value];
+    while (todo.length) {
+      const item = todo.pop()!;
+      if (!item || typeof item !== "object") continue;
+      if (item instanceof PdfRef) {
+        this.uses.set(item.num, (this.uses.get(item.num) ?? 0) + 1);
+        continue;
+      }
+      if (ref) this.owner.set(item, ref);
+      if (item instanceof PdfDict) {
+        if (this.doc.resolve(item.get("K")) === true) this.knockout = true;
+        if (item.get("ByteRange") !== undefined || name(this.doc, item.get("Type")) === "Sig" ||
+            (name(this.doc, item.get("FT")) === "Sig" && item.get("V") != null)) this.signed = true;
+        for (const child of item.map.values()) todo.push(child);
+      } else if (Array.isArray(item)) {
+        for (const child of item) todo.push(child);
+      } else if (item instanceof PdfStream) todo.push(item.dict);
+    }
+  }
+
+  number(value: object): number | undefined {
+    return this.owner.get(value)?.num;
+  }
+
+  shared(value: object): boolean {
+    const ref = this.owner.get(value);
+    return !ref || (this.uses.get(ref.num) ?? 0) !== 1;
+  }
+
+  // 外側がストリームのとき、その辞書だけ差し替えて暗号化済みの raw を新しい平文にしない。
+  replace(dict: PdfDict, key: string, value?: PdfObject): boolean {
+    const num = this.number(dict);
+    if (num === undefined || this.doc.isEncryptionObject(num) || this.objects.get(num)?.value instanceof PdfStream) return false;
+    let changes = this.changes.get(dict);
+    if (!changes) this.changes.set(dict, changes = new Map());
+    changes.set(key, value);
+    this.dirty.add(num);
+    return true;
+  }
+
+  replaceStream(stream: PdfStream, data: Uint8Array): void {
+    const num = this.number(stream);
+    if (num === undefined || this.objects.get(num)?.value !== stream || this.data.has(stream)) {
+      throw new PdfError("cannot replace an ambiguous stream");
+    }
+    this.dirty.add(num);
+    this.data.set(stream, data);
+  }
+
+  /** §7.3.8：元の圧縮・予測子・外部ファイルの指定と、新しい中身を混ぜない。 */
+  writable(stream: PdfStream): boolean {
+    if (this.shared(stream) || stream.dict.get("F") !== undefined || this.doc.isEncryptionObject(this.number(stream)!)) return false;
+    const filter = this.doc.resolve(stream.dict.get("Filter"));
+    return (Array.isArray(filter) ? filter : [filter]).every(raw => name(this.doc, raw) !== "Crypt");
+  }
+
+  /** 自動で消すのはその用途の値全体だけ。混在する文や、符号化の解釈に依存する一致は知らせる。 */
+  field(dict: PdfDict, key: string, site: RemovalLocation, how: "remove" | "blank" | "visible" | "review"): void {
+    const value = this.doc.resolve(dict.get(key));
+    if (value === null) return;
+    const at = { ...site, object: this.number(dict) };
+    if (!(value instanceof PdfString)) {
+      if (!(value instanceof PdfName) && typeof value !== "number") this.report.add("unsupported", at);
+      return;
+    }
+    this.readStrings.add(value);
+    const text = textString(value);
+    if (text === null) this.report.add("unknown-encoding", at);
+    const other = suspectText(value.bytes);
+    if (other && other !== text) {
+      for (const { target } of this.terms.matches(other)) this.report.add("unknown-encoding", { ...at, target });
+    }
+    if (!text) return;
+    const hits = this.terms.matches(text);
+    const exact = hits.find(x => x.kind === "exact");
+    if (exact && other && other !== text) {
+      this.report.add("unknown-encoding", { ...at, target: exact.target });
+      return;
+    }
+    if (exact && (how === "remove" || how === "blank")) {
+      const ok = this.replace(dict, key, how === "blank" ? new PdfString(new Uint8Array(), value.hex) : undefined);
+      this.report.add(ok ? "hidden" : "unsupported", { ...at, target: exact.target });
+      return;
+    }
+    for (const { target, kind } of hits) {
+      const hint = how === "visible" ? "visible" : kind === "exact" ? "unsupported" : kind;
+      this.report.add(hint, { ...at, target });
+    }
+  }
+
+  /** 適用中だけ変更記録を借りる。公開関数が必ず元の印へ戻す。 */
+  apply(): void {
+    const rewrite = (item: PdfObject, depth: number): PdfObject => {
+      if (depth > 256) throw new PdfError("object nesting is too deep for removal");
+      if (item instanceof PdfStream) {
+        const bytes = this.data.get(item);
+        if (!bytes) return item;
+        const packed = deflate(bytes);
+        const dict = new PdfDict(new Map(item.dict.map));
+        dict.map.set("Filter", new PdfName("FlateDecode"));
+        dict.map.set("Length", packed.length);
+        for (const key of ["DecodeParms", "F", "FFilter", "FDecodeParms", "DL"]) dict.map.delete(key);
+        return new PdfStream(dict, packed, 0);
+      }
+      if (Array.isArray(item)) return item.map(value => rewrite(value, depth + 1));
+      if (!(item instanceof PdfDict)) return item;
+      const copy = new PdfDict();
+      const changes = this.changes.get(item);
+      for (const [key, original] of item.map) {
+        const value = changes?.has(key) ? changes.get(key) : original;
+        if (value !== undefined) copy.map.set(key, rewrite(value, depth + 1));
+      }
+      return copy;
+    };
+    for (const num of this.dirty) {
+      const { ref, value } = this.objects.get(num)!;
+      this.doc.setObject(ref, rewrite(value, 0));
+    }
+  }
+}
