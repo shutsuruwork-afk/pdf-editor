@@ -86,6 +86,8 @@ export interface PdfFont {
   readonly type1: { readonly program: Type1Program; glyph(glyph: FontGlyph): string | null } | null;
   /** Type 3 の文字コードからグリフ名。手本にできる字だけ、要求されたときに輪郭を読む */
   readonly type3?: Type3Program | null;
+  /** Identity 以外で、代わりの読み方に頼らず読めた Encoding の CMap。共有しているので変更しない */
+  readonly cidCodes?: CMap;
 }
 
 const DEFAULT_MATRIX = [0.001, 0, 0, 0.001, 0, 0] as const;
@@ -398,6 +400,8 @@ function compositeFont(doc: PdfDocument, dict: PdfDict, programs: FontProgramCac
   const problems: string[] = [];
   const baseFont = name(doc.resolve(dict.get("BaseFont"))) ?? "";
   const cmap = encodingCMap(doc, dict.get("Encoding"), problems, 0);
+  const encoding = name(doc.resolve(dict.get("Encoding")));
+  const custom = problems.length === 0 && encoding !== "Identity-H" && encoding !== "Identity-V";
   const descendants = doc.resolve(dict.get("DescendantFonts"));
   const cidFont = asDict(doc.resolve(Array.isArray(descendants) ? descendants[0] : descendants));
   if (!cidFont) problems.push("no descendant CIDFont");
@@ -490,6 +494,7 @@ function compositeFont(doc: PdfDocument, dict: PdfDict, programs: FontProgramCac
     fontMatrix: DEFAULT_MATRIX,
     ...NOMINAL_EXTENT,
     vertical: cmap.vertical,
+    ...(custom ? { cidCodes: cmap } : {}),
     embedded,
     permission: program ? programPermission(program) : null,
     standard14: null,

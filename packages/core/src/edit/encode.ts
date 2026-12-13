@@ -4,6 +4,7 @@
 // 書けない字は、書体に字形を足して書けるようにする（supplement.ts）。
 
 import type { FontGlyph, PdfFont } from "../font/font";
+import { viewerCode } from "../font/viewers";
 
 export interface EncodedGlyph {
   /** 文字列に書くバイト列（1つのコード） */
@@ -75,6 +76,18 @@ export class FontEncoder {
         two[0] = c >> 8;
         two[1] = c & 0xff;
         consider(two);
+      }
+      // 可変長では 3・4 バイトも。全範囲を走査せず、対応の書かれたコードについてだけ試す。
+      const custom = font.cidCodes;
+      if (custom?.codespace.some((r) => r.length > 2)) {
+        const known = custom.cids.entries();
+        if (known) {
+          const codes = Array.from(known, ([code]) => code).sort((a, b) => a - b);
+          for (const code of codes) for (const n of custom.lengths(code)) if (n > 2) {
+            const bytes = codeBytes(code, n);
+            if (viewerCode(custom, bytes)) consider(bytes);
+          }
+        }
       }
     }
     this.table = table;
