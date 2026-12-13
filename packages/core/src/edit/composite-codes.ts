@@ -72,6 +72,13 @@ end
   return doc.createObject(new PdfStream(new PdfDict(map), deflate(data), 0));
 }
 
+/** 1バイトの書体でも、コメントを飛ばす終端の読み取りと100件ずつの対応の書き出しは同じ。 */
+export function writeByteUnicode(doc: PdfDocument, original: PdfStream | null, entries: ReadonlyMap<number, string>): PdfRef {
+  const space = original ? "" : blocks("codespacerange", ["<00> <FF>"]);
+  const pairs = [...entries].map(([code, text]) => hex(Uint8Array.of(code)) + " " + hex(utf16(text)));
+  return writeCMap(doc, original, space, blocks("bfchar", pairs));
+}
+
 interface Code {
   readonly bytes: Uint8Array;
   readonly cid: number;
