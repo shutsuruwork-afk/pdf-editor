@@ -1,5 +1,6 @@
+import { readFileSync } from "node:fs";
 import { expect, test } from "vitest";
-import { auditRemovedText, deflate, latin1, PdfStream, pageContent, TextExtractor, PdfDict, PdfDocument, PdfName, PdfRef, PdfString, rewriteAfterRemoval } from "../src";
+import { auditRemovedText, deflate, DocumentEditor, latin1, lineText, pageContent, PdfDict, PdfDocument, PdfName, PdfRef, PdfStream, PdfString, rewriteAfterRemoval, TextExtractor } from "../src";
 import { enc, PdfBuilder } from "./helpers/build";
 
 const deleted = [{ text: "Secret-Zephyr", page: 0 }];
@@ -288,4 +289,87 @@ test("編集したページの古い縮小画像だけ外し、画像の共有�
     expect(saved.reachableObjects().has(6)).toBe(shared);
     expect(doc.getPages()[0]!.dict.get("Thumb")).toBeDefined();
   }
+});
+
+test("実際の行の編集から元の文を受け取り、保存後や失敗時にも取り消し・やり直しを壊さない", () => {
+  const doc = picture("BT /F 12 Tf 10 110 Td (Before Secret-Zephyr After) Tj ET\n" +
+    "BT /F 10 Tf 10 50 Td 3 Tr (Secret-Zephyr) Tj ET");
+  const editor = new DocumentEditor(doc);
+  const page = editor.page(0);
+  const line = page.lines.findIndex(l => lineText(l) === "Before Secret-Zephyr After");
+  expect(line).toBeGreaterThanOrEqual(0);
+  const from = { line, index: 7 };
+  const to = { line, index: 20 };
+  const original = page.textBetween(from, to);
+  expect(original).toBe("Secret-Zephyr");
+  const edit = page.edit(from, to, "New");
+  expect(edit.changed).toBe(true);
+  expect(edit.rejected).toHaveLength(0);
+  const revision = editor.revision;
+  const mark = doc.changeMark();
+  const removed = [{ text: original, page: 0 }];
+  const out = rewriteAfterRemoval(doc, removed);
+  if (out.status !== "text-checked") throw new Error(JSON.stringify(out.audit));
+  expect(text(PdfDocument.load(out.bytes))).toBe("Before New After");
+  expect(text(doc)).toBe("Before New AfterSecret-Zephyr");
+  expect(doc.changeMark()).toEqual(mark);
+  expect(() => rewriteAfterRemoval(doc, removed, { randomBytes: () => { throw new Error("failure"); } })).toThrow("failure");
+  expect(doc.changeMark()).toEqual(mark);
+  expect(editor.revision).toBe(revision);
+  expect(editor.undo()).toBe(true);
+  expect(text(doc)).toBe("Before Secret-Zephyr AfterSecret-Zephyr");
+  expect(editor.redo()).toBe(true);
+  expect(text(doc)).toBe("Before New AfterSecret-Zephyr");
+});
+
+test("今は隠れているだけのレイヤーや、使われない外観・画像・添付の中身は確認が必要", () => {
+  const doc = picture("/OC /Layer BDC BT /F 12 Tf 10 70 Td (Secret-Zephyr) Tj ET EMC", {
+    catalog: "/OCProperties << /OCGs [6 0 R] /D << /OFF [6 0 R] >> >> /Names << /EmbeddedFiles " +
+      "<< /Names [(other) << /Type /Filespec /F (other) /EF << /F 8 0 R >> >>] >> >>",
+    resources: "/Properties << /Layer 6 0 R >> /XObject << /Unused 7 0 R >>",
+    objects: b => b.obj(6, "<< /Type /OCG /Name (Layer) >>")
+      .stream(7, "/Subtype /Form /BBox [0 0 10 10]", enc("BT (Secret-Zephyr) Tj ET"))
+      .stream(8, "/Type /EmbeddedFile", enc("Secret-Zephyr")),
+  });
+  const out = rewriteAfterRemoval(doc, deleted);
+  expect(out.status).toBe("review");
+  expect(out.removed).toHaveLength(0);
+  expect(out.audit.visible).toContainEqual({ area: "text", page: 0, object: 3, target: 0 });
+  expect(out.audit.unverified.map(u => u.area)).toEqual(expect.arrayContaining(["text", "appearance", "attachment"]));
+});
+
+test("隠れた行でも語の端だけを消し、ストリーム内のコメントや字体の違う類似語は残して知らせる", () => {
+  const doc = picture("% Secret-Zephyr\nBT /F 12 Tf 10 70 Td 3 Tr (First Secret-Zephyr Last) Tj ET");
+  const out = rewriteAfterRemoval(doc, deleted, { includeReviewCopy: true });
+  if (out.status !== "review") throw new Error();
+  expect(text(PdfDocument.load(out.reviewCopy!))).toBe("First  Last");
+  expect(out.audit.unverified.some(m => m.area === "other" && m.target === 0)).toBe(true);
+  const variant = rewriteAfterRemoval(simple("/Title (Secret- Zephyr)"), deleted);
+  expect(variant.audit.unverified.map(u => u.reason)).toContain("variant");
+  expect(variant.removed).toHaveLength(0);
+});
+
+const fixture = (file: string) => new Uint8Array(readFileSync(new URL("fixtures/" + file + ".pdf", import.meta.url)));
+test.each(["aes-256-no-modify", "aes-128-annotate-only", "rc4-40-no-modify"])("%s：編集の許可がないときに書き直さない", file => {
+  const doc = PdfDocument.load(fixture(file));
+  expect(doc.mayModify).toBe(false);
+  expect(() => rewriteAfterRemoval(doc, deleted)).toThrow();
+});
+test.each(["rc4-40-user", "aes-128-user", "aes-256-user"])("%s：書き直した版の認証も必要。暗号化は保つ", file => {
+  const password = file === "aes-256-user" ? "pässwörd" : "secret";
+  expect(() => auditRemovedText(PdfDocument.load(fixture(file)), deleted)).toThrow();
+  const doc = PdfDocument.load(fixture(file), { password });
+  const info = doc.trailer.get("Info") as PdfRef;
+  const dict = new PdfDict(new Map((doc.resolve(info) as PdfDict).map));
+  dict.map.set("Title", new PdfString(enc("Secret-Zephyr"), false));
+  doc.setObject(info, dict);
+  expect(() => rewriteAfterRemoval(doc, deleted, { password: "wrong" })).toThrow();
+  const out = rewriteAfterRemoval(doc, deleted, { password, includeReviewCopy: true });
+  const bytes = out.status === "review" ? out.reviewCopy! : out.bytes;
+  expect(PdfDocument.load(bytes).needsPassword).toBe(true);
+  const next = PdfDocument.load(bytes, { password });
+  expect(next.isEncrypted).toBe(true);
+  expect(text(next)).toBe("Hello, encrypted world");
+  expect((next.resolve(info) as PdfDict).get("Title")).toBeUndefined();
+  expect((doc.resolve(info) as PdfDict).get("Title")).toBeDefined();
 });
