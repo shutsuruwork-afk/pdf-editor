@@ -127,6 +127,8 @@ export interface AuthorLayout {
   sheet: { width: number; height: number; margin: [number, number, number, number] };
   scale: number;
   parts: AuthorPart[];
+  /** Named fields @title, @header, @footer. Read with copyText; edit with replace. */
+  fields: AuthorPart[];
   notices: AuthorIssue[];
 }
 export interface AuthorDiff {

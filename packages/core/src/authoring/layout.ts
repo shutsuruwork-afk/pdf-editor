@@ -151,7 +151,17 @@ function place(model: AuthorModel, t: Typeset, lib: Library, scale: number, targ
   }
   if (scale<1) notices.push({severity:"notice",code:"fit",message:"余白を保ち、流れる組版を "+Math.round(scale*100)+"% に縮めました。",
     next:"本文の大きさと改ページを確認してください。"});
-  const plan: Plan={ layout:{pages:pages.length,sheet:paper,scale,parts,notices},pages };
+  const fields: AuthorPart[]=[];
+  for (const key of ["title","header","footer"] as const) {
+    const value=key==="title"?model.title:model.paper?.[key];
+    if (!value) continue;
+    const id="@"+key;
+    const fragments=pages.flatMap(p=>p.filter(f=>key==="title" ?
+      (f.owner==="@header" && model.paper?.header?.includes("{title}")) ||
+      (f.owner==="@footer" && model.paper?.footer?.includes("{title}")) : f.owner===id).map(f=>f.box));
+    fields.push({id,kind:"paragraph",preview:[...value].slice(0,64).join(""),fragments});
+  }
+  const plan: Plan={ layout:{pages:pages.length,sheet:paper,scale,parts,fields,notices},pages };
   inspectFrames(plan);
   return plan;
 }
