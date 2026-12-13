@@ -8,7 +8,8 @@ const selection={kind:"selection",ids:["lead"]};
 
 it("refuses to start without a grant, or with ambiguous scope or saving rights",limit,()=>{
   for (const args of [[],["--document","x"],["--blank","--whole"],["--document","x","--whole","--only","a"],
-    ["--ui","x","--apply"],["--blank","--publish","out.pdf"],["--ui","x","--reply","out.pdf"]]) {
+    ["--ui","x","--apply"],["--blank","--publish","out.pdf"],["--ui","x","--reply","out.pdf"],["--blank","--expect","0".repeat(64)],
+    ["--blank","--history"],["--ui","x","--review","dir"]]) {
     const x=invoke(args);
     expect(x.status).toBe(2);
     expect(x.stdout).toBe("");
@@ -106,7 +107,8 @@ it("accepts bounded positioned insertions and empty documents but not illicit hi
     const p=await call("preview",{ops:[{op:"insert",block:{kind:"heading",text:"表題"}}]});
     expect(p.needsUI).toBe(true);
   });
-  for (const bad of [{...req,expiresAt:0},{...req,expiresAt:Date.now()+600_000},
+  for (const bad of [packet({kind:"range",id:"lead"},[{...lead,text:" \n",fragments:[]}]),
+    packet(selection,[{...lead,text:"x".repeat(1_000_000)}]),{...req,expiresAt:0},{...req,expiresAt:Date.now()+600_000},
     {...req,request:"x"},packet(selection,[{...lead,alt:"PRIVATE"}]),
     packet(selection,[lead,{...lead,id:"not-shared"}]),{...req,token:"PRIVATE"}]) {
     writeFileSync(path,JSON.stringify(bad));

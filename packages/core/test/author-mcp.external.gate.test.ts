@@ -156,3 +156,46 @@ it("keeps out-of-scope hidden data unchanged, surfaces low contrast, and refuses
     expect((await call("connect")).parts).toBe(0);
   });
 }));
+
+it("pins the input version at launch; a duplicate in another field forces human review even in direct mode",gate,()=>temp(async f=>{
+  const data=fixture(f("schedule.pdf"),"Public title","14:00");
+  const args=["--document",f("schedule.pdf"),"--only","note",...fonts];
+  expect(invoke([...args,"--expect","0".repeat(64)]).status).toBe(2);
+  await client([...args,"--expect",digest(data),"--apply"],async({call,wire})=>{
+    await call("measure",{width:200,block:{kind:"paragraph",style:"private",text:"x"}},"scope");
+    const p=await call("preview",{ops:[{op:"update",id:"note",fields:{text:"15:00"}}]});
+    expect(p.needsReview).toBe(true);
+    expect(p.notices.some((n:any)=>n.code==="visible-copy")).toBe(true);
+    await call("commit",{proposal:p.proposal},"warning");
+    expect((await call("read",{id:"note"})).block.text).toBe("14:00");
+    expect(wire()).not.toContain("grid");
+  });
+  execFileSync("qpdf",["--encrypt","","test-owner","256","--",f("schedule.pdf"),f("locked.pdf")]);
+  for(const file of [f("locked.pdf"),join(corpus,"pdfjs/test/pdfs/signed_verified.pdf")]) {
+    expect(statSync(file).size).toBeGreaterThan(0);
+    const attempt=invoke(["--document",file,"--whole",...fonts,"--apply"]);
+    expect(attempt.status).toBe(2);
+    expect(attempt.stdout).toBe("");
+    expect(attempt.stderr).not.toContain(file);
+  }
+}));
+it("manual mode can opt into undo without authorizing any unreviewed change or permanent save",gate,()=>temp(async f=>{
+  const root=f("reviews");
+  await client(["--blank",...fonts,"--review",root,"--history"],async({call,start})=>{
+    expect(start.permissions).toMatchObject({history:true,undo:false,direct:false,save:"none"});
+    const {proposal}=await call("preview",{ops:[{op:"insert",block:{kind:"paragraph",text:"承認する文書"}}]});
+    await call("review",{proposal});
+    const here=join(root,proposal);
+    const code=invoke([here],"",approve).stdout.match(/--approve ([a-f0-9]{16})/)![1]!;
+    expect(invoke([here,"--approve",code],"",approve).status).toBe(0);
+    await call("commit",{proposal});
+    expect((await call("history",{direction:"undo"})).parts).toBe(0);
+    expect((await call("history",{direction:"redo"})).parts).toBe(1);
+    await call("save",{},"mode");
+    const newer=await call("preview",{ops:[{op:"insert",block:{kind:"paragraph",text:"確認前"}}]});
+    await call("commit",{proposal:newer.proposal},"approval");
+    await call("history",{direction:"undo"},"proposal");
+    await call("discard",{proposal:newer.proposal});
+    expect((await call("history",{direction:"undo"})).parts).toBe(0);
+  });
+}));
