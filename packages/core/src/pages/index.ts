@@ -1,5 +1,5 @@
 import { select } from "./select";
-import { install, leaves } from "./tree";
+import { install, leaves, sameOrder } from "./tree";
 import type { PdfDocument } from "../document";
 import { PdfError } from "../errors";
 import { inherited } from "../text/extract";
@@ -15,9 +15,10 @@ export function rotatePages(
   doc: PdfDocument, selection: readonly number[], degrees: number, options: PageOperationOptions = {},
 ): Uint8Array {
   if (!Number.isSafeInteger(degrees) || degrees % 90 !== 0) throw new PdfError("rotation must be a multiple of 90");
-  const { pages } = input(doc, options);
+  const source = input(doc, options);
+  const { pages } = source;
   const chosen = indices(pages, selection);
-  return write(doc, options, () => {
+  return sameOrder(source, options, () => {
     for (const i of chosen) {
       const { ref, dict } = pages[i]!;
       const angle = doc.resolve(inherited(doc, dict, "Rotate")) ?? 0;

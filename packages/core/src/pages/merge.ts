@@ -9,7 +9,7 @@ import { combineForms } from "./forms";
 import { importDocument } from "./import";
 import { bookmarks, Navigation, outlines } from "./navigation";
 import { Projection } from "./projection";
-import { install, leaves, pairs } from "./tree";
+import { install, leaves, pairs, sameOrder } from "./tree";
 
 /**
  * 順番に連結する。保存形式・開くときの設定・暗号化は先頭の文書に従う。
@@ -20,7 +20,7 @@ export function mergePdfs(documents: readonly PdfDocument[], options: PageOperat
   const sources = documents.map(doc => input(doc, options));
   const first = sources[0]!;
   const out = first.doc;
-  if (sources.length === 1) return out.rewrite(options);
+  if (sources.length === 1) return sameOrder(first, options);
   return write(out, options, () => {
     let nextKey = 0;
     const keys = sources.map(({ doc, catalog }, i) => {

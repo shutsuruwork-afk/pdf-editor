@@ -396,3 +396,46 @@ it("does not emit unrepresentable object numbers when a damaged file mentions a 
   expect(() => mergePdfs([doc, sample()])).toThrow(/object number/);
   expect(doc.changeMark()).toEqual(mark);
 });
+
+it("never overwrites a sole page when the catalog points directly to its leaf", () => {
+  const b = new PdfBuilder()
+    .obj(1, "<< /Pages 3 0 R /OpenAction [3 0 R /Fit] >>")
+    .obj(2, "<< /Type /Pages /Count 1 /Kids [3 0 R] /Resources << >> /MediaBox [0 0 200 200] >>")
+    .obj(3, "<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>")
+    .stream(4, "", enc("10 10 180 180 re S % original"));
+  b.xrefTable("<< /Root 1 0 R /Size 5 >>");
+  const src = PdfDocument.load(b.bytes());
+  const source = src.changeMark();
+  for (const [data, expected] of [
+    [mergePdfs([src, sample()]), ["original", "first", "middle", "last"]],
+    [reorderPages(src, [0]), ["original"]],
+    [rotatePages(src, [0], 90), ["original"]],
+    [splitPdf(src, [{ first: 0, last: 0 }])[0]!, ["original"]],
+    [deletePages(src, []), ["original"]],
+    [mergePdfs([src]), ["original"]],
+  ] as const) {
+    const result = reopened(data);
+    const parent = result.catalog!.get("Pages");
+    expect(ink(result)).toEqual(expected);
+    expect(result.catalog!.get("Type")).toEqual(new PdfName("Catalog"));
+    expect(D(result, parent).get("Type")).toEqual(new PdfName("Pages"));
+    const page = result.getPages()[0]!;
+    expect(parent).not.toEqual(page.ref);
+    expect(page.dict.get("Parent")).toEqual(parent);
+    expect(page.dict.get("MediaBox")).toEqual([0, 0, 200, 200]);
+    expect(A(result, result.catalog!.get("OpenAction"))[0]).toEqual(page.ref);
+  }
+  expect(src.changeMark()).toEqual(source);
+  expect(reopened(rotatePages(src, [0], 90)).getPages()[0]!.dict.get("Rotate")).toBe(90);
+});
+
+it("does not turn an unrelated dictionary in place of a page tree into a blank page", () => {
+  const b = new PdfBuilder()
+    .obj(1, "<< /Type /Catalog /Pages 2 0 R /OpenAction 2 0 R >>")
+    .obj(2, "<< /S /Named /N /NextPage >>");
+  b.xrefTable("<< /Root 1 0 R /Size 3 >>");
+  const src = PdfDocument.load(b.bytes());
+  expect(() => mergePdfs([src, sample()])).toThrow(/page tree/);
+  expect(() => rotatePages(src, [0], 90)).toThrow(/page tree/);
+  expect(src.hasChanges).toBe(false);
+});

@@ -116,8 +116,14 @@ export function input(doc: PdfDocument, options: PageOperationOptions) {
       for (const kid of kids) todo.push(kid);
     } else if (kids instanceof PdfDict) todo.push(kids);
   }
+  const top = catalog.get("Pages");
   const pages = doc.getPages().map(({ ref, dict }) => {
     if (!ref) throw new PdfError("page must have an indirect reference");
+    // 壊れた /Pages が、ページとは無関係の辞書（例：開くときのアクション）を指す場合がある。
+    if (ref.num === root.num || (top instanceof PdfRef && ref.num === top.num &&
+        name(doc, dict.get("Type")) !== "Page" && !dict.get("MediaBox") && !dict.get("Contents"))) {
+      throw new PdfError("page tree does not identify a page");
+    }
     return { ref, dict };
   });
   if (!pages.length) throw new PdfError("document has no pages");
