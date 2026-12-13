@@ -39,7 +39,7 @@ export const tools=[
     {proposal},"proposal",true),
   tool("pdf_commit","Commit one preview in memory only after local human approval or explicit direct editing. Does not save anything.",
     {proposal},"proposal",true),
-  tool("pdf_history","Undo or redo one batch in memory in explicit direct mode. Requires the exact current base.",
+  tool("pdf_history","Undo or redo one previously accepted batch in memory when history is enabled at launch. Requires the exact current base.",
     {direction:{type:"string",enum:["undo","redo"]}},"direction",true),
   tool("pdf_save","Once only, to the new file explicitly designated at launch. Never takes a path or overwrites. Saves only the committed revision.",{}, "",true),
   tool("pdf_reply","UI handoff only: seal and return the scoped response once, or write it to the explicitly authorized new JSON. Never approves or applies here.",
@@ -66,7 +66,7 @@ export function validate(name,args) {
   ok(catalog.has(name) && matches(catalog.get(name).inputSchema,args));
 }
 
-export function guide(scope,source) {
+export function guide(scope,source,fonts) {
   const start={op:"insert",block:{kind:"heading",id:"intro",text:"運行計画"}};
   const table={op:"insert",block:{kind:"table",id:"grid",columns:[{id:"at",label:"時刻"}],rows:[
     {id:"last",cells:{at:"18:30"}},
@@ -82,6 +82,17 @@ export function guide(scope,source) {
     }
     default: return {
       note,scope:scope.kind,
+      fields:{
+        common:"For insertion, set kind and optionally id. For update specify only fields to change. Use null to remove an optional field.",
+        text:"heading: text, optional level 1/2/3; paragraph: text; list: items (strings), optional ordered boolean; equation: latex (not a program).",
+        table:"columns: [{id,label,weight?,align?}]; rows: [{id,cells:{columnID:string|number}}]. Provide every cell. rows replaces all rows unless append:true.",
+        shape:"shape: rectangle/ellipse/line; height, optional width, fill, stroke, thickness. Lengths in points. Colors #rrggbb.",
+        ...(scope.kind==="document" && {
+          paper:"width, height, margin (points or [top,right,bottom,left]), header, footer, maxPages, minScale. at:{page,x,y,width} pins a part in points from top left, first page 1.",
+          style:"Use style on the block. Define names with style operation: font, size, leading, color, align (start/center/end), before, after, padding, fill, accent.",
+          ...(source!=="handoff" && {standardFonts:["body","bold","serif"].filter(k=>own(fonts,k))}),
+        }),
+      },
       ...(source==="blank" && {start:[start,table,{op:"insert",block:{kind:"paragraph",text:"最終便です。"}}]}),
       examples:[
         {op:"replace",id:"intro",find:"運行",with:"運航"},
