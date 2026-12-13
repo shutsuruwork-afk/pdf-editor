@@ -91,7 +91,7 @@ export function Outline({studio,s,query,setQuery}:{studio:Studio;s:View;query:st
         <h2>ページ <span>{doc.layout.pages}</span></h2>
         {s.pending&&<span className="folio-preview-label">{s.before?"変更前":"変更後"}</span>}
       </div>
-      <PageStrip doc={doc} studio={studio} current={s.page} disabled={!!s.busy}
+      <PageStrip doc={doc} studio={studio} current={s.page} jumpKey={s.jump} disabled={!!s.busy}
         selecting={s.multiple} review={s.pending?.next.diff.pages}/>
     </div>:<>
     <div className="folio-section-head">
@@ -103,7 +103,7 @@ export function Outline({studio,s,query,setQuery}:{studio:Studio;s:View;query:st
         <button key={part.id} type="button" data-block={part.id}
           className={"folio-node "+part.kind}
           aria-pressed={s.focus?current===part.id:s.selected.includes(part.id)} disabled={locked||!!fields[part.id]&&multi}
-          title={(fields[part.id]??title[part.kind])+" · "+part.id+"　"+part.preview}
+          title={(fields[part.id]??title[part.kind])+"　"+part.preview}
           onClick={e=>select(i,multi||e.shiftKey||e.ctrlKey||e.metaKey)}>
           {multi && s.selected.includes(part.id) ? <Icon name="check"/> : <Icon name={part.kind} size={15}/>}
           <span>{label(part.id,part.preview||title[part.kind])}</span>
