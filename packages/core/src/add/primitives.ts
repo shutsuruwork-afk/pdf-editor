@@ -34,9 +34,14 @@ export interface Mark {
 
 /** 自分の資源辞書とクリップを持つ。元のページや別の印の名前を借りない（§8.10）。 */
 export function form(doc: PdfDocument, mark: Mark): PdfRef {
+  // Splash はクリップの右端が画素境界に一致すると、外の 1 列にも被覆率を付ける。
+  // 座標と /BBox は変えず、描ける範囲を短辺の 2^-20 だけ内側から近似する。
+  const [x, y, u, v] = mark.bounds;
+  const e = Math.min(u - x, v - y) * 2 ** -20;
+  const clip = numbers([x + e, y + e, u - x - 2 * e, v - y - 2 * e]) + " re W n\n";
   return stream(doc, {
     Type: name("XObject"), Subtype: name("Form"), BBox: [...mark.bounds], Resources: mark.resources ?? new PdfDict(),
-  }, "q\n" + mark.commands + "\nQ\n");
+  }, "q\n" + clip + mark.commands + "\nQ\n");
 }
 
 export function rgb(c: AddColor = [0, 0, 0]): number[] {
