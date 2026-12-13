@@ -296,7 +296,7 @@ issue9278.pdf	1	2/2	6/6	0	-	-	-
 issue9458.pdf	1	1/1	5/5	0	same	drawn	drawn
 issue9713.pdf	1	3/3	9/9	0	skip:box	skip:box	skip:box
 issue9949.pdf	1	4/4	11/11	0	same	drawn	drawn
-issue9972-3.pdf	1	46/46	11/11	0	same	drawn	drawn
+issue9972-3.pdf	1	49/49	11/11	0	same	drawn	drawn
 javauninstall-7r.pdf	1	11/11	10/11	0	same	drawn	drawn
 jp2k-resetprob.pdf	1	0/0	0/0	0	-	-	-
 jpx_subsampling.pdf	1	0/0	0/0	0	-	-	-
@@ -341,7 +341,7 @@ perf_transparency_soft_masks.pdf	1	0/0	0/0	0	-	-	-
 poppler-67295-0.pdf	1	1/1	3/3	0	skip:render	skip:render	skip:render
 poppler-90-0-fuzzed.pdf	3	1/13	5/5	0	skip:refused	external	external
 poppler-937-0-fuzzed.pdf	1	0/0	0/0	0	-	-	-
-pr12564.pdf	1	64/64	11/11	0	same	drawn	drawn
+pr12564.pdf	1	65/65	11/11	0	same	drawn	drawn
 pr20043.pdf	1	1/1	3/3	0	skip:rotated	skip:rotated	skip:rotated
 pr6531_2.pdf	1	0/1	0/0	0	-	-	-
 rc_annotation.pdf	2	0/0	0/0	0	-	-	-
