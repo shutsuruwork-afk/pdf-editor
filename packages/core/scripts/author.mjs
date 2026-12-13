@@ -180,7 +180,7 @@ async function pipe(s, destination, options) {
   };
   const change=async (result,id)=>{
     const {base,revision:target,diff,layout,pdf}=value(result);
-    return {base,target,diff,pages:layout.pages,scale:layout.scale,notices:editing?change.layout.notices:layout.notices,
+    return {base,target,diff,pages:layout.pages,scale:layout.scale,notices:layout.notices,
       ...(id!==undefined ? await crop(pdf,layout,id) : {})};
   };
   const answer=async r=>{
@@ -266,7 +266,7 @@ async function run(args) {
   const bytes=publishing ? value(s.publish()) : preview ? change.pdf : s.save();
   const report={
     source:publishing?"publication":"authored",revision:digest(bytes),pages:layout.pages,
-    scale:layout.scale,notices:layout.notices,
+    scale:layout.scale,notices:editing?change.layout.notices:layout.notices,
     ...(editing?{base:change.base,diff:change.diff}:{}),
     ...(preview?{committed:false}:{}),
   };
