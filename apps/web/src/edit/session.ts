@@ -11,6 +11,11 @@ export { lineKey, lineQuad, ordered };
 import similarFonts from "./similar-fonts.json";
 import { timed } from "../perf";
 
+// Type 3 にも同梱書体から字形を足せる。パソコンで探す書体名（wantedFonts）の有無とは別。
+function hasType3(page: PageEditor | null, line: number): boolean {
+  return page?.lines[line]?.line.chars.some((i) => !!page.text.chars[i]?.font.type3) ?? false;
+}
+
 /**
  * 選択。anchor（動かない側）・focus（キャレットのある側）は、行と、その行の要素の境目の番号（同じならキャレット）。
  * 行をまたいでよい（同じページの中）。行の終わり（行の切れ目の前）と次の行の始まり（切れ目の後ろ）は、別の位置
@@ -344,7 +349,7 @@ export class EditSession {
    * 同梱の似た書体から補う（similar は、今の編集が、似た書体を許して行ったものか）。here は、やり直してよいか
    * （キャレットが、断られたときのまま）。retry は、もう一度行う（似た書体を許すか）。できなければ知らせる
    */
-  private supply(result: EditResult, similar: boolean, here: () => boolean, retry: (similar: boolean) => void): void {
+  private supply(result: EditResult, similar: boolean, type3: boolean, here: () => boolean, retry: (similar: boolean) => void): void {
     const revision = this.editor.revision;
     const again = (allowSimilar: boolean) => {
       if (this.editor.revision === revision && here()) retry(allowSimilar);
@@ -363,7 +368,7 @@ export class EditSession {
         return;
       }
       // なければ、似た書体から
-      if (this.similar && result.wantedFonts) return retry(true);
+      if (this.similar && (result.wantedFonts || type3)) return retry(true);
       return give();
     }
     // 似た書体：候補の書体をまだ読んでいなければ、読んでからもう一度
@@ -523,7 +528,7 @@ export class EditSession {
     }
     if (result.refused) return this.set({ notice: this.say(refused(result)) });
     if (result.rejected.length > 0) {
-      return this.supply(result, similar, () => this.snapshot.selection === sel && this.pending === pending, (allow) => this.apply(pageIndex, change, kind, allow));
+      return this.supply(result, similar, hasType3(page, from.line), () => this.snapshot.selection === sel && this.pending === pending, (allow) => this.apply(pageIndex, change, kind, allow));
     }
     // キャレット：編集器の決めた行と境目。字のない所なら、点に描く
     const after = this.page(pageIndex);
@@ -685,8 +690,9 @@ export class EditSession {
     }
     if (!result || result.refused || result.rejected.length > 0) {
       // 入れられなかった：消したままに戻す。書体にない字なら、字形を取り寄せて、もう一度
+      const type3 = hasType3(page, pending.from.line);
       this.editor.redo();
-      if (result && !result.refused) return this.supply(result, similar, () => this.pending === pending, (allow) => this.refill(pending, text, allow));
+      if (result && !result.refused) return this.supply(result, similar, type3, () => this.pending === pending, (allow) => this.refill(pending, text, allow));
       return this.set({ notice: this.say(!result ? CANNOT : refused(result)) });
     }
     this.done.pop();

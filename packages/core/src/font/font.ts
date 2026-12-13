@@ -17,6 +17,7 @@ import { FontProgramCache, cffEncodingNames, sfntUnicodes, symbolicTrueTypeGlyph
 import { namedOpenTypeGlyphs, pdfiumGlyphs, pdfjsGlyphs, popplerGlyphs, type SimpleTrueType } from "./viewers";
 import type { Sfnt } from "./sfnt";
 import type { Cff } from "./cff";
+import { type3Program, type Type3Program } from "./type3";
 
 export interface FontGlyph {
   /** 文字コード */
@@ -83,6 +84,8 @@ export interface PdfFont {
   readonly cff: { readonly cff: Cff; readonly openType?: Sfnt; glyph(glyph: FontGlyph): number } | null;
   /** Type 1 のプログラム（FontFile）を埋め込んだ単純フォントなら、そのプログラムとコードのグリフ名（名前がなければ null） */
   readonly type1: { readonly program: Type1Program; glyph(glyph: FontGlyph): string | null } | null;
+  /** Type 3 の文字コードからグリフ名。手本にできる字だけ、要求されたときに輪郭を読む */
+  readonly type3?: Type3Program | null;
 }
 
 const DEFAULT_MATRIX = [0.001, 0, 0, 0.001, 0, 0] as const;
@@ -271,6 +274,7 @@ function simpleFont(doc: PdfDocument, dict: PdfDict, subtype: string | null, pro
     name: baseFont,
     fontMatrix: matrix,
     ...(kind === "Type3" ? type3Extent(doc, dict, matrix, widths) : NOMINAL_EXTENT),
+    ...(charProcs ? { type3: type3Program(doc, charProcs, matrix, widths, names) } : {}),
     vertical: false,
     embedded,
     permission: program ? programPermission(program) : null,

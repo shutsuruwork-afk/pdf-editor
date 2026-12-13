@@ -56,10 +56,10 @@ function comparePrograms(file: string, before: PdfFont, after: PdfFont) {
   expect(dumps.map((d) => d.cff?.outlines ?? d.outlines ?? d.ttOutlines), file).toContainEqual(digest(b));
 }
 
-function proof(doc: PdfDocument, ref: PdfRef, bytes: Uint8Array, outline: string) {
+function proof(doc: PdfDocument, ref: PdfRef, bytes: Uint8Array, outline: string, size: number) {
   const page = doc.getPages()[0]!;
   const hex = Buffer.from(bytes).toString("hex");
-  const content = new TextEncoder().encode(`BT /F 120 Tf 36 56 Td <${hex}> Tj ET\n${outline}`);
+  const content = new TextEncoder().encode(`BT /F ${size.toFixed(8)} Tf 36 56 Td <${hex}> Tj ET\n${outline}`);
   doc.setObject(page.ref!, new PdfDict(new Map<string, PdfObject>([
     ["Type", new PdfName("Page")], ["Parent", page.dict.get("Parent")!], ["MediaBox", [0, 0, 400, 200]], ["Rotate", 0],
     ["Resources", new PdfDict(new Map([["Font", new PdfDict(new Map([["F", ref]]))]]))],
@@ -106,14 +106,16 @@ function check(samples: readonly Sample[]) {
       expect([g!.unicode, g!.length, after.presence(g!), after.widthDeclared(g!), after.drawnAlike(g!)], name).toEqual([text, bytes.length, "present", true, true]);
       expect(used.has(g!.code), name).toBe(false);
       comparePrograms(extended, before, after);
-      const added = write("proof", proof(saved, ref, bytes, fillGlyph(trueTypeGlyphOutline(sfnt, gid), 120, 236, 56)));
+      // /FontMatrix が単位行列で、1 em が画素数という Type 3 もある。取り寄せ元を 120pt に揃える。
+      const size = before.type3 ? 120 / (before.type3.em * Math.abs(before.fontMatrix[3]!)) : 120;
+      const added = write("proof", proof(saved, ref, bytes, fillGlyph(trueTypeGlyphOutline(sfnt, gid), 120, 236, 56), size));
       return { original, extended, added, text, name };
     });
     const paths = cases.flatMap((c) => [c.original, c.extended, c.added]);
     const input = (viewer: string) => paths.map((p) => `${p}\t0\t1\t${p}.${viewer}.ppm\n`).join("");
     run(process.execPath, [tool("pdfjs_render.mjs")], input("pdfjs"));
     run(python, [tool("pdfium_render.py")], input("pdfium"));
-    const extracted = run(process.execPath, [tool("pdfjs_text.mjs")], cases.map((c) => `${c.added}\t\n`).join(""));
+    const extracted = run(process.execPath, [tool("pdfjs_text.mjs")], paths.map((path) => `${path}\t\n`).join(""));
     const byName = new Map<string, string>();
     for (const line of extracted.trim().split("\n")) {
       const item = JSON.parse(line);
@@ -122,6 +124,9 @@ function check(samples: readonly Sample[]) {
     for (const path of paths) run("pdftoppm", ["-f", "1", "-l", "1", "-singlefile", "-r", "72", path, path + ".poppler"]);
     for (const c of cases) {
       expect(byName.get(c.added), c.name).toBe(c.text);
+      expect(byName.get(c.extended), c.name + " pdf.js").toBe(byName.get(c.original));
+      const lines = (path: string) => run("pdftotext", ["-f", "1", "-l", "1", "-raw", path, "-"]);
+      expect(lines(c.extended), c.name + " poppler").toBe(lines(c.original));
       expect(run("pdftotext", ["-f", "1", "-l", "1", "-raw", c.added, "-"]).trim(), c.name).toBe(c.text);
       for (const viewer of ["poppler", "pdfjs", "pdfium"]) {
         const where = `${c.name} ${viewer}`;
@@ -143,6 +148,30 @@ function check(samples: readonly Sample[]) {
 }
 
 describe("writing a missing glyph in the original font", () => {
+  it("types a missing letter in a Type 3 font through the actual editor, with a nearby typeface", () => {
+    const doc = load(join(pdfDir, "issue5039.pdf")), original = rewrite(doc);
+    const editor = new DocumentEditor(doc);
+    editor.addSimilarFont("arimo", "Arimo", new Uint8Array(readFileSync(donor)));
+    const at = editor.page(0).lines[0]!.elements.length;
+    const result = editor.page(0).replace(0, { from: at, to: at, text: "Q" }, { anchor: "start", similar: true });
+    expect(result.supplied, editor.supplementProblem ?? "").toEqual(["Q"]);
+    const saved = new DocumentEditor(PdfDocument.load(rewrite(doc)));
+    expect(saved.page(0).text.chars.some((c) => c.text === "Q" && c.font.kind === "Type3")).toBe(true);
+    expect(editor.undo()).toBe(true);
+    expect(Buffer.from(rewrite(doc)).equals(original)).toBe(true);
+  }, 30_000);
+
+  it("extends Type 3 dictionaries without changing any of the previous drawings", () => {
+    check([
+      ["issue5039.pdf", 543, "Q"], ["issue19971.pdf", 40, "Q"],
+      ["bug1513120_reduced.pdf", 126, "Q"], ["issue18768_type3.pdf", 5, "Q"],
+      ["issue6605.pdf", 1247, "Q"], ["issue918.pdf", 80, "Q"],
+    ]);
+    const doc = load(join(pdfDir, "bug1001080.pdf")), ref = new PdfRef(17, 0);
+    const sfnt = parseSfnt(new Uint8Array(readFileSync(donor)));
+    expect(() => extendFont(doc, ref, [{ text: "Q", glyph: { format: "TrueType", sfnt, gid: 1 } }], new Set())).toThrow(/FontBBox/);
+  }, 180_000);
+
   it("types a glyph from the OpenType program, even in a dictionary labelled TrueType", () => {
     const fixed = load(join(pdfDir, "issue215.pdf"));
     const original = rewrite(fixed);
