@@ -1,6 +1,6 @@
 // 描画は当面 pdf.js に任せる（自前の描画は Phase 1 以降。docs/decisions.md を参照）。
 // このモジュールは最初の描画のときに読み込む（pdf.js は大きいので、起動を重くしない）。
-import { GlobalWorkerOptions, RenderingCancelledException, getDocument, type PDFDocumentProxy } from "pdfjs-dist";
+import { GlobalWorkerOptions, RenderingCancelledException, PDFWorker, getDocument, type PDFDocumentProxy } from "pdfjs-dist";
 import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import rendererUrl from "pdfjs-dist/build/pdf.renderer.min.mjs?url";
 
@@ -19,8 +19,9 @@ export interface Opened {
 }
 
 /** 保存したバイト列を pdf.js で開く。パスワードは文書を開けたときのもの。 */
-export function open(data: Uint8Array, password: string): Opened {
+export function open(data: Uint8Array, password: string, worker?: PDFWorker): Opened {
   const task = getDocument({
+    worker,
     data: data.slice(), // pdf.js は渡したバッファをワーカーへ移して使えなくするので、写しを渡す
     password,
     cMapUrl: asset("cmaps"),
@@ -34,7 +35,86 @@ export function open(data: Uint8Array, password: string): Opened {
     // ブラウザごとの字の描画の違いにも左右されない
     disableFontFace: true,
   });
-  return { promise: task.promise, destroy: () => task.destroy() };
+  let done: Promise<void> | undefined;
+  return { promise: task.promise, destroy: () => done ??= task.destroy() };
+}
+
+// pdf.js は文書を開くたびに、解析用と描画用のワーカーを起動する。解析用の起動だけを、同じ文書の
+// 次の版では繰り返さない。版ごとに新しい読み込み（別の文書番号・ページ・描画用ワーカー）を使う。
+// ワーカーを外から渡すと、読み込みを破棄してもワーカーは止まらないので、最後にこちらで止める。
+export class Reader {
+  private readonly worker = new PDFWorker();
+  private readonly active = new Set<Opened>();
+  private readonly retiring = new Set<Promise<void>>();
+  private closed = false;
+
+  constructor(private readonly retry: () => void) {
+    void this.worker.promise.then(() => {
+      // ワーカーを起こせず同じ流れで読む pdf.js の代替用ポートは、イベントの種類を区別しない。
+      if (this.closed || !(this.worker.port instanceof EventTarget)) return;
+      this.worker.port.addEventListener("error", this.failed);
+      this.worker.port.addEventListener("messageerror", this.failed);
+    }, this.failed);
+  }
+
+  // 解析用の流れが壊れたときだけ、最新の版を、ワーカーを使い回さず読み直す。
+  private readonly failed = () => {
+    if (!this.closed) {
+      this.close();
+      this.retry();
+    }
+  };
+
+  private stop() {
+    if (!this.worker.destroyed) {
+      if (this.worker.port instanceof EventTarget) {
+        this.worker.port.removeEventListener("error", this.failed);
+        this.worker.port.removeEventListener("messageerror", this.failed);
+      }
+      this.worker.destroy();
+    }
+  }
+
+  open(data: Uint8Array, password: string): Opened {
+    if (this.closed) return open(data, password);
+    let task: Opened | undefined;
+    let done: Promise<void> | undefined;
+    let cancelWait: (() => void) | undefined;
+    const start = async () => {
+      // 連打で中止した版の処理を積み上げない。待つあいだに次の版が来たら、写しすら作らない。
+      if (this.retiring.size) {
+        const cancelled = new Promise<void>((resolve) => { cancelWait = resolve; });
+        await Promise.race([Promise.all(this.retiring), cancelled]);
+      }
+      if (done || this.closed) throw new Error("読み込みを中止しました");
+      task = open(data, password, this.worker);
+      return task.promise;
+    };
+    const release = () => {
+      this.active.delete(handle);
+      cancelWait?.();
+      if (!task) return Promise.resolve();
+      // 壊れた相手から片づけ完了の返事が来ないとき、次の版まで待たせ続けない。
+      let timer: ReturnType<typeof setTimeout>;
+      const timeout = new Promise<never>((_, reject) => { timer = setTimeout(reject, 5000); });
+      const wait = Promise.race([task.destroy(), timeout]).catch(this.failed).finally(() => {
+        clearTimeout(timer);
+        this.retiring.delete(wait);
+      });
+      this.retiring.add(wait);
+      return wait;
+    };
+    const handle = { promise: start(), destroy: () => done ??= release() };
+    this.active.add(handle);
+    return handle;
+  }
+
+  close() {
+    if (this.closed) return;
+    this.closed = true;
+    for (const handle of this.active) void handle.destroy();
+    void Promise.all(this.retiring).then(() => this.stop());
+  }
 }
 
 export const isCancelled = (err: unknown) => err instanceof RenderingCancelledException;
