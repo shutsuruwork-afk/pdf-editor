@@ -39,11 +39,13 @@ export function open(data: Uint8Array, password: string, worker?: PDFWorker): Op
   return { promise: task.promise, destroy: () => done ??= task.destroy() };
 }
 
-// pdf.js は文書を開くたびに、解析用と描画用のワーカーを起動する。解析用の起動だけを、同じ文書の
-// 次の版では繰り返さない。版ごとに新しい読み込み（別の文書番号・ページ・描画用ワーカー）を使う。
+// pdf.js は文書を開くたびに、解析用と描画用のワーカーを起動する。どちらの起動も、同じ文書の
+// 次の版では繰り返さない。版ごとに新しい読み込み（別の文書番号・ページ・描画の接続）を使う。
 // ワーカーを外から渡すと、読み込みを破棄してもワーカーは止まらないので、最後にこちらで止める。
 export class Reader {
   private readonly worker = new PDFWorker();
+  // 画面に残っている版と、次に見せる版。それぞれに描画の流れが一つずつ必要。
+  private readonly drawers: Worker[] = [];
   private readonly active = new Set<Opened>();
   private readonly retiring = new Set<Promise<void>>();
   private closed = false;
@@ -57,7 +59,23 @@ export class Reader {
     }, this.failed);
   }
 
-  // 解析用の流れが壊れたときだけ、最新の版を、ワーカーを使い回さず読み直す。
+  /** 書き換え始めるときに、表示中の版を待たずに描けるようにもう一つ用意する。 */
+  prepare(count = 2) {
+    if (this.closed || typeof Worker === "undefined" || typeof OffscreenCanvas === "undefined" || !document.fonts) return;
+    while (this.drawers.length < count) {
+      try {
+        const drawer = new Worker(rendererUrl, { type: "module" });
+        drawer.addEventListener("error", this.failed);
+        drawer.addEventListener("messageerror", this.failed);
+        this.drawers.push(drawer);
+      } catch {
+        // ワーカーを自分で用意できなければ従来通り pdf.js に任せる。
+        return;
+      }
+    }
+  }
+
+  // 解析か描画の流れが壊れたときだけ、最新の版を、ワーカーを使い回さず読み直す。
   private readonly failed = () => {
     if (!this.closed) {
       this.close();
@@ -72,6 +90,12 @@ export class Reader {
         this.worker.port.removeEventListener("messageerror", this.failed);
       }
       this.worker.destroy();
+      for (const drawer of this.drawers) {
+        drawer.removeEventListener("error", this.failed);
+        drawer.removeEventListener("messageerror", this.failed);
+        drawer.terminate();
+      }
+      this.drawers.length = 0;
     }
   }
 
@@ -87,7 +111,15 @@ export class Reader {
         await Promise.race([Promise.all(this.retiring), cancelled]);
       }
       if (done || this.closed) throw new Error("読み込みを中止しました");
-      task = open(data, password, this.worker);
+      this.prepare(this.active.size ? 2 : 1);
+      // rendererPorts を読むのは getDocument の呼び出し時。別の文書に貸さないよう、非同期の処理に入る前に戻す。
+      const previous = GlobalWorkerOptions.rendererPorts;
+      try {
+        GlobalWorkerOptions.rendererPorts = this.drawers;
+        task = open(data, password, this.worker);
+      } finally {
+        GlobalWorkerOptions.rendererPorts = previous;
+      }
       return task.promise;
     };
     const release = () => {
