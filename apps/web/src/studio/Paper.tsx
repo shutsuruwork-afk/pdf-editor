@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type PointerEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from "react";
 import type { AuthorBox } from "@pdf-editor/core";
 import { Icon, Tool } from "./Icon";
 import { shown, title, viewKey, type Studio, type View } from "./studio";
@@ -66,6 +66,16 @@ function position(box:AuthorBox,w:number,h:number) {
 }
 
 function Sheet({studio,s,doc}:{studio:Studio;s:View;doc:Visible}) {
+  const surface=useRef<HTMLDivElement>(null);
+  // A gesture used to mark a frame is not a native fling. Cancelling its
+  // touchstart (only while marking) lets the very next tap reach the inspector.
+  useLayoutEffect(()=>{
+    const el=surface.current;
+    if (!el || !s.marking) return;
+    const drawing=(event:TouchEvent)=>{if(event.cancelable)event.preventDefault();};
+    el.addEventListener("touchstart",drawing,{passive:false});
+    return ()=>el.removeEventListener("touchstart",drawing);
+  },[s.marking]);
   const pointer=useRef<{id:number;start:Position}|null>(null);
   const [drag,setDrag]=useState<AuthorBox>();
   const {page}=s;
@@ -99,7 +109,7 @@ function Sheet({studio,s,doc}:{studio:Studio;s:View;doc:Visible}) {
     const x=Math.ceil(b.x*10)/10,y=Math.ceil(b.y*10)/10;
     studio.rectangle({page,x,y,width:Math.floor((b.width+b.x-x)*10)/10,height:Math.floor((b.height+b.y-y)*10)/10});
   }
-  return <div className={"folio-sheet"+(s.marking?" is-marking":"")} style={{aspectRatio:w+" / "+h}}
+  return <div ref={surface} className={"folio-sheet"+(s.marking?" is-marking":"")} style={{aspectRatio:w+" / "+h}}
     onPointerDown={begin} onPointerMove={move} onPointerUp={finish}
     onPointerCancel={()=>{pointer.current=null;setDrag(undefined);}}>
     <Rendered studio={studio} doc={doc} page={page}/>
@@ -143,7 +153,7 @@ export function Paper({studio,s}:{studio:Studio;s:View}) {
   },[s.rendered,s.selected,s.pending]);
   useEffect(()=>{canvasArea.current?.scrollTo(0,0);},[s.page]);
   const {width,height}=doc.layout.sheet;
-  const pad=size.w<500?24:60;
+  const pad=size.w<500?28:60;
   const fit=Math.max(.04,Math.min((size.w-pad)/width,(size.h-pad)/height));
   const scale=typeof zoom==="number"?zoom:zoom==="page"?fit:Math.max(.04,Math.min(1.45,(size.w-pad)/width));
   const adjust=(k:number)=>setZoom(Math.max(.08,Math.min(4,Math.round(scale*k*100)/100)));

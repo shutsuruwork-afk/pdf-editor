@@ -1,7 +1,7 @@
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { AuthorBlock, AuthorOperation, TypeStyle } from "@pdf-editor/core";
 import { Icon, Tool } from "./Icon";
-import { Field, FormBar, Scalar, shortcut, Tick, type Props } from "./Fields";
+import { Field, FormBar, Scalar, shortcut, Tick, useHit, type Props } from "./Fields";
 import { GridEdit } from "./Grid";
 import { selectedBlock, title, type Kind, type LocalInput } from "./studio";
 import { nonce } from "./grant";
@@ -94,6 +94,21 @@ export function EditPanel({studio,s}:Props) {
   const [attached,attach]=useState<LocalInput["attachment"]>();
   const [range,pick]=useState<[number,number]>();
   const form=useRef<HTMLFormElement>(null);
+  const skip=a?.kind==="list" && s.focus
+    ? a.items.slice(0,Number(s.focus.key)).reduce((n,line)=>n+line.length+1,0) : 0;
+  useHit(form,s.focus && a?.id===s.focus.id ? s.focus : undefined,skip);
+  useEffect(()=>{
+    const input=form.current?.querySelector<HTMLTextAreaElement>("#studio-text");
+    if(!input || !a)return;
+    function capture(){
+      if(!input || document.activeElement!==input) return;
+      const {selectionStart:start,selectionEnd:end}=input;
+      pick(start===end?undefined:[start,end]);
+    }
+    input.addEventListener("select",capture);
+    input.addEventListener("selectionchange",capture);
+    return ()=>{input.removeEventListener("select",capture);input.removeEventListener("selectionchange",capture);};
+  },[a,s.focus]);
   const role=b.kind==="heading"?"heading"+(b.level??1):b.kind;
   const own=b.style?model.styles?.[b.style]:undefined;
   const f={...current.roles?.[role],...own,...style};
@@ -126,7 +141,7 @@ export function EditPanel({studio,s}:Props) {
   switch(b.kind) {
     case "paragraph":case "heading":body=<>{b.kind==="heading"&&<Depth label="階層" value={b.level??1} choose={level=>patch({level})}/>}
       <Field label={b.kind==="heading"?"見出しの文字":"本文の文字"} note={b.text.length+"字"}>
-        <textarea id="studio-text" required value={b.text} rows={b.kind==="heading"?3:7}
+        <textarea data-match="" id="studio-text" required value={b.text} rows={b.kind==="heading"?3:7}
           placeholder={b.kind==="heading"?"見出しを入力":"ここに本文を入力、または貼り付け"}
           maxLength={b.kind==="heading"?2048:100000}
           onChange={e=>patch({text:e.target.value})}
@@ -137,12 +152,12 @@ export function EditPanel({studio,s}:Props) {
     case "table":body=<GridEdit studio={studio} value={b} update={patch}/>;break;
     case "list":body=<>
       <Field label="項目" note="1行に1つ">
-        <textarea required value={b.items.join("\n")} rows={6} onChange={e=>patch({items:e.target.value.split("\n")})}/>
+        <textarea data-match={s.focus?.key} required value={b.items.join("\n")} rows={6} onChange={e=>patch({items:e.target.value.split("\n")})}/>
       </Field>
       <Tick label="番号を付ける" value={!!b.ordered} change={ordered=>patch({ordered})}/>
     </>;break;
     case "equation":body=<>
-      <Field label="数式（LaTeX）"><textarea required rows={4} className="folio-code"
+      <Field label="数式（LaTeX）"><textarea data-match="" required rows={4} className="folio-code"
         value={b.latex} onChange={e=>patch({latex:e.target.value})} placeholder={String.raw`\frac{a+b}{2}`}/></Field>
       <small>分数、平方根、上付き・下付きなど。数式環境の記号は不要です。</small>
     </>;break;
@@ -156,7 +171,7 @@ export function EditPanel({studio,s}:Props) {
           attach({id,file});patch({asset:id});
         }}/>
       </Field>
-      <Field label="代替テキスト" note="編集用にも残ります"><textarea rows={2} required value={b.alt} placeholder="画像を説明する短い言葉" onChange={e=>patch({alt:e.target.value})}/></Field>
+      <Field label="代替テキスト" note="編集用にも残ります"><textarea data-match="" rows={2} required value={b.alt} placeholder="画像を説明する短い言葉" onChange={e=>patch({alt:e.target.value})}/></Field>
       <small>画像の向きとサイズを下見で確認してください。</small>
       <div className="folio-two">
         <Scalar label="幅" value={b.width} min={1} optional change={n=>patch({width:Number.isFinite(n)?n:undefined})}/>
@@ -175,7 +190,7 @@ export function EditPanel({studio,s}:Props) {
       <Tick label="輪郭を付ける" value={!!b.stroke} change={v=>patch({stroke:v?"#202d2b":undefined})}/>
       {b.stroke && <><Color label="輪郭" value={b.stroke} change={stroke=>patch({stroke})}/>
         <Scalar label="線幅" min={.05} max={240} value={b.thickness??1} change={thickness=>patch({thickness})}/></>}
-      <Field label="説明（任意）"><input value={b.label??""} onChange={e=>patch({label:e.target.value||undefined})}/></Field>
+      <Field label="説明（任意）"><input data-match="" value={b.label??""} onChange={e=>patch({label:e.target.value||undefined})}/></Field>
     </>;break;
     case "contents":body=<><Depth label="目次に含める階層" value={b.depth??3} choose={depth=>patch({depth})}/>
       <small>見出しの内容とページ番号から、目次が自動的に更新されます。</small></>;break;

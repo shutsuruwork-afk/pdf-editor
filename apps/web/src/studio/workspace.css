@@ -13,7 +13,7 @@
 .folio h2 svg {color:var(--green)}
 .folio :is(input,textarea,button,select){font:inherit;color:inherit;max-width:100%}
 .folio small,.folio .folio-note {font-size:12px;color:var(--muted);line-height:1.62}
-.folio button, .folio summary {cursor:pointer}
+.folio button, .folio summary {cursor:pointer;touch-action:manipulation}
 .folio button {
   display:inline-flex;align-items:center;justify-content:center;gap:6px;flex-shrink:0;
   background:none;border:1px solid transparent;border-radius:7px;font-size:13px;font-weight:520;
@@ -95,14 +95,16 @@
 .folio .folio-search input[type=search] {padding-left:34px;background:var(--faint);border-color:var(--border)}
 .folio-search details{padding-block:4px;font-size:13px}
 .folio-search details .folio-row{margin-top:6px}
-.folio-search .folio-row button{border:1px solid var(--border);padding:6px;flex:1}
-.folio-section-head {padding:15px 14px 8px 18px;font-size:12px;font-weight:600;color:var(--muted)}
+.folio .folio-search .folio-row button{font-size:12px;border:1px solid var(--border);padding:6px;flex:1}
+.folio-section-head {flex-wrap:wrap;padding:15px 14px 8px 18px;font-size:12px;font-weight:600;color:var(--muted)}
 .folio-section-head button,.folio-many button {font-size:12px;color:var(--green);padding:4px 6px;min-height:28px}
 .folio-many{display:flex;align-items:center;justify-content:space-between;background:var(--soft);padding:4px 7px;border-radius:5px;font-size:12px}
 .folio-results {position:relative;flex:1;min-height:0;overflow:auto;padding:3px 10px 28px;overscroll-behavior:contain}
 .folio-results button.folio-node {width:100%;display:grid;grid-template-columns:18px 1fr 26px;gap:8px;align-items:center;
   min-height:42px;margin-bottom:1px;text-align:left;font-size:13px;font-weight:450;border-radius:6px;padding:6px 7px}
 .folio-node span {min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.folio-node mark {background:#f5df9e;color:inherit;font-weight:640;padding:0 1px}
+.folio-node:has(mark) span {display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;white-space:normal;overflow-wrap:anywhere;line-height:1.5}
 .folio-node small {font-variant-numeric:tabular-nums;text-align:right}
 .folio-node svg {color:#657971}
 .folio-node.heading span,.folio-node[aria-pressed=true] span{font-weight:650}
@@ -243,6 +245,7 @@
 .folio-modal .folio-export:first-of-type{background:#eff6f1}
 .folio-main .folio-backdrop {position:absolute;inset:0;z-index:3;width:100%;height:100%;border:0;border-radius:0}
 .folio .folio-main button.folio-backdrop:not(:disabled), .folio .folio-main button.folio-backdrop:not(:disabled):hover {border:0;background:#192c264d}
+@media (min-width:1080px) {.folio[data-wide-panel=true]{--right:clamp(365px,33vw,540px)}}
 @media (max-width:1349px) and (min-width:1080px), (max-width:965px) {
   .folio-insert>span {display:none}
   .folio .folio-insert button {flex-direction:column;white-space:nowrap;min-width:40px;gap:3px;padding:3px 6px;font-size:11px}

@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import type { AuthorOperation, Paper } from "@pdf-editor/core";
-import { Field, FormBar, Scalar, shortcut, type Props } from "./Fields";
+import { Field, FormBar, Scalar, shortcut, useHit, type Props } from "./Fields";
 import { Icon, Tool } from "./Icon";
 
 const sheets:[string,number,number][]=[
@@ -13,6 +13,7 @@ export function PageForm({studio,s}:Props) {
   const [title,name]=useState(model.title??"");
   const [changes,set]=useState<Extract<AuthorOperation,{op:"paper"}>["fields"]>({});
   const form=useRef<HTMLFormElement>(null);
+  useHit(form,s.focus);
   function change(values:typeof changes) {
     studio.type();set(old=>({...old,...values}));
   }
@@ -31,8 +32,10 @@ export function PageForm({studio,s}:Props) {
   const margin=Array.isArray(changes.margin)?changes.margin:sheet.margin;
   return <form className="folio-form" ref={form} onKeyDown={shortcut} onSubmit={e=>{e.preventDefault();apply(false);}}>
     <fieldset className="folio-fields" disabled={!!s.busy}>
-      <h2><Icon name="paper"/>文書と用紙</h2>
-      <Field label="文書名" note="編集用にも残ります"><input value={title} maxLength={256}
+      <div className="folio-between"><h2><Icon name="paper"/>文書と用紙</h2>
+        <Tool icon="verify" disabled={s.draft||!!s.busy} onClick={()=>void studio.check()}>全ページを検査</Tool>
+      </div>
+      <Field label="文書名" note="編集用にも残ります"><input data-match="@title" value={title} maxLength={256}
         onChange={e=>{studio.type();name(e.target.value);}} placeholder="無題"/></Field>
       <div className="folio-sheets">
         {sheets.map(([label,width,height])=><Tool key={label} aria-pressed={Math.min(w,h)===width&&Math.max(w,h)===height}
@@ -47,8 +50,8 @@ export function PageForm({studio,s}:Props) {
         {["上","右","下","左"].map((side,i)=><Scalar key={i} value={margin[i]} label={side+"余白"}
           change={v=>{const m:[number,number,number,number]=[...margin];m[i]=v;change({margin:m});}}/>)}
       </div>
-      <Field label="ヘッダー"><input maxLength={240} value={paper.header??""} onChange={e=>change({header:e.target.value||null})}/></Field>
-      <Field label="フッター"><input maxLength={240} value={paper.footer??""} placeholder="{page} / {pages}"
+      <Field label="ヘッダー"><input data-match="@header" maxLength={240} value={paper.header??""} onChange={e=>change({header:e.target.value||null})}/></Field>
+      <Field label="フッター"><input data-match="@footer" maxLength={240} value={paper.footer??""} placeholder="{page} / {pages}"
         onChange={e=>change({footer:e.target.value||null})}/></Field>
       <small>ページ番号は <code>{"{page}"}</code>、総ページ数は <code>{"{pages}"}</code>、文書名は <code>{"{title}"}</code> と入力します。</small>
       <details className="folio-more"><summary>ページ数の制限</summary>

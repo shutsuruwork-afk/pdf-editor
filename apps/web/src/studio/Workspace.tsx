@@ -62,11 +62,11 @@ function Inspector({s,studio}:Props){
       <Tool className="folio-close" icon="close" label="用紙に戻る" onClick={()=>studio.drawer(null)}/>
     </div>
     <div className="folio-inspect-scroll" ref={scroller}>
-      <div hidden={!!s.pending} key={s.editEpoch}>
+      <div hidden={!!s.pending} key={"form:"+s.editEpoch}>
         {s.panel==="page"?<PageForm s={s} studio={studio}/>:s.panel==="assistant"?<AgentPanel s={s} studio={studio}/>:
           <EditPanel studio={studio} s={s}/>}
       </div>
-      {s.pending&&<Review key={s.pending.next.ticket} studio={studio} s={s}/>}
+      {s.pending&&<Review key={"preview:"+s.pending.next.ticket} studio={studio} s={s}/>}
     </div>
   </>;
 }
@@ -135,7 +135,7 @@ export default function Workspace({initial,leave}:{initial:StudioInput;leave:()=
   const [modal,open]=useState<Dialog>(null);
   const drawer=useDrawer(studio,s);
   const back=()=>{if(studio.mayLeave())leave();};
-  const history=()=>open("history");
+  const history=()=>{studio.revoke();open("history");};
   const search=()=>{
     if(studio.get().pending)return;
     studio.drawer("list");
@@ -177,8 +177,9 @@ export default function Workspace({initial,leave}:{initial:StudioInput;leave:()=
   const props={studio,s};
   const dismiss=()=>open(null);
   const save=(publish:boolean)=>{dismiss();void studio.save(publish);};
-  return <main className="folio" data-drawer={drawer??"none"} data-studio={s.current.revision}>
-    <div inert={!!drawer}><Header {...props} back={back} save={()=>open("save")} history={history}/></div>
+  return <main className="folio" data-drawer={drawer??"none"} data-wide-panel={s.panel==="write"&&
+      (s.newKind==="table"||!s.newKind&&s.current.model.blocks.some(b=>b.kind==="table"&&b.id===s.selected.at(-1)))} data-studio={s.current.revision}>
+    <div inert={!!drawer}><Header {...props} back={back} save={()=>{studio.revoke();open("save");}} history={history}/></div>
     <div className="folio-main">
       {drawer&&<button type="button" tabIndex={-1} aria-label="パネルを閉じる" className="folio-backdrop" onClick={()=>studio.drawer(null)}/>}
       <aside id="studio-list" className="folio-outline" tabIndex={-1} inert={drawer==="inspector"} aria-label="文書内を探す">

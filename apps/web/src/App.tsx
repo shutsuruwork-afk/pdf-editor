@@ -19,6 +19,8 @@ let opens = 0;
 export function App() {
   const [studio, setStudio] = useState<StudioInput | null>(null);
   const inputs = useRef(new WeakMap<DocWorker,File>());
+  // Reading a File may finish after a different file or blank sheet is chosen.
+  const request = useRef(0);
   const [file, setFile] = useState<Loaded | null>(null);
   const [opened, setOpened] = useState<Opened | null>(null);
   const [password, setPassword] = useState("");
@@ -37,7 +39,14 @@ export function App() {
   async function load(f: File, handle: Source) {
     if (dirty.current && !window.confirm("保存していない変更があります。変更を捨てて、別のファイルを開きますか？")) return;
     // ファイルはブラウザ内だけで読む。外部には送らない。
-    const data = new Uint8Array(await f.arrayBuffer());
+    const ticket = ++request.current;
+    let data: Uint8Array;
+    try { data = new Uint8Array(await f.arrayBuffer()); }
+    catch {
+      if (ticket===request.current) window.alert("ファイルを読めませんでした。もう一度選んでください。");
+      return;
+    }
+    if (ticket!==request.current) return;
     dirty.current = false;
     source.current = handle;
     setPassword("");
@@ -49,9 +58,11 @@ export function App() {
     current.current = worker;
     try {
       const info = await worker.load(data);
+      if (ticket!==request.current) return;
       setFile({ name: f.name, size: f.size, info, worker });
       if (!info.needsPassword && !info.securityError) setOpened({ worker, info, password: "", id: ++opens, source: handle });
     } catch (err) {
+      if (ticket!==request.current) return;
       // 読めない文書（core の PdfError。worker が答えた理由）
       setFile({ name: f.name, size: f.size, error: err instanceof Error ? err.message : String(err) });
     }
@@ -63,8 +74,9 @@ export function App() {
       input.current?.click();
       return;
     }
+    const prev = request.current;
     const picked = await pickFile();
-    if (picked) await load(picked.file, picked.handle);
+    if (picked && request.current===prev) await load(picked.file, picked.handle);
   }
 
   function onChange(e: React.ChangeEvent<HTMLInputElement>) {
@@ -89,8 +101,13 @@ export function App() {
     if (fromFile && file && "worker" in file) file.worker.terminate();
   }, [fromFile, file]);
   if (studio || fromFile) return <StudioDoor input={studio ?? { kind:"pdf", file:fromFile! }}
-    onClose={() => { current.current?.terminate(); current.current=null; setStudio(null); setOpened(null); setFile(null); }} />;
-  if (!file) return <Entrance start={setStudio} choose={() => void choose()} drop={f => void load(f,null)}
+    onClose={() => { request.current++; current.current?.terminate(); current.current=null; setStudio(null); setOpened(null); setFile(null); }} />;
+  if (!file) return <Entrance start={next => {
+    request.current++;
+    current.current?.terminate();
+    current.current=null;
+    setStudio(next);
+  }} choose={() => void choose()} drop={f => void load(f,null)}
     picker={<input ref={input} type="file" accept="application/pdf" onChange={onChange} hidden />} />;
 
   return (

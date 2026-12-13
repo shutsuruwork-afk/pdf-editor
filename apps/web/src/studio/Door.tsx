@@ -56,7 +56,7 @@ export function Entrance({start,choose,drop,picker}:DoorProps) {
   }
   return <div className={"folio-entry" + (over?" over":"")}
     onDragOver={e=>{e.preventDefault();setOver(true)}}
-    onDragLeave={e=>{ if(!e.currentTarget.contains(e.relatedTarget as Node|null)) setOver(false); }}
+    onDragLeave={e=>{ if(!(e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget))) setOver(false); }}
     onDrop={e=>{e.preventDefault();setOver(false); const f=e.dataTransfer.files[0];if(f&&!working) { if(f.name.toLowerCase().endsWith('.json')) start({kind:'json',file:f}); else drop(f);}}}>
     <header><div className="folio-brand"><Mark/>pdf-editor</div>
       <span><Icon name="lock" size={15}/>この端末で処理</span>
@@ -80,7 +80,7 @@ export function Entrance({start,choose,drop,picker}:DoorProps) {
       </section>
       {err && <p role="alert">{err}</p>}
     </main>
-    <footer><button type="button" onClick={openDraft}>原稿 JSON を開く</button><span>原稿や画像はサーバーに送信しません。</span>
+    <footer><button type="button" disabled={working} onClick={openDraft}>原稿 JSON を開く</button><span>原稿や画像はサーバーに送信しません。</span>
       <span>PDF.js · <a href={import.meta.env.BASE_URL+"pdfjs/LICENSE"}>Apache License 2.0</a></span>
     </footer>
   </div>;
