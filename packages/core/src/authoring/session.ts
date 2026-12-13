@@ -5,7 +5,7 @@ import { edited, initialize, lookup, type State } from "./model";
 import { blank, compile, restore, type Compiled } from "./pdf";
 import { prepare } from "./type";
 import type {
-  AuthorAssets, AuthorBatch, AuthorBlock, AuthorDiff, AuthorDraft, AuthorIssue, AuthorModel, AuthorOptions, AuthorPart, AuthorPreview,
+  AuthorAssets, AuthorBatch, AuthorBlock, AuthorDiff, AuthorDraft, AuthorIssue, AuthorMatch, AuthorModel, AuthorOptions, AuthorPart, AuthorPreview,
   AuthorResult, AuthorRevision, NamedBlock,
 } from "./types";
 import { units } from "./units";
@@ -148,9 +148,17 @@ export class AuthorSession {
       return content(lookup(m,id));
     });
   }
+  /** Counts and leading context, in document order, without materialising
+   * an individual result for every occurrence in a very long document. */
+  findDetails(query: string): AuthorResult<AuthorMatch[]> {
+    return attempt(()=>{
+      const hits=matches(this.current.state.model,query);
+      const {parts,fields}=this.current.plan.layout;
+      return [...parts,...fields].flatMap(p=>hits.has(p.id)?[hits.get(p.id)!]:[]);
+    });
+  }
   find(query: string): AuthorResult<AuthorPart[]> {
     return attempt(()=>{
-      text(query,8192);
       const {parts,fields}=this.current.plan.layout;
       const names=matches(this.current.state.model,query);
       return copy([...parts,...fields].filter(b=>names.has(b.id)));
