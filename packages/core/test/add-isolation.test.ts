@@ -74,3 +74,23 @@ describe("separate an addition from a damaged page", () => {
     expect(d.getPages()[0]!.dict.get("Annots")).toHaveLength(3);
   });
 });
+
+it("refuses an annotation array that a reader would discard, before touching the page", () => {
+  const d = sample("", "/Annots [" + "8 0 R ".repeat(32767) + "]");
+  const mark = d.changeMark();
+  expect(addToPage(d, 0, [{ kind: "note", contents: "追記", x: 23, y: 30 }]))
+    .toMatchObject({ ok: false, reason: "content", message: expect.stringContaining("注釈") });
+  expect(d.changeMark()).toEqual(mark);
+});
+
+it("will not allocate an unreadable object number even for a recovered input", () => {
+  const bytes = enc("%PDF-1.7\n1 0 obj <</Type /Catalog /Pages 2 0 R>> endobj\n" +
+    "2 0 obj <</Type /Pages /Kids [3 0 R] /Count 1>> endobj\n" +
+    "3 0 obj <</Type /Page /Parent 2 0 R /MediaBox [0 0 200 190]>> endobj\n" +
+    "2147483647 0 obj <</Root 1 0 R>> endobj\n%%EOF\n");
+  const doc = PdfDocument.load(bytes);
+  expect(doc.recovered).toBe(true);
+  const r = rewriteWithAdditions(doc, [{ page: 0, items: [line] }]);
+  expect(r).toMatchObject({ ok: false, reason: "rewrite", message: expect.stringContaining("番号") });
+  expect(doc.hasChanges).toBe(false);
+});
