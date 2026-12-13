@@ -25,7 +25,8 @@ import { glyphAdvance, type Box, type PageShape, type PageText, type TextChar, t
 import { drawsNothing, type TextLayout, type Vector } from "../text/layout";
 import { findDecorations, redecorate, type DecorCandidate, type DecorChange, type DecorRect, type Decoration } from "./decor";
 import { codeBytes, type FontEncoders } from "./encode";
-import { flowBelow, jointExceeds, jointShifts, type Flow, type FlowAnnotation, type FlowHome, type FlowOrigin, type FlowProp, type FlowRef, type FlowStop, type JointFlow, type JointShifts } from "./flow";
+import { clipped as seenBox, flowBelow, jointExceeds, jointShifts, lineCarry, type Flow, type FlowAnnotation, type FlowHome, type FlowOrigin, type FlowProp, type FlowRef, type FlowStop, type JointFlow, type JointShifts } from "./flow";
+import { lineCore, paginate, sheetAt, sheetOffsets, type PageBody, type PageUnit } from "./pages";
 import { subpaths, type PageGraphics } from "./graphics";
 import { chooseModel } from "./script";
 import { UNSPACED, elementText, encodeIn, inferAnchor, penScale, runLeads, steadyLead, usualLead, wordLeads, type EditableLine, type LineCell, type LineElement } from "./line";
@@ -109,6 +110,12 @@ export interface ParagraphShape {
    * この倍までに収まるとき（元の行でいちばん広げた行の倍率。1 以上）。超えるなら、後ろの語を引き上げる
    */
   readonly loose: number;
+  /**
+   * 幅の限り（measure）が、ページの端まで：作者の余白の手がかりがなかった（1行だけの段落で、手がかりが当てにならず、
+   * この行だけが、ページでいちばん端に寄っている：ほかに、同じだけ端に寄った行がない）。行ごとに使える幅も、ページの
+   * 端まで。読んだときに決めて、覚える（行が伸びた後の配置から、決め直さない）
+   */
+  readonly toEdge?: boolean;
 }
 
 /**
@@ -238,22 +245,54 @@ export function flowMatches(page: Pick<ParagraphPage, "lines" | "graphics">, flo
   });
 }
 
+/**
+ * ページを分けてあるページ（pages.ts）の、続きのページにあるもの（行・図形・画像）の、そのページのずれ：流れを、
+ * 元の位置に戻した配置で読むとき、切り抜きの窓の中で動かせる長さを、ページでの位置のものに戻す（FlowHome.sheets）。
+ * 分けていなければ null
+ */
+export function sheetHomes(page: Pick<ParagraphPage, "lines" | "text" | "paging">): NonNullable<FlowHome["sheets"]> | null {
+  const paging = page.paging?.();
+  if (!paging || paging.offsets.length < 2) return null;
+  const [lines, shapes, images] = [new Map<number, number>(), new Map<number, number>(), new Map<number, number>()];
+  const note = (to: Map<number, number>, i: number, sheet: number) => sheet !== 0 && to.set(i, paging.offsets[sheet] ?? 0);
+  page.lines.forEach((_, i) => note(lines, i, paging.line(i)));
+  page.text.shapes.forEach((_, i) => note(shapes, i, paging.shape(i)));
+  page.text.images.forEach((_, i) => note(images, i, paging.image(i)));
+  return { lines, shapes, images };
+}
+
 /** 読み直した流れ flow（flowMatches で覚えと合うもの）の、層の床・下の端・上へ動かせる長さを、覚えたものにする */
 export function steadied(flow: Flow, memory: FlowMemory): Flow {
   return { ...flow, tiers: flow.tiers.map((tier, k) => ({ ...tier, floor: memory.tiers[k]!.floor, props: memory.tiers[k]!.props, slack: memory.tiers[k]!.slack, bottom: memory.tiers[k]!.bottom, up: memory.tiers[k]!.up })) };
 }
 
-/** 覚えた流れを、まとめて送る長さを決める形（flow.ts の JointFlow）にする */
-export function jointOf(memory: FlowMemory): JointFlow {
-  return { cut: memory.origin.bottom, bottom: memory.settled + memory.descent, own: [...memory.origin.own], tiers: memory.tiers, limit: memory.limit, stop: memory.stop, limitOf: memory.limitOf };
+/**
+ * 段落の行 own のうち、流れの始まりの欄（origin の start 〜 end：行の向きの範囲）にある行。段をまたぐ段落（前の欄から
+ * 続いて、この欄で終わる）は、前の欄の行が、ほかの段落の流れに送られても、流れの始まり（段落の終わり）は動かない：
+ * 「段落ごと送られている」か（flow.ts の JointFlow.own）は、終わりの欄の行で決める。行の向きの位置は、送っても
+ * 変わらない（どの段落を先に直したかに、よらない）
+ */
+export function flowTail(lines: readonly EditableLine[], origin: Pick<FlowOrigin, "start" | "end" | "size">, own: Iterable<number>): number[] {
+  const fit = 1e-3 * origin.size;
+  return [...own].filter((i) => {
+    const stops = lines[i]?.stops;
+    if (!stops || stops.length === 0) return true;
+    const middle = (stops[0]! + stops[stops.length - 1]!) / 2;
+    return middle >= origin.start - fit && middle <= origin.end + fit;
+  });
+}
+
+/** 覚えた流れを、まとめて送る長さを決める形（flow.ts の JointFlow）にする。lines は、ページの行 */
+export function jointOf(memory: FlowMemory, lines: readonly EditableLine[]): JointFlow {
+  return { cut: memory.origin.bottom, bottom: memory.settled + memory.descent, own: flowTail(lines, memory.origin, memory.origin.own), tiers: memory.tiers, limit: memory.limit, stop: memory.stop, limitOf: memory.limitOf };
 }
 
 /**
  * ページの覚えた流れ memories の、送ってあるものの動き（flowBelow に渡す。元の配置は、これを引いたもの）。except の
  * ほかの段落は、元の範囲にあるものとして読む。まとめて決められなければ null
  */
-export function jointHome(memories: readonly FlowMemory[], except: FlowMemory | null = null, waiting: readonly WaitingParagraph[] = [], own: ReadonlySet<number> = new Set()): FlowHome | null {
-  const shifts = jointShifts(memories.map(jointOf));
+export function jointHome(lines: readonly EditableLine[], memories: readonly FlowMemory[], except: FlowMemory | null = null, waiting: readonly WaitingParagraph[] = [], own: ReadonlySet<number> = new Set()): FlowHome | null {
+  const shifts = jointShifts(memories.map((m) => jointOf(m, lines)));
   if (!shifts) return null;
   const skip = new Set([...own, ...memories.flatMap((m) => [...m.origin.own])]);
   return { lines: shifts.lines, shapes: shifts.shapes, images: shifts.images, annotations: shifts.annotations, stretched: shifts.stretched, extents: [...memories.filter((m) => m !== except).map((m) => ({ lines: m.origin.own, start: m.origin.start, end: m.origin.end, bottom: m.origin.bottom })), ...waitingHome(waiting, shifts.lines, skip)] };
@@ -349,6 +388,11 @@ export interface PlannedDecor {
   readonly annotations: ReadonlyMap<number, readonly (readonly number[])[]>;
   readonly drawn: readonly { readonly shape: number; readonly from: readonly (readonly [Vector, Vector, Vector, Vector])[]; readonly to: readonly (readonly [Vector, Vector, Vector, Vector])[] }[];
   readonly left: number;
+  /**
+   * ページを分けてあるページで、作り直す飾りの、載るページのずれ（行送りの向きの長さ。元のページのものは、持たない）：
+   * shapes・annotations の頂点は、縦に続く1枚の上のもの。ページでの位置は、ずれを引いたもの（書き戻しが引く）
+   */
+  readonly lift: { readonly shapes: ReadonlyMap<number, number>; readonly annotations: ReadonlyMap<number, number> };
   readonly kept: {
     readonly shapes: readonly number[];
     readonly annotations: readonly number[];
@@ -356,7 +400,7 @@ export interface PlannedDecor {
   };
 }
 
-const NO_DECOR: PlannedDecor = { shapes: new Map(), annotations: new Map(), drawn: [], left: 0, kept: { shapes: [], annotations: [], beyond: [] } };
+const NO_DECOR: PlannedDecor = { shapes: new Map(), annotations: new Map(), drawn: [], left: 0, lift: { shapes: new Map(), annotations: new Map() }, kept: { shapes: [], annotations: [], beyond: [] } };
 
 /**
  * 覚えた飾り（decor.ts）：段落を組み直したときに、字に付いていた図形（PageText の shapes の番号）・注釈（annotations()
@@ -394,7 +438,66 @@ export interface ParagraphPage {
   waiting?(): readonly WaitingParagraph[];
   /** 段落（paragraphs の番号）の、覚えた飾り（まだ組み直していない段落は null：今の配置から読む） */
   decorMemory?(paragraph: number): DecorMemory | null;
+  /** 何も直していないときのページの行の範囲（なければ、今の行から読む） */
+  authored?(): readonly AuthoredExtent[];
+  /** ページ分け（pages.ts）。なければ・null なら、ページを分けない（流れは、ページの下で止まる） */
+  paging?(): PagePaging | null;
+  /** ページを分けてあるページ：字の載るページのずれ − その字の命令の切り抜きを移してあるずれ（flow.ts の FlowPage） */
+  clipLift?(char: number): Vector | null;
 }
+
+/**
+ * ページ分けに要るもの（pages.ts）。行・字・図形・画像・注釈の位置は、どれも、縦に続く1枚の上のもの（続きのページの
+ * ものは、そのページのずれだけ、行送りの向きへ移してある）
+ */
+export interface PagePaging {
+  /**
+   * 本文の範囲（行送りの向き normal の位置：上の端・下の端）。読めなければ・ページを分けてある向きと違えば null
+   */
+  body(normal: Vector): PageBody | null;
+  /** 今の、ページごとのずれ（[0] は元のページ：0）と、そのベクトル（ユーザー空間） */
+  readonly offsets: readonly number[];
+  vector(sheet: number): Vector;
+  /** 今、載っているページ（0 は元のページ）：行（lines の番号）・字・図形・画像（PageText の番号）・注釈 */
+  line(index: number): number;
+  char(index: number): number;
+  shape(index: number): number;
+  image(index: number): number;
+  annotation(index: number): number;
+}
+
+/** 計画の、ページ分け：編集の後の、ページごとのずれと、ものの載るページ（番号は、編集の前のもの） */
+export interface PlannedSheets {
+  readonly normal: Vector;
+  /** 本文の範囲（ページを分け直していなければ null：前からのまま） */
+  readonly body: PageBody | null;
+  readonly offsets: readonly number[];
+  /** 組んだ行（ParagraphPlan.lines と同じ並び）ごとの、載るページ */
+  readonly rows: readonly number[];
+  /** 字（PageText の番号。組んだ行の字は、rows が決める）ごとの、載るページ */
+  readonly chars: ArrayLike<number>;
+  /** 続きのページに載る、図形・画像（PageText の番号）・注釈 → ページ */
+  readonly shapes: ReadonlyMap<number, number>;
+  readonly images: ReadonlyMap<number, number>;
+  readonly annotations: ReadonlyMap<number, number>;
+  /** 注釈・図形と画像の運び手の、ページでの動き（annotations・graphics は、縦に続く1枚の上の動き）。書き戻しは、こちらを使う */
+  readonly moves: { readonly annotations: ReadonlyMap<number, readonly [number, number]>; readonly graphics: ReadonlyMap<number, readonly [number, number]> };
+}
+
+/**
+ * 行の、行の向きの範囲（字のある所）。編集器は、ページを初めて読んだとき（まだ何も直していない）のものを覚える
+ * （DocumentEditor.authored）：作者がページの端からどれだけ空けて書いたか（marginRoom）を、直した後の行から
+ * 読まない（読むと、ほかの段落を先に直したかどうかで、幅が変わる）
+ */
+export interface AuthoredExtent {
+  readonly direction: Vector;
+  readonly start: number;
+  readonly end: number;
+}
+
+/** 見えている行の範囲 */
+export const authoredExtents = (lines: readonly EditableLine[]): AuthoredExtent[] =>
+  lines.filter((l) => l.locked !== "invisible").map((l) => ({ direction: l.direction, start: l.stops[0] ?? 0, end: inkEnd(l) }));
 
 export interface ParagraphPlan {
   /** 組み直せない理由。あれば、ほかの項目は空（呼ぶ側は、行の中の編集に切り替えるか、断る） */
@@ -431,8 +534,12 @@ export interface ParagraphPlan {
   /** この編集で足した行の数と、足した行（前の編集で足したものも）のうち後ろを送れていないものが、ほかの字や図形に重なるか */
   readonly added: number;
   readonly overlap: boolean;
-  /** 足した行（前の編集で足したものも）が、ページの範囲に収まっていない：描いても、見えないか切れる */
+  /**
+   * 足した行（前の編集で足したものも）が、ページの範囲に収まっていない：描いても、見えないか切れる。元の行の場所で
+   * 伸びた行（折り返せない語・行）の字が、ページの外へ出るとき（grown）も
+   */
   readonly outside: boolean;
+  readonly grown: boolean;
   /**
    * 後ろに続くものを送った長さ（行送りの向き。下へが正、送っていなければ 0。層ごとに違うときは、いちばん大きいもの）と、
    * 送った行（lines の番号 → 送った長さ。patches に入っている）。足した行の後ろを送りきれなかったときは、流れを
@@ -459,6 +566,13 @@ export interface ParagraphPlan {
    */
   readonly moved: readonly MovedBlock[];
   readonly stop: FlowStop | null;
+  /**
+   * ページ分け（pages.ts）：編集の後の、ページごとのずれと、ものの載るページ。ページを分けていない（編集の前も
+   * 後も、すべてが元のページにある）なら null。carried・borne・annotations・graphics・stretched・lines・caret は、
+   * 縦に続く1枚の上の位置と動き。patches の字の位置と、sheets.moves は、ページでのもの
+   * （1枚の上の動き −（ずれの変わった分））
+   */
+  readonly sheets: PlannedSheets | null;
   /** 字と一緒に動かす飾り（decor.ts） */
   readonly decor: PlannedDecor;
   /**
@@ -502,6 +616,15 @@ export interface ParagraphPlan {
   readonly last: { readonly placed?: PlacedGlyph; readonly char?: number } | null;
   /** 組み直した行の、字の前に並ぶ隙間（PlannedEdit.splits と同じ意味）：隙間のすぐ後ろの字（last と同じ表し方）と、隙間の幅 */
   readonly splits: readonly { readonly placed?: PlacedGlyph; readonly char?: number; readonly widths: readonly number[] }[];
+  /**
+   * キャレットのない行の終わり（組みが折った切れ目の前）に並ぶ、文書に書けない隙間のうち、行の切れ目では代わりに
+   * ならないもの：行の最後の字（last と同じ表し方）と、隙間の幅。行の切れ目が代わりになれるのは、隙間が1つで、
+   * 読み直した切れ目が、語の間の空白になるときだけ（前後が字）。空白の字の後ろの隙間・2つ以上並ぶ隙間・行末の
+   * ハイフンの後ろや和文の字の間の隙間（読み直した切れ目は、空白にならない）は、捨てると、文の空白が減る：次の
+   * 編集で、上の行に入らなかった語が入り、1字ずつ打ったときと、まとめて入れたときで、組みが変わる。
+   * 呼ぶ側が、組んだ段落の覚えに持つ（Composed.trails）
+   */
+  readonly trails: readonly { readonly placed?: PlacedGlyph; readonly char?: number; readonly widths: readonly number[] }[];
 }
 
 interface OldItem {
@@ -712,7 +835,7 @@ export const lacksRoom = (plan: ParagraphPlan): boolean => !plan.problem && (pla
  * 行の切れ目・選んだ行の切れ目。何でもない行の切れ目（空白のすぐ後ろで折り返した所・和文の字の間）は、文の中に
  * ないものなので、越えて、その先の1つを消す（行の頭での後退は、前の行の終わりの字を消す）。
  */
-export function planParagraphEdit(page: ParagraphPage, from: Position, to: Position, text: string, encoders: FontEncoders, erase: -1 | 0 | 1 = 0, options: { flow?: boolean; rows?: number; decor?: boolean; widen?: boolean; follow?: boolean } = {}): ParagraphPlan {
+export function planParagraphEdit(page: ParagraphPage, from: Position, to: Position, text: string, encoders: FontEncoders, erase: -1 | 0 | 1 = 0, options: { flow?: boolean; rows?: number; decor?: boolean; widen?: boolean; follow?: boolean; pages?: boolean } = {}): ParagraphPlan {
   const { chars } = page.text;
   if (from.line > to.line || (from.line === to.line && from.index > to.index)) [from, to] = [to, from];
   const paragraphOf = (line: number) => page.paragraphs.findIndex((p) => p.includes(line));
@@ -725,7 +848,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     const lines = page.paragraphs[p]!;
     lines.forEach((index, k) => group.push({ line: page.lines[index]!, index, para: p - pa, first: k === 0, last: k === lines.length - 1 }));
   }
-  const failed = (problem: ReflowProblem): ParagraphPlan => ({ problem, patches: new Map(), rejected: [], missing: new Map(), caret: [0, 0], caretAt: { line: 0, index: 0 }, lines: [], shapes: [], prefer: [], origins: [], anchors: [], open: 0, anchor: [0, 0], added: 0, overlap: false, outside: false, sent: 0, carried: new Map(), annotations: new Map(), graphics: new Map(), borne: new Map(), stretched: new Map(), moved: [], stop: null, decor: NO_DECOR, flow: null, scattered: false, trailing: [], last: null, splits: [] });
+  const failed = (problem: ReflowProblem): ParagraphPlan => ({ problem, patches: new Map(), rejected: [], missing: new Map(), caret: [0, 0], caretAt: { line: 0, index: 0 }, lines: [], shapes: [], prefer: [], origins: [], anchors: [], open: 0, anchor: [0, 0], added: 0, overlap: false, outside: false, grown: false, sent: 0, carried: new Map(), annotations: new Map(), graphics: new Map(), borne: new Map(), stretched: new Map(), moved: [], stop: null, sheets: null, decor: NO_DECOR, flow: null, scattered: false, trailing: [], last: null, splits: [], trails: [] });
   if (group.some((g) => g.line.locked)) return failed("locked");
   const d = group[0]!.line.direction;
   const n = group[0]!.line.normal;
@@ -741,6 +864,18 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
   /** 段落の字に付いたもの（図形・注釈）：流れのものでも、流れを止めるものでもない */
   const attached = attachedDecor(page, group.map((g) => g.index), [...executions][0]!, d, n);
   const decorations = attached.decorations;
+  // ページ分け（pages.ts）：ページを分けてあるページでは、行・字・図形・注釈の位置は、どれも、縦に続く1枚の上のもの
+  const paging = page.paging?.() ?? null;
+  const oldOffsets = paging?.offsets ?? [0];
+  /** ページを分けてあるページか */
+  const spread = paging !== null && oldOffsets.length > 1;
+  // pages が false なら、ページを分け直さない（分けた後のページごとの写しを、文書に作れなかった後のやり直し）
+  const body = options.pages === false ? null : (paging?.body(n) ?? null);
+  const offOld = (sheet: number): number => oldOffsets[sheet] ?? 0;
+  /** 段落の行（group の添字）の、今のページのずれ */
+  const lineOff = (gi: number): number => (spread ? offOld(paging!.line(group[gi]!.index)) : 0);
+  // 飾りは、続きのページの行のものも、作り直す（縦に続く1枚の上で決め、載るページでの位置に書く：下の decorPlace）
+  const decorOn = options.decor !== false;
 
   // 要素の列
   const stream: Item[] = [];
@@ -807,13 +942,24 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
   };
   /** 行の始まり（始まりぞろえ・両端ぞろえ）。元の行と同じ役（最初の行か）なら、元の行の始まりそのもの */
   const startOf = (slot: Slot, first: boolean, shape: Shape) => (slot.wasFirst === first && slot.indent === shape.indent ? slot.start : bodyStart(slot) + (first ? shape.indent : 0));
-  /** 行に使える幅。限りが分からなければ null */
+  /** ページの端と、作者の余白（段落の行の向き。1度だけ読む） */
+  let edgeRead: PageEdge | null = null;
+  const edgeOf = (): PageEdge => (edgeRead ??= pageEdge(page, group[0]!.line.direction));
+  /**
+   * 行に使える幅。限りが分からなければ null。どの行も、作者がページの端から空けた余白の内まで（marginRoom）：
+   * 段落の形の幅（measure）は、行の始まりからの幅なので、始まりの違う行（別の段落とつないだ行・そろい方を読み違えた
+   * 段落の行）では、ページの外まで届きうる。元の行が、ページの外へ出ている所は、限らない
+   */
   const available = (slot: Slot, first: boolean, shape: Shape): number | null => {
     if (shape.measure === null) return null;
-    if (shape.align === "end" || shape.align === "center") return shape.measure;
+    const within = (room: number, from: number): number => {
+      const cap = marginRoom(edgeOf(), slot.start, slot.end, shape.align, from, shape.toEdge === true);
+      return cap === null ? room : Math.min(room, cap);
+    };
+    if (shape.align === "end" || shape.align === "center") return within(shape.measure, 0);
     const room = bodyStart(slot) + shape.measure - startOf(slot, first, shape);
     const over = shape.overrun?.find(([b]) => Math.abs(b - slot.baseline) <= 0.25 * Math.abs(shape.pitch));
-    return over ? Math.max(room, over[1] - startOf(slot, first, shape)) : room;
+    return within(over ? Math.max(room, over[1] - startOf(slot, first, shape)) : room, startOf(slot, first, shape));
   };
 
   const words = new Map<LineElement, number>();
@@ -959,13 +1105,45 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     const eps = 1e-6 * size;
     const candidate = roomOf(page, lines.map((g) => g.line), shape, lines.map((_, k) => bodyStart(ownSlot(gi0 + k))));
     const reaches = lines.map((_, k) => reach[gi0 + k]).filter((v): v is number => v !== null && v !== undefined);
+    /**
+     * 限りを上げるときの上の端：作者がページの端から空けた余白の内まで（marginRoom。どの行も）。手がかりが当てに
+     * ならないとき、限りは「次の語が入らなかった切れ目の、次の語まで入れた幅」まで上がる：その幅は、ページの外まで
+     * 届きうる（中央ぞろえの題を、始まりぞろえと読んだときなど）。ページの外に出ている行があれば、上の端はない
+     */
+    const edge = (): number | null => {
+      let cap: number | null = null;
+      for (const [k, g] of lines.entries()) {
+        const v = marginRoom(edgeOf(), g.line.stops[0] ?? 0, inkEnd(g.line), shape.align, bodyStart(ownSlot(gi0 + k)));
+        if (v === null) return null;
+        cap = cap === null ? v : Math.min(cap, v);
+      }
+      return cap;
+    };
     if (shape.measure === null) {
-      // 1行だけの段落：手がかりの限りが、今の行より手前なら、手がかりが当てにならない（折り返さない）
+      // 1行だけの段落：手がかりの限りが、今の行より手前なら、手がかりが当てにならない。そのときは、ページの端から、
+      // ページの行がどれも空けている余白（marginRoom）だけ内側まで：行は、ページの外へは伸びない（監査役の
+      // pdf-editor#30）。今の行が、もうページの外へ出ているときだけ、分からないまま（折り返さない）
       const g = lines[0]!;
       const slot = ownSlot(gi0);
       const extent = shape.align === "end" || shape.align === "center" ? inkEnd(g.line) - (g.line.stops[0] ?? 0) : inkEnd(g.line) - bodyStart(slot);
-      shape.measure = lines.length === 1 && candidate !== null && candidate >= extent - eps ? candidate : null;
-    } else if (shape.align === "center" || shape.align === "end") raise(shape, reaches, candidate, eps);
+      const [s0, s1] = [g.line.stops[0] ?? 0, inkEnd(g.line)];
+      if (lines.length !== 1) shape.measure = null;
+      else {
+        // この行だけが、ページでいちばん端に寄っている（同じだけ寄った行が、ほかにない）なら、作者の余白の手がかりは
+        // ない：行の終わりは、作者が折り返した所ではない（表紙の題・1行だけのページ）。そこで折り返すと、1字足すだけで
+        // 語が次の行へ落ち、後ろが動く（下に場所がなければ、断ることになる）。手がかりのない所は、伸ばす：折り返すのは、
+        // ページの端（行を切るのは、ユーザーにできる。つなぐのは、できない）
+        const alone = !margined(page, edgeOf(), g.line.direction, s0, s1, 0.25 * size);
+        const toEdge = marginRoom(edgeOf(), s0, s1, shape.align, bodyStart(slot), true);
+        if (candidate !== null && candidate >= extent - eps) shape.measure = candidate;
+        else {
+          const within = alone ? toEdge : marginRoom(edgeOf(), s0, s1, shape.align, bodyStart(slot));
+          shape.measure = within !== null && within >= extent - eps ? within : null;
+        }
+        // 幅の限りが、ページの端まで届く：行ごとに使える幅（available）も、ページの端まで（この行の余白を、数えない）
+        if (alone && shape.measure !== null && toEdge !== null && shape.measure >= toEdge - eps) shape.toEdge = true;
+      }
+    } else if (shape.align === "center" || shape.align === "end") raise(shape, reaches, candidate, eps, edge());
     else {
       // 始まりぞろえ：行の幅の限りは、行が実際に使えた幅。同じ高さの先の字に重なる行・ページの外へ出る行は、その幅を
       // 使えたのではない（はみ出した行：段の幅を字の数で決めて組んだ文書の、幅の広い書体の行など）。その行に合わせると、
@@ -983,7 +1161,10 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
         }
       }
       // 行ごとに切り抜いて描いた段落は、切り抜きの内まで（その先へ動かした字は、切り抜かれる）
-      if (shape.align === "start") raise(shape, reaches, candidate, eps, clipRoom(page, lines.map((g) => g.line), lines.map((_, k) => bodyStart(ownSlot(gi0 + k)))));
+      if (shape.align === "start") {
+        const [clip, margin] = [clipRoom(page, lines.map((g) => g.line), lines.map((_, k) => bodyStart(ownSlot(gi0 + k)))), edge()];
+        raise(shape, reaches, candidate, eps, clip === null ? margin : margin === null ? clip : Math.min(clip, margin));
+      }
     }
     lines.forEach((_, k) => {
       const r = reach[gi0 + k];
@@ -1357,13 +1538,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
   /** 覚えた「覆っていない字」（ページの chars の番号）の、項目 */
   const itemOfChar = new Map<number, Item>();
   if (attached.beyond.size > 0) group.forEach((g, gi) => g.line.elements.forEach((e, k) => e.kind === "cell" && e.chars.forEach((c) => itemOfChar.set(c, stream[base[gi]! + k]!))));
-  const redone = planDecor(
-    page,
-    decorations,
-    options.decor !== false,
-    d,
-    n,
-    redecorate<Item>(
+  const decorChanges = redecorate<Item>(
       decorations,
       d,
       n,
@@ -1387,7 +1562,6 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
         },
         beyond: decorations.map((dec) => (attached.beyond.get(dec) ?? []).flatMap((c) => itemOfChar.get(c) ?? [])),
       },
-    ),
   );
 
   const caretOf = (): { point: Vector; line: number; index: number } => {
@@ -1467,6 +1641,8 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
   const stretchedShapes = new Map<number, { level: number; by: number }>();
   const borneLines = new Map<number, number>();
   const movedBlocks: MovedBlock[] = [];
+  /** movedBlocks と同じ並びの、かたまりの層・範囲・動く長さ（ページを分けたとき、元のページに残る分に切るのに使う） */
+  const blockParts: { tier: Flow["tiers"][number]; cell: { readonly s0: number; readonly s1: number; readonly t0: number; readonly t1: number }; shift: number }[] = [];
   /** いちばん長く送った長さ（行・注釈） */
   let sent = 0;
   let stop: FlowStop | null = null;
@@ -1475,7 +1651,44 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
   let flowColumn: readonly [number, number] = [columnStart, columnEnd];
   let flowed: ParagraphPlan["flow"] = null;
   let scattered = false;
-  if (options.flow !== false && Math.abs(after - rest) > tiny) {
+  /** 落ち着いていない行（足したままの行）か */
+  const unsettled = (r: Row): boolean => (settledBottom !== null && inTail(r.slot) ? r.slot.baseline > settledBottom + tiny : r.slot.added);
+  /**
+   * ページを分け直した結果（pages.ts）：ページごとのずれ・行（rows）の載るページ・ほかのものの載るページ・ページでの
+   * 動き（1枚の上の動き −（ずれの変わった分））
+   */
+  type Paged = {
+    readonly offsets: readonly number[];
+    readonly rows: ReadonlyMap<Row, number>;
+    /** 動く・ページの変わる行（lines の番号）→ ページでの動きと、載るページ */
+    readonly lines: ReadonlyMap<number, { readonly by: number; readonly sheet: number }>;
+    /** 行・図形・画像・注釈・運び手の、載るページ（見たものだけ） */
+    readonly at: { readonly lines: ReadonlyMap<number, number>; readonly shapes: ReadonlyMap<number, number>; readonly images: ReadonlyMap<number, number>; readonly annotations: ReadonlyMap<number, number>; readonly carriers: ReadonlyMap<number, number> };
+    readonly moves: { readonly annotations: ReadonlyMap<number, readonly [number, number]>; readonly graphics: ReadonlyMap<number, readonly [number, number]> };
+    readonly graphics: PageGraphics | null;
+    /** この段落の字に付いた飾りの、載るページ（ページ分けの単位にしたもの・位置で決めたもの） */
+    readonly decor: ReadonlyMap<Decoration, number>;
+  };
+  let paged = null as Paged | null;
+  /** readFlow が、ページを分ける前に落ち着かせた行の数（流れを読めなかったら −1） */
+  let triedRows = -1;
+  const resetFlow = () => {
+    carriedLines.clear();
+    carriedAnnotations.clear();
+    carriedGraphics.clear();
+    stretchedShapes.clear();
+    borneLines.clear();
+    movedBlocks.length = 0;
+    blockParts.length = 0;
+    [sent, stop, settledBottom, flowColumn, flowed, scattered, paged] = [0, null, null, [columnStart, columnEnd], null, false, null];
+  };
+  /**
+   * 流れを読んで、送るものを決める。open なら、ページの下で止まる流れを、止めずに読み（越えた分は、続きのページへ
+   * 行く）、ページを分ける。分けられなければ false（何も決めていない）
+   */
+  const readFlow = (open: boolean, cap = Infinity): boolean => {
+    resetFlow();
+    triedRows = -1;
     const descent = model.line.descent;
     const head = tail.find((g) => g.para === model.para && g.first);
     const origin: FlowOrigin = {
@@ -1536,14 +1749,74 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
      * 流れを読んで、送る長さを決める。others は、まとめて決める、ほかの段落の流れ。memory は、この段落の覚え。
      * 読めなければ（覚えと合わない・まとめて決められない）null
      */
+    /** ページの下で止まる流れか（ページの下の端・本文の下にある柱とページ番号）：越えた分は、続きのページへ行く */
+    const opens = (f: { readonly stop: FlowStop; readonly limit: number }): boolean => open && body !== null && (f.stop === "page" || (f.stop === "pinned" && f.limit >= body.bottom - 1e-3 * origin.size));
+    // 続きのページにあるものの、そのページのずれ（切り抜きの窓の中で動かせる長さを、元の位置のものに戻す）
+    const homeSheets = spread ? sheetHomes(page) : null;
+    const fit = 1e-3 * origin.size;
+    /** 本文の外にある（柱・ページ番号の所）か、本文の全体に掛かる（下地・ページの枠）：送れないものでも、分ける妨げにならない */
+    const apart = (t0: number, t1: number, ground: boolean) => body !== null && (t0 >= body.bottom - fit || t1 <= body.top + fit || (ground && t0 <= body.top + fit && t1 >= body.bottom - fit));
+    /** 注釈の外観の字だけの行か */
+    const ofAppearance = (l: EditableLine): boolean => {
+      let any = false;
+      for (const e of l.elements) {
+        if (e.kind !== "cell") continue;
+        for (const c of e.chars) {
+          if (!page.text.chars[c]!.source.fromAnnotation) return false;
+          any = true;
+        }
+      }
+      return any;
+    };
+    /** 行を運ぶ運び手（フォームの中の字だけの行） */
+    const bearer = (i: number): number | undefined => {
+      const owners = new Set(page.lines[i]!.elements.flatMap((e) => (e.kind === "cell" ? e.chars.map((c) => graphics?.ofExecution.get(page.text.chars[c]!.run.execution) ?? -1) : [])));
+      return owners.size === 1 && !owners.has(-1) ? [...owners][0]! : undefined;
+    };
+    const carries = new Map<number, ReturnType<typeof lineCarry>>();
+    const carryOf = (i: number) => carries.get(i) ?? carries.set(i, lineCarry(page, page.lines[i]!, origin.execution, d, n)).get(i)!;
+    /**
+     * 欄に縛られた流れ（次の欄が続く流れ）。流れの欄の、行の向きの終わりより先に始まる、その流れが送らない本文の行は、
+     * 読む順で、その欄の後（段組みの次の欄・表の右の欄）：その流れの続きを次のページへ送ると、読む順が、次のページ →
+     * 元のページの次の欄、になる（次の欄へ流す仕組みは、まだない）。そういう流れは、ページの下の端で止まり（これまで
+     * どおり）、送るものは、今のページに残す（ほかの流れのページ分けは、妨げない）。欄の終わりと、送るものは、流れの
+     * 覚えのもの：どの段落を先に直したかで、変わらない。bodyStarts は、本文の行（続きのページの行と、元のページの、
+     * 本文の範囲にある行）の、行の向きの始まり
+     */
+    const bodyStarts: { readonly line: number; readonly start: number }[] = [];
+    if (open && body && paging) {
+      const mineLines = new Set([...origin.own, ...(usable ? usable.origin.own : [])]);
+      page.lines.forEach((l, i) => {
+        if (!(l.direction[0] * d[0] + l.direction[1] * d[1] > 0.9999) || ofAppearance(l)) return;
+        if (!mineLines.has(i)) {
+          if (l.locked === "invisible" || bearer(i) !== undefined) return;
+          if (!(paging.line(i) > 0) && (pinnedLinesOf.has(i) || apart(carryOf(i).t0, carryOf(i).t1, false))) return;
+        }
+        bodyStarts.push({ line: i, start: Math.min(l.stops[0] ?? Infinity, l.stops[l.stops.length - 1] ?? Infinity) });
+      });
+    }
+    const columnBound = (end: number, own: ReadonlySet<number>, lines: readonly number[]): boolean => {
+      if (bodyStarts.length === 0) return false;
+      const sends = new Set(lines);
+      return bodyStarts.some((x) => x.start >= end - fit && !own.has(x.line) && !sends.has(x.line));
+    };
+    /**
+     * 本文の外の段落（柱・ページ番号の所の行・ページの外に書かれた行）の流れ：ページに縛る（欄に縛られた流れと同じ：
+     * ページの下の端で止まり、送るものは、今のページに残す）。続きのページは、本文が収まらない分のためのもの：本文で
+     * ないものを伸ばしても、ページは増やさない（柱が続きのページへ行く・ページの外の行が、足したページに現れる）。
+     * 段落の範囲は、流れの覚えのもの（元の位置の座標）：どの段落を先に直したかで、変わらない
+     */
+    const pageBound = (from: FlowOrigin): boolean => apart(from.top, from.bottom, false);
     const attempt = (others: readonly FlowEntry[], memory: FlowMemory | null) => {
       const before = [...others.map((e) => e.memory), ...(memory ? [memory] : [])];
       // 今の、ものごとの送ってある長さ（元の位置から）。流れが、この段落の覚えだけなら、覚えた長さそのまま
-      const old = others.length > 0 ? jointShifts(before.map(jointOf)) : null;
+      const old = others.length > 0 ? jointShifts(before.map((m) => jointOf(m, page.lines))) : null;
       if (others.length > 0 && !old) return null;
       /** この段落そのものが、上の段落の流れに送られている長さ */
-      const frame = old ? (memory ? old.frames[before.length - 1]! : most([...origin.own].map((i) => old.lines.get(i)))) : 0;
       const own = memory ? new Set([...origin.own, ...memory.origin.own]) : origin.own;
+      /** 段落の行のうち、流れの始まりの欄のもの：段落ごと送られている長さは、これで決まる（flowTail） */
+      const ownTail = flowTail(page.lines, memory ? memory.origin : origin, own);
+      const frame = old ? (memory ? old.frames[before.length - 1]! : most(flowTail(page.lines, origin, origin.own).map((i) => old.lines.get(i)))) : 0;
       // 場所を待っている、ほかの段落（まとめて決める流れのないもの）：足したままの行は、場所を持たないものとして読む
       const alone = memory && !old ? flowHomeOf(memory) : null;
       const idle = waiting.length > 0 ? waitingHome(waiting, old?.lines ?? alone?.lines ?? null, new Set([...own, ...others.flatMap((e) => [...e.memory.origin.own])])) : [];
@@ -1562,7 +1835,8 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
         : frame !== 0
           ? { ...origin, top: origin.top - frame, bottom: origin.bottom - frame, first: origin.first ? { ...origin.first, baseline: origin.first.baseline - frame } : null, last: origin.last ? { ...origin.last, baseline: origin.last.baseline - frame } : null }
           : origin;
-      let flow = flowBelow(page, from, pinnedLinesOf, pinnedGraphicsOf, home, memory ? attachedDecor(page, [...own], origin.execution, d, n) : attached);
+      const homeAt: FlowHome | undefined = homeSheets ? { ...(home ?? { lines: new Map(), shapes: new Map(), images: new Map(), annotations: new Map() }), sheets: homeSheets } : home;
+      let flow = flowBelow(page, from, pinnedLinesOf, pinnedGraphicsOf, homeAt, memory ? attachedDecor(page, [...own], origin.execution, d, n) : attached);
       // 読み直した流れの層のものが覚えと違えば、覚えは当たらない。当たれば、層の床と下の端は、覚えたものを使う
       if (memory) {
         if (!flowMatches(page, flow, memory)) return null;
@@ -1573,8 +1847,10 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
       const home0 = memory ? memory.rest + frame : rest;
       const drop = memory ? memory.descent : descent;
       const tiers = tierOf(flow);
+      /** 欄に縛られた流れか（others の順。最後が、この段落の流れ） */
+      const bound = [...others.map((e) => pageBound(e.memory.origin) || columnBound(e.memory.origin.end, e.memory.origin.own, e.memory.tiers.flatMap((t) => t.lines))), pageBound(from) || columnBound(from.end, own, tiers.flatMap((t) => t.lines))];
       /** 段落の下の端が、ベースライン baseline（今の位置）の行の下に来たときの、ページの流れ */
-      const jointAt = (baseline: number): JointFlow[] => [...others.map((e) => jointOf(e.memory)), { cut: flow.cut, bottom: baseline - frame + drop, own: [...own], tiers, limit: flow.limit, stop: flow.stop, limitOf: flow.limitOf }];
+      const jointAt = (baseline: number): JointFlow[] => [...others.map((e) => jointOf(e.memory, page.lines)), { cut: flow.cut, bottom: baseline - frame + drop, own: ownTail, tiers, limit: flow.limit, stop: flow.stop, limitOf: flow.limitOf }];
       let settled = after;
       let settledRows = 0;
       let stopped: FlowStop | null = null;
@@ -1587,11 +1863,12 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
         for (const r of tailRows) {
           if (r.slot.baseline <= settled + tiny) continue;
           let exceeded: FlowStop | null = "held";
-          if (settledRows < (options.rows ?? Infinity)) {
+          if (settledRows >= cap) exceeded = "split";
+          else if (settledRows < (options.rows ?? Infinity)) {
             const flows = jointAt(r.slot.baseline);
             const shifts = jointShifts(flows);
             if (!shifts) return null;
-            exceeded = jointExceeds(flows, shifts, tiny);
+            exceeded = jointExceeds(flows, shifts, tiny, open ? (i) => !bound[i] && opens(flows[i]!) : undefined);
           } else capped = true;
           if (exceeded) {
             stopped = exceeded;
@@ -1615,19 +1892,22 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
       // この段落そのものは、この編集で送られない（段落の行は、組み直す行）：送られるなら、まとめては決められない
       if (others.length > 0) {
         const after = shifts;
-        if (Math.abs(most([...own].map((i) => after.lines.get(i))) - frame) > tiny) return null;
+        if (Math.abs(most(ownTail.map((i) => after.lines.get(i))) - frame) > tiny) return null;
       }
       /** 落ち着いた下の端が、この編集の前より上がった */
       const freed = settled < (memory ? memory.settled + frame : home0) - tiny;
-      return { others, memory, old, frame, own, from, flow, restHome, drop, tiers, settled, settledRows, stopped, capped, freed, shifts, targets, atHome };
+      return { others, memory, old, frame, own, from, flow, restHome, drop, tiers, bound, settled, settledRows, stopped, capped, freed, shifts, targets, atHome };
     };
     // ページの帳簿ごと読む。読めなければ、この段落の覚えだけで（ほかの段落の流れは、捨てる）。それも当たらなければ、
     // 今の配置から読む
     let read = together ? attempt(rest0, usable) : null;
+    // ページを分けてあるページは、帳簿ごと読めるときだけ（続きのページのものの「元の位置」は、帳簿の流れが持つ）
+    if (!read && spread) return false;
     if (!read && usable && (rest0.length > 0 || !together)) read = attempt([], usable);
     const resumed = read !== null && usable !== null;
     if (!read) read = attempt([], null)!;
     const { flow, others, memory } = read;
+    triedRows = read.settledRows;
     flowColumn = flow.column;
     settledBottom = read.settled;
     stop = read.stopped;
@@ -1654,14 +1934,17 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
       const by = (b.get(key) ?? 0) - (a.get(key) ?? 0);
       return Math.abs(by) > tiny ? by : 0;
     };
-    const stretchBy = (key: number) => {
-      const by = (now.stretched.get(key)?.by ?? 0) - (was.stretched?.get(key)?.by ?? 0);
-      return Math.abs(by) > tiny ? by : 0;
+    /**
+     * 伸ばす図形の、伸びた長さ：下の部分の動き −（運び手ごとの動き）。上の段落の流れが運び手ごと送り、中の段落が
+     * 伸ばす枠は、下の部分の動き（stretched）に、運び手ごとの動き（shapes）も入っている
+     */
+    const grownOf = (at: Pick<FlowHome, "shapes" | "stretched">, key: number): number => {
+      const x = at.stretched?.get(key);
+      return x ? x.by - (at.shapes.get(key) ?? 0) : 0;
     };
-    /** 行を運ぶ運び手（フォームの中の字だけの行） */
-    const bearer = (i: number): number | undefined => {
-      const owners = new Set(page.lines[i]!.elements.flatMap((e) => (e.kind === "cell" ? e.chars.map((c) => graphics?.ofExecution.get(page.text.chars[c]!.run.execution) ?? -1) : [])));
-      return owners.size === 1 && !owners.has(-1) ? [...owners][0]! : undefined;
+    const stretchBy = (key: number) => {
+      const by = grownOf(now, key) - grownOf(was, key);
+      return Math.abs(by) > tiny ? by : 0;
     };
     const sendLine = (i: number, borne: boolean) => {
       const by = delta(was.lines, now.lines, i);
@@ -1677,10 +1960,11 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
       if (by === 0 || carriedAnnotations.has(i)) return;
       carriedAnnotations.set(i, [by * n[0], by * n[1]]);
     };
+    // 境目は、今の位置で（経路は、前の編集までに運び手ごと送ってあれば、その分だけ動いている）
     const sendStretched = (shape: number, level: number) => {
       const by = stretchBy(shape);
       if (by === 0 || stretchedShapes.has(shape)) return;
-      stretchedShapes.set(shape, { level, by });
+      stretchedShapes.set(shape, { level: level + (was.shapes.get(shape) ?? 0), by });
     };
     // この流れの層のもの。まとまり（cells）が送った後の画を言い表すのは、層のものが、どれも同じ長さだけ動くとき
     flow.tiers.forEach((tier, k) => {
@@ -1704,6 +1988,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
       for (const i of tier.borne) sendLine(i, true);
       if (shift === 0) return;
       for (const c of tier.cells) {
+        blockParts.push({ tier, cell: c, shift });
         movedBlocks.push({
           quad: [point2(d, n, c.s0, c.t0), point2(d, n, c.s1, c.t0), point2(d, n, c.s1, c.t1), point2(d, n, c.s0, c.t1)],
           by: [shift * n[0], shift * n[1]],
@@ -1727,32 +2012,434 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
       }
     }
     if (carriedLines.size + borneLines.size + carriedGraphics.size + carriedAnnotations.size + stretchedShapes.size > size0) scattered = true;
+    if (!open || !body || !paging) return true;
+
+    // ページ分け（pages.ts）：縦に続く1枚の上の、編集の後の配置から、ページを分ける所を決める。本文の下の端を
+    // 越えるものから先を、続きのページへ。送れないもの（流れの外のもの）が切れ目より下にあれば、分けない
+    const span = (b: Box): [number, number] => {
+      const ts = [b[0] * n[0] + b[1] * n[1], b[2] * n[0] + b[1] * n[1], b[0] * n[0] + b[3] * n[1], b[2] * n[0] + b[3] * n[1]];
+      return [Math.min(...ts), Math.max(...ts)];
+    };
+    const dot = (v: readonly [number, number] | undefined) => (v ? v[0] * n[0] + v[1] * n[1] : 0);
+    /** 流れが動かすもの：この流れと、まとめて決めた流れの、層のもの */
+    const riding = { lines: new Set<number>(), carriers: new Set<number>(), annotations: new Set<number>() };
+    const rideCarrier = (g: number | undefined) => g !== undefined && riding.carriers.add(g);
+    for (const tier of flow.tiers) {
+      for (const i of tier.lines) riding.lines.add(i);
+      for (const i of tier.borne) riding.lines.add(i);
+      for (const g of tier.graphics) riding.carriers.add(g);
+      for (const i of tier.annotations) riding.annotations.add(i);
+    }
+    for (const e of others) {
+      for (const tier of e.memory.tiers) {
+        for (const i of tier.lines) riding.lines.add(i);
+        for (const i of tier.borne) rideCarrier(bearer(i));
+        for (const i of tier.shapes) rideCarrier(graphics?.ofShape.get(i));
+        for (const i of tier.images) rideCarrier(graphics?.ofImage.get(i));
+        for (const i of tier.annotations) riding.annotations.add(i);
+      }
+    }
+    /**
+     * 組み直した段落（覚えた流れのある段落・場所を待っている段落）の行：元の位置にあるとは言えない（足した行かも
+     * しれない）。ほかの、流れが運ぶものは、動いた長さが 0 なら、元の位置にある（PageUnit.home）
+     */
+    const recomposed = new Set<number>();
+    for (const e of others) for (const i of e.memory.origin.own) recomposed.add(i);
+    for (const w of waiting) for (const i of w.lines) recomposed.add(i);
+    /** 元の位置からの長さ total（この編集の後。now から）が 0：元の位置にある */
+    const atHome = (total: number | undefined): boolean => Math.abs(total ?? 0) <= tiny;
+    const units: PageUnit[] = [];
+    /** 単位ごとの、載るページを受け取るもの（そのページへ動かせなければ false）と、単位にならないもの（位置で決める） */
+    const placers: ((sheet: number) => boolean)[] = [];
+    const loose: { at: number; put: (sheet: number) => boolean }[] = [];
+    const unit = (t0: number, t1: number, core: readonly [number, number] | null, rides: boolean, put: (sheet: number) => boolean, more: { readonly over?: boolean; readonly home?: boolean } = {}) => {
+      units.push({ t0, t1, rides, ...(core ? { core } : {}), ...(more.over ? { over: true } : {}), ...(more.home ? { home: true } : {}) });
+      placers.push(put);
+    };
+    /**
+     * 欄に縛られた流れ（上の columnBound）の送るもの：今のページに残す（ページを分ける単位にしない：越えても、
+     * 切れ目を作らず、切れ目より下にあっても、ほかのものを分ける妨げにならない）
+     */
+    const kept = { lines: new Set<number>(), shapes: new Set<number>(), images: new Set<number>(), annotations: new Set<number>() };
+    read.bound.forEach((bound, k) => {
+      if (!bound) return;
+      for (const tier of k < others.length ? others[k]!.memory.tiers : read.tiers) {
+        for (const i of tier.lines) kept.lines.add(i);
+        for (const i of tier.shapes) kept.shapes.add(i);
+        for (const i of tier.images) kept.images.add(i);
+        for (const i of tier.annotations) kept.annotations.add(i);
+        for (const x of tier.stretched) kept.shapes.add(x.shape);
+      }
+    });
+    const mineBound = read.bound[others.length] === true;
+    const stays: (() => boolean)[] = [];
+    let offsets: number[] = [0];
+    const offNew = (sheet: number): number => offsets[sheet] ?? 0;
+    /** ページでの動き：1枚の上の動き −（ずれの変わった分） */
+    const realBy = (by: number, from: number, to: number): number => {
+      const v = by - (offNew(to) - offOld(from));
+      return Math.abs(v) > tiny ? v : 0;
+    };
+    const at = { lines: new Map<number, number>(), shapes: new Map<number, number>(), images: new Map<number, number>(), annotations: new Map<number, number>(), carriers: new Map<number, number>() };
+    /**
+     * 字の行のほかに、見えるもの（図形・画像の運び手、見える注釈）の、載るページが変わった・続きのページの上で動いた。
+     * 画面は、字の行なら、消して描ける（元のページ）・字形から描ける（字だけの続きのページ）が、ほかのものは、描き
+     * 直すまで、その後の画を作れない（下の scattered）。元のページの上で、かたまりごと動くものは、画のまま移せる
+     */
+    let besides = false;
+    /** 画面に何かを描く注釈（外観のないリンクは、範囲だけ：何も描かない） */
+    const shown = (a: { readonly visible: boolean; readonly drawn?: boolean; readonly subtype?: string }) => a.visible && (a.drawn !== false || a.subtype !== "Link");
+    const rowsAt = new Map<Row, number>();
+    const linesBy = new Map<number, { by: number; sheet: number }>();
+    const moves = { annotations: new Map<number, readonly [number, number]>(), graphics: new Map<number, readonly [number, number]>() };
+    // 段落の行：落ち着いた、字のある行が、単位。足したままの行・空の行は、位置で決める（場所を持たない）
+    // 欄に縛られた流れの段落の行・その流れが送る行は、今のページに残す（足した行は、前の行のページ）
+    let rowSheet = paging.line(group[0]!.index);
+    /**
+     * 元の行の場所にある行（段落が、ほかの段落の流れに送られていないときの、元の下の端までの行と、前の欄の行）：元の
+     * 位置にある（PageUnit.home）。足した行は、落ち着いていても、元の下の端より下：足した字を消せば、なくなる
+     */
+    const homeBottom = read.restHome + read.frame;
+    const ownHome = (r: Row): boolean => Math.abs(read.frame) <= tiny && r.slot.own !== null && (!inTail(r.slot) || r.slot.baseline <= homeBottom + tiny);
+    /** 今のページに残す行と、場所を持たない行（足したままの行・空の行）：その行の字の飾りは、単位にしない */
+    const placeless = new Set<Row>();
+    for (const r of rows) {
+      const [t0, t1] = [r.slot.baseline - r.slot.ascent, r.slot.baseline + r.slot.descent];
+      const core = lineCore(t0, t1);
+      const put = (sheet: number) => {
+        rowsAt.set(r, sheet);
+        return true;
+      };
+      const reused = r.slot.own !== null ? group[r.slot.own]!.index : null;
+      if (reused !== null) rowSheet = paging.line(reused);
+      if (mineBound || (reused !== null && kept.lines.has(reused))) {
+        const sheet = rowSheet;
+        stays.push(() => put(sheet));
+        placeless.add(r);
+      } else if (r.items.some(isInk) && !unsettled(r)) unit(t0, t1, core, true, put, { home: ownHome(r) });
+      else {
+        loose.push({ at: (core[0] + core[1]) / 2, put });
+        placeless.add(r);
+      }
+    }
+    // この段落の字に付いた飾り（decor.ts。作り直すものは、作り直した後の部分）：切れ目は、見える飾り（図形・見える注釈）を
+    // またがない：覆う行を、1つの単位にまとめる（どの行も、同じページに載る。範囲は、行のもの：飾りの端が行の外に
+    // 少し出ていても、それだけで切れ目を作らない）。見えない注釈は、位置で決める。ほかの段落を直しているときに、
+    // 同じものがなる単位（下の、図形の運び手・注釈）と同じ分け方：どの段落を直しているかで、分け方を変えない
+    // （またぐ飾りを「今ある所に残す」と、1字ずつ打ったときと、まとめて入れたときで、残る所が違う）
+    const decorAt = new Map<Decoration, number>();
+    const reusedRows = new Map<number, Row>();
+    for (const r of rows) if (r.slot.own !== null) reusedRows.set(r.slot.own, r);
+    if (decorOn) {
+      const redo = new Map(decorChanges.map((c) => [c.decoration, c] as const));
+      for (const dec of decorations) {
+        const change = redo.get(dec);
+        const parts = change
+          ? change.rects.map((rect, k) => ({ rect, row: change.covers[k]!.map((x) => rowOf.get(x)).find((r) => r !== undefined) }))
+          : dec.pieces.map((x) => ({ rect: x.rect, row: reusedRows.get(x.line) }));
+        const over = [...new Set(parts.flatMap((x) => (x.row ? [x.row] : [])))];
+        if (parts.length === 0 || over.length < parts.length || over.some((r) => placeless.has(r))) continue;
+        const put = (sheet: number) => {
+          decorAt.set(dec, sheet);
+          return true;
+        };
+        if (dec.kind === "annotation" && !page.annotations?.()[dec.index]?.visible) {
+          const [t0, t1] = [Math.min(...parts.map((x) => x.rect.t0)), Math.max(...parts.map((x) => x.rect.t1))];
+          loose.push({ at: t0 + 0.65 * (t1 - t0), put });
+        } else if (over.length > 1) {
+          const boxes = over.map((r) => [r.slot.baseline - r.slot.ascent, r.slot.baseline + r.slot.descent] as const);
+          const cores = boxes.map(([t0, t1]) => lineCore(t0, t1));
+          unit(Math.min(...boxes.map((b) => b[0])), Math.max(...boxes.map((b) => b[1])), [Math.min(...cores.map((c) => c[0])), Math.max(...cores.map((c) => c[1]))], true, put);
+        }
+      }
+    }
+    // ほかの行。注釈の外観の字だけの行は、注釈と一緒。運び手が運ぶ行（フォームの中の字だけの行）は、運び手と一緒
+    const borneOf = new Map<number, number[]>();
+    page.lines.forEach((l, i) => {
+      if (read.own.has(i) || ofAppearance(l)) return;
+      const from = paging.line(i);
+      const g = bearer(i);
+      if (g !== undefined) {
+        (borneOf.get(g) ?? borneOf.set(g, []).get(g)!).push(i);
+        return;
+      }
+      const by = carriedLines.get(i) ?? 0;
+      const rides = riding.lines.has(i) || from > 0;
+      const box = carryOf(i);
+      const [t0, t1] = [box.t0 + by, box.t1 + by];
+      const core: [number, number] = Math.abs(l.direction[0] * d[0] + l.direction[1] * d[1]) > 0.9999 ? lineCore(t0, t1) : [t0, t1];
+      const put = (sheet: number) => {
+        if (!rides) return sheet === from;
+        const v = realBy(by, from, sheet);
+        if (v !== 0 && (!box.movable || (v > 0 ? v > box.down + fit : -v > box.up + fit))) return false;
+        at.lines.set(i, sheet);
+        if (v !== 0 || sheet !== from) linesBy.set(i, { by: v, sheet });
+        return true;
+      };
+      if (kept.lines.has(i)) stays.push(() => put(from));
+      else if (l.locked === "invisible") {
+        if (rides) loose.push({ at: (core[0] + core[1]) / 2, put });
+      } else if (rides) unit(t0, t1, core, true, put, { home: atHome(now.lines.get(i)) && riding.lines.has(i) && !recomposed.has(i) });
+      else if (!pinnedLinesOf.has(i) && !apart(t0, t1, false)) unit(t0, t1, core, false, put);
+    });
+    // 図形・画像の運び手（運ぶ行も）。伸ばす図形は、元のページに、丸ごと残る（切れ目を、またがせない）
+    graphics?.carriers.forEach((c, k) => {
+      if (attached.carriers.has(k)) return;
+      const borne = borneOf.get(k) ?? [];
+      const from = c.shapes.length > 0 ? paging.shape(c.shapes[0]!) : c.images.length > 0 ? paging.image(c.images[0]!) : borne.length > 0 ? paging.line(borne[0]!) : 0;
+      const by = dot(carriedGraphics.get(k));
+      const pull = c.shapes.reduce((sum, i) => (sum !== 0 ? sum : stretchBy(i)), 0);
+      const pulled = pull !== 0 || c.shapes.some((i) => Math.abs(grownOf(now, i)) > tiny || Math.abs(grownOf(was, i)) > tiny);
+      const rides = !pulled && (riding.carriers.has(k) || from > 0);
+      let seen: [number, number] | null = c.unbounded ? span(page.bounds) : c.box ? span(c.box) : null;
+      for (const i of borne) {
+        if (page.lines[i]!.locked === "invisible") continue;
+        const b = lineCarry(page, page.lines[i]!, origin.execution, d, n);
+        seen = seen ? [Math.min(seen[0], b.t0), Math.max(seen[1], b.t1)] : [b.t0, b.t1];
+      }
+      const whole = seen ?? (c.extent ? span(c.extent) : null);
+      const window = c.window ? span(c.window) : null;
+      const put = (sheet: number) => {
+        if (!rides) {
+          if (sheet !== from || (pulled && from !== 0)) return false;
+          // 伸ばす図形は、元のページに残る：運び手ごとの動き（上の段落の流れが送る）は、1枚の上の動きそのまま
+          if (pulled && by !== 0) {
+            if (!c.movable || (window && whole && (by > 0 ? by > window[1] - whole[1] + fit : -by > whole[0] - window[0] + fit))) return false;
+            moves.graphics.set(k, [by * n[0], by * n[1]]);
+          }
+          return true;
+        }
+        const v = realBy(by, from, sheet);
+        if (v !== 0) {
+          if (!c.movable || (window && whole && (v > 0 ? v > window[1] - whole[1] + fit : -v > whole[0] - window[0] + fit))) return false;
+          moves.graphics.set(k, [v * n[0], v * n[1]]);
+        }
+        if (sheet !== from || (v !== 0 && sheet > 0)) besides = true;
+        at.carriers.set(k, sheet);
+        for (const i of c.shapes) at.shapes.set(i, sheet);
+        for (const i of c.images) at.images.set(i, sheet);
+        for (const i of borne) at.lines.set(i, sheet);
+        return true;
+      };
+      if (c.shapes.some((i) => kept.shapes.has(i)) || c.images.some((i) => kept.images.has(i)) || borne.some((i) => kept.lines.has(i))) stays.push(() => put(from));
+      else if (pulled) {
+        if (whole) unit(Math.min(whole[0], whole[0] + by), Math.max(whole[1], whole[1] + by + pull), null, false, put);
+        else loose.push({ at: -Infinity, put: () => put(from) });
+      } else if (rides) {
+        if (seen) {
+          const named = c.shapes.length > 0 || c.images.length > 0 || borne.length > 0;
+          const total = c.shapes.length > 0 ? now.shapes.get(c.shapes[0]!) : c.images.length > 0 ? now.images.get(c.images[0]!) : now.lines.get(borne[0]!);
+          unit(seen[0] + by, seen[1] + by, null, true, put, { home: named && atHome(total) && riding.carriers.has(k) });
+        }
+        else if (whole) loose.push({ at: whole[0] + 0.65 * (whole[1] - whole[0]) + by, put });
+        else loose.push({ at: -Infinity, put: () => put(from) });
+      } else if (seen && !pinnedGraphicsOf.has(k) && !apart(seen[0], seen[1], true)) unit(seen[0], seen[1], null, false, put);
+    });
+    // 運び手のない図形・画像（ほかのコンテンツのもの…）：動かせない
+    const still = (box: Box | null, from: number) => {
+      if (!box) return;
+      const [t0, t1] = span(box);
+      if (from === 0 && apart(t0, t1, true)) return;
+      unit(t0, t1, null, false, (sheet) => sheet === from);
+    };
+    page.text.shapes.forEach((shape, i) => {
+      if (graphics?.ofShape.has(i) || attached.shapes.has(i) || shape.fromAnnotation || !painted(shape)) return;
+      still(seenBox(shape.box, shape.clip), paging.shape(i));
+    });
+    page.text.images.forEach((image, i) => {
+      if (graphics?.ofImage.has(i) || image.hidden || image.fromAnnotation || !(image.alpha > 0)) return;
+      still(seenBox(image.box ?? page.bounds, image.clip), paging.image(i));
+    });
+    // 注釈（外観の字・図形も一緒）
+    (page.annotations?.() ?? []).forEach((a, i) => {
+      if (attached.annotations.has(i)) return;
+      const from = paging.annotation(i);
+      const by = dot(carriedAnnotations.get(i));
+      const rides = riding.annotations.has(i) || from > 0;
+      const [t0, t1] = span(a.box);
+      const put = (sheet: number) => {
+        if (!rides) return sheet === from;
+        const v = realBy(by, from, sheet);
+        if (v !== 0) {
+          if (!a.movable) return false;
+          moves.annotations.set(i, [v * n[0], v * n[1]]);
+        }
+        if ((sheet !== from || (v !== 0 && sheet > 0)) && shown(a)) besides = true;
+        at.annotations.set(i, sheet);
+        return true;
+      };
+      if (kept.annotations.has(i)) stays.push(() => put(from));
+      else if (rides) {
+        if (a.visible) unit(t0 + by, t1 + by, null, true, put, { over: DECOR_ANNOTATIONS.has(a.subtype ?? ""), home: atHome(now.annotations.get(i)) && riding.annotations.has(i) });
+        else loose.push({ at: t0 + 0.65 * (t1 - t0) + by, put });
+      } else if (a.visible && !apart(t0, t1, false)) unit(t0, t1, null, false, put);
+    });
+    const pages = paginate(units, body, fit);
+    if (!pages) return false;
+    offsets = sheetOffsets(pages.cuts, body);
+    if (!placers.every((put, k) => put(pages.sheets[k]!))) return false;
+    if (!loose.every((x) => x.put(sheetAt(pages.marks, x.at, fit)))) return false;
+    if (!stays.every((put) => put())) return false;
+    // この段落の字に付いた飾りのうち、作り直さないもの（字が動かない）は、行の載るページも、そのずれも、前のままで
+    // あること：変われば、ページでの位置が変わるのに、作り直す手がかり（変わった部分）がない。分けない
+    if (decorOn && decorations.length > 0) {
+      const redoing = new Set(decorChanges.map((c) => c.decoration));
+      for (const dec of decorations) {
+        if (redoing.has(dec)) continue;
+        for (const piece of dec.pieces) {
+          const was = paging.line(group[piece.line]!.index);
+          const row = reusedRows.get(piece.line);
+          const to = row ? (rowsAt.get(row) ?? was) : was;
+          if (to !== was || Math.abs(offNew(to) - offOld(was)) > tiny) return false;
+        }
+      }
+    }
+    // すべてが元のページに収まり、前からも分けていなければ、ページでの動きは、1枚の上の動きそのもの
+    if (pages.cuts.length === 0 && !spread) return true;
+    paged = { offsets, rows: rowsAt, lines: linesBy, at, moves, graphics, decor: decorAt };
+    // ページを分けたページの、画面への知らせ。かたまり（moved）は、元のページ（ずれが 0：1枚の上の動きが、ページの上の
+    // 動き）の上で、残って動く分だけ：かたまりの中の、続きのページへ行くもの・続きのページにあったものは、入れない
+    // （下の端を、元のページに残るもののいちばん下に切る：切った先を、動かないもの――ページ番号――に重ねない）。
+    // ページの変わるものが字の行だけなら、画面は、出ていく行の字を消し、来た行の字を描き（元のページ）、字だけの続きの
+    // ページ（ViewSheets.plain）を、行の字形から描ける。字の行のほかの見えるものが、ページを変えた・続きのページの上で
+    // 動いた・伸びた・作り直した（図形・画像・見える注釈・字に付いた飾り）なら、描き直すまで、その後の画を作れない
+    const annotationsNow = page.annotations?.() ?? [];
+    const redecorated = decorChanges.some((c) => c.decoration.kind === "shape" || (annotationsNow[c.decoration.index] ? shown(annotationsNow[c.decoration.index]!) : true));
+    if (besides || stretchedShapes.size > 0 || redecorated) scattered = true;
+    const staying: MovedBlock[] = [];
+    if (!scattered) {
+      blockParts.forEach(({ tier, cell, shift }, k) => {
+        /** 元のページにあったもののいちばん下（今の位置）と、元のページに残るもののいちばん下（動いた後の位置） */
+        let [was, stay] = [-Infinity, -Infinity];
+        const see = (from: number, to: number, t1: number, by: number) => {
+          if (from !== 0) return;
+          was = Math.max(was, t1);
+          if (to === 0) stay = Math.max(stay, t1 + by);
+        };
+        for (const i of [...tier.lines, ...tier.borne]) {
+          const from = paging.line(i);
+          see(from, at.lines.get(i) ?? from, carryOf(i).t1, carriedLines.get(i) ?? borneLines.get(i) ?? 0);
+        }
+        for (const g of tier.graphics) {
+          const c = graphics?.carriers[g];
+          const box = c ? (c.unbounded ? span(page.bounds) : c.box ? span(c.box) : null) : null;
+          if (!c || !box) continue;
+          const from = c.shapes.length > 0 ? paging.shape(c.shapes[0]!) : c.images.length > 0 ? paging.image(c.images[0]!) : 0;
+          see(from, at.carriers.get(g) ?? from, box[1], dot(carriedGraphics.get(g)));
+        }
+        for (const i of tier.annotations) {
+          const a = annotationsNow[i];
+          if (!a) continue;
+          const from = paging.annotation(i);
+          see(from, at.annotations.get(i) ?? from, span(a.box)[1], dot(carriedAnnotations.get(i)));
+        }
+        const t1 = Math.min(cell.t1, was, stay - shift);
+        if (!(t1 > cell.t0)) return;
+        const block = movedBlocks[k]!;
+        staying.push(t1 === cell.t1 ? block : { ...block, quad: [point2(d, n, cell.s0, cell.t0), point2(d, n, cell.s1, cell.t0), point2(d, n, cell.s1, t1), point2(d, n, cell.s0, t1)] });
+      });
+    }
+    movedBlocks.length = 0;
+    movedBlocks.push(...staying);
+    return true;
+  };
+  if (options.flow !== false && Math.abs(after - rest) > tiny && (body !== null || !spread)) {
+    // ページを分けて送れなければ、ページの下で止まる流れとして読む（これまでどおり）。ページを分けてあるページでは、
+    // 続きのページのものを、ページの下で止まる流れの中では、動かせない：落ち着かせる行を減らして、分けられる所まで
+    // 送る（残りの行は、足したまま待つ：FlowStop の "split"）。1行も落ち着かせなくても分けられなければ、何も送らない
+    if (!(body !== null && readFlow(true))) {
+      if (!spread) readFlow(false);
+      else {
+        let read = false;
+        for (let rows = triedRows - 1; rows >= 0 && !read; rows--) read = readFlow(true, rows);
+        if (!read) resetFlow();
+      }
+    }
   }
-  /** 落ち着いていない行（足したままの行）か */
-  const unsettled = (r: Row): boolean => (settledBottom !== null && inTail(r.slot) ? r.slot.baseline > settledBottom + tiny : r.slot.added);
+  const newOffsets: readonly number[] = paged ? paged.offsets : oldOffsets;
+  /** 組んだ行の、載るページ：ページを分け直していなければ、元の行のページのまま（足した行は、前の行と同じページ） */
+  const rowSheets = new Map<Row, number>();
+  if (paged) for (const [r, k] of paged.rows) rowSheets.set(r, k);
+  else if (spread) {
+    let last = paging!.line(group[0]!.index);
+    for (const r of rows) {
+      if (r.slot.own !== null) last = paging!.line(group[r.slot.own]!.index);
+      rowSheets.set(r, last);
+    }
+  }
+  const sheetOfRow = (r: Row): number => rowSheets.get(r) ?? 0;
+  /** 行の、編集の後のページのずれ */
+  const rowOff = (r: Row): number => newOffsets[sheetOfRow(r)] ?? 0;
+  // 字に付いた飾りを作り直す：飾りは、ページ分けが決めたページに載る（上の decorAt：見える飾りは、覆う行と同じページ）。
+  // ページ分けが見なかった飾り（分け直していない・行が今のページに残る）は、覆う字の行のページ。行が、いくつかの
+  // ページに分かれていれば（見えない注釈）、前のページのまま：どちらも、縦に続く1枚の上では、字を覆っている
+  const redone = planDecor(page, decorations, decorOn, d, n, decorChanges, (change) => {
+    const dec = change.decoration;
+    const from = paging ? (dec.kind === "shape" ? paging.shape(dec.index) : paging.annotation(dec.index)) : 0;
+    let sheet = paged?.decor.get(dec);
+    if (sheet === undefined) {
+      let to: number | null = null;
+      let split = false;
+      for (const items of change.covers) {
+        for (const x of items) {
+          const row = rowOf.get(x);
+          if (!row) continue;
+          const k = sheetOfRow(row);
+          if (to !== null && to !== k) split = true;
+          to = k;
+        }
+      }
+      sheet = split || to === null ? from : to;
+    }
+    return { sheet, now: newOffsets[sheet] ?? 0, was: offOld(from) };
+  });
+  /** 送る行（lines の番号）→ ページでの動きと、載るページ（の札：同じ動き・同じページの行は、同じ札） */
+  const tags: { by: number; sheet: number }[] = [];
+  const tagIds = new Map<string, number>();
+  const tagOf = (by: number, sheet: number): number => {
+    const key = `${by} ${sheet}`;
+    let id = tagIds.get(key);
+    if (id === undefined) {
+      id = tags.length;
+      tags.push({ by, sheet });
+      tagIds.set(key, id);
+    }
+    return id;
+  };
+  const lineTags = new Map<number, number>();
+  if (paged) for (const [i, m] of paged.lines) lineTags.set(i, tagOf(m.by, m.sheet));
+  else for (const [i, by] of carriedLines) lineTags.set(i, tagOf(by, spread ? paging!.line(i) : 0));
   /** 運ぶ字（ページの chars の番号）→ 行送りの向きに動かす長さ */
   const carry = new Map<number, number>();
-  if (carriedLines.size > 0) {
+  /** 運ぶ字 → 札（ページでの動きと、載るページ） */
+  const tagged = new Map<number, number>();
+  /** 運ぶ字のうち、行に入らない命令の、切り抜きの中の、描く字：動かした先で切り抜かれないことを、ここで確かめる */
+  const windowed = new Set<number>();
+  if (lineTags.size > 0) {
     const lineOfChar = new Map<number, number>();
     page.lines.forEach((l, i) => {
       for (const e of l.elements) if (e.kind === "cell") for (const c of e.chars) lineOfChar.set(c, i);
     });
-    for (const [i, by] of carriedLines) for (const e of page.lines[i]!.elements) if (e.kind === "cell") for (const c of e.chars) carry.set(c, by);
+    for (const [i, tag] of lineTags) for (const e of page.lines[i]!.elements) if (e.kind === "cell") for (const c of e.chars) tagged.set(c, tag);
     // 同じ命令の中の、どの行にも入らない字（何も描かない字など）も一緒に運ぶ：命令の字が、すべて同じだけ運ぶ行のものなら
-    for (const run of new Set([...carry.keys()].map((c) => chars[c]!.run))) {
+    for (const run of new Set([...tagged.keys()].map((c) => chars[c]!.run))) {
       let by: number | null | undefined;
       for (let i = run.first; i < run.first + run.count && by !== null; i++) {
         const l = lineOfChar.get(i);
         if (l === undefined) continue;
-        const own = carriedLines.get(l);
+        const own = lineTags.get(l);
         by = own === undefined || (by !== undefined && by !== own) ? null : own;
       }
-      if (by != null) for (let i = run.first; i < run.first + run.count; i++) if (!carry.has(i)) carry.set(i, by);
+      if (by != null) for (let i = run.first; i < run.first + run.count; i++) if (!tagged.has(i)) tagged.set(i, by);
     }
     // 字のどれも行に入らない命令（空白だけの行など。行の推定には現れないが、文字列の取り出しに現れ、表示する
     // ソフトによっては、字のない所に印を描く）：内容の順で、すぐ前の「行の字のある命令」と同じだけ運ぶ。前が
     // 運ばれなければ、すぐ後ろの命令と同じだけ。付く先を、内容の順だけで決める（位置で決めない）：送った後も、
-    // 同じ先に付く（打って消せば、元の場所に戻る）。列の外の命令・切り抜きの中の命令は、置いていく
+    // 同じ先に付く（打って消せば、元の場所に戻る）。列の外の命令は、置いていく。切り抜きの中の命令は、行と同じ
+    // （flow.ts の carryOf）：切り抜きが、ちょうど矩形のときだけ運ぶ。置いていくと、送った行が、残った空白の所に
+    // 来て、1つの行に読まれる（送った後の読み直しが合わず、送れない：ページの全体を矩形で切り抜いた文書では、
+    // 行の増える編集が、どれも断られる）。運ぶかどうかを、動かす長さから決めない（送って戻せば、元の場所）：
+    // 描く字が、動かした先で切り抜かれるなら、組み直せない（下の visible。何も描かない字は、見ない）
     const execution = [...executions][0]!;
     const ordered = page.text.runs.filter((r) => r.execution === execution && r.count > 0);
     /** 命令の、行にある字が、すべて同じだけ運ばれるなら、その長さ。行にある字がなければ undefined、そろわなければ null */
@@ -1760,7 +2447,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
       let by: number | null | undefined;
       for (let i = run.first; i < run.first + run.count && by !== null; i++) {
         if (lineOfChar.get(i) === undefined) continue;
-        const own = carry.get(i);
+        const own = tagged.get(i);
         by = own === undefined || (by !== undefined && by !== own) ? null : own;
       }
       return by;
@@ -1772,7 +2459,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
       const run = ordered[k]!;
       const unit = run.font.vertical ? run.fontSize : run.fontSize * run.hScale;
       const det = run.matrix[0] * run.matrix[3] - run.matrix[1] * run.matrix[2];
-      if (run.fromAnnotation || run.clip || !(Math.abs(unit) > 0) || !Number.isFinite(unit) || !(Math.abs(det) > 0) || !Number.isFinite(det)) continue;
+      if (run.fromAnnotation || (run.clip && !run.clipExact) || !(Math.abs(unit) > 0) || !Number.isFinite(unit) || !(Math.abs(det) > 0) || !Number.isFinite(det)) continue;
       const [first, last] = [chars[run.first]!, chars[run.first + run.count - 1]!];
       const [a, b] = [first.matrix[4] * d[0] + first.matrix[5] * d[1], (last.matrix[4] + last.advance[0]) * d[0] + (last.matrix[5] + last.advance[1]) * d[1]];
       if (!(Math.min(a, b) < flowColumn[1] + tol && Math.max(a, b) > flowColumn[0] - tol)) continue;
@@ -1780,7 +2467,28 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
       while (before >= 0 && each[before] === undefined) before--;
       while (after < ordered.length && each[after] === undefined) after++;
       const by = (before >= 0 ? each[before] : null) ?? (after < ordered.length ? each[after] : null);
-      if (by != null) for (let i = run.first; i < run.first + run.count; i++) carry.set(i, by);
+      if (by == null) continue;
+      for (let i = run.first; i < run.first + run.count; i++) {
+        tagged.set(i, by);
+        if (run.clip && !drawsNothing(chars[i]!)) windowed.add(i);
+      }
+    }
+  }
+  for (const [c, tag] of tagged) if (tags[tag]!.by !== 0) carry.set(c, tags[tag]!.by);
+  // 元の行のままの行が、ページを移る・ずれの変わったページにある：字の並びは元のまま、行ごと運ぶ
+  const keptMoved = new Set<number>();
+  if (paged || spread) {
+    for (const row of rows) {
+      if (!row.kept || row.slot.own === null) continue;
+      const by = lineOff(row.slot.own) - rowOff(row);
+      if (!(Math.abs(by) > tiny)) continue;
+      for (const x of row.items) {
+        if (x.kind !== "old" || x.e.kind !== "cell") continue;
+        for (const c of x.e.chars) {
+          carry.set(c, by);
+          keptMoved.add(c);
+        }
+      }
     }
   }
 
@@ -1796,7 +2504,8 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     }
     if (row.kept) continue;
     const along = row.at.get(item)! - item.e.start;
-    const across = row.slot.baseline - group[item.line]!.line.baseline;
+    // ページでの動き：1枚の上の動きから、ページのずれの変わった分を引く（ページを分けていなければ、0）
+    const across = row.slot.baseline - group[item.line]!.line.baseline - (rowOff(row) - lineOff(item.line));
     const still = across === 0 && Math.abs(along) <= 1e-9 * Math.max(1, Math.abs(item.e.start));
     if (!still) for (const i of item.e.chars) moves.set(i, { along, across });
   }
@@ -1832,12 +2541,18 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
       0,
       ...group.flatMap((g) => g.line.elements.flatMap((e) => (e.kind === "cell" ? e.chars : []))).map((i) => {
         const ch = page.text.chars[i]!;
-        const clip = ch.run.clip;
+        const clip = clipOf(ch, i);
         return clip && ch.run.clipExact ? Math.max(...cornersOf(ch).map(([x, y]) => outOf(clip, x, y))) : 0;
       }),
     ));
-  const visible = (c: TextChar, along: number, across: number) => {
+  /** 字 i の命令の切り抜き（ページを分けてあるページでは、その字のページのずれに合わせたもの） */
+  const clipOf = (c: TextChar, i: number): Box | null => {
     const clip = c.run.clip;
+    const v = clip ? (page.clipLift?.(i) ?? null) : null;
+    return clip && v ? [clip[0] + v[0], clip[1] + v[1], clip[2] + v[0], clip[3] + v[1]] : clip;
+  };
+  const visible = (c: TextChar, i: number, along: number, across: number) => {
+    const clip = clipOf(c, i);
     if (!clip || (along === 0 && across === 0)) return;
     if (!c.run.clipExact) return void (clipped = true);
     const [dx, dy] = [along * d[0] + across * n[0], along * d[1] + across * n[1]];
@@ -1853,10 +2568,10 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
       if (item.kind !== "new") continue;
       const model = item.model;
       const along = row.at.get(item)! - model.e.start;
-      const across = row.slot.baseline - group[model.line]!.line.baseline;
+      const across = row.slot.baseline - group[model.line]!.line.baseline - (rowOff(row) - lineOff(model.line));
       model.e.chars.forEach((i, k) => {
         const c = chars[i]!;
-        visible(c, along, across);
+        visible(c, i, along, across);
         const placed: PlacedGlyph = { ...item.glyphs[k]!, pen: shift(c, along, across), edited: true };
         if (k === 0) placedNew.set(item, placed);
         (placedAll.get(item) ?? placedAll.set(item, []).get(item)!).push(placed);
@@ -1887,12 +2602,13 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
         if (lifted !== undefined && !move) {
           // 後ろに続く行の字：行ごと運ぶ（行の中の字の並びは、元のまま。切り抜きの中に収まることは、流れの推定が見た）
           touched = true;
+          if (keptMoved.has(i) || windowed.has(i)) visible(c, i, 0, lifted);
           const placed: PlacedGlyph = { bytes, glyph: c.glyph, pen: lift(c, c.pen, lifted), edited: false, carried: true, source: i };
           own.set(i, placed);
           glyphs.push(placed);
         } else if (move) {
           touched = true;
-          visible(c, move.along, move.across);
+          visible(c, i, move.along, move.across);
           const placed: PlacedGlyph = { bytes, glyph: c.glyph, pen: shift(c, move.along, move.across), edited: true, source: i };
           own.set(i, placed);
           glyphs.push(placed);
@@ -1940,8 +2656,25 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
   const sentBy = (carrier: number | undefined): readonly [number, number] | undefined => (carrier === undefined ? undefined : carriedGraphics.get(carrier));
   const sentShape = (i: number) => sentBy(sentGraphics?.ofShape.get(i));
   const sentImage = (i: number) => sentBy(sentGraphics?.ofImage.get(i));
-  const overlap = addedRows.some((r) => overlaps(page, r, d, n, new Set(group.map((g) => g.index)), movedLines, sentShape, sentImage, (i) => stretchedShapes.get(i), attached.shapes));
-  const outside = addedRows.some((r) => leaves(page, r, d, n));
+  // ページを分けてあるページでは、同じページに載るものとだけ比べる（1枚の上では、元のページの柱・ページ番号と、
+  // 続きのページのものが重なる）
+  const sheetNow = paging && (paged || spread) ? { line: (i: number) => paged?.at.lines.get(i) ?? paging.line(i), shape: (i: number) => paged?.at.shapes.get(i) ?? paging.shape(i), image: (i: number) => paged?.at.images.get(i) ?? paging.image(i) } : null;
+  const beside = (r: Row) => (sheetNow ? { line: (i: number) => sheetNow.line(i) === sheetOfRow(r), shape: (i: number) => sheetNow.shape(i) === sheetOfRow(r), image: (i: number) => sheetNow.image(i) === sheetOfRow(r) } : undefined);
+  const overlap = addedRows.some((r) => overlaps(page, r, d, n, new Set(group.map((g) => g.index)), movedLines, sentShape, sentImage, (i) => stretchedShapes.get(i), attached.shapes, beside(r)));
+  // 元の行の場所で伸びた行：字が、ページの外へ出るか（元の行が、もう外へ出ていたものは、数えない：作者が、そう
+  // 書いた）。行の終わりの空白・隙間は、字ではない
+  const grownOut = rows.some((r) => {
+    if (unsettled(r) || r.kept) return false;
+    let [s0, s1] = [Infinity, -Infinity];
+    for (const x of r.items) {
+      const at = isInk(x) ? r.at.get(x) : undefined;
+      if (at !== undefined) [s0, s1] = [Math.min(s0, at), Math.max(s1, at + advanceOf(x))];
+    }
+    // ページの範囲とは、そのページでの位置で比べる
+    const [t0, t1] = [r.slot.baseline - r.slot.ascent - rowOff(r), r.slot.baseline + r.slot.descent - rowOff(r)];
+    return s1 > s0 && bandLeaves(page, d, n, s0, s1, t0, t1) && !bandLeaves(page, d, n, r.slot.start, r.slot.end, t0, t1);
+  });
+  const outside = grownOut || addedRows.some((r) => leaves(page, r, d, n, rowOff(r)));
 
   // キャレットのある行の終わりの、文書に書けない隙間
   const { point: caret, ...caretRowAt } = caretOf();
@@ -1978,6 +2711,21 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
       run = [];
     }
   }
+  // キャレットのない行の終わりの隙間（組みが折った切れ目の前）：切れ目が代わりになれないものを、覚える
+  const trails: { placed?: PlacedGlyph; char?: number; widths: number[] }[] = [];
+  rows.forEach((row, ri) => {
+    if (row === caretRow || rows[ri + 1]?.paragraph !== row.paragraph) return;
+    let k = row.items.length;
+    while (k > 0 && isGap(row.items[k - 1]!)) k--;
+    const cell = row.items[k - 1];
+    const gaps = row.items.slice(k);
+    if (gaps.length === 0 || !cell || !isCell(cell)) return;
+    // 隙間が1つで、読み直した切れ目が、空白の代わりになるなら（前後が字。行末のハイフン・和文の字の間では、ならない）、
+    // 持たない
+    const around: Item[] = [...row.items.slice(Math.max(0, k - 2), k), { kind: "soft", forced: false, preferred: false, join: "none", before: null, after: null }, ...rows[ri + 1]!.items.slice(0, 1)];
+    if (gaps.length === 1 && joinOf(around, around.findIndex((x) => x.kind === "soft")) === "space") return;
+    trails.push({ ...refOf(cell), widths: gaps.map(advanceOf) });
+  });
   // 行の中にある、組みが選んだ切れ目（今の編集で溶けたものと、前から覚えているもの）：すぐ前の字で覚える。
   // 行の終わりに来たものは、行の切れ目が持つ（chosen）
   const prefer = composedShapes.map((_, q) => {
@@ -2020,7 +2768,39 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
   });
   // 覚える飾り：覆えなかった字は、書き戻した後の探し方で
   const decor: PlannedDecor = { ...redone.plan, kept: { shapes: redone.shapes, annotations: redone.annotations, beyond: redone.beyond.map((x) => ({ kind: x.kind, index: x.index, chars: x.items.filter(isCell).map(refOf) })) } };
-  return { problem: null, patches, rejected, missing: new Map(), caret, caretAt: caretRowAt, lines: composed, shapes: composedShapes, prefer, origins, anchors: anchorsOut, open, anchor, added: rows.filter((r) => r.slot.own === null).length, overlap, outside, sent, carried: carriedLines, annotations: carriedAnnotations, graphics: carriedGraphics, borne: borneLines, stretched: stretchedShapes, moved: movedBlocks, stop, decor, flow: flowed, scattered, trailing: last ? trailing : [], last, splits };
+  // ページ分け：編集の後の、ものの載るページ。注釈の外観の字・図形・画像は、注釈と同じページ
+  const sheets = ((): PlannedSheets | null => {
+    if (!paging || !(paged || spread)) return null;
+    const keyOf = (r: { readonly num: number; readonly gen: number } | null | undefined) => (r ? `${r.num} ${r.gen}` : "");
+    // 作り直した飾り（図形・注釈）は、覆う字の行のページ
+    const annotationAt = (i: number) => redone.sheets.annotations.get(i) ?? paged?.at.annotations.get(i) ?? paging.annotation(i);
+    const ofAnnotation = new Map<string, number>();
+    const annotationsAt = new Map<number, number>();
+    (page.annotations?.() ?? []).forEach((a, i) => {
+      const k = annotationAt(i);
+      if (keyOf(a.ref) !== "") ofAnnotation.set(keyOf(a.ref), k);
+      if (k > 0) annotationsAt.set(i, k);
+    });
+    const charsAt = new Uint16Array(chars.length);
+    const carriers = paged?.graphics && paged.at.carriers.size > 0 ? { of: paged.graphics.ofExecution, at: paged.at.carriers } : null;
+    chars.forEach((c, i) => {
+      const carrier = carriers?.of.get(c.run.execution);
+      charsAt[i] = (c.source.fromAnnotation ? ofAnnotation.get(keyOf(c.source.annotation)) : undefined) ?? (carrier !== undefined ? carriers!.at.get(carrier) : undefined) ?? paging.char(i);
+    });
+    for (const [c, tag] of tagged) charsAt[c] = tags[tag]!.sheet;
+    for (const row of rows) for (const x of row.items) if (x.kind === "old" && x.e.kind === "cell") for (const c of x.e.chars) charsAt[c] = sheetOfRow(row);
+    const [shapesAt, imagesAt] = [new Map<number, number>(), new Map<number, number>()];
+    page.text.shapes.forEach((x, i) => {
+      const k = (x.fromAnnotation ? ofAnnotation.get(keyOf(x.annotation)) : undefined) ?? redone.sheets.shapes.get(i) ?? paged?.at.shapes.get(i) ?? paging.shape(i);
+      if (k > 0) shapesAt.set(i, k);
+    });
+    page.text.images.forEach((x, i) => {
+      const k = (x.fromAnnotation ? ofAnnotation.get(keyOf(x.annotation)) : undefined) ?? paged?.at.images.get(i) ?? paging.image(i);
+      if (k > 0) imagesAt.set(i, k);
+    });
+    return { normal: n, body: paged ? body : null, offsets: newOffsets, rows: rows.map(sheetOfRow), chars: charsAt, shapes: shapesAt, images: imagesAt, annotations: annotationsAt, moves: paged ? paged.moves : { annotations: carriedAnnotations, graphics: carriedGraphics } };
+  })();
+  return { problem: null, patches, rejected, missing: new Map(), caret, caretAt: caretRowAt, lines: composed, shapes: composedShapes, prefer, origins, anchors: anchorsOut, open, anchor, added: rows.filter((r) => r.slot.own === null).length, overlap, outside, grown: grownOut, sent, carried: carriedLines, annotations: carriedAnnotations, graphics: carriedGraphics, borne: borneLines, stretched: stretchedShapes, moved: movedBlocks, stop, sheets, decor, flow: flowed, scattered, trailing: last ? trailing : [], last, splits, trails };
 }
 
 /**
@@ -2121,15 +2901,36 @@ const DECOR_ANNOTATIONS = new Set(["Link", "Highlight", "Underline", "StrikeOut"
  * 作り直す飾りを、書き戻す形に。覚えるもの（kept）の「覆えなかった字」は、項目のまま返す（beyond：字の、書き戻した
  * 後の探し方は、字を置いてから決まる）
  */
-function planDecor(page: ParagraphPage, decorations: readonly Decoration[], follow: boolean, d: Vector, n: Vector, changes: readonly DecorChange<Item>[]): { readonly plan: Omit<PlannedDecor, "kept">; readonly shapes: readonly number[]; readonly annotations: readonly number[]; readonly beyond: readonly { readonly kind: "shape" | "annotation"; readonly index: number; readonly items: readonly Item[] }[] } {
+function planDecor(
+  page: ParagraphPage,
+  decorations: readonly Decoration[],
+  follow: boolean,
+  d: Vector,
+  n: Vector,
+  changes: readonly DecorChange<Item>[],
+  /**
+   * 作り直す飾りの、載るページ（sheet）と、そのずれ（now）・前に載っていたページのずれ（was。どちらも、行送りの
+   * 向きの長さ：縦に続く1枚の上の位置 − ページでの位置）
+   */
+  place: (change: DecorChange<Item>) => { readonly sheet: number; readonly now: number; readonly was: number },
+): {
+  readonly plan: Omit<PlannedDecor, "kept">;
+  readonly shapes: readonly number[];
+  readonly annotations: readonly number[];
+  readonly beyond: readonly { readonly kind: "shape" | "annotation"; readonly index: number; readonly items: readonly Item[] }[];
+  /** 作り直した飾りの、載るページ */
+  readonly sheets: { readonly shapes: ReadonlyMap<number, number>; readonly annotations: ReadonlyMap<number, number> };
+} {
   const attached = { shape: new Set(decorations.filter((x) => x.kind === "shape").map((x) => x.index)), annotation: new Set(decorations.filter((x) => x.kind === "annotation").map((x) => x.index)) };
   const kept = () => ({ shapes: [...attached.shape].sort((a, b) => a - b), annotations: [...attached.annotation].sort((a, b) => a - b) });
-  if (changes.length === 0) return { plan: NO_DECOR, ...kept(), beyond: [] };
+  const sheets = { shapes: new Map<number, number>(), annotations: new Map<number, number>() };
+  const lift = { shapes: new Map<number, number>(), annotations: new Map<number, number>() };
+  if (changes.length === 0) return { plan: NO_DECOR, ...kept(), beyond: [], sheets };
   // 作り直さない（書き戻しが、決めたとおりにならなかった後のやり直し）：どれも、元の所に残す。残した飾りは、もう字に
   // 付いていない（字は動いた）
   if (!follow) {
     for (const change of changes) attached[change.decoration.kind].delete(change.decoration.index);
-    return { plan: { ...NO_DECOR, left: changes.length }, ...kept(), beyond: [] };
+    return { plan: { ...NO_DECOR, left: changes.length }, ...kept(), beyond: [], sheets };
   }
   const shapes = new Map<number, readonly { readonly like: number; readonly points: readonly number[] }[]>();
   const annotations = new Map<number, readonly (readonly number[])[]>();
@@ -2142,17 +2943,33 @@ function planDecor(page: ParagraphPage, decorations: readonly Decoration[], foll
     const dec = change.decoration;
     // 字が残らない：飾りごと消す
     if (change.rects.length === 0) attached[dec.kind].delete(dec.index);
+    // 載るページ
+    const at = change.rects.length === 0 ? null : place(change);
+    /** ページが変わって、ずれが変わる分（ページでの位置は、縦に続く1枚の上の位置から、これだけ変わる） */
+    const shift = at ? at.now - at.was : 0;
+    const placed = (on: { shapes: Map<number, number>; annotations: Map<number, number> }, value: number) => (dec.kind === "shape" ? on.shapes : on.annotations).set(dec.index, value);
+    const settle = () => {
+      if (!at) return;
+      placed(sheets, at.sheet);
+      if (at.now !== 0) placed(lift, at.now);
+    };
     if (dec.kind === "shape") {
       // 切り抜きの中に収まる所へだけ動かす（外へ出ると、見えなくなる）。動かせなければ、元の所に残す：もう、字に
-      // 付いていない
+      // 付いていない。切り抜きは、前のページでの位置にある：ずれの変わる分を引いて比べる
       const clip = page.text.shapes[dec.index]!.clip;
-      const inside = (points: readonly number[]) => clip === null || points.every((v, k) => (k % 2 === 0 ? v >= clip[0] - dec.half && v <= clip[2] + dec.half : v >= clip[1] - dec.half && v <= clip[3] + dec.half));
+      const inside = (points: readonly number[]) =>
+        clip === null ||
+        points.every((v, k) => {
+          const u = v - shift * n[k % 2]!;
+          return k % 2 === 0 ? u >= clip[0] - dec.half && u <= clip[2] + dec.half : u >= clip[1] - dec.half && u <= clip[3] + dec.half;
+        });
       if (!change.parts.every((x) => inside(x.points))) {
         left++;
         attached.shape.delete(dec.index);
         continue;
       }
       shapes.set(dec.index, change.parts);
+      settle();
       drawn.push({ shape: dec.index, from: dec.pieces.map((x) => quad(x.rect, dec.half)), to: change.rects.map((r) => quad(r, dec.half)) });
       continue;
     }
@@ -2174,13 +2991,17 @@ function planDecor(page: ParagraphPage, decorations: readonly Decoration[], foll
         beyond.push({ kind: "annotation", index: dec.index, items: change.owned.filter((x) => !covered.has(x)) });
         left++;
         const [now, to] = [dec.pieces[0]!.rect, change.rects[best]!];
-        if (!(near(to.s0, now.s0) && near(to.s1, now.s1) && near(to.t0, now.t0) && near(to.t1, now.t1))) annotations.set(dec.index, [change.parts[best]!.points]);
+        if (!(near(to.s0, now.s0) && near(to.s1, now.s1) && near(to.t0, now.t0) && near(to.t1, now.t1)) || shift !== 0) {
+          annotations.set(dec.index, [change.parts[best]!.points]);
+          settle();
+        }
         continue;
       }
     }
     annotations.set(dec.index, change.parts.map((x) => x.points));
+    settle();
   }
-  return { plan: { shapes, annotations, drawn, left }, ...kept(), beyond };
+  return { plan: { shapes, annotations, drawn, left, lift }, ...kept(), beyond, sheets };
 }
 
 /**
@@ -2519,7 +3340,11 @@ function shapeOf(page: ParagraphPage, lines: readonly EditableLine[], stretch: n
     const body = lines.slice(1);
     const aligned = lines.length >= 3 ? body.every((l) => near(start(l), start(body[0]!))) : near(start(lines[0]!), start(lines[1]!));
     const block = lines.some((l) => page.layout.rooms.get(l.line)?.block != null);
-    if (aligned || (lines.length === 2 && block)) align = "start";
+    // 2行の段落：始まりがそろわなくても、同じ組みの行がある（block）なら、最初の行を下げた始まりぞろえ。下げ幅と
+    // 読めないほど始まりが離れていれば（中央にそろえた題の1行目が、たまたま本文の始まりにそろう）、終わり・中央の
+    // そろい方を先に見る
+    const indented = Math.abs(start(lines[0]!) - start(lines[1]!)) <= 6 * size;
+    if (aligned || (lines.length === 2 && block && indented)) align = "start";
     else if (lines.every((l) => near(inkEnd(l), inkEnd(lines[0]!)))) align = "end";
     else if (lines.every((l) => near(middle(l), middle(lines[0]!)))) align = "center";
     else align = "start";
@@ -2694,12 +3519,10 @@ function roomOf(page: ParagraphPage, lines: readonly EditableLine[], shape: Shap
   const along = [x0 * d[0] + y0 * d[1], x1 * d[0] + y0 * d[1], x0 * d[0] + y1 * d[1], x1 * d[0] + y1 * d[1]];
   const [lo, hi] = [Math.min(...along), Math.max(...along)];
   // 段落の自分の行は数えない：自分の行から測ると、限りが今の行の幅そのものになる（1行の題は、字が少し広がっただけで
-  // 折り返す）。ほかに行がなければ、ページの端まで
+  // 折り返す）。ほかに行がなければ、ページの端まで。ほかの行は、何も直していないときのもの（直した後の行から読むと、
+  // ほかの行を先に伸ばしたかどうかで、幅が変わる）
   let margin = Infinity;
-  for (const l of page.lines) {
-    if (l.direction[0] * d[0] + l.direction[1] * d[1] < 0.9999 || lines.includes(l)) continue;
-    margin = Math.min(margin, (l.stops[0] ?? 0) - lo, hi - inkEnd(l));
-  }
+  for (const l of otherExtents(page, d, lines.map((o) => [o.stops[0] ?? 0, inkEnd(o)]))) margin = Math.min(margin, l.start - lo, hi - l.end);
   if (!(margin >= 0) || !Number.isFinite(margin)) margin = 0;
   let width = Infinity;
   lines.forEach((l, k) => {
@@ -2712,14 +3535,103 @@ function roomOf(page: ParagraphPage, lines: readonly EditableLine[], shape: Shap
   return Number.isFinite(width) && width > 0 ? width : null;
 }
 
-/** 足した行（row）の帯が、ページの範囲に収まっていないか */
-function leaves(page: ParagraphPage, row: Row, d: Vector, n: Vector): boolean {
+/** ページの端（行の向き d の座標）と、作者がページの端から空けた余白 */
+interface PageEdge {
+  readonly lo: number;
+  readonly hi: number;
+  readonly margin: number;
+}
+
+/**
+ * ページの端と、作者の余白：ページの中にある、向き d の行（何も直していないときの行）が、行の向きの両側に空けて
+ * いる幅の、いちばん狭いもの。作者は、どの行も、そこまでは端に寄せていない
+ */
+function pageEdge(page: ParagraphPage, d: Vector): PageEdge {
+  const [x0, y0, x1, y1] = page.bounds;
+  const along = [x0 * d[0] + y0 * d[1], x1 * d[0] + y0 * d[1], x0 * d[0] + y1 * d[1], x1 * d[0] + y1 * d[1]];
+  const [lo, hi] = [Math.min(...along), Math.max(...along)];
+  let margin = Infinity;
+  for (const l of page.authored?.() ?? authoredExtents(page.lines)) {
+    if (l.direction[0] * d[0] + l.direction[1] * d[1] < 0.9999 || !(l.start >= lo && l.end <= hi && l.end > l.start)) continue;
+    margin = Math.min(margin, l.start - lo, hi - l.end);
+  }
+  return { lo, hi, margin };
+}
+
+/**
+ * ページの端から、作者の余白だけ内側までの、行の幅の限り（roomOf と同じ測り方：始まりぞろえ・両端ぞろえは from
+ * からの幅、終わりぞろえは終わりまでの幅、中央ぞろえは中央の両側）。行（字の範囲 start〜end）の余白も数える：
+ * この行がいちばん端に寄っていれば、いまの終わりまで。行がページの中になければ null（限りは、ここからは分からない）。
+ * toEdge（作者の余白の手がかりがない段落：ParagraphShape.toEdge）なら、ページの端まで
+ */
+function marginRoom(edge: PageEdge, start: number, end: number, align: Shape["align"], from: number, toEdge = false): number | null {
+  const { lo, hi } = edge;
+  if (!(start >= lo && end <= hi && end > start)) return null;
+  const margin = toEdge ? 0 : Math.min(edge.margin, start - lo, hi - end);
+  if (align === "end") return end - (lo + margin);
+  if (align === "center") return 2 * Math.min((start + end) / 2 - (lo + margin), hi - margin - (start + end) / 2);
+  return hi - margin - from;
+}
+
+/**
+ * 行（字の範囲 start〜end。何も直していないときのもの）のほかに、同じだけページの端に寄った行（何も直していない
+ * ときの、向き d の行。余白の差が tolerance の内）があるか：あれば、その余白は、作者が空けたもの（2つの行が、同じ
+ * 所まで）。なければ、この行の終わりは、余白の手がかりにならない（行が、たまたま、そこで終わっている）
+ */
+function margined(page: ParagraphPage, edge: PageEdge, d: Vector, start: number, end: number, tolerance: number): boolean {
+  const { lo, hi } = edge;
+  const own = Math.min(start - lo, hi - end);
+  return otherExtents(page, d, [[start, end]]).some((l) => l.start >= lo && l.end <= hi && l.end > l.start && Math.min(l.start - lo, hi - l.end) <= own + tolerance);
+}
+
+/**
+ * 何も直していないときの、向き d の行の範囲（DocumentEditor.authored）のうち、own（段落の自分の行の、字の範囲）の
+ * ほかのもの。自分の行は、範囲の同じものを、1つずつ除く（同じ範囲の行がもう1つあれば、それは、ほかの行）
+ */
+function otherExtents(page: ParagraphPage, d: Vector, own: readonly (readonly [number, number])[]): AuthoredExtent[] {
+  const same = (a: number, b: number) => Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(a), Math.abs(b));
+  const left = [...own];
+  return (page.authored?.() ?? authoredExtents(page.lines)).filter((l) => {
+    if (l.direction[0] * d[0] + l.direction[1] * d[1] < 0.9999) return false;
+    const k = left.findIndex(([a, b]) => same(a, l.start) && same(b, l.end));
+    if (k < 0) return true;
+    left.splice(k, 1);
+    return false;
+  });
+}
+
+/**
+ * 行の中の編集（planLineEdit：折り返せない）で、行の字が、行の向きの span に来るとき、ページの外へ出るか。元の範囲
+ * （was）が、もう外へ出ていたら、数えない（作者が、そう書いた）。編集（PageEditor.replace）と、キャレットの見本
+ * （caretRoom）が、同じものを使う
+ */
+export function lineLeaves(page: Pick<ParagraphPage, "bounds">, line: EditableLine, span: readonly [number, number], was: readonly [number, number], lift = 0): boolean {
+  const [t0, t1] = [line.baseline - line.ascent - lift, line.baseline + line.descent - lift];
+  return bandLeaves(page, line.direction, line.normal, span[0], span[1], t0, t1) && !bandLeaves(page, line.direction, line.normal, was[0], was[1], t0, t1);
+}
+
+/**
+ * 行 index の載るページのずれ（その行の行送りの向きの長さ。pages.ts）：ページを分けてあるページの行の位置は、縦に続く
+ * 1枚の上のもの。ページの範囲と比べるときは、この長さを引く。分けていなければ 0
+ */
+export function lineLift(page: Pick<ParagraphPage, "lines" | "paging">, index: number): number {
+  const paging = page.paging?.();
+  const line = page.lines[index];
+  if (!paging || !line || paging.offsets.length < 2) return 0;
+  const v = paging.vector(paging.line(index));
+  return v[0] * line.normal[0] + v[1] * line.normal[1];
+}
+
+/** 行の帯（行の向きの s0〜s1 × 行送りの向きの t0〜t1）が、ページの範囲に収まっていないか */
+function bandLeaves(page: Pick<ParagraphPage, "bounds">, d: Vector, n: Vector, s0: number, s1: number, t0: number, t1: number): boolean {
   const [x0, y0, x1, y1] = page.bounds;
   const tol = 1e-6 * Math.max(1, Math.abs(x0), Math.abs(y0), Math.abs(x1), Math.abs(y1));
-  const [t0, t1] = [row.slot.baseline - row.slot.ascent, row.slot.baseline + row.slot.descent];
-  return [point2(d, n, row.start, t0), point2(d, n, row.end, t0), point2(d, n, row.start, t1), point2(d, n, row.end, t1)].some(
-    ([x, y]) => x < x0 - tol || x > x1 + tol || y < y0 - tol || y > y1 + tol,
-  );
+  return [point2(d, n, s0, t0), point2(d, n, s1, t0), point2(d, n, s0, t1), point2(d, n, s1, t1)].some(([x, y]) => x < x0 - tol || x > x1 + tol || y < y0 - tol || y > y1 + tol);
+}
+
+/** 足した行（row）の帯が、ページの範囲に収まっていないか。lift は、行の載るページのずれ（pages.ts） */
+function leaves(page: ParagraphPage, row: Row, d: Vector, n: Vector, lift = 0): boolean {
+  return bandLeaves(page, d, n, row.start, row.end, row.slot.baseline - row.slot.ascent - lift, row.slot.baseline + row.slot.descent - lift);
 }
 
 /** 足した行（row）の帯が、ほかの行の字か、図形・画像に重なるか */
@@ -2735,6 +3647,8 @@ function overlaps(
   stretched: (i: number) => { readonly level: number; readonly by: number } | undefined = () => undefined,
   /** 段落の字に付いた飾り（shapes の番号）：字と一緒に動く。重なりには数えない */
   attached: ReadonlySet<number> = new Set(),
+  /** ページを分けてあるページ（pages.ts）：行と同じページに載るものか（lines・shapes・images の番号）。ほかのページのものは、見ない */
+  same?: { readonly line: (i: number) => boolean; readonly shape: (i: number) => boolean; readonly image: (i: number) => boolean },
 ): boolean {
   const [s0, s1] = [row.start, row.end];
   const [t0, t1] = [row.slot.baseline - row.slot.ascent, row.slot.baseline + row.slot.descent];
@@ -2745,7 +3659,7 @@ function overlaps(
   };
   // ほかの行の字：字の枠（行の向きの範囲 × 行の上端から下端）が、帯に重なる
   for (let i = 0; i < page.lines.length; i++) {
-    if (own.has(i)) continue;
+    if (own.has(i) || (same && !same.line(i))) continue;
     const l = page.lines[i]!;
     if (l.locked === "invisible") continue;
     const cos = l.direction[0] * d[0] + l.direction[1] * d[1];
@@ -2790,7 +3704,7 @@ function overlaps(
   };
   for (let i = 0; i < page.text.shapes.length; i++) {
     let shape = page.text.shapes[i]!;
-    if (!painted(shape) || attached.has(i)) continue;
+    if (!painted(shape) || attached.has(i) || (same && !same.shape(i))) continue;
     // 伸ばす図形は、伸ばした形で見る（境目より下の頂点が動く。範囲は、行送りの向きの先の端が動く）
     const pull = stretched(i);
     if (pull && pull.by !== 0) {
@@ -2811,7 +3725,7 @@ function overlaps(
   // 画像：範囲の決まらないもの（切り抜きのないシェーディング：ページの全体を塗る）は下地
   for (let i = 0; i < page.text.images.length; i++) {
     const image = page.text.images[i]!;
-    if (image.hidden || image.fromAnnotation || image.throughText || !(image.alpha > 0) || !image.box) continue;
+    if (image.hidden || image.fromAnnotation || image.throughText || !(image.alpha > 0) || !image.box || (same && !same.image(i))) continue;
     if (crosses(image.box, sentImage(i))) return true;
   }
   return false;

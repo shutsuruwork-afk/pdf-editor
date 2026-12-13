@@ -8,8 +8,8 @@ import type { Color } from "../text/color";
 import type { Matrix } from "../text/extract";
 import type { Vector } from "../text/layout";
 import type { FontEncoders } from "./encode";
-import type { EditableLine } from "./line";
-import { lacksRoom, planParagraphEdit, widestPlan, type ParagraphPage, type ParagraphPlan, type Position } from "./paragraph";
+import { inferAnchor, planLineEdit, type EditableLine } from "./line";
+import { lacksRoom, lineLeaves, lineLift, planParagraphEdit, widestPlan, type ParagraphPage, type ParagraphPlan, type Position } from "./paragraph";
 
 /** 写しの字：描くのに要るものだけ */
 export interface ViewChar {
@@ -43,6 +43,31 @@ export interface PageViewData {
    * 送った番号は、入れない（受け取る側が覚えておく）
    */
   readonly outlines: readonly (readonly [number, Float64Array])[];
+  /** ページを分けてあるページだけ：行の載るページ（分けていないページには、ない） */
+  readonly sheets?: ViewSheets;
+}
+
+/**
+ * ページを分けてあるページ（続きのページがある：pages.ts）の、行の載るページ。行の位置は、縦に続く1枚の上の位置
+ * （PageEditor.text と同じ）：画面は、ページ k の枠に、vectors[k] を引いた位置で描く
+ */
+export interface ViewSheets {
+  /** 行（lines の番号）ごとの、載るページ（0 は元のページ） */
+  readonly lines: readonly number[];
+  /** ページごとのずれ（ユーザー空間。[0] は 0） */
+  readonly vectors: readonly Vector[];
+  /**
+   * 行ごとの、続く並びの中にあるか：縦に続く1枚の上で、載るページの範囲（分けた所から、次に分けた所まで）の中に
+   * ある行。元のページの、分けた所より下に残るもの（ページ番号・下の柱…）は、外：1枚の上では、続きのページの行と
+   * 同じ所にある（位置では、比べられない）
+   */
+  readonly flowing: readonly boolean[];
+  /**
+   * ページごとの、字だけか：続きのページ（1 から）で、載っているのが字の行だけ（図形・画像・注釈がなく、ページの地も
+   * ない）。字だけのページは、画面が、描き直しを待たずに、行の字形から描ける（足されたばかりのページ・打っている
+   * 途中のページ）。元のページ（0）は、いつも false
+   */
+  readonly plain: readonly boolean[];
 }
 
 type ViewFont = Parameters<typeof textSpacePath>[0];
@@ -54,6 +79,8 @@ export interface ViewSource {
   readonly bounds: readonly [number, number, number, number];
   readonly lines: readonly EditableLine[];
   readonly paragraphs: readonly (readonly number[])[];
+  /** ページを分けてあるページの、行の載るページ（分けていなければ null） */
+  sheets?(): ViewSheets | null;
   readonly text: {
     readonly chars: readonly {
       readonly text: string;
@@ -119,7 +146,8 @@ export function pageView(page: ViewSource, only?: Iterable<number>, table = new 
     const line = page.lines[l];
     if (line) cells.push([l, line.elements.map((e) => (e.kind === "cell" ? e.chars.map(charOf) : []))]);
   }
-  return { index: page.index, bounds: page.bounds, lines: page.lines.map(withoutChars), paragraphs: page.paragraphs, cells, outlines };
+  const sheets = page.sheets?.() ?? null;
+  return { index: page.index, bounds: page.bounds, lines: page.lines.map(withoutChars), paragraphs: page.paragraphs, cells, outlines, ...(sheets ? { sheets } : {}) };
 }
 
 /**
@@ -222,8 +250,9 @@ export interface CaretRoom {
   readonly limit: number;
   readonly anchor: "start" | "center" | "end" | "justify";
   /**
-   * 幅を越えて足す字は、断られる：行が増え、足す行が収まらない（ほかのものに重なる・ページの外へ出る。
-   * EditResult.refused の "room"）。画面は、その字を先に映さない（映すと、断られて消える）
+   * 幅を越えて足す字は、断られる：行が増え、足す行が収まらない（ほかのものに重なる・ページの外へ出る）か、
+   * 折り返せない行が伸びて、ページの外へ出る（EditResult.refused の "room"）。画面は、その字を先に映さない
+   * （映すと、断られて消える）
    */
   readonly full?: boolean;
 }
@@ -235,7 +264,8 @@ const ROOM_PROBES = 32;
  * キャレット pos に、字 probe（行の向きの送り advance）を足していったとき、段落のほかの行が変わらず、キャレットの行が
  * 足した幅だけ伸びる（両端ぞろえの最後でない行は、両端が変わらない）、いちばん大きい幅。段落の組み直しを、文書に
  * 書かずに試して決める（planParagraphEdit。編集と同じ組み方）。段落として組み直せない行は、行の中の編集（折り返さ
- * ない。寄せは始まり）として、上限まで。足して1字でも折り返すなら、幅は 0。
+ * ない。寄せは始まり）として、伸びた行がページの外へ出る手前まで（編集と同じ確かめ：lineLeaves）。足して1字でも
+ * 折り返すなら、幅は 0。
  * 幅を1字越えた編集が断られるか（full）は、編集と同じ計画（後ろを送る。重なれば広げて組む：widestPlan）で確かめる
  */
 export function caretRoom(page: ParagraphPage, pos: Position, encoders: FontEncoders, probe: string, advance: number): CaretRoom | null {
@@ -245,14 +275,43 @@ export function caretRoom(page: ParagraphPage, pos: Position, encoders: FontEnco
   const eps = 0.02 * size;
   const plan = (text: string): ParagraphPlan => planParagraphEdit(page, pos, pos, text, encoders, 0, { flow: false, decor: false });
   const base = plan("");
-  if (base.problem) return { limit: ROOM_PROBES * advance, anchor: "start" };
+  /** 2 のべきで広げてから、間を詰めて、fits が成り立ついちばん大きい数（上限まで） */
+  const most = (fits: (k: number) => boolean): number => {
+    let fit = 0;
+    for (let k = 1; k <= ROOM_PROBES; k *= 2) {
+      if (!fits(k)) break;
+      fit = k;
+    }
+    for (let step = fit / 2; step >= 1 && fit < ROOM_PROBES; step /= 2) if (fits(fit + step)) fit += step;
+    return fit;
+  };
+  // 行の中の編集（PageEditor.replace と同じ計画・同じ確かめ）：伸びた行の字が、ページの外へ出るなら、断られる
+  const within = pos.index >= 0 && pos.index <= line.elements.length;
+  const lineAnchor = within ? inferAnchor(page.layout, line.line, page.bounds) : "start";
+  const stays = (k: number): boolean => {
+    if (!within) return true;
+    const p = planLineEdit(page.text.chars, line, { from: pos.index, to: pos.index, text: probe.repeat(k) }, encoders, lineAnchor);
+    return !(p.changed && p.rejected.length === 0 && lineLeaves(page, line, p.span, p.was, lineLift(page, pos.line)));
+  };
+  if (base.problem) {
+    const fit = most(stays);
+    return { limit: fit * advance, anchor: "start", ...(fit < ROOM_PROBES ? { full: true } : {}) };
+  }
   const at = base.caretAt.line;
   if (!base.lines[at]) return null;
   let anchor: CaretRoom["anchor"] | null = null;
   /** k 字を足しても、キャレットの行が伸びるだけか（寄せ方も決める） */
   const fits = (k: number): boolean => {
     const p = plan(probe.repeat(k));
-    if (p.problem || p.rejected.length > 0 || p.lines.length !== base.lines.length || p.added !== 0) return false;
+    if (p.problem) {
+      // 足すと、段落として組み直せなくなる（折り返した行が、切り抜きの外へ出る…）：編集は、行の中の編集に替わり、
+      // 行が、その場で伸びる（PageEditor.edit と同じ道）。始まりに寄せた行なら、伸び方は同じ：ページの外へ出る手前まで
+      if (lineAnchor !== "start" || (anchor !== null && anchor !== "start") || !stays(k)) return false;
+      anchor = "start";
+      return true;
+    }
+    // （伸びた行の字がページの外へ出る計画は、断られる：幅に入れない）
+    if (p.rejected.length > 0 || p.lines.length !== base.lines.length || p.added !== 0 || p.grown) return false;
     const w = k * advance;
     for (let j = 0; j < p.lines.length; j++) {
       const [a, b] = [p.lines[j]!, base.lines[j]!];
@@ -273,15 +332,13 @@ export function caretRoom(page: ParagraphPage, pos: Position, encoders: FontEnco
     }
     return true;
   };
-  let fit = 0;
-  for (let k = 1; k <= ROOM_PROBES; k *= 2) {
-    if (!fits(k)) break;
-    fit = k;
-  }
-  // 2 のべきの間を詰める
-  for (let step = fit / 2; step >= 1 && fit < ROOM_PROBES; step /= 2) if (fits(fit + step)) fit += step;
-  /** 幅を1字越えた編集は、足す行が収まらずに断られるか */
-  const full = fit < ROOM_PROBES && lacksRoom(widestPlan((widen) => planParagraphEdit(page, pos, pos, probe.repeat(fit + 1), encoders, 0, widen ? { widen: true } : {})).plan);
+  const fit = most(fits);
+  /**
+   * 幅を1字越えた編集は、断られるか：足す行が収まらない。段落として組み直せなくなる字なら（行の中の編集になる）、
+   * 伸びた行が、ページの外へ出る
+   */
+  const beyond = fit < ROOM_PROBES ? widestPlan((widen) => planParagraphEdit(page, pos, pos, probe.repeat(fit + 1), encoders, 0, widen ? { widen: true } : {})).plan : null;
+  const full = beyond !== null && (beyond.problem ? !stays(fit + 1) : lacksRoom(beyond));
   return { limit: fit * advance, anchor: fit === 0 ? "start" : (anchor ?? "start"), ...(full ? { full: true } : {}) };
 }
 
@@ -359,11 +416,13 @@ export function unpackOutline(packed: Float64Array): PathSegment[] {
 
 /**
  * 点（ユーザー空間）に最も近い行と、その行でいちばん近い境目。行の枠（字の上端から下端、行の始まりから終わり）
- * から reach より離れた行は選ばない。
+ * から reach より離れた行は選ばない。only があれば、それが成り立つ行（lines の番号）だけから選ぶ（ページを分けてある
+ * ページでは、点のあるページの行だけ：縦に続く1枚の上では、別のページの行が、同じ所にありうる）。
  */
-export function locateLine(lines: readonly EditableLine[], point: Vector, reach = 0): { line: number; index: number } | null {
+export function locateLine(lines: readonly EditableLine[], point: Vector, reach = 0, only?: (line: number) => boolean): { line: number; index: number } | null {
   let best: { line: number; distance: number; size: number } | null = null;
   lines.forEach((l, i) => {
+    if (only && !only(i)) return;
     const s = point[0] * l.direction[0] + point[1] * l.direction[1];
     const t = point[0] * l.normal[0] + point[1] * l.normal[1];
     const first = l.stops[0]!;
@@ -393,13 +452,17 @@ export function nearestStop(l: EditableLine, point: Vector): number {
 /**
  * 行送りの向きに隣の行（step が 1 なら次、-1 なら前）と、その行で座標 s（行の向き）にいちばん近い境目。
  * 同じ向きの行のうち、s の真上・真下にあるものを優先して、いちばん近いもの。なければ null。
+ * ページを分けてあるページ（sheets）では、同じページの行か、続く並びの中どうしの行（ページをまたいで、続きの
+ * ページの最初の行・前のページの最後の行へ）だけ：元のページの、分けた所より下に残る行（ページ番号…）と、続きの
+ * ページの行は、縦に続く1枚の上では同じ所にあり、位置では比べられない。
  */
-export function neighbourLine(lines: readonly EditableLine[], line: number, step: 1 | -1, s: number): { line: number; index: number } | null {
+export function neighbourLine(lines: readonly EditableLine[], line: number, step: 1 | -1, s: number, sheets?: ViewSheets | null): { line: number; index: number } | null {
   const from = lines[line];
   if (!from) return null;
   let best: { line: number; score: number } | null = null;
   lines.forEach((l, i) => {
     if (i === line || l.direction[0] * from.direction[0] + l.direction[1] * from.direction[1] < 0.99) return;
+    if (sheets && sheets.lines[i] !== sheets.lines[line] && !(sheets.flowing[i] && sheets.flowing[line])) return;
     const away = (l.baseline - from.baseline) * step;
     if (away < 0.25 * Math.min(l.line.size, from.line.size)) return;
     const first = Math.min(l.stops[0]!, l.stops[l.stops.length - 1]!);

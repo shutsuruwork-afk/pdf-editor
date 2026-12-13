@@ -2,7 +2,7 @@
 // 編集して、行の切れ目と字の位置を確かめる。行の中だけの編集（折り返さない）は edit.test.ts。
 import { describe, expect, it } from "vitest";
 import { lineText, type DocumentEditor, type EditResult, type PageEditor } from "../src";
-import { contentOf, open, type Objects } from "./helpers/edit";
+import { contentOf, open, saved, type Objects } from "./helpers/edit";
 
 /** 行を、行送り 12 で積む（1つのテキストオブジェクト。行ごとに Td） */
 const stack = (x: number, y: number, lines: readonly string[], font = "F2", size = 10) =>
@@ -1014,6 +1014,129 @@ describe("editing a paragraph: what cannot be rewrapped", () => {
   });
 });
 
+describe("editing a paragraph: the edge of the page", () => {
+  // ページは 600 × 800。1行だけの段落：左の余白 100、右の余白 26（100〜574。4字の語が 16）。左の余白を右に映した
+  // 限り（500）より先まで書いてあるので、その手がかりは当てにならない（監査役の pdf-editor#30）
+  const WORDS = Array.from({ length: 16 }, (_, i) => String.fromCharCode(97 + i).repeat(4));
+  const LONG = WORDS.join(" ");
+  const outside = (editor: DocumentEditor) => ink(editor).filter(([, x, y]) => (x as number) < 0 || (x as number) > 600 || (y as number) < 0 || (y as number) > 800);
+
+  it("lets a line that is alone at the edge of its page grow to the edge of the page, and wraps it there", () => {
+    // ページに、この1行だけ：行の終わり（574）は、作者の余白の手がかりにならない（ほかに、同じだけ端に寄った行が
+    // ない）。1字足すだけでは折り返さない：ページの端（600）まで伸び、そこで折り返す
+    const pasted = open(stack(100, 700, [LONG]));
+    expect(insert(pasted, "pppp", " zz", 4)).toMatchObject({ changed: true, added: 0 });
+    expect(read(pasted)).toEqual([[`${LONG} zz`]]);
+    expect(insert(pasted, "zz", " yyyy", 2)).toMatchObject({ changed: true, added: 1, overlap: false });
+    // 行の切れ目の空白は、行の終わりの見えない字として残る
+    expect(read(pasted)).toEqual([[`${LONG} zz `, "yyyy"]]);
+    expect([where(pasted, "yyyy"), outside(pasted)]).toEqual([[100, 688], []]);
+    // 1字ずつ打っても、同じ組み（幅の限りは、読んだときに決めて覚える：伸びた後の行から決め直さない）
+    const typed = open(stack(100, 700, [LONG]));
+    type(typed, "pppp", " zz yyyy", 4);
+    expect(ink(typed)).toEqual(ink(pasted));
+    // 消せば、元の1行
+    expect(pasted.page(0).edit(find(pasted.page(0), "pppp", 4), find(pasted.page(0), "yyyy", 4), "")).toMatchObject({ changed: true });
+    expect(read(pasted)).toEqual([[LONG]]);
+  });
+
+  it("wraps a single line at once when another line of the page ends at the same margin", () => {
+    // ほかの行（100〜574）も、同じ所まで来ている：そこが、作者の余白（右の 26）。1行だけの段落は、そこで折り返す
+    const content = `${stack(100, 700, [LONG])} ${stack(100, 400, [LONG.toUpperCase()])}`;
+    const pasted = open(content);
+    expect(insert(pasted, "pppp", " zz", 4)).toMatchObject({ changed: true, added: 1, overlap: false });
+    expect(read(pasted)[0]).toEqual([`${LONG} `, "zz"]);
+    expect([where(pasted, "zz"), outside(pasted)]).toEqual([[100, 688], []]);
+    const typed = open(content);
+    type(typed, "pppp", " zz", 4);
+    expect(ink(typed)).toEqual(ink(pasted));
+  });
+
+  it("wraps a single line at the same width whether or not another line was edited first", () => {
+    // 上の1語（416〜560：ページでいちばん右の端に寄った行。右の余白 40）は、折り返せないので、字を足すと、余白の
+    // 内へ伸びる（572 まで）。下の1行（300〜534）は、作者の余白（40）の内で折り返す：上の行を先に伸ばしていても、
+    // 同じ所（560）で折る（直した後の行から余白を読むと、572 になり、"zzzz" が1行目に残る）
+    const SINGLE = ["QQQQ", "RRRR", "SSSS", "TTTT", "UUUU", "VVVV", "WWWW", "MMMM"].join(" ");
+    const content = `${stack(416, 700, ["a".repeat(24)])} ${stack(300, 500, [SINGLE])}`;
+    const alone = open(content);
+    expect(insert(alone, "MMMM", " zzzz yyyy", 4)).toMatchObject({ changed: true, added: 1 });
+    expect(where(alone, "zzzz")).toEqual([300, 488]);
+    const after = open(content);
+    expect(insert(after, "aaaa", "XX")).toMatchObject({ changed: true, added: 0 });
+    expect(where(after, "a".repeat(24))[0] + 6 * 24).toBe(572);
+    expect(insert(after, "MMMM", " zzzz yyyy", 4)).toMatchObject({ changed: true, added: 1 });
+    expect(where(after, "zzzz")).toEqual([300, 488]);
+    // 取り消してからでも、同じ
+    const undone = open(content);
+    insert(undone, "aaaa", "XX");
+    expect(undone.undo()).toBe(true);
+    insert(undone, "MMMM", " zzzz yyyy", 4);
+    expect(ink(undone)).toEqual(ink(alone));
+  });
+
+  it("does not widen a paragraph past the margins that the lines of the page keep", () => {
+    // 中央にそろえた2行（題。90〜564 と 285〜369）：ページのほかの行（200〜350）から読む幅は、今の行より狭い
+    // （当てにならない）。次の語（14 字）が入らなかった幅（中央にそろえて 45〜609）までは広げない：その幅は、
+    // ページ（600）の外まで届く。作者の余白（右の 36）の内で折り返し、直した行は、ページの外へ出ない
+    const title = `BT /F2 10 Tf 1 0 0 1 90 700 Tm (${LONG}) Tj 1 0 0 1 285 688 Tm (${"h".repeat(14)}) Tj ET`;
+    const editor = open(`${title} ${stack(200, 500, ["Another line of the page."])}`);
+    expect(read(editor)[0]).toEqual([LONG, "h".repeat(14)]);
+    expect(insert(editor, "pppp", " zzzz yyyy xxxx", 4)).toMatchObject({ changed: true });
+    expect(outside(editor)).toEqual([]);
+    expect(Math.max(...ink(editor).map(([, x]) => (x as number) + 6))).toBeLessThanOrEqual(564);
+  });
+
+  it("keeps every line within the margins when paragraphs that start at different places are joined", () => {
+    // 題（90〜510 の1行。幅の限りは 420）と、下げて始まる段落（190〜424 の3行）をつなぐ：つないだ段落は、題の形で
+    // 組む。幅 420 を、下げた行の始まり（190）から取ると、610 まで届く（ページは 600）。どの行も、作者の余白
+    // （左右 90：下の行も、同じ所まで来ている）の内（510 まで）で折り返す
+    const words = (from: number, count: number) => Array.from({ length: count }, (_, i) => String.fromCharCode(65 + ((from + i) % 26)).repeat(4)).join(" ");
+    const TITLE = `${words(0, 13)} ${"t".repeat(5)}`;
+    const BODY = [words(0, 8), words(8, 8), words(16, 8)];
+    const editor = open(`${stack(90, 700, [TITLE])} ${stack(190, 660, BODY)} ${stack(90, 100, ["z".repeat(70)])}`);
+    expect(read(editor)).toEqual([[TITLE], BODY, ["z".repeat(70)]]);
+    const page = editor.page(0);
+    expect(page.edit({ line: 0, index: page.lines[0]!.elements.length }, { line: 1, index: 0 }, " ")).toMatchObject({ changed: true });
+    expect(read(editor).length).toBe(2);
+    expect(outside(editor)).toEqual([]);
+    expect(Math.max(...ink(editor).map(([, x]) => (x as number) + 6))).toBeLessThanOrEqual(510);
+  });
+
+  it("wraps a line at the bottom of its page onto a page added after it, and refuses when a word cannot be wrapped", () => {
+    // ページの下の端の行：折り返した行は、ページの下へ出る。続きのページへ行く（本文の上の端：1ページだけの文書では、
+    // この行の所）
+    const low = open(stack(100, 8, [LONG]));
+    expect(insert(low, "pppp", " zzzz", 4)).toMatchObject({ changed: true, added: 1, sheets: { before: 1, after: 2 } });
+    expect(saved(low)).toEqual([[`8:${LONG}`], ["8:zzzz"]]);
+    // 続きのページを足せないページ（ページ木の中の場所が読めない：/Parent がない）では、断る
+    const alone = open(stack(100, 8, [LONG]), {}, undefined, false);
+    refuses(alone, () => insert(alone, "pppp", " zzzz", 4), { outside: true });
+    // 切れ目のない1語：折り返せずに、ページの右へ出る
+    const word = open(stack(100, 700, ["a".repeat(79)]));
+    expect(insert(word, "a", "bb")).toMatchObject({ changed: true, added: 0 });
+    refuses(word, () => insert(word, "bb", "ccc"), { outside: true, grown: true });
+    expect(outside(word)).toEqual([]);
+  });
+
+  it("refuses an edit within a line that would push the line past the page", () => {
+    // 2行目は 0.5° 傾いている：段落として組み直せず、行の中の編集になる（折り返せない）
+    const [c, s] = [Math.cos(Math.PI / 360), Math.sin(Math.PI / 360)];
+    const content = `BT /F2 10 Tf 1 0 0 1 400 700 Tm (aaaa bbbb cccc dddd eeee ffff) Tj ${c} ${s} ${-s} ${c} 400 688 Tm (gggg hhhh) Tj ET`;
+    const editor = open(content);
+    expect(insert(editor, "bbbb", "XX ")).toMatchObject({ changed: true });
+    expect(replace(editor, "XX ", "")).toMatchObject({ changed: true });
+    refuses(editor, () => insert(editor, "bbbb", "XXXXX "), { outside: true, grown: true });
+    expect(outside(editor)).toEqual([]);
+  });
+
+  it("still edits a line that the author wrote past the page", () => {
+    const editor = open(`${stack(500, 700, ["aaaa bbbb cccc dddd eeee"])} ${stack(100, 600, ["Another line"])}`);
+    expect(outside(editor).length).toBeGreaterThan(0);
+    expect(insert(editor, "bbbb", "XX ")).toMatchObject({ changed: true });
+    expect(read(editor)[0]).toEqual(["aaaa XX bbbb cccc dddd eeee"]);
+  });
+});
+
 describe("editing a paragraph: word spaces without a space glyph", () => {
   // 字は A〜z だけ（どれも幅 500：10pt で 5pt）。空白の字はなく、語の間は位置で空ける
   const NO_SPACE = `<< /Type /Font /Subtype /Type1 /BaseFont /Words /FirstChar 65 /LastChar 122 /Widths [${Array(58).fill(500).join(" ")}] >>`;
@@ -1038,6 +1161,68 @@ describe("editing a paragraph: word spaces without a space glyph", () => {
     expect(at).toEqual({ line: 1, index: 2 });
     expect(shown(mid, 1)).toBe("so_3more_3of_3them_3and");
     expect(contentOf(mid)).toContain("[(Some)-300(words)-300(here)-300(now)] TJ -12 Ts [8900(so)] TJ 0 Ts 0 -12 Td [-1300(more)-300(of)-300(them)-300(and)] TJ");
+  });
+
+  it("keeps the spaces typed before a break it chose, so that the next keystroke composes the same rows", () => {
+    // 行の幅の限りは 97（2行目 79 に、次の行の頭の「the」が入らなかった）。2行目の終わりに、空白を3つ打って「xx」：
+    // 空白が1つなら入る（92）が、3つでは入らない（98）ので、「xx」は次の行の頭へ。行の終わりに残った3つの隙間は、
+    // 文書に書けない：覚えていなければ、次に打ったとき、空白が1つの文として組み直されて、「xx」が上の行に戻る
+    // （1字ずつ打ったときだけ：まとめて入れたときと、組みが違ってしまう）
+    const rows = ["[(Some)-300(words)-300(here)-300(now)]", "[(an)-300(apple)-300(is)-300(there)]", "[(the)-300(end)]"];
+    const typed = start(rows);
+    type(typed, "there", "   xx ", 5);
+    const once = start(rows);
+    insert(once, "there", "   xx ", 5);
+    expect(read(typed)).toEqual([["Some words here now", "an apple is there   ", "xx  the end"]]);
+    expect(read(once)).toEqual(read(typed));
+    expect(ink(typed)).toEqual(ink(once));
+    expect(shown(typed, 1)).toBe("an_3apple_3is_3there_3_3_3");
+    expect(shown(once, 1)).toBe(shown(typed, 1));
+    // 続けて打っても、同じ：上の行に戻らない
+    for (const editor of [typed, once]) type(editor, "xx", "y", 2);
+    expect(read(typed)).toEqual([["Some words here now", "an apple is there   ", "xxy  the end"]]);
+    expect(ink(typed)).toEqual(ink(once));
+    // 取り消しても、覚えは戻る：もう一度打てば、同じ
+    typed.undo();
+    expect(read(typed)).toEqual([["Some words here now", "an apple is there   ", "xx  the end"]]);
+    type(typed, "xx", "y", 2);
+    expect(ink(typed)).toEqual(ink(once));
+    // 打った字を消せば、元の文書
+    const at = find(typed.page(0), "xxy", 4);
+    typed.page(0).edit(find(typed.page(0), "there", 5), at, "");
+    expect(read(typed)).toEqual([["Some words here now", "an apple is there", "the end"]]);
+    expect(ink(typed)).toEqual(ink(start(rows)));
+  });
+
+  it("keeps a space typed after a hyphen that ends a row, and reads the break as it was once the space is erased", () => {
+    // 字は「-」〜「z」（どれも幅 500）。1行目は、ハイフンで分けた語の前半で終わる（loa- / ded）：読んだ切れ目は、
+    // 空白の代わりではない（語の途中）
+    const HYPHENS = `<< /Type /Font /Subtype /Type1 /BaseFont /Words /FirstChar 45 /LastChar 122 /Widths [${Array(78).fill(500).join(" ")}] >>`;
+    const rows = ["[(Some)-300(words)-300(here)-300(loa-)]", "[(ded)-300(and)-300(the)-300(end)]"];
+    const hyphened = () => open(`BT /F3 10 Tf 100 700 Td ${rows.map((l, i) => `${i ? "0 -12 Td " : ""}${l} TJ`).join(" ")} ET`, { 12: HYPHENS }, "<< /Font << /F3 12 0 R >> >>");
+    const editor = hyphened();
+    const content = contentOf(editor);
+    expect(read(editor)).toEqual([["Some words here loa-", "ded and the end"]]);
+    // ハイフンの後ろに、空白と語を打つ：語は次の行の頭へ。空白は、行の終わりに残る（文書には書けない）。捨てると、
+    // 読み直した切れ目が「語の途中」になり、打った空白が、文から消える
+    let at = type(editor, "loa-", " abcdefgh", 4);
+    expect(read(editor)).toEqual([["Some words here loa- ", "abcdefghded and the ", "end"]]);
+    expect(shown(editor, 0)).toBe("Some_3words_3here_3loa-_3");
+    const once = hyphened();
+    insert(once, "loa-", " abcdefgh", 4);
+    expect(ink(editor)).toEqual(ink(once));
+    expect(shown(once, 0)).toBe(shown(editor, 0));
+    // 打った語を1字ずつ消す：空白は、まだ文にある。文書の行は、元のまま
+    for (let k = 0; k < 8; k++) at = editor.page(0).erase(at, -1).position!;
+    expect(read(editor)).toEqual([["Some words here loa- ", "ded and the end"]]);
+    expect(ink(editor)).toEqual(ink(hyphened()));
+    // もう1つ消す：消えるのは、打った空白（ハイフンではない）。切れ目は、また、ハイフンで分けた語の途中：元の文書
+    const last = editor.page(0).erase(at, -1);
+    // キャレットは、切れ目の所（前の行の終わりか、次の行の頭：文の中では、同じ所）
+    expect([{ line: 0, index: 20 }, { line: 1, index: 0 }]).toContainEqual(last.position);
+    expect(read(editor)).toEqual([["Some words here loa-", "ded and the end"]]);
+    expect(shown(editor, 0)).toBe("Some_3words_3here_3loa-");
+    expect(contentOf(editor)).toBe(content);
   });
 
   it("shares a stretched word space between the gaps in it", () => {

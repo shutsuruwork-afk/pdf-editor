@@ -301,6 +301,25 @@ describe("save: back to a change mark", () => {
     const again = PdfDocument.load(doc.save(deterministic()));
     expect(again.getObject(added.num, 0)).toBeInstanceOf(PdfDict);
   });
+
+  it("leaves out created objects that nothing reaches when asked to write only what is live", () => {
+    // 編集器は、作ったが、今の版では使っていないオブジェクトを持つ（ページを分けたときの原本・前の版の写し）。
+    // live なら、今の版で辿れないものは、書かない。前からあるオブジェクトの置き換えと、辿れるものは、書く
+    const doc = PdfDocument.load(classic());
+    const loose = doc.createObject(new PdfDict(new Map([["Note", new PdfString(utf8("dropped"), false)]])));
+    const used = doc.createObject(new PdfDict(new Map([["Note", new PdfString(utf8("kept"), false)]])));
+    const catalog = doc.catalog!;
+    const root = doc.trailer.get("Root") as PdfRef;
+    doc.setObject(root, new PdfDict(new Map([...catalog.map, ["Extra", used]])));
+    const again = PdfDocument.load(doc.save({ ...deterministic(), live: true }));
+    expect(again.getObject(used.num, 0)).toBeInstanceOf(PdfDict);
+    expect(again.getObject(loose.num, 0)).toBeNull();
+    expect((again.catalog!.get("Extra") as PdfRef).num).toBe(used.num);
+    // 何も作っていなければ、ふつうの保存と同じバイト列
+    const plain = PdfDocument.load(classic());
+    plain.setObject(root, new PdfDict(new Map([...plain.catalog!.map, ["Extra", new PdfString(utf8("x"), false)]])));
+    expect(plain.save({ ...deterministic(), live: true })).toEqual(plain.save(deterministic()));
+  });
 });
 
 describe("save: damaged files", () => {

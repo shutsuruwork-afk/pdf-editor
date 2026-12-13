@@ -1,6 +1,6 @@
 // 編集のテストの共通部品：1ページの文書を組み立て、行を探して書き換える。
 import { expect } from "vitest";
-import { DocumentEditor, PdfDocument, PdfStream, lineText, pageContent, type EditResult, type PageEditor, type PdfObject } from "../../src";
+import { DocumentEditor, PdfDocument, PdfStream, TextExtractor, lineText, pageContent, type EditResult, type PageEditor, type PdfObject } from "../../src";
 import { PdfBuilder, enc } from "./build";
 
 export const HELVETICA = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>";
@@ -11,13 +11,14 @@ export type Objects = Record<number, string | [string, string]>;
 
 /**
  * 1: カタログ、2: ページ木、3: ページ、4: コンテンツ、10: Helvetica（/F1）、11: Courier（/F2）。ほかは objects
- * （[辞書, 中身] はストリーム）。resources はページの資源。
+ * （[辞書, 中身] はストリーム）。resources はページの資源。parent が false なら、ページに /Parent がない（読み手は
+ * ページ木を根から辿るので読めるが、編集器は、続きのページを足す所を読めない：ページを足せないページ）。
  */
-export function build(content: string, objects: Objects = {}, resources = "<< /Font << /F1 10 0 R /F2 11 0 R >> >>"): Uint8Array {
+export function build(content: string, objects: Objects = {}, resources = "<< /Font << /F1 10 0 R /F2 11 0 R >> >>", parent = true): Uint8Array {
   const b = new PdfBuilder();
   b.obj(1, "<< /Type /Catalog /Pages 2 0 R >>");
   b.obj(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
-  b.obj(3, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources ${resources} >>`);
+  b.obj(3, `<< /Type /Page ${parent ? "/Parent 2 0 R " : ""}/MediaBox [0 0 600 800] /Contents 4 0 R /Resources ${resources} >>`);
   b.stream(4, "", enc(content));
   const all: Objects = { 10: HELVETICA, 11: COURIER, ...objects };
   for (const [n, o] of Object.entries(all)) {
@@ -28,8 +29,28 @@ export function build(content: string, objects: Objects = {}, resources = "<< /F
   return b.bytes();
 }
 
-export function open(content: string, objects: Objects = {}, resources?: string): DocumentEditor {
-  return new DocumentEditor(PdfDocument.load(build(content, objects, resources)));
+export function open(content: string, objects: Objects = {}, resources?: string, parent = true): DocumentEditor {
+  return new DocumentEditor(PdfDocument.load(build(content, objects, resources, parent)));
+}
+
+/**
+ * 文書のページ（ページ木の並び。足した続きのページも）ごとの、描かれる字と位置（字の原点。小数6桁）。アプリの保存
+ * （rewrite）を読み直したもの：編集器の覚えを通さない
+ */
+export function drawn(editor: DocumentEditor): [string, number, number][][] {
+  const doc = PdfDocument.load(editor.doc.rewrite());
+  const extractor = new TextExtractor(doc);
+  const fine = (x: number) => Math.round(x * 1e6) / 1e6 + 0;
+  return doc.getPages().map((p) => extractor.page(p.dict).chars.map((c) => [c.text, fine(c.matrix[4]), fine(c.matrix[5])]));
+}
+
+/** drawn を、ページごとの行（"ベースライン:文"。上から。行の終わりの空白は除く）で */
+export function saved(editor: DocumentEditor): string[][] {
+  return drawn(editor).map((chars) => {
+    const rows = new Map<number, string>();
+    for (const [text, , y] of chars) rows.set(Math.round(y * 1000) / 1000 + 0, (rows.get(Math.round(y * 1000) / 1000 + 0) ?? "") + text);
+    return [...rows].sort((a, b) => b[0] - a[0]).map(([y, t]) => `${y}:${t.trimEnd()}`);
+  });
 }
 
 /** 文字列が text の行の番号（なければ失敗） */

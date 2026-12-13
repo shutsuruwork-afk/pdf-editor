@@ -60,6 +60,7 @@ export type FlowStop =
   | "page" // ページの下の端
   | "container" // 段落を入れている枠・面（段落を囲む図形・画像）の下の端・送る行を切り抜いている窓の端
   | "pinned" // どのページにも同じ所にあるもの（柱・ページ番号）
+  | "split" // 続きのページへ分けて送れない（分ける所に、送れないもの・次の欄が並ぶ。ページを分けてあるページで）
   | "held" // 動かないものにも支えられているもの（別の流れにも属する）
   | "annotation" // 送れない注釈：段落の行から下のものにまたがるもの（複数行の蛍光ペンなど）・場所を動かせない種類のもの
   | "fixed"; // 動かせないもの（切り抜き・パターン・マスクに縛られた図形と画像・切れ目をまたぐ図形と画像・編集できない行・別のコンテンツのもの）
@@ -86,6 +87,13 @@ export interface FlowPage {
   annotations?(): readonly FlowAnnotation[];
   /** 実行 execution の、動かせる図形・画像（graphics.ts。なければ、図形・画像は動かせないものとして扱う） */
   graphics?(execution: number): PageGraphics | null;
+  /**
+   * ページを分けてあるページ（edit/pages.ts）の、縦に続く1枚の読み取り：字 char の載るページのずれ − その字の命令の
+   * 切り抜き（run.clip）を移してあるずれ（ユーザー空間のベクトル）。切り抜きは、命令の最初の字のページのずれだけ
+   * 移してある：命令の字が、いくつかのページに分かれていれば、ほかのページの字とは、切り抜きをこの長さだけ移して
+   * 比べる。移さなくてよければ null
+   */
+  clipLift?(char: number): Vector | null;
 }
 
 /** 流れの始まり：行の増えた・減った段落 */
@@ -122,7 +130,10 @@ export interface FlowHome {
   readonly shapes: ReadonlyMap<number, number>;
   readonly images: ReadonlyMap<number, number>;
   readonly annotations: ReadonlyMap<number, number>;
-  /** 伸ばしてある図形（PageText の番号）→ 境目（行送りの向きの位置：これより下の頂点が動いている）と、伸ばしてある長さ */
+  /**
+   * 伸ばしてある図形（PageText の番号）→ 境目（元の位置での、行送りの向きの位置：これより下の頂点が動いている）と、
+   * 下の部分の、元の位置からの動き。運び手ごと送ってもあれば（shapes にもある）、上の部分は、その分だけ動いている
+   */
   readonly stretched?: ReadonlyMap<number, { readonly level: number; readonly by: number }>;
   /**
    * 伸び縮みしている、ほかの段落（流れの始まり）：その行（lines の番号）と、元の位置での、最後の列の範囲（行の
@@ -130,6 +141,12 @@ export interface FlowHome {
    * 場所は残る
    */
   readonly extents?: readonly { readonly lines: ReadonlySet<number>; readonly start: number; readonly end: number; readonly bottom: number }[];
+  /**
+   * ページを分けてあるページ（edit/pages.ts）：続きのページにあるものの、そのページのずれ（行・図形・画像の番号 →
+   * 縦に続く1枚の上の位置 − そのページでの位置）。切り抜きの窓は、ページに付いている：窓の中で動かせる長さは、
+   * ページでの動き（送ってある長さ − ずれ）から戻す
+   */
+  readonly sheets?: { readonly lines: ReadonlyMap<number, number>; readonly shapes: ReadonlyMap<number, number>; readonly images: ReadonlyMap<number, number> };
 }
 
 /**
@@ -226,7 +243,10 @@ export interface JointFlow {
   /** 元の位置での切れ目（段落の下の端）と、今の下の端（元の位置の座標：上の流れに送られた分は含まない） */
   readonly cut: number;
   readonly bottom: number;
-  /** 段落の行（lines の番号）：上にある段落の流れの層に入っていれば、段落ごと送られている */
+  /**
+   * 段落の行（lines の番号）のうち、流れの始まりの欄にあるもの（段をまたぐ段落の、前の欄の行は入れない：
+   * paragraph.ts の flowTail）：上にある段落の流れの層に入っていれば、段落ごと送られている
+   */
   readonly own: readonly number[];
   readonly tiers: readonly JointTier[];
   readonly limit: number;
@@ -258,6 +278,10 @@ export interface JointShifts {
   readonly shapes: ReadonlyMap<number, number>;
   readonly images: ReadonlyMap<number, number>;
   readonly annotations: ReadonlyMap<number, number>;
+  /**
+   * 伸ばす図形：境目（元の位置）より下の部分の、元の位置からの動き。同じ図形が shapes にもあれば、ほかの流れが
+   * 運び手ごと送っている：上の部分は shapes の長さだけ動き、伸びた長さは、その差（下の部分が動かなければ 0 も入る）
+   */
   readonly stretched: ReadonlyMap<number, { readonly level: number; readonly by: number }>;
 }
 
@@ -287,14 +311,14 @@ export function jointShifts(flows: readonly JointFlow[]): JointShifts | null {
   for (let i = 0; i < n; i++) for (let h = 0; h < n; h++) if (h !== i && flows[i]!.own.some((l) => holds[h]!.has(l))) above[i]!.add(h);
   for (let round = 0; round < n; round++) for (let i = 0; i < n; i++) for (const h of [...above[i]!]) for (const g of above[h]!) if (g !== i) above[i]!.add(g);
   type Views = Map<number, { flow: number; by: number }[]>;
-  /** いくつかの流れの見立てから、1つに決める */
-  const settle = (views: Views): Map<number, number> => {
+  /** いくつかの流れの見立てから、1つに決める。still は、動かないもの（0）も入れる */
+  const settle = (views: Views, still = false): Map<number, number> => {
     const out = new Map<number, number>();
     for (const [key, list] of views) {
       const near = list.length > 1 ? list.filter((v) => !list.some((w) => w.flow !== v.flow && above[w.flow]!.has(v.flow))) : list;
       let by = -Infinity;
       for (const v of near.length > 0 ? near : list) by = Math.max(by, v.by);
-      if (by !== 0) out.set(key, by);
+      if (by !== 0 || still) out.set(key, by);
     }
     return out;
   };
@@ -352,8 +376,10 @@ export function jointShifts(flows: readonly JointFlow[]): JointShifts | null {
       }),
     );
     const stretched = new Map<number, { level: number; by: number }>();
-    for (const [shape, shift] of settle(views.stretched)) stretched.set(shape, { level: levels.get(shape)!, by: shift });
-    const next: JointShifts = { by, frames, lines: settle(views.lines), shapes: settle(views.shapes), images: settle(views.images), annotations: settle(views.annotations), stretched };
+    const shapes = settle(views.shapes);
+    // 伸ばす図形は、運び手ごと動いていれば（shapes）、下の部分が動いていなくても入れる：上の部分だけが動いて、縮んでいる
+    for (const [shape, shift] of settle(views.stretched, true)) if (shift !== 0 || shapes.has(shape)) stretched.set(shape, { level: levels.get(shape)!, by: shift });
+    const next: JointShifts = { by, frames, lines: settle(views.lines), shapes, images: settle(views.images), annotations: settle(views.annotations), stretched };
     const steady =
       same(next.lines, now.lines) && same(next.shapes, now.shapes) && same(next.images, now.images) && same(next.annotations, now.annotations) &&
       next.stretched.size === now.stretched.size && [...next.stretched].every(([key, v]) => now.stretched.get(key)?.by === v.by) &&
@@ -364,14 +390,19 @@ export function jointShifts(flows: readonly JointFlow[]): JointShifts | null {
   return null;
 }
 
-/** まとめて決めた送り shifts が、どれかの流れの限り・切り抜きの窓を越えるなら、越えたものの種類。収まれば null */
-export function jointExceeds(flows: readonly JointFlow[], shifts: JointShifts, tolerance: number): FlowStop | null {
+/**
+ * まとめて決めた送り shifts が、どれかの流れの限り・切り抜きの窓を越えるなら、越えたものの種類。収まれば null。
+ * open は、ページを分けて送るとき（edit/pages.ts）：open(流れの番号) が true の流れ（ページの下で止まる流れ）の
+ * 限りは、見ない（越えた分は、続きのページへ行く）。切り抜きの窓は、どの流れのものも、ここでは見ない（ページを分けた
+ * 後の、そのページでの位置で、呼ぶ側が確かめる）
+ */
+export function jointExceeds(flows: readonly JointFlow[], shifts: JointShifts, tolerance: number, open?: (flow: number) => boolean): FlowStop | null {
   const moved = (ref: FlowRef): number =>
     ref.kind === "line" ? (shifts.lines.get(ref.index) ?? 0) : ref.kind === "shape" ? (shifts.shapes.get(ref.index) ?? shifts.stretched.get(ref.index)?.by ?? 0) : ref.kind === "image" ? (shifts.images.get(ref.index) ?? 0) : ref.kind === "annotation" ? (shifts.annotations.get(ref.index) ?? 0) : (shifts.stretched.get(ref.index)?.by ?? shifts.shapes.get(ref.index) ?? 0);
   for (let i = 0; i < flows.length; i++) {
     const f = flows[i]!;
     const frame = shifts.frames[i]!;
-    const limit = f.limit + (f.limitOf === "origin" ? frame : f.limitOf ? moved(f.limitOf) : 0);
+    const limit = open?.(i) ? Infinity : f.limit + (f.limitOf === "origin" ? frame : f.limitOf ? moved(f.limitOf) : 0);
     if (f.bottom + frame > limit + tolerance) return f.stop;
     for (let k = 0; k < f.tiers.length; k++) {
       const tier = f.tiers[k]!;
@@ -385,10 +416,48 @@ export function jointExceeds(flows: readonly JointFlow[], shifts: JointShifts, t
       for (const x of tier.annotations) reach = Math.max(reach, shifts.annotations.get(x) ?? 0);
       for (const x of tier.stretched) reach = Math.max(reach, shifts.stretched.get(x.shape)?.by ?? 0);
       if (tier.bottom + reach > limit + tolerance) return f.stop;
-      if (shift > tier.down + tolerance) return "container";
+      if (!open && shift > tier.down + tolerance) return "container";
     }
   }
   return null;
+}
+
+/**
+ * 行 l（範囲 box：行の向き d・行送りの向き n）を、コンテンツの実行 execution の中で、字の並びを変えずに動かせるか。
+ * 切り抜きの中で、下へ・上へ動かせる長さも（今の位置から）
+ */
+function carryOf(page: FlowPage, l: EditableLine, box: Span, execution: number, d: Vector, n: Vector): { movable: boolean; down: number; up: number } {
+  const upright = Math.abs(n[0]) < 1e-9 || Math.abs(n[1]) < 1e-9;
+  const still = { movable: false, down: 0, up: 0 };
+  let [down, up] = [Infinity, Infinity];
+  if (l.locked !== null && l.locked !== "invisible") return still;
+  for (const e of l.elements) {
+    if (e.kind !== "cell") continue;
+    for (const i of e.chars) {
+      const c = page.text.chars[i]!;
+      const r = c.run;
+      const unit = r.font.vertical ? r.fontSize : r.fontSize * r.hScale;
+      const det = r.matrix[0] * r.matrix[3] - r.matrix[1] * r.matrix[2];
+      if (r.execution !== execution || c.source.fromAnnotation || !(Math.abs(unit) > 0) || !Number.isFinite(unit) || !(Math.abs(det) > 0) || !Number.isFinite(det)) return still;
+      // ソフトマスク・パターンの塗りは、字を動かしても動かない（graphics.ts）：字の見え方が変わる
+      if (r.mask !== null || r.fill.space === "Pattern" || r.stroke.space === "Pattern") return still;
+      if (r.clip) {
+        if (!r.clipExact || !upright) return still;
+        const v = page.clipLift?.(i) ?? null;
+        const lift = v ? v[0] * n[0] + v[1] * n[1] : 0;
+        const ts = [r.clip[0] * n[0] + r.clip[1] * n[1], r.clip[2] * n[0] + r.clip[1] * n[1], r.clip[0] * n[0] + r.clip[3] * n[1], r.clip[2] * n[0] + r.clip[3] * n[1]];
+        down = Math.min(down, Math.max(0, Math.max(...ts) + lift - box.t1));
+        up = Math.min(up, Math.max(0, box.t0 - (Math.min(...ts) + lift)));
+      }
+    }
+  }
+  return { movable: true, down, up };
+}
+
+/** 行 l の範囲（行の向き d・行送りの向き n）と、実行 execution の中で動かせるか・切り抜きの中で動かせる長さ */
+export function lineCarry(page: FlowPage, l: EditableLine, execution: number, d: Vector, n: Vector): { readonly s0: number; readonly s1: number; readonly t0: number; readonly t1: number; readonly movable: boolean; readonly down: number; readonly up: number } {
+  const box = lineSpan(page, l, d, (x, y) => [x * d[0] + y * d[1], x * n[0] + y * n[1]]);
+  return { ...box, ...carryOf(page, l, box, execution, d, n) };
 }
 
 interface Thing {
@@ -463,25 +532,7 @@ export function flowBelow(
   const boxes = page.lines.map((l) => lineSpan(page, l, d, proj));
   const charsOf = (l: EditableLine): TextChar[] => l.elements.flatMap((e) => (e.kind === "cell" ? e.chars.map((c) => page.text.chars[c]!) : []));
   /** 行を、この段落と同じコンテンツの中で、字の並びを変えずに動かせるか。切り抜きの中で動かせる長さも */
-  const carry = (l: EditableLine, box: Span): { movable: boolean; down: number; up: number } => {
-    let [down, up] = [Infinity, Infinity];
-    if (l.locked !== null && l.locked !== "invisible") return { movable: false, down: 0, up: 0 };
-    for (const c of charsOf(l)) {
-      const r = c.run;
-      const unit = r.font.vertical ? r.fontSize : r.fontSize * r.hScale;
-      const det = r.matrix[0] * r.matrix[3] - r.matrix[1] * r.matrix[2];
-      if (r.execution !== origin.execution || c.source.fromAnnotation || !(Math.abs(unit) > 0) || !Number.isFinite(unit) || !(Math.abs(det) > 0) || !Number.isFinite(det)) return { movable: false, down: 0, up: 0 };
-      // ソフトマスク・パターンの塗りは、字を動かしても動かない（graphics.ts）：字の見え方が変わる
-      if (r.mask !== null || r.fill.space === "Pattern" || r.stroke.space === "Pattern") return { movable: false, down: 0, up: 0 };
-      if (r.clip) {
-        if (!r.clipExact || !upright) return { movable: false, down: 0, up: 0 };
-        const clip = spanOf(r.clip);
-        down = Math.min(down, Math.max(0, clip.t1 - box.t1));
-        up = Math.min(up, Math.max(0, box.t0 - clip.t0));
-      }
-    }
-    return { movable: true, down, up };
-  };
+  const carry = (l: EditableLine, box: Span) => carryOf(page, l, box, origin.execution, d, n);
 
   // 注釈：場所の分かっている注釈の外観の字・図形・画像は、その注釈が表す（注釈が動けば、外観ごと動く）
   const annotations = page.annotations?.() ?? [];
@@ -633,21 +684,37 @@ export function flowBelow(
             : x.graphics.length > 0
               ? most([...graphics!.carriers[x.graphics[0]!]!.shapes.map((i) => home.shapes.get(i)), ...graphics!.carriers[x.graphics[0]!]!.images.map((i) => home.images.get(i)), ...x.borne.map((i) => home.lines.get(i))])
               : 0;
-      // 伸ばしてある図形：下の端だけが動いている
+      // 伸ばしてある図形：下の端は、伸ばした分だけ動いている。上の端は、運び手ごと送ってあれば、その分だけ
+      // （上の段落の流れが送り、中の段落が伸ばした枠）。at は、運び手ごとの動き
       const stretched = x.graphics.length === 1 ? graphics!.carriers[x.graphics[0]!]!.shapes.map((i) => home.stretched?.get(i)).find((v) => v !== undefined) : undefined;
-      if (stretched && stretched.by !== 0) {
-        things[k] = { ...x, t1: x.t1 - stretched.by, clipDown: x.clipDown + stretched.by };
+      if (stretched && (stretched.by !== 0 || by !== 0)) {
+        things[k] = { ...x, t0: x.t0 - by, t1: x.t1 - stretched.by, clipDown: x.clipDown + stretched.by, ...(by !== 0 ? { at: by } : {}) };
         return;
       }
       if (by === 0) return;
+      // そのページでの動き（切り抜きの窓の中で動かせる長さを、元の位置のものに戻す）
+      const carrier = x.graphics.length > 0 ? graphics!.carriers[x.graphics[0]!]! : null;
+      const lifted = !home.sheets
+        ? 0
+        : x.kind === "text"
+          ? (home.sheets.lines.get(x.lines[0]!) ?? 0)
+          : carrier
+            ? carrier.shapes.length > 0
+              ? (home.sheets.shapes.get(carrier.shapes[0]!) ?? 0)
+              : carrier.images.length > 0
+                ? (home.sheets.images.get(carrier.images[0]!) ?? 0)
+                : x.borne.length > 0
+                  ? (home.sheets.lines.get(x.borne[0]!) ?? 0)
+                  : 0
+            : 0;
       things[k] = {
         ...x,
         t0: x.t0 - by,
         t1: x.t1 - by,
         first: x.first ? { ...x.first, baseline: x.first.baseline - by } : null,
         heads: x.heads.map((h) => ({ ...h, baseline: h.baseline - by })),
-        clipDown: x.clipDown + by,
-        clipUp: Math.max(0, x.clipUp - by),
+        clipDown: x.clipDown + by - lifted,
+        clipUp: Math.max(0, x.clipUp - (by - lifted)),
         at: by,
       };
     });
@@ -789,15 +856,16 @@ export function flowBelow(
     const shape = page.text.shapes[index]!;
     const outline = pathOutline(graphics, index, shape.fill !== null);
     if (!outline) return [x];
-    // 頂点（行の向き・行送りの向き）。伸ばしてあるもの・送ってあるものは、元の位置に戻す
+    // 頂点（行の向き・行送りの向き）。伸ばしてあるもの・送ってあるものは、元の位置に戻す：運び手ごと送ってあれば
+    // （sent）、境目も一緒に動いている。境目より下の頂点は、伸ばした分（back.by：元の位置からの動き）だけ戻す
     const back = home?.stretched?.get(index);
-    const sent = back ? 0 : (x.at ?? 0);
+    const sent = x.at ?? 0;
     const s: number[] = [];
     const t: number[] = [];
     for (let k = 0; k + 1 < outline.points.length; k += 2) {
       const p = proj(outline.points[k]!, outline.points[k + 1]!);
       s.push(p[0]);
-      t.push(back && p[1] >= back.level ? p[1] - back.by : p[1] - sent);
+      t.push(back && p[1] - sent >= back.level ? p[1] - back.by : p[1] - sent);
     }
     const lower = t.map((v) => v >= level0);
     if (!lower.includes(true) || !lower.includes(false)) return [x];
@@ -811,8 +879,8 @@ export function flowBelow(
     const upperMost = Math.max(...t.filter((_, i) => !lower[i]));
     const lowerMost = Math.min(...t.filter((_, i) => lower[i]));
     const level = upperMost + Math.min(near / 2, (lowerMost - upperMost) / 2);
-    // 書き戻せること（re の四隅が、矩形のまま動かせる）
-    if (!stretchPath(graphics, index, { normal: n, level, by: 1 })) return [x];
+    // 書き戻せること（re の四隅が、矩形のまま動かせる）。経路は今の位置：境目も、運び手ごと動いている
+    if (!stretchPath(graphics, index, { normal: n, level: level + sent, by: 1 })) return [x];
     const half = shape.stroke !== null && shape.stroke.alpha > 0 ? shape.stroke.width / 2 : 0;
     const parts: Span[] = [];
     for (const [a, b] of outline.segments) {
@@ -838,7 +906,7 @@ export function flowBelow(
         stretch: { shape: index, level, top: x.t0 },
         parts,
         // 伸ばしてある長さ（下の部分の、元の位置から今の位置までの動き）
-        ...(back && back.by !== 0 ? { at: back.by } : {}),
+        ...(back ? { at: back.by } : {}),
         // 上へは、動かない頂点の手前まで（図形の中に収まる：窓の中で見える範囲は、増えない）
         clipUp: Math.max(0, lowerMost - upperMost - near),
       },
@@ -1158,11 +1226,14 @@ export interface LineMark {
 
 const ROMAN = /^[ivxlcdm]+$/i;
 
+/** 行の文の印：数（とローマ数字だけの行）を "0" に置き換えた文 */
+export function markText(l: EditableLine): string {
+  const t = l.line.text.trim();
+  return ROMAN.test(t) ? "0" : t.replace(/\d+/g, "0");
+}
+
 export function lineMarks(lines: readonly EditableLine[]): LineMark[] {
-  return lines.map((l) => {
-    const t = l.line.text.trim();
-    return { text: ROMAN.test(t) ? "0" : t.replace(/\d+/g, "0"), size: l.line.size, direction: l.direction, baseline: l.baseline, start: l.stops[0] ?? 0, end: l.stops[l.stops.length - 1] ?? 0 };
-  });
+  return lines.map((l) => ({ text: markText(l), size: l.line.size, direction: l.direction, baseline: l.baseline, start: l.stops[0] ?? 0, end: l.stops[l.stops.length - 1] ?? 0 }));
 }
 
 /**

@@ -5,7 +5,7 @@
 import { DocumentEditor, OutlineTable, PdfDocument, PdfError, caretPalette, loadPredefined, pageView, predefinedResources, sameViewLine, type CaretPalette, type EditableLine, type PageViewData } from "@pdf-editor/core";
 import { setOnMeasure, timed } from "../perf";
 import { lineKey, samePosition } from "./lines";
-import type { DocInfo, FromWorker, LocalFontInfo, SentView, ToWorker } from "./protocol";
+import type { DocInfo, FromWorker, LocalFontInfo, Rendered, SentView, ToWorker } from "./protocol";
 import { EditSession } from "./session";
 
 const scope = self as unknown as DedicatedWorkerGlobalScope;
@@ -57,13 +57,25 @@ function deliver(view: PageViewData, full = false): SentView {
   return { ...view, lines, version, base: before.version };
 }
 
-function info(d: PdfDocument): DocInfo {
-  let pages: DocInfo["pages"] = null;
+/**
+ * 文書の今のページ（ページ木の順）と、それぞれが、元のページの何枚目か。編集を始める前は、どれも元のページ。
+ * ページ木が読めなければ null
+ */
+function pagesOf(d: PdfDocument): DocInfo["pages"] {
   try {
-    pages = d.getPages().map((p) => ({ ref: p.ref ? { num: p.ref.num, gen: p.ref.gen } : null }));
+    const refs = d.getPages().map((p) => (p.ref ? { num: p.ref.num, gen: p.ref.gen } : null));
+    const sheets = session?.editor.documentPages();
+    // （編集器の数えたページと、ページ木のページは、同じ並び：編集器が、続きのページをページ木に足す）
+    if (sheets && sheets.length === refs.length) return refs.map((ref, i) => ({ ref, ...sheets[i]! }));
+    return refs.map((ref, page) => ({ ref, page, sheet: 0 }));
   } catch (e) {
     if (!(e instanceof PdfError)) throw e;
+    return null;
   }
+}
+
+function info(d: PdfDocument): DocInfo {
+  const pages = pagesOf(d);
   const security = d.security;
   return {
     version: d.version ?? null,
@@ -77,8 +89,8 @@ function info(d: PdfDocument): DocInfo {
 }
 
 /**
- * ページの今の写し（読めないページは null）。字は、映し（Snapshot.echo）で描く行と、キャレット（選択が1点）の行の
- * 字だけ：画面が字を使うのは映し（打った字を先に映す予測も：predict.ts）だけで、大きなページ（1万字）の字を編集の
+ * ページの今の写し（読めないページは null）。字は、映し（Snapshot.echo）で描く行と、キャレット（選択が1点）の行と、
+ * 字だけの続きのページの行の字だけ：画面が字を使うのは映し（打った字を先に映す予測も：predict.ts）だけで、大きなページ（1万字）の字を編集の
  * たびに送ると、受け取るだけで画面が固まる
  */
 function viewOf(index: number): PageViewData | null {
@@ -92,6 +104,14 @@ function viewOf(index: number): PageViewData | null {
   const only = fresh ? page.lines.flatMap((l, i) => (fresh.has(lineKey(l)) ? [i] : [])) : [];
   const caret = selection?.page === index && samePosition(selection.anchor, selection.focus) ? selection.focus.line : -1;
   if (caret >= 0 && !only.includes(caret)) only.push(caret);
+  // 字だけの続きのページ（ViewSheets.plain）の行：画面は、描き直しが届くまで、そのページを、行の字形から描く
+  const sheets = page.sheets();
+  if (sheets?.plain.some((x) => x)) {
+    const have = new Set(only);
+    sheets.lines.forEach((k, i) => {
+      if (k > 0 && sheets.plain[k] && !have.has(i)) only.push(i);
+    });
+  }
   const known = sent.get(index);
   // 同じ編集器の写しに、要る行の字が入っていれば、送り直さない
   if (known && known.editor === page && only.every((l) => known.lines.has(l))) return known.view;
@@ -283,7 +303,8 @@ scope.onmessage = (event: MessageEvent<ToWorker>) => {
     case "render": {
       try {
         const data = timed("rewrite", () => doc!.rewrite());
-        reply(m.id, { data, revision: session?.getSnapshot().revision ?? 0 }, [data.buffer]);
+        const rendered: Rendered = { data, revision: session?.getSnapshot().revision ?? 0, pages: pagesOf(doc!) };
+        reply(m.id, rendered, [data.buffer]);
       } catch (e) {
         // 書き出せない文書（カタログがないなど）は、描くものもない
         if (!(e instanceof PdfError)) throw e;

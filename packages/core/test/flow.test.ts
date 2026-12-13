@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { DocumentEditor, PdfDict, PdfDocument, PdfStream, lineText, type EditResult, type PageEditor, type PdfObject } from "../src";
 import { jointExceeds, jointShifts, type JointFlow, type JointTier } from "../src/edit/flow";
 import { PdfBuilder, enc } from "./helpers/build";
-import { COURIER, HELVETICA, contentOf, open, type Objects } from "./helpers/edit";
+import { COURIER, HELVETICA, contentOf, drawn, open, saved, type Objects } from "./helpers/edit";
 import { font as trueTypeFont, simple, type P } from "./helpers/truetype";
 
 /** 行を、行送り 12 で積む（1つのテキストオブジェクト。行ごとに Td） */
@@ -269,6 +269,25 @@ describe("sending what follows a paragraph", () => {
     expect(blanks()).toEqual([620]);
   });
 
+  it("sends the blank lines along inside a rectangle the whole page is clipped to", () => {
+    // ページの全体を矩形で切り抜いた文書（コーパスの pr12564）：空白だけの行（620）も、行と同じに、窓の中で運ぶ。
+    // 置いていくと、送った行（616）が、残った空白の所に来て1つの行に読まれ、送れない（行の増える編集が断られる）
+    const blank = "BT /F2 10 Tf 100 620 Td (   ) Tj ET";
+    const editor = open(`q 50 50 500 720 re W n ${body} ${stack(100, 640, NEXT)} ${blank} BT /F2 10 Tf 100 600 Td (Heading) Tj ET Q`);
+    const blanks = () => editor.page(0).text.chars.filter((c) => c.text === " " && round(c.matrix[4]) === 100).map((c) => round(c.matrix[5]));
+    const before = [contentOf(editor), ink(editor)];
+    expect(insert(editor, "qqqq.", ONE, 5)).toMatchObject({ changed: true, added: 1, overlap: false, sent: 12 });
+    expect([where(editor, "Second"), where(editor, "on here."), where(editor, "Heading")]).toEqual([[100, 628], [100, 616], [100, 588]]);
+    expect(blanks()).toEqual([608]);
+    expect(read(editor).slice(1)).toEqual([NEXT, ["Heading"]]);
+    expect(remove(editor, " rrrr", "uuuu")).toMatchObject({ changed: true, sent: -12 });
+    expect(blanks()).toEqual([620]);
+    expect([contentOf(editor), ink(editor)]).toEqual(before);
+    // 1字ずつ打っても、同じ
+    type(editor, "qqqq.", ONE, 5);
+    expect([where(editor, "Second"), where(editor, "Heading"), blanks()]).toEqual([[100, 628], [100, 588], [608]]);
+  });
+
   it("holds a row when the column beside the paragraph runs through it", () => {
     // 右の段（360〜）は、段落の横（700）から下（640）まで続く。その最後の行と同じ高さに、段落の下の項目（Label）と、
     // 段の向こうの値（value）：1つの行で、間に右の段の行がある。右の段は流れのものではないので、行も動かさない
@@ -325,32 +344,78 @@ describe("sending what follows a paragraph", () => {
     expect(where(editor, "Caption")).toEqual([100, 616]);
   });
 
-  it("does not send past the bottom of the page", () => {
+  it("carries what would pass the bottom of the body to a page added after the page", () => {
     const low = stack(100, 60, BODY.slice(0, 3));
     const editor = open(`${low} BT /F2 10 Tf 100 12 Td (Last line) Tj ET`);
-    // 最後の行（12）は、1行ぶん下がるとページの外
+    const bytes = editor.doc.save();
+    // 最後の行（12）は、1行ぶん下がると、本文の下の端（作者が使った深さ：10）を越える：続きのページへ（本文の上の端から）
     const r = insert(editor, "nnnn oo", " pppp qqqq rrrr ssss", 7);
-    expect(r).toMatchObject({ changed: true, added: 1, overlap: false, sent: 0, held: "page" });
-    expect(r.outside).toBeUndefined();
-    expect(r.moved).toBeUndefined();
-    expect(where(editor, "Last")).toEqual([100, 12]);
-    // 足した行（24）は、空いた所に収まっている。次の行（12）は、送れない最後の行に重なる：断って、理由を返す
-    // （ページをまたぐ流れができるまで。ユーザーの決定、2026-12-11）
-    refuses(editor, () => insert(editor, "ssss", " tttt uuuu vvvv wwww xxxx", 4), { overlap: true, held: "page" });
-    expect(where(editor, "Last")).toEqual([100, 12]);
-    // 断った後も、行が増えない編集・行が減る編集は、できる
-    expect(insert(editor, "ssss", " tt", 4)).toMatchObject({ changed: true, added: 0, overlap: false });
-    expect(remove(editor, "pppp", "tt")).toMatchObject({ changed: true, overlap: false });
-    expect(ink(editor)).toEqual(ink(open(`${low} BT /F2 10 Tf 100 12 Td (Last line) Tj ET`)));
+    expect(r).toMatchObject({ changed: true, added: 1, overlap: false, sheets: { before: 1, after: 2 } });
+    expect([r.held, r.outside, r.refused]).toEqual([undefined, undefined, undefined]);
+    // ページを分けた編集は、かたまり（moved）で言い表さない。動いた・ページの変わったものが字の行だけなら、画面は、
+    // 行ごとに消して描ける（scattered は付かない：test/spread.test.ts の「tells the screen what it can show at once」）
+    expect([r.moved, r.scattered]).toEqual([undefined, undefined]);
+    const top = ["60:aaaa bbbb cccc dddd eeee", "48:ffff gggg hhhh iiiiiii", "36:kkkk llll mmmm nnnn oo"];
+    expect(saved(editor)).toEqual([[...top, "24:pppp qqqq rrrr ssss"], ["60:Last line"]]);
+    // 編集器は、元のページを、縦に続く1枚として見せる：元のページの数は、変わらない
+    expect([editor.pageCount, editor.documentPages()]).toEqual([1, [{ page: 0, sheet: 0 }, { page: 0, sheet: 1 }]]);
+    expect(read(editor)).toEqual([[...BODY.slice(0, 2), "kkkk llll mmmm nnnn oo ", "pppp qqqq rrrr ssss"], ["Last line"]]);
+    // 次の行（12）は、最後の行が空けた所に入る：ページは、増えない
+    expect(insert(editor, "ssss", " tttt uuuu vvvv wwww xxxx", 4)).toMatchObject({ changed: true, added: 1, overlap: false, sheets: { before: 2, after: 2 } });
+    expect(saved(editor)).toEqual([[...top, "24:pppp qqqq rrrr ssss tttt", "12:uuuu vvvv wwww xxxx"], ["60:Last line"]]);
+    // 行が増えない編集・行が減る編集。足した行がなくなれば、続きのページもなくなり、文書は、元のバイト列に戻る
+    expect(insert(editor, "xxxx", " tt", 4)).toMatchObject({ changed: true, added: 0, overlap: false, sheets: { before: 2, after: 2 } });
+    const page = editor.page(0);
+    expect(page.edit(find(page, "oo", 2), find(page, "xxxx tt", 7), "")).toMatchObject({ changed: true, sheets: { before: 2, after: 1 } });
+    expect([editor.doc.getPages().length, editor.documentPages()]).toEqual([1, [{ page: 0, sheet: 0 }]]);
+    expect(editor.doc.save()).toEqual(bytes);
   });
 
-  it("refuses an edit whose added lines would leave the page", () => {
-    // ページの下の端の近くの段落（36・24）。下に続くものはない
-    const editor = open(stack(100, 36, BODY.slice(0, 2)));
+  it("continues a paragraph that grows past the body on pages added after its page", () => {
+    // ページの下の端の近くの段落（36・24）。下に続くものはない。本文は、作者が使った深さ（下の端 22）まで：足す行は、
+    // ページの下の余白へ入らずに、続きのページへ行く（本文の上の端から：1ページだけの文書では、このページの上の端）
+    const content = stack(100, 36, BODY.slice(0, 2));
+    const editor = open(content);
+    const bytes = editor.doc.save();
+    const one = insert(editor, "iiiiiii", " kkkk llll mmmm nnnn oo", 7);
+    expect(one).toMatchObject({ changed: true, added: 1, overlap: false, sent: 0, sheets: { before: 1, after: 2 } });
+    expect(one.outside).toBeUndefined();
+    const first = ["36:aaaa bbbb cccc dddd eeee", "24:ffff gggg hhhh iiiiiii kkkk"];
+    expect(saved(editor)).toEqual([first, ["36:llll mmmm nnnn oo"]]);
+    // 続きのページが埋まれば、もう1ページ
+    expect(insert(editor, "nnnn oo", " pppp qqqq rrrr ssss", 7)).toMatchObject({ changed: true, added: 1, sheets: { before: 2, after: 2 } });
+    expect(insert(editor, "ssss", " tttt uuuu vvvv wwww xxxx", 4)).toMatchObject({ changed: true, added: 1, sheets: { before: 2, after: 3 } });
+    expect(saved(editor)).toEqual([first, ["36:llll mmmm nnnn oo pppp qqqq", "24:rrrr ssss tttt uuuu vvvv"], ["36:wwww xxxx"]]);
+    expect(editor.doc.getPages().map((p) => editor.doc.resolve(p.dict.get("MediaBox")))).toEqual([[0, 0, 600, 800], [0, 0, 600, 800], [0, 0, 600, 800]]);
+    // 1字ずつ打っても、同じページに、同じ字が、同じ位置に
+    const typed = open(content);
+    const steps = type(typed, "iiiiiii", " kkkk llll mmmm nnnn oo pppp qqqq rrrr ssss tttt uuuu vvvv wwww xxxx", 7);
+    expect(steps.every((s) => s.changed)).toBe(true);
+    expect(drawn(typed)).toEqual(drawn(editor));
+    // 取り消すと、ページの数も戻る（すべて取り消せば、元のバイト列）。やり直すと、また増える
+    const after = drawn(editor);
+    expect(editor.undo()).toBe(true);
+    expect(saved(editor)).toEqual([first, ["36:llll mmmm nnnn oo pppp qqqq", "24:rrrr ssss"]]);
+    expect([editor.undo(), editor.undo(), editor.undo()]).toEqual([true, true, false]);
+    expect([editor.doc.getPages().length, editor.pageCount]).toEqual([1, 1]);
+    expect(editor.doc.save()).toEqual(bytes);
+    expect([editor.redo(), editor.redo(), editor.redo(), editor.redo()]).toEqual([true, true, true, false]);
+    expect(drawn(editor)).toEqual(after);
+    // 続きのページの行を直す：行が減れば、ページも減る
+    const page = editor.page(0);
+    expect(page.edit(find(page, "pppp"), find(page, "xxxx", 4), "")).toMatchObject({ changed: true, sheets: { before: 3, after: 2 } });
+    expect(saved(editor)).toEqual([first, ["36:llll mmmm nnnn oo"]]);
+  });
+
+  it("refuses an edit whose added lines would leave the page, when no page can be added after the page", () => {
+    // ページの下の端の近くの段落（36・24）。ページ木の中の場所が読めないページ（/Parent がない）：続きのページを
+    // 足せないので、流れは、ページの下の端で止まる
+    const editor = open(stack(100, 36, BODY.slice(0, 2)), {}, undefined, false);
+    expect(editor.page(0).paging()).toBeNull();
     // 1行ぶん（12）は、ページの中
     const one = insert(editor, "iiiiiii", " kkkk llll mmmm nnnn oo", 7);
     expect(one).toMatchObject({ changed: true, added: 1, overlap: false, sent: 0 });
-    expect(one.outside).toBeUndefined();
+    expect([one.outside, one.sheets]).toEqual([undefined, undefined]);
     // 次の行（0）は、下の端から出る：重なるものはないが、描いても切れる。断る
     refuses(editor, () => insert(editor, "nnnn oo", " pppp qqqq rrrr ssss", 7), { overlap: false, outside: true, held: "page" });
     // 1字ずつ打っても、行が増える字で断る（そこまでは入る）
@@ -363,6 +428,15 @@ describe("sending what follows a paragraph", () => {
     expect(read(editor).map((p) => p.map((l) => l.trimEnd()))).toEqual([["aaaa bbbb cccc dddd eeee", "ffff gggg hhhh iiiiiii kkkk", "llll mmmm nnnn ooX pppp"]]);
     expect(editor.undo()).toBe(true);
     expect(read(editor).map((p) => p.map((l) => l.trimEnd()))).toEqual([["aaaa bbbb cccc dddd eeee", "ffff gggg hhhh iiiiiii kkkk", "llll mmmm nnnn oo pppp"]]);
+    // 後ろに続く行も、ページの下の端より先へは送らない：足す行が、送れない行に重なるなら、断る
+    const low = stack(100, 60, BODY.slice(0, 3));
+    const held = open(`${low} BT /F2 10 Tf 100 12 Td (Last line) Tj ET`, {}, undefined, false);
+    const r = insert(held, "nnnn oo", " pppp qqqq rrrr ssss", 7);
+    expect(r).toMatchObject({ changed: true, added: 1, overlap: false, sent: 0, held: "page" });
+    expect([r.outside, r.moved]).toEqual([undefined, undefined]);
+    expect(where(held, "Last")).toEqual([100, 12]);
+    refuses(held, () => insert(held, "ssss", " tttt uuuu vvvv wwww xxxx", 4), { overlap: true, held: "page" });
+    expect(where(held, "Last")).toEqual([100, 12]);
   });
 
   it("stretches the frame drawn around a paragraph: its lower edge goes down with what follows", () => {
@@ -496,28 +570,43 @@ describe("sending what follows a paragraph", () => {
       b.obj(11, COURIER);
       for (let p = 0; p < count; p++) {
         b.obj(20 + 2 * p, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents ${21 + 2 * p} 0 R /Resources << /Font << /F1 10 0 R /F2 11 0 R >> >> >>`);
-        const text = p === 0 ? stack(100, 132, BODY) : stack(100, 700, ["Another page", "of the document."]);
-        // 柱の上の罫線（80.5）も、どのページにも同じ所に
-        b.stream(21 + 2 * p, "", enc(`${text} 0 w 100 80.5 m 500 80.5 l S BT /F2 10 Tf 100 72 Td (Report of the year) Tj 300 0 Td (Page ${p + 1}) Tj ET`));
+        const text = p === 0 ? stack(100, 332, BODY) : stack(100, 700, ["Another page", "of the document."]);
+        // 柱の上の罫線（280.5）も、どのページにも同じ所に
+        b.stream(21 + 2 * p, "", enc(`${text} 0 w 100 280.5 m 500 280.5 l S BT /F2 10 Tf 100 272 Td (Report of the year) Tj 300 0 Td (Page ${p + 1}) Tj ET`));
       }
       b.xrefTable(`<< /Size ${22 + 2 * count} /Root 1 0 R >>`);
       return new DocumentEditor(PdfDocument.load(b.bytes()));
     };
     const rule = (editor: DocumentEditor) => editor.page(0).text.shapes.map((x) => x.box.map(round));
-    // 1ページだけの文書：下の罫線（80.5）と行（72）は、後ろに続くもの
+    // 1ページだけの文書：下の罫線（280.5）と行（272）は、後ろに続くもの
     const single = pages(1);
     expect(insert(single, "qqqq.", ONE, 5)).toMatchObject({ changed: true, added: 1, overlap: false, sent: 12 });
-    expect([where(single, "Report"), where(single, "Page 1")]).toEqual([[100, 60], [400, 60]]);
-    expect(rule(single)).toEqual([[100, 68.5, 500, 68.5]]);
+    expect([where(single, "Report"), where(single, "Page 1")]).toEqual([[100, 260], [400, 260]]);
+    expect(rule(single)).toEqual([[100, 268.5, 500, 268.5]]);
     // 次のページにも同じ所にある：柱とページ番号と、その罫線。動かさない
     const editor = pages(2);
     expect(editor.page(0).pinned().size).toBe(2);
     expect(editor.page(0).pinnedGraphics(0).size).toBe(1);
     expect(insert(editor, "qqqq.", ONE, 5)).toMatchObject({ changed: true, added: 1, overlap: false, sent: 0 });
-    // 次の行は、柱の上の罫線に重なる：断る
-    refuses(editor, () => insert(editor, "uuuu", " vvvv wwww xxxx yyyy zzzz", 4), { overlap: true, held: "pinned" });
-    expect([where(editor, "Report"), where(editor, "Page 1")]).toEqual([[100, 72], [400, 72]]);
-    expect(rule(editor)).toEqual([[100, 80.5, 500, 80.5]]);
+    expect(saved(editor)[0]!.slice(3)).toEqual(["296:pppppp qqqq. rrrr ssss", "284:tttt uuuu", "272:Report of the yearPage 1"]);
+    // 次の行は、柱の上の罫線に重なる：本文は、そこまで。続きのページへ行く（本文の上の端：前後のページの、いちばん上
+    // から）。柱・ページ番号・罫線は、元のページに残り、続きのページにはない。後ろのページは、そのまま
+    const next = ["700:Another page", "688:of the document.", "272:Report of the yearPage 2"];
+    expect(insert(editor, "uuuu", " vvvv wwww xxxx yyyy zzzz", 4)).toMatchObject({ changed: true, added: 1, overlap: false, sent: 0, sheets: { before: 1, after: 2 } });
+    expect(saved(editor)).toEqual([
+      ["332:aaaa bbbb cccc dddd eeee", "320:ffff gggg hhhh iiiiiii", "308:kkkk llll mmmm nnnn oo", "296:pppppp qqqq. rrrr ssss", "284:tttt uuuu vvvv wwww xxxx", "272:Report of the yearPage 1"],
+      ["700:yyyy zzzz"],
+      next,
+    ]);
+    expect([where(editor, "Report"), where(editor, "Page 1")]).toEqual([[100, 272], [400, 272]]);
+    expect(rule(editor)).toEqual([[100, 280.5, 500, 280.5]]);
+    // 元のページの番号は、変わらない：2ページ目は、後ろのページ
+    expect([editor.pageCount, editor.documentPages()]).toEqual([2, [{ page: 0, sheet: 0 }, { page: 0, sheet: 1 }, { page: 1, sheet: 0 }]]);
+    expect(editor.page(1).lines.map((l) => lineText(l))).toEqual(["Another page", "of the document.", "Report of the year", "Page 2"]);
+    // 後ろのページを直しても、分けたページは、そのまま
+    expect(insert(editor, "Another", "Yet ", 0, 1)).toMatchObject({ changed: true });
+    expect(saved(editor)[1]).toEqual(["700:yyyy zzzz"]);
+    expect(saved(editor)[2]).toEqual(["700:Yet Another page", ...next.slice(1)]);
   });
 
   it("reads what follows where it was before it was sent, whatever it comes to stand beside", () => {
@@ -1295,9 +1384,10 @@ describe("the flows of a page, decided together", () => {
 
   it("keeps what a paragraph has sent while another paragraph is edited", () => {
     // 下の行（640）は、送った先（628）で、隣の段の行と同じ高さに並ぶ。ほかの段落を直しても、流れの覚えは残る：
-    // 消せば、送ったものだけが、元の位置に戻る（今の配置から読み直すと、隣の段の行まで引き上げる）
+    // 消せば、送ったものだけが、元の位置に戻る（今の配置から読み直すと、隣の段の行まで引き上げる）。ほかの段落
+    // （Elsewhere）は、1字入れても折り返さない長さ（ページの行が使っている幅の内）
     for (const x of [262, 300]) {
-      const editor = open(`${body} BT /F2 10 Tf 100 640 Td (Left note is quite long) Tj ET BT /F2 10 Tf ${x} 628 Td (Right) Tj 0 -12 Td (column) Tj ET BT /F2 10 Tf 400 400 Td (Elsewhere on the page) Tj ET`);
+      const editor = open(`${body} BT /F2 10 Tf 100 640 Td (Left note is quite long) Tj ET BT /F2 10 Tf ${x} 628 Td (Right) Tj 0 -12 Td (column) Tj ET BT /F2 10 Tf 400 400 Td (Elsewhere here) Tj ET`);
       const before = ink(editor);
       expect(insert(editor, "qqqq.", ONE, 5)).toMatchObject({ changed: true, sent: 12 });
       expect(insert(editor, "Elsewhere", "X")).toMatchObject({ changed: true, sent: 0 });
@@ -1426,5 +1516,55 @@ describe("the flows of a page, decided together", () => {
     expect(r).toMatchObject({ changed: true, sent: 0 });
     expect(r.scattered).toBeUndefined();
     expect([where(editor, "Second")[1], where(editor, "wrap")[1], where(editor, "Caption")[1]]).toEqual([628, 604, 592]);
+  });
+
+  it("takes how far a paragraph over two columns is carried from the column it ends in", () => {
+    // 2つの欄（左 100〜、右 300〜）。B は、左の欄の下から、右の欄の上へ続く段落。A（左の欄の上）が伸びると、B の
+    // 左の欄の行は送られるが、B の終わり（右の欄）は動かない：B が伸びたとき、後ろに続く行は、B の伸びた分だけ動く
+    // （B の行の多くが送られていても、流れの始まりは、段落の終わりの欄）
+    const content = `${stack(100, 72, ["Alpha beta gamma delta", "epsilon zeta."])} ${stack(100, 36, ["The paragraph that runs", "over two columns and its"])} ${stack(300, 72, ["second part is over here", "in the next column."])} BT /F2 10 Tf 300 36 Td (After the paragraph.) Tj ET`;
+    const growA = (e: DocumentEditor) => insert(e, "zeta.", " eta theta iota kappa", 5);
+    const growB = (e: DocumentEditor) => insert(e, "column.", " and more words go here", 7);
+    const [ab, ba, a, b] = [open(content), open(content), open(content), open(content)];
+    expect(ab.page(0).paragraphs.map((p) => p.length)).toEqual([2, 4, 1]);
+    expect(growA(ab)).toMatchObject({ changed: true, added: 1, sent: 12 });
+    expect([where(ab, "runs")[1], where(ab, "its")[1], where(ab, "second")[1], where(ab, "After")[1]]).toEqual([24, 12, 72, 36]);
+    expect(growB(ab)).toMatchObject({ changed: true, added: 1, sent: 12 });
+    expect([where(ab, "runs")[1], where(ab, "second")[1], where(ab, "more")[1], where(ab, "After")[1]]).toEqual([24, 72, 48, 24]);
+    // 直す順によらない。片方を戻せば、もう片方だけを直したページ
+    growB(ba);
+    growA(ba);
+    expect(drawn(ba)).toEqual(drawn(ab));
+    growA(a);
+    growB(b);
+    expect(remove(ab, " eta", "kappa")).toMatchObject({ changed: true });
+    expect(drawn(ab)).toEqual(drawn(b));
+    expect(ba.page(0).edit(find(ba.page(0), "column.", 7), find(ba.page(0), "go here", 7), "")).toMatchObject({ changed: true });
+    expect(drawn(ba)).toEqual(drawn(a));
+  });
+
+  it("sends a frame that a paragraph above it carries and a paragraph in it stretches, whichever was edited first", () => {
+    // A（枠の上）と、枠の中の B。A が伸びると、枠は丸ごと送られる。B が伸びると、枠は、B より下だけが伸びる。両方なら、
+    // 枠の上の辺は A の分だけ、下の辺は A と B の分だけ動く（伸びた長さは、下の部分の動き − 枠ごとの動き）
+    const content = `${stack(100, 700, ["aaaa bbbb cccc dddd eeee", "ffff gggg."])} 90 500 170 100 re S ${stack(100, 580, ["kkkk llll mmmm nnnn oooo", "pppp qqqq."])} BT /F2 10 Tf 100 520 Td (inside the frame) Tj ET BT /F2 10 Tf 100 480 Td (outside the frame) Tj ET`;
+    const growA = (e: DocumentEditor) => insert(e, "gggg.", " hhhh iiii jjjj xxxx", 5);
+    const growB = (e: DocumentEditor) => insert(e, "qqqq.", " rrrr ssss tttt uuuu", 5);
+    const frame = (e: DocumentEditor) => e.page(0).text.shapes[0]!.box.map(round);
+    const [ab, ba, a, b] = [open(content), open(content), open(content), open(content)];
+    expect(growA(a)).toMatchObject({ changed: true, added: 1, sent: 12 });
+    expect([frame(a), where(a, "inside")[1], where(a, "outside")[1]]).toEqual([[90, 488, 260, 588], 508, 468]);
+    expect(growB(b)).toMatchObject({ changed: true, added: 1 });
+    expect([frame(b), where(b, "inside")[1], where(b, "outside")[1]]).toEqual([[90, 494, 260, 600], 508, 474]);
+    growA(ab);
+    expect(growB(ab)).toMatchObject({ changed: true, added: 1 });
+    expect([frame(ab), where(ab, "kkkk")[1], where(ab, "inside")[1], where(ab, "outside")[1]]).toEqual([[90, 482, 260, 588], 568, 496, 462]);
+    growB(ba);
+    expect(growA(ba)).toMatchObject({ changed: true, added: 1 });
+    expect([frame(ba), drawn(ba)]).toEqual([frame(ab), drawn(ab)]);
+    // 片方を戻せば、もう片方だけを直したページ
+    expect(remove(ab, " hhhh", "xxxx")).toMatchObject({ changed: true });
+    expect([frame(ab), drawn(ab)]).toEqual([frame(b), drawn(b)]);
+    expect(remove(ba, " rrrr", "uuuu")).toMatchObject({ changed: true });
+    expect([frame(ba), drawn(ba)]).toEqual([frame(a), drawn(a)]);
   });
 });

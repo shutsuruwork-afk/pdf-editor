@@ -11,6 +11,8 @@ import type { Box } from "../text/extract";
 export interface PlacedAnnotation {
   /** 注釈の辞書の参照（/Annots に直接置かれた辞書は null：置き換えられない） */
   readonly ref: PdfRef | null;
+  /** /Annots の並びの中の番号（ページごとの写しを作るときに、並びから外す・残すのに使う） */
+  readonly item: number;
   readonly subtype: string;
   /** /Rect（ユーザー空間） */
   readonly box: Box;
@@ -79,7 +81,7 @@ export function pageAnnotations(doc: PdfDocument, page: PdfDict): PlacedAnnotati
   if (!Array.isArray(annots)) return [];
   const out: PlacedAnnotation[] = [];
   const seen = new Set<string>();
-  for (const item of annots) {
+  for (const [at, item] of annots.entries()) {
     const annot = doc.resolve(item);
     if (!(annot instanceof PdfDict)) continue;
     if (item instanceof PdfRef) {
@@ -106,7 +108,7 @@ export function pageAnnotations(doc: PdfDocument, page: PdfDict): PlacedAnnotati
     const flat = annot.get("QuadPoints") === undefined ? null : pairs(doc, annot.get("QuadPoints"));
     const quads = flat && flat.length > 0 && flat.length % 8 === 0 ? Array.from({ length: flat.length / 8 }, (_, q) => flat.slice(8 * q, 8 * q + 8)) : null;
     const style = `${subtype} ${subtype === "Link" ? `${canonical(doc, annot.get("A"), 4)} ${canonical(doc, annot.get("Dest"), 4)}` : canonical(doc, annot.get("C"), 2)}`;
-    out.push({ ref: item instanceof PdfRef ? item : null, subtype, box, movable, visible, drawn, quads, style });
+    out.push({ ref: item instanceof PdfRef ? item : null, item: at, subtype, box, movable, visible, drawn, quads, style });
   }
   return out;
 }

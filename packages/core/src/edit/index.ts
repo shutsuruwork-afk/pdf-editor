@@ -11,3 +11,4 @@ export * from "./sources";
 export * from "./view";
 export * from "./kerning";
 export * from "./script";
+export * from "./sheets";

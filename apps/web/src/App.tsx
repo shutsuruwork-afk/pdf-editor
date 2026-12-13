@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { DocWorker, type SessionClient } from "./edit/client";
 import { PageOverlay } from "./edit/PageOverlay";
-import type { DocInfo } from "./edit/protocol";
+import type { DocInfo, Rendered } from "./edit/protocol";
 import type { Snapshot } from "./edit/session";
 import { canChooseDestination, canPickFile, pickFile, saveFile, type SaveHandle } from "./save";
 import { PdfView, type PageGeometry } from "./view/PdfView";
@@ -154,11 +154,11 @@ const SIMILAR_KEY = "pdf-editor.similar";
 /** 即時の映しがあるときに、最後の編集から描き直しまで待つ時間（ms） */
 const ECHO_WAIT = 350;
 
-const IDLE: Snapshot = { revision: 0, selection: null, ghost: null, notice: null, canUndo: false, canRedo: false, dirty: false, echo: null };
+const IDLE: Snapshot = { revision: 0, selection: null, ghost: null, notice: null, canUndo: false, canRedo: false, dirty: false, echo: null, divided: [] };
 const noSubscription = () => () => {};
 const idle = () => IDLE;
 
-type View = { data: Uint8Array; revision: number } | { error: string };
+type View = Rendered | { error: string };
 
 /** 画面に描くバイト列：保存と同じ、前の版を残さない書き直し（見えているもの＝保存されるもの）。worker が書き出す */
 async function render(worker: DocWorker): Promise<View> {
@@ -198,7 +198,7 @@ function Workspace({ worker, info, password, name, source, onDirty }: { worker: 
   }, [worker]);
 
   const snap = useSyncExternalStore(session?.subscribe ?? noSubscription, session?.getSnapshot ?? idle);
-  const pages = useMemo(() => info.pages ?? [], [info]);
+
 
   // 最初の版はすぐに描く。編集のあとは、書き直しにかかる時間だけ打鍵が止まるのを待って描き直す
   // （小さな文書では毎回すぐ、大きな文書では打ち終えてから）。描くのは、届いた中でいちばん新しい版
@@ -235,6 +235,8 @@ function Workspace({ worker, info, password, name, source, onDirty }: { worker: 
     return () => clearTimeout(timer);
   }, [worker, show, snap.revision, echoing, predicted]);
   const view = latest;
+  // ページの並びは、描くバイト列と一緒に届いたもの（編集で、続きのページが増え・減りする）
+  const pages = useMemo(() => (latest && !("error" in latest) ? latest.pages : null) ?? info.pages ?? [], [latest, info]);
 
   useEffect(() => {
     onDirty(snap.dirty);
@@ -304,7 +306,7 @@ function Workspace({ worker, info, password, name, source, onDirty }: { worker: 
   }, [snap.notice]);
   const notice = snap.notice && snap.notice.id !== dismissed ? snap.notice : null;
 
-  const overlay = useCallback((page: number, geometry: PageGeometry) => (session ? <PageOverlay session={session} page={page} geometry={geometry} /> : null), [session]);
+  const overlay = useCallback((page: number, sheet: number, geometry: PageGeometry) => (session ? <PageOverlay session={session} page={page} sheet={sheet} geometry={geometry} /> : null), [session]);
   // 道具を押しても、入力のフォーカス（キャレット）を奪わない
   const keepFocus = (e: React.MouseEvent) => e.preventDefault();
 
@@ -354,7 +356,7 @@ function Workspace({ worker, info, password, name, source, onDirty }: { worker: 
               </p>
             )}
           </div>
-          <PdfView data={view.data} password={password} pages={pages} source={worker} revision={view.revision} overlay={session ? overlay : undefined} focus={snap.selection?.page ?? null} />
+          <PdfView data={view.data} password={password} pages={pages} source={worker} revision={view.revision} ahead={session ? snap.divided : undefined} overlay={session ? overlay : undefined} focus={snap.selection?.page ?? null} />
         </>
       )}
     </main>
