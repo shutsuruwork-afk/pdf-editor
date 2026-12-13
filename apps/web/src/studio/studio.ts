@@ -1,5 +1,5 @@
 import type {
-  AuthorBatch, AuthorBlock, AuthorBox, AuthorDiff, AuthorIssue, AuthorOperation, NamedBlock,
+  AuthorBatch, AuthorBlock, AuthorBox, AuthorDiff, AuthorIssue, AuthorMatch, AuthorOperation, NamedBlock,
 } from "@pdf-editor/core";
 import { StudioClient } from "./client";
 import {
@@ -27,6 +27,7 @@ export interface View {
   selected: string[];
   range?: Extract<Scope, { kind: "range" }>;
   area?: AuthorBox;
+  focus?: AuthorMatch;
   newKind?: Kind;
   panel: Panel;
   editEpoch: number;
@@ -92,7 +93,13 @@ export class Studio {
   };
   private set(change: Partial<View>) {
     if (this.disposed) return;
-    this.state = { ...this.state, ...change };
+    const old=this.state;
+    this.state = { ...old, ...change };
+    // A previously painted ticket is not proof that a remounted canvas is
+    // visible. Keep paint credit only while viewing the exact same sheet.
+    if (shown(old)?.revision!==shown(this.state)?.revision || old.page!==this.state.page) {
+      this.state.rendered=undefined;
+    }
     for (const listener of this.listeners) listener();
   }
 
@@ -141,7 +148,7 @@ export class Studio {
     const s = this.state;
     if (s.busy || s.pending || !s.current || (s.draft && !confirm("反映していない入力を破棄しますか？"))) return false;
     this.clearAccess();
-    this.set({draft:false, grant:undefined, editEpoch:s.editEpoch+1, range:undefined, issue:undefined, status:undefined, marking:false});
+    this.set({draft:false, grant:undefined, editEpoch:s.editEpoch+1, focus:undefined, range:undefined, issue:undefined, status:undefined, marking:false});
     return true;
   }
   /** Revoke synchronously even while an input method is composing text. */
@@ -167,12 +174,20 @@ export class Studio {
     const s = this.state;
     if (key === viewKey(shown(s)?.revision ?? "",s.page)) this.set({rendered:key});
   }
-  select(id: string, multi = false, open = true) {
+  select(id: string, multi = false, open = true, focus?: AuthorMatch) {
     if (!this.resetInput()) return;
     const { selected, current, page } = this.state;
     const ids = multi ? (selected.includes(id) ? selected.filter(n => n!==id) : [...selected,id]) : [id];
+    const fields=id.startsWith("@");
+    const part=focus && !multi ? current!.layout.parts.find(p=>p.id===id) : undefined;
+    const row=part?.kind==="table" ? focus?.key.split("/")[0] : undefined;
+    const hit=row ? part?.fragments.find(f=>f.rows?.includes(row)) : undefined;
+    if (fields) {
+      this.set({focus,area:undefined,newKind:undefined,panel:"page",drawer:"inspector"});
+      return;
+    }
     this.set({
-      page:location(current!, id, page), area:undefined, selected:ids, newKind:undefined,
+      focus:multi?undefined:focus, page:hit?.page ?? location(current!, id, page), area:undefined, selected:ids, newKind:undefined,
       panel:multi ? "assistant" : "write", drawer:open ? "inspector" : this.state.drawer,
     });
   }
@@ -189,9 +204,18 @@ export class Studio {
     if (!this.resetInput()) return;
     this.set({area:undefined, selected:[], marking:true, newKind:undefined, drawer:null});
   }
-  rectangle(area: AuthorBox) {
-    if (!this.state.marking || !this.resetInput()) return;
-    this.set({area, selected:[], marking:false, newKind:undefined, panel:"assistant", drawer:"inspector"});
+  rectangle(area: AuthorBox, typed = false) {
+    const doc=this.state.current;
+    if (!doc||!this.state.marking&&!typed) return;
+    const {width,height}=doc.layout.sheet;
+    if (!Number.isInteger(area.page) || area.page<1 || area.page>doc.layout.pages ||
+        ![area.x,area.y,area.width,area.height].every(Number.isFinite) ||
+        area.x<0 || area.y<0 || area.width<10 || area.height<9 || area.x+area.width>width || area.y+area.height>height) {
+      this.warn(problem("指定枠が小さすぎるか、用紙からはみ出します。","area","左上からの距離と幅・高さを確認してください。"));
+      return;
+    }
+    if (!this.resetInput()) return;
+    this.set({area, page:area.page, selected:[], marking:false, newKind:undefined, panel:"assistant", drawer:"inspector"});
   }
   selectText(id: string, from: number, to: number) {
     if (this.state.draft || !this.resetInput()) return;
@@ -214,7 +238,7 @@ export class Studio {
     const target = next.diff.pages.find(n => n <= next.layout.pages);
     this.set({
       pending:{next,batch,source,previousPage:page},
-      drawer:"inspector", before:false,page: target ?? Math.min(page,next.layout.pages), rendered:undefined,
+      drawer:"inspector", before:false,page: target ?? Math.min(page,next.layout.pages),
     });
   }
   compare(before: boolean) {
@@ -226,13 +250,19 @@ export class Studio {
     const {page,selected,editEpoch} = this.state;
     const diff = p?.next.diff;
     const id = diff?.inserted.at(-1) ?? diff?.changed[0] ?? selected[0];
-    const focus = current.model.blocks.find(b => b.id===id)?.id;
+    const at = this.state.current!.model.blocks.findIndex(b => b.id===id);
+    // Undoing an insertion (or deleting the current block) removes the
+    // selected ID. Keep the inspector on a surviving neighbour, not on an
+    // empty new paragraph that looks like the restored text was erased.
+    const blocks = current.model.blocks;
+    const focus = blocks.find(b => b.id===id)?.id ??
+      blocks[Math.min(blocks.length-1,Math.max(0,at))]?.id;
     this.clearAccess();
     this.set({
       current, pending:undefined, grant:undefined, issue:undefined, changed:true,
       previous: p ? {from:this.state.current!.model,diff:p.next.diff,source:p.source} : undefined,
       selected:focus ? [focus] : [], page:location(current,focus,diff?.pages[0] ?? page),
-      range:undefined, area:undefined, newKind: current.model.blocks.length ? undefined : "paragraph",
+      focus:undefined, range:undefined, area:undefined, newKind: current.model.blocks.length ? undefined : "paragraph",
       draft:false, before:false, drawer:null, panel:"write", receipt:undefined, editEpoch:editEpoch+1,
       status:p ? (p.source==="agent" ? "提案を一括反映しました。" : "反映しました。") : "履歴を反映しました。",
     });

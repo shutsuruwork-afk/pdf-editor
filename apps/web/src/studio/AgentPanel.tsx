@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { schema, share, type Grant, type Scope } from "./grant";
-import { Field, Tick, type Props } from "./Fields";
+import { Field, Scalar, Tick, type Props } from "./Fields";
 import { Icon, Tool } from "./Icon";
 import { problem } from "./protocol";
 
@@ -86,6 +86,29 @@ function Active({studio,s,g}:{g:Grant}&Props) {
   </div>;
 }
 
+function Coordinates({studio,s}:Props){
+  const {width,height,margin}=s.current!.layout.sheet;
+  const [box,setBox]=useState(s.area??{
+    x:margin[3],y:margin[0],page:s.page,width:Math.floor(width-margin[1]-margin[3]),
+    height:Math.floor((height-margin[0]-margin[2])/4),
+  });
+  return <details className="folio-more">
+    <summary>数値で枠を指定する</summary>
+    <form className="folio-fields" onSubmit={e=>{ e.preventDefault();studio.rectangle(box,true); }}>
+      <small>用紙の左上からの距離です。用紙は {width} × {height} pt です。</small>
+      <Scalar label="対象ページ" unit="ページ" step={1} min={1} max={s.current!.layout.pages}
+        value={box.page} change={page=>setBox({...box,page})}/>
+      <div className="folio-two">
+        <Scalar label="左から" max={width} value={box.x} change={x=>setBox({...box,x})}/>
+        <Scalar label="上から" max={height} value={box.y} change={y=>setBox({...box,y})}/>
+        <Scalar label="枠の幅" min={10} max={width} value={box.width} change={width=>setBox({...box,width})}/>
+        <Scalar label="枠の高さ" min={9} max={height} value={box.height} change={height=>setBox({...box,height})}/>
+      </div>
+      <Tool type="submit" icon="focus" disabled={!!s.busy}>この枠を選ぶ</Tool>
+    </form>
+  </details>;
+}
+
 function Request({studio,s}:Props){
   const [full,setFull]=useState(false);
   const [direct,setDirect]=useState(false);
@@ -118,7 +141,7 @@ function Request({studio,s}:Props){
         {scope.kind==="selection"&&<ul>{scope.ids.slice(0,8).map(id=>
           <li key={id}>{current.layout.parts.find(p=>p.id===id)?.preview || id}</li>)}
           {scope.ids.length>8&&<li>ほか{scope.ids.length-8}件</li>}</ul>}
-        {scope.kind==="area"&&<p>{Math.round(scope.box.width)} × {Math.round(scope.box.height)} pt</p>}
+        {scope.kind==="area"&&<p>{scope.box.width} × {scope.box.height} pt</p>}
         <p>{note(scope)}</p>
         <details><summary>渡す内容を確認</summary>
           <pre>{expose}</pre><small>このほか、文書の版・依頼番号・有効期限・反映方法を付けます。</small>
@@ -126,6 +149,7 @@ function Request({studio,s}:Props){
       </div>
     </>}
     <Tool icon="mark" disabled={!!s.busy} onClick={()=>studio.mark()}>用紙に枠を描いて指定</Tool>
+    <Coordinates key={s.page} studio={studio} s={s}/>
     <fieldset className="folio-mode"><legend>受け取り方</legend>
       <label><input type="radio" name="method" checked={!direct} onChange={()=>{setDirect(false);confirmDirect(false);}}/>
         <span><b>下見してから反映</b><small>差分を確認して自分で採用</small></span></label>

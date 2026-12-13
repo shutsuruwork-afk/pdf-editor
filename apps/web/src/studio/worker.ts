@@ -74,7 +74,7 @@ async function handle(msg: Command): Promise<unknown> {
   if ("base" in msg.body && s.revision !== msg.body.base) return stale();
   switch (msg.kind) {
     case "find":
-      return value(s.find(msg.body.query)).map(p => p.id);
+      return value(s.findDetails(msg.body.query));
     case "preview": {
       pending = undefined;
       const { batch, attachment } = msg.body;

@@ -1,5 +1,5 @@
 import type {
-  AuthorBatch, AuthorDraft, AuthorIssue, AuthorModel, AuthorPart, AuthorPreview, AuthorRevision, TypeStyle,
+  AuthorBatch, AuthorDraft, AuthorIssue, AuthorModel, AuthorMatch, AuthorPart, AuthorPreview, AuthorRevision, TypeStyle,
 } from "@pdf-editor/core";
 
 export type StudioInput =
@@ -21,7 +21,7 @@ export interface Candidate extends AuthorPreview {
 export type Visible = Snapshot | Candidate;
 export interface Job {
   start: [StudioInput, Snapshot];
-  find: [{ base: string; query: string }, string[]];
+  find: [{ base: string; query: string }, AuthorMatch[]];
   preview: [{ batch: AuthorBatch; attachment?: { id: string; file: File } }, Candidate];
   commit: [{ base: string; ticket: number; acknowledge: boolean }, Snapshot];
   cancel: [{ ticket: number }, void];

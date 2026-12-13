@@ -1,8 +1,28 @@
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode, type RefObject } from "react";
+import type { AuthorMatch } from "@pdf-editor/core";
 import { Tool } from "./Icon";
 import type { Studio, View } from "./studio";
 
 export type Props={ studio:Studio; s:View };
+// The inspector may have just switched from an outline drawer. Select only
+// after its scroll and focus restoration; never interpolate IDs into CSS.
+export function useHit(ref:RefObject<HTMLFormElement|null>,match?:AuthorMatch,shift=0){
+  useEffect(()=>{
+    if (!match) return;
+    const frame=requestAnimationFrame(()=>{
+      const box=ref.current;
+      if (!box || !box.getClientRects().length) return;
+      const key=match.id.startsWith("@") ? match.id : match.key;
+      const input=Array.from(box.querySelectorAll<HTMLInputElement|HTMLTextAreaElement>("[data-match]"))
+        .find(node=>node.dataset.match===key);
+      if (!input) return;
+      input.focus({preventScroll:true});
+      input.setSelectionRange(match.offset+shift,match.offset+shift+match.length);
+      input.scrollIntoView({block:"center",inline:"nearest"});
+    });
+    return ()=>cancelAnimationFrame(frame);
+  },[match,ref]);
+}
 export function Field({label,children,note}: {label:string;children:ReactNode;note?:string}) {
   return <label className="folio-field"><span>{label}{note&&<small>{note}</small>}</span>{children}</label>;
 }
