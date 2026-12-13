@@ -327,3 +327,21 @@ describe("mergePdfs", () => {
     expect(() => mergePdfs([])).toThrow(PdfError);
   });
 });
+
+it("scope of the source color condition does not expand to the whole merged file", () => {
+  const rgb = sample("/OutputIntents [<< /S /GTS_PDFA1 /OutputConditionIdentifier (sRGB) >>]");
+  const cmyk = sample("/OutputIntents [<< /S /GTS_PDFX /OutputConditionIdentifier (Print) >>]");
+  for (const docs of [[sample(), rgb], [rgb, sample()]]) {
+    const out = reopened(mergePdfs(docs));
+    expect(out.catalog!.get("OutputIntents")).toBeUndefined();
+    const pages = out.getPages();
+    for (let i = 0; i < pages.length; i++) {
+      expect(!!pages[i]!.dict.get("OutputIntents")).toBe(docs[Math.floor(i / 3)] === rgb);
+    }
+  }
+  for (const docs of [[cmyk, rgb], [rgb, cmyk]]) {
+    const out = reopened(mergePdfs(docs));
+    expect(D(out, A(out, out.catalog!.get("OutputIntents"))[0]).get("S")).toEqual(new PdfName("GTS_PDFX"));
+    expect(out.getPages().every(p => p.dict.get("OutputIntents") !== undefined)).toBe(true);
+  }
+});

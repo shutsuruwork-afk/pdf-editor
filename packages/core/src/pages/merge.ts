@@ -3,7 +3,7 @@ import type { PdfDocument } from "../document";
 import { PdfError } from "../errors";
 import { PdfDict, PdfName } from "../objects";
 import { annotations, fields } from "./annotations";
-import { combineLayers, combineNames, combineStructure } from "./catalog";
+import { combineLayers, combineNames, combineStructure, outputIntents } from "./catalog";
 import { changed, dict, input, name, write, type PageOperationOptions } from "./common";
 import { combineForms } from "./forms";
 import { importDocument } from "./import";
@@ -46,6 +46,8 @@ export function mergePdfs(documents: readonly PdfDocument[], options: PageOperat
     const catalogs = parts.map(p => p.catalog);
     // §7.7.2：後の文書がより新しい仕様に依存する場合、カタログの /Version で引き上げる。
     const versions = sources.flatMap(({ doc, catalog }) => [doc.version, name(doc, catalog.get("Version"))]);
+    const intents = outputIntents(out, catalogs);
+    if (intents.perPage) versions.push("2.0");
     const version = versions.filter((v): v is string => !!v && /^[12]\.\d$/.test(v)).sort().at(-1);
     const tags = combineStructure(out, catalogs, keys);
     const catalog = changed(catalogs[0]!, {
@@ -54,8 +56,15 @@ export function mergePdfs(documents: readonly PdfDocument[], options: PageOperat
       StructTreeRoot: tags,
       MarkInfo: tags ? changed(new PdfDict(), { Marked: catalogs.every(c => !!c.get("StructTreeRoot")) }) : undefined,
       Version: version && version !== out.version ? new PdfName(version) : undefined,
-      Perms: undefined,
+      Perms: undefined, OutputIntents: intents.global,
     });
-    install({ ...first, catalog }, parts.flatMap(p => p.pages));
+    const order = parts.flatMap(part => {
+      const intent = part.catalog.get("OutputIntents");
+      if (!intent) return part.pages;
+      return part.pages.map(page => ({
+        ...page, dict: changed(page.dict, { OutputIntents: page.dict.get("OutputIntents") ?? intent }),
+      }));
+    });
+    install({ ...first, catalog }, order);
   });
 }

@@ -121,3 +121,15 @@ export function combineStructure(doc: PdfDocument, catalogs: PdfDict[], keys: Ma
   doc.setObject(root, tree);
   return root;
 }
+
+/**
+ * §14.11.5：結合前は文書全体の出力条件だったものを、その文書から来たページの指定にする。
+ * 何も指定していなかったページに、他の文書の色変換を適用しない。すべてが出力条件を持つときは、
+ * ページ単位の指定に対応しない読み手のため、印刷条件（PDF/X）を優先して既定値も残す。
+ */
+export function outputIntents(doc: PdfDocument, catalogs: PdfDict[]) {
+  const intents = catalogs.map(c => c.get("OutputIntents"));
+  const common = intents.every(x => array(doc, x).length > 0);
+  const print = intents.find(x => array(doc, x).some(i => name(doc, dict(doc, i)?.get("S")) === "GTS_PDFX"));
+  return { global: common ? print ?? intents[0] : undefined, perPage: intents.some(Boolean) };
+}
