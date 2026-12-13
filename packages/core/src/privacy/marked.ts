@@ -44,7 +44,7 @@ function unknown(scan: Scan, item: PdfObject, site: RemovalLocation): void {
 }
 
 export function marked(scan: Scan, page: number, execution: TextExecution, data: Uint8Array,
-  ops: readonly ContentOp[], changes: Changes): ContentEdit[] {
+  ops: readonly ContentOp[], changes: Changes, reliable: boolean): ContentEdit[] {
   const edits: ContentEdit[] = [];
   const site: RemovalLocation = { area: "marked-content", page, object: execution.form?.num ?? scan.pages[page]!.ref?.num };
   comments(scan, data, ops, { ...site, area: "other" });
@@ -62,7 +62,7 @@ export function marked(scan: Scan, page: number, execution: TextExecution, data:
       const resources = dictionary(scan.doc, execution.resources?.get("Properties"));
       const named = dictionary(scan.doc, resources?.get(props.name));
       if (!named) scan.report.add("unreadable", site);
-      else for (const key of labels) scan.field(named, key, site, execution.fromAnnotation ? "review" : "remove");
+      else for (const key of labels) scan.field(named, key, site, !reliable || execution.fromAnnotation ? "review" : "remove");
       continue;
     }
     if (!(props instanceof PdfDict)) {

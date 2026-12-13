@@ -5,6 +5,7 @@ import type { PdfDocument } from "../document";
 import { originalGlyphs, patchContent, type PlacedGlyph } from "../edit/patch";
 import { PdfError } from "../errors";
 import { PdfStream } from "../objects";
+import { forbidsEditing } from "../font/license";
 import { TextExtractor, type PageText, type TextRun } from "../text/extract";
 import type { Scan } from "./graph";
 import { layers, type Changes } from "./layers";
@@ -63,8 +64,13 @@ export function content(scan: Scan): void {
         const ops = parseContent(data);
         const group = runs.get(index) ?? [];
         const change = changes[index]!;
-        const edits = marked(scan, page, execution, data, ops, change);
+        const edits = marked(scan, page, execution, data, ops, change, reliable);
         if (!change.sites.length) continue;
+        // 書体の利用制限は OCR 層でも守る。後ろの字を置き直す場合も含め、制限があれば命令列を変えない。
+        if (change.omit.size && group.some(r => forbidsEditing(r.font.permission))) {
+          for (const site of change.sites) scan.report.add("permission", site);
+          continue;
+        }
         if (!reliable || execution.fromAnnotation || group.some(r => r.font.problems.length)) {
           for (const site of change.sites) scan.report.add("unsupported", site);
           continue;
