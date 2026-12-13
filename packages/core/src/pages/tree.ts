@@ -3,7 +3,7 @@ import type { PdfDocument } from "../document";
 import { PdfError } from "../errors";
 import { PdfDict, PdfName, PdfRef, type PdfObject } from "../objects";
 import { inherited } from "../text/extract";
-import { array, changed, dict, type Input, type Page } from "./common";
+import { array, changed, dict, name, write, type Input, type Page, type PageOperationOptions } from "./common";
 
 /** 内部節をたどって葉の対を列挙。壊れた /Limits や /Count に頼らない。 */
 export function* pairs(doc: PdfDocument, root: PdfObject | undefined, key: "Names" | "Nums") {
@@ -52,7 +52,8 @@ export function leaves({ doc, catalog, pages }: Input): Leaf[] {
 export function install({ doc, root, catalog, reserve }: Input, order: readonly Leaf[]): void {
   if (!order.length) throw new PdfError("cannot remove all pages");
   const old = catalog.get("Pages");
-  const parent = old instanceof PdfRef ? old : reserve();
+  // /Pages が /Page を直接指す壊れた文書も読める。葉の番号を親に使うと自身を子にし、元のページを失う。
+  const parent = old instanceof PdfRef && !order.some(p => p.ref.num === old.num) ? old : reserve();
   const nums: PdfObject[] = [];
   const labeled = order.some(page => page.label);
   for (const [i, { ref, dict: page, label }] of order.entries()) {
@@ -70,6 +71,21 @@ export function install({ doc, root, catalog, reserve }: Input, order: readonly 
     Type: new PdfName("Pages"), Count: order.length, Kids: order.map(p => p.ref),
   }));
   doc.setObject(root, changed(catalog, {
-    Pages: parent, PageLabels: nums.length ? changed(new PdfDict(), { Nums: nums }) : undefined,
+    Type: new PdfName("Catalog"), Pages: parent, PageLabels: nums.length ? changed(new PdfDict(), { Nums: nums }) : undefined,
   }));
+}
+
+/** ページ順を変えない場合も、親が存在しない1枚だけの木は正常な形で保存する。 */
+export function sameOrder(source: Input, options: PageOperationOptions, apply?: () => void): Uint8Array {
+  const { doc, catalog, root, pages } = source;
+  return write(doc, options, () => {
+    apply?.();
+    const top = catalog.get("Pages");
+    if (top instanceof PdfRef && pages.some(page => page.ref.num === top.num)) {
+      // 回転済みなら、変更後の向きのほうを採る。
+      install(source, leaves(source).map(page => ({ ...page, dict: dict(doc, page.ref)! })));
+    } else if (name(doc, catalog.get("Type")) !== "Catalog") {
+      doc.setObject(root, changed(catalog, { Type: new PdfName("Catalog") }));
+    }
+  });
 }

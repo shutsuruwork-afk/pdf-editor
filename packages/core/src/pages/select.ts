@@ -4,10 +4,10 @@ import { changed, write, type Input, type PageOperationOptions } from "./common"
 import { bookmarks, Navigation, outlines } from "./navigation";
 import { Projection } from "./projection";
 import { structure } from "./structure";
-import { install, type Leaf } from "./tree";
+import { install, sameOrder, type Leaf } from "./tree";
 
 export function select(source: Input, pages: Leaf[], options: PageOperationOptions): Uint8Array {
-  if (source.pages.length === pages.length) return source.doc.rewrite(options);
+  if (source.pages.length === pages.length) return sameOrder(source, options);
   return write(source.doc, options, () => {
     const plan = new Projection(source, pages);
     const nav = new Navigation(plan);
