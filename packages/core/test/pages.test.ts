@@ -345,3 +345,17 @@ it("scope of the source color condition does not expand to the whole merged file
     expect(out.getPages().every(p => p.dict.get("OutputIntents") !== undefined)).toBe(true);
   }
 });
+
+it("does not silently shorten a cyclic page tree or a page listed twice", () => {
+  for (const child of ["2 0 R", "3 0 R"]) {
+    const b = new PdfBuilder()
+      .obj(1, "<< /Type /Catalog /Pages 2 0 R >>")
+      .obj(2, "<< /Type /Pages /Count 2 /Kids [3 0 R " + child + "] >>")
+      .obj(3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Resources << >> >>");
+    b.xrefTable("<< /Root 1 0 R /Size 4 >>");
+    const doc = PdfDocument.load(b.bytes());
+    expect(() => mergePdfs([doc, sample()])).toThrow(/page tree/);
+    expect(() => rotatePages(doc, [0], 90)).toThrow(/page tree/);
+    expect(doc.hasChanges).toBe(false);
+  }
+});

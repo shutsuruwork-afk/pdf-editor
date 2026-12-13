@@ -65,6 +65,20 @@ export function input(doc: PdfDocument, options: PageOperationOptions) {
   if (!options.allowInvalidatingSignatures && hasSignatures(doc, catalog)) {
     throw new PdfError("rewriting would invalidate digital signatures");
   }
+  // 読むだけなら getPages は循環を飛ばすが、書き直すと欠落が確定する。重複した節は断る。
+  const seen = new Set<PdfDict>();
+  const todo = [catalog.get("Pages")];
+  while (todo.length) {
+    const node = dict(doc, todo.pop());
+    if (!node) continue;
+    if (seen.has(node)) throw new PdfError("cycle or repeated node in page tree");
+    seen.add(node);
+    if (name(doc, node.get("Type")) === "Page") continue;
+    const kids = doc.resolve(node.get("Kids"));
+    if (Array.isArray(kids)) {
+      for (const kid of kids) todo.push(kid);
+    } else if (kids instanceof PdfDict) todo.push(kids);
+  }
   const pages = doc.getPages().map(({ ref, dict }) => {
     if (!ref) throw new PdfError("page must have an indirect reference");
     return { ref, dict };
