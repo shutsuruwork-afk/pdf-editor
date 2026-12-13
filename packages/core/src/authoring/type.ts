@@ -35,13 +35,18 @@ const defaults: Record<string, TypeStyle> = {
   image: { align: "center" },
 };
 
+/** Effective defaults before named overrides and optional shrinking. The UI
+ * can display the actual inherited values without duplicating typography. */
+export function authorRoleStyle({ styles }: Pick<AuthorModel, "styles">, role: string): Face {
+  return { font: "body", size: 11, leading: 1.62, color: "#1c2c36", align: "start",
+    before: 0, after: 9, padding: 0, ...styles?.body, ...defaults[role],
+    ...(role.startsWith("heading") ? styles?.heading : {}), ...styles?.[role] };
+}
+
 export function face(model: AuthorModel, block: NamedBlock | "folio", scale = 1): Face {
   const role = block === "folio" ? "folio" : block.kind === "heading" ? "heading" + (block.level ?? 1) : block.kind;
-  const styles = model.styles;
-  const own = block !== "folio" && block.style ? styles?.[block.style] : undefined;
-  const f: Face = { font: "body", size: 11, leading: 1.62, color: "#1c2c36", align: "start",
-    before: 0, after: 9, padding: 0, ...styles?.body, ...defaults[role],
-    ...(role.startsWith("heading") ? styles?.heading : {}), ...styles?.[role], ...own };
+  const own = block !== "folio" && block.style ? model.styles?.[block.style] : undefined;
+  const f: Face = { ...authorRoleStyle(model, role), ...own };
   if (block !== "folio" && !block.at) {
     f.size *= scale;
     f.before *= scale; f.after *= scale; f.padding *= scale;

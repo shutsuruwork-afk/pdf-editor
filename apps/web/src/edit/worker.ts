@@ -57,6 +57,8 @@ function deliver(view: PageViewData, full = false): SentView {
   return { ...view, lines, version, base: before.version };
 }
 
+import { hasAuthorSource } from "@pdf-editor/core";
+
 function info(d: PdfDocument): DocInfo {
   let pages: DocInfo["pages"] = null;
   try {
@@ -67,6 +69,7 @@ function info(d: PdfDocument): DocInfo {
   const security = d.security;
   return {
     version: d.version ?? null,
+    ...(hasAuthorSource(d) && { authorSource: true }),
     pages,
     recovered: d.recovered,
     isEncrypted: d.isEncrypted,

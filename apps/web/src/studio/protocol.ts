@@ -1,15 +1,16 @@
 import type {
-  AuthorBatch, AuthorDraft, AuthorIssue, AuthorModel, AuthorPart, AuthorPreview, AuthorRevision,
+  AuthorBatch, AuthorDraft, AuthorIssue, AuthorModel, AuthorPart, AuthorPreview, AuthorRevision, TypeStyle,
 } from "@pdf-editor/core";
 
 export type StudioInput =
-  | { kind: "paper"; draft: AuthorDraft }
+  | { kind: "paper"; draft: AuthorDraft; art?: Blob }
   | { kind: "pdf"; file: File }
   | { kind: "json"; file: File };
 
 export interface Snapshot extends AuthorRevision {
   model: AuthorModel;
   pdf: Uint8Array;
+  roles?: Record<string, TypeStyle>;
   canUndo: boolean;
   canRedo: boolean;
 }

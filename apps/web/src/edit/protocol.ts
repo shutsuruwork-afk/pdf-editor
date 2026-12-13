@@ -7,6 +7,8 @@ import type { Snapshot } from "./session";
 /** 開いた文書のこと（App の見出しに出す） */
 export interface DocInfo {
   readonly version: string | null;
+  /** 元の原稿がありそうな場合。再編集の許可は原稿専用workerが照合して決める。 */
+  readonly authorSource?: boolean;
   /** ページ（ページのオブジェクトの番号）。ページ木が読めなければ null */
   readonly pages: readonly { readonly ref: { readonly num: number; readonly gen: number } | null }[] | null;
   readonly recovered: boolean;
