@@ -118,6 +118,33 @@ function paletteOf(snapshot: ReturnType<EditSession["getSnapshot"]>): CaretPalet
   return palette;
 }
 
+// 書き出しの計算が往復を待つより短ければ、状態と一緒に渡す。送るのは新しい版ごとに1回。
+// 大きい・時間のかかる・暗号化した文書は、従来どおり画面から頼まれてから書く。
+const BUNDLE_LIMIT = 256 * 1024;
+const BUNDLE_MS = 4; // 60 Hz の1こまの約1/4。重い書き出しで入力の答えを待たせない。
+let cheap = false;
+let written = 0;
+function rewrite(): Uint8Array {
+  const start = performance.now();
+  const bytes = timed("rewrite", () => doc!.rewrite());
+  cheap = !doc!.isEncrypted && !doc!.recovered && bytes.byteLength <= BUNDLE_LIMIT && performance.now() - start < BUNDLE_MS;
+  return bytes;
+}
+
+function displayOf(revision: number): Uint8Array | undefined {
+  if (revision === written) return;
+  written = revision;
+  if (!cheap) return;
+  try {
+    return rewrite();
+  } catch (e) {
+    if (!(e instanceof PdfError)) throw e;
+    // 先には渡せなかった。通常の書き出しを通して画面に理由を伝える。
+    cheap = false;
+    return;
+  }
+}
+
 /**
  * 編集の状態が変わった：画面に送る。送った写しのうち古くなったものは、キャレット・映しのあるページなら今の写しを
  * 一緒に送り、ほかは古いと知らせる（画面が要るときに取り直す）
@@ -140,7 +167,8 @@ function publish(): void {
     else if (!view && before) stale.push(index);
   }
   published = true;
-  post({ type: "snapshot", snapshot, views: out, stale, seq });
+  const display = displayOf(snapshot.revision);
+  post({ type: "snapshot", snapshot, views: out, stale, seq, display }, display ? [display.buffer] : []);
   post({ type: "palette", seq, palette: paletteOf(snapshot) });
 }
 
@@ -286,7 +314,7 @@ scope.onmessage = (event: MessageEvent<ToWorker>) => {
     }
     case "render": {
       try {
-        const data = timed("rewrite", () => doc!.rewrite());
+        const data = rewrite();
         reply(m.id, { data, revision: session?.getSnapshot().revision ?? 0 }, [data.buffer]);
       } catch (e) {
         // 書き出せない文書（カタログがないなど）は、描くものもない
