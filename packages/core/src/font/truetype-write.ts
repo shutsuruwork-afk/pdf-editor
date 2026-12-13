@@ -496,13 +496,14 @@ export function extendMetrics(target: Sfnt, n: number, written: readonly { reado
   }
 
   // vhea・vmtx（縦書きの寸法。あれば）：hmtx と同じに、すべての字形を寸法つきにして書き足す字形の分を足す。足す字形の
-  // 送りの高さは最後の寸法と同じ、上の余白は横書きの上端（hhea の ascender）から字形の上端まで。壊れた表は変えない
+  // 送りの高さは最後の寸法と同じ、上の余白は横書きの上端（hhea の ascender）から字形の上端まで。
+  // 送りが欠けた表は変えない。末尾の余白だけを省いた部分集合（issue11768_reduced）は hmtx と同じく 0 で補う。
   const vhea = target.table("vhea");
   const vmtx = target.table("vmtx");
   let newVhea: Uint8Array | null = null;
   let newVmtx: Uint8Array | null = null;
   const numberOfVMetrics = vhea && vhea.length >= 36 ? new Bytes(vhea, "TrueType vhea").u16(34) : 0;
-  if (vhea && vmtx && numberOfVMetrics > 0 && numberOfVMetrics <= n && vmtx.length >= numberOfVMetrics * 4 + (n - numberOfVMetrics) * 2) {
+  if (vhea && vmtx && numberOfVMetrics > 0 && numberOfVMetrics <= n && vmtx.length >= numberOfVMetrics * 4 && vmtx.length % 2 === 0) {
     const vb = new Bytes(vmtx, "TrueType vmtx");
     const w = new Writer();
     const lastHeight = vb.u16((numberOfVMetrics - 1) * 4);
@@ -512,7 +513,8 @@ export function extendMetrics(target: Sfnt, n: number, written: readonly { reado
         w.i16(vb.i16(g * 4 + 2));
       } else {
         w.u16(lastHeight);
-        w.i16(vb.i16(numberOfVMetrics * 4 + (g - numberOfVMetrics) * 2));
+        const at = numberOfVMetrics * 4 + (g - numberOfVMetrics) * 2;
+        w.i16(at + 2 <= vmtx.length ? vb.i16(at) : 0);
       }
     }
     const ascender = hb.i16(4);

@@ -55,6 +55,11 @@ export class CodeMap<T> {
     return this.single.size + this.ranges.length;
   }
 
+  /** 有限の対応を列挙できる場合だけ。書き足すために巨大な範囲を展開してしまわない。 */
+  entries(): IterableIterator<[number, T]> | null {
+    return this.ranges.length ? null : this.single.entries();
+  }
+
   /** 足りないものを parent から補う（usecmap）。 */
   inherit(parent: CodeMap<T>): void {
     for (const [c, v] of parent.single) if (!this.single.has(c)) this.single.set(c, v);
@@ -101,6 +106,20 @@ export class CMap {
     }
     const n = Math.max(1, Math.min(left, best && bestMatched > 0 ? best.length : shortest || 1));
     return { code: codeOf(bytes, offset, n), length: n, invalid: true };
+  }
+
+  /** コードを数だけで覚えている箇所（使用中のコードなど）から、元の長さの候補を求める。 */
+  lengths(code: number): number[] {
+    const ns: number[] = [];
+    for (const r of this.codespace) {
+      if (code >= 256 ** r.length || ns.includes(r.length)) continue;
+      let ok = true;
+      for (let i = r.length - 1, v = code; i >= 0; i--, v = Math.floor(v / 256)) {
+        if (v % 256 < r.low[i]! || v % 256 > r.high[i]!) { ok = false; break; }
+      }
+      if (ok) ns.push(r.length);
+    }
+    return ns;
   }
 
   /** 範囲に合うコードの CID。なければ notdef の CID、それもなければ 0（§9.7.6.3）。 */
