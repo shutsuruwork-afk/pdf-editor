@@ -71,6 +71,8 @@ export type FromWorker =
   | {
       readonly type: "snapshot";
       readonly snapshot: Snapshot;
+      /** 小さく安く書ける版だけ、描画用の書き出しも状態と一緒に渡す。 */
+      readonly display?: Uint8Array;
       readonly views: readonly SentView[];
       readonly stale: readonly number[];
       readonly seq: number;
