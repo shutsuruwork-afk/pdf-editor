@@ -77,14 +77,15 @@ export const usage=[
   "node --experimental-transform-types packages/core/scripts/author-mcp.mjs",
   "  --blank | --document EDITABLE.pdf (--only ID [--only ID] | --whole)",
   "  --fonts FONT_DIR | --font body=FONT.ttf [--font alias=FONT.ttf ...]",
-  "  [--review NEW_DIR] [--apply] [--editable NEW.pdf | --publish NEW.pdf] [--minutes 30]",
+  "  [--expect INPUT_SHA256] [--review NEW_DIR [--history]] [--apply]",
+  "  [--editable NEW.pdf | --publish NEW.pdf] [--minutes 30]",
   "  or: --ui REQUEST.json [--reply NEW.json]",
   "既定では下見のみ。信頼するローカルのクライアントで使います。docs/author-mcp.md",
 ].join("\n");
 
 export function options(args) {
-  const flags=new Set(["blank","whole","apply"]), many=new Set(["only","font"]);
-  const rest=new Set(["document","review","editable","publish","minutes","fonts","ui","reply"]);
+  const flags=new Set(["blank","whole","apply","history"]), many=new Set(["only","font"]);
+  const rest=new Set(["document","review","editable","publish","minutes","fonts","ui","reply","expect"]);
   const o=Object.create(null);
   for (let i=0;i<args.length;i++) {
     ok(args[i].startsWith("--"));
@@ -101,6 +102,8 @@ export function options(args) {
     return o;
   }
   ok(!o.reply && (o.blank ? !o.whole && !o.only : !!o.whole!==!!o.only));
+  ok(!o.expect || (o.document && hex(o.expect,64)));
+  ok(!o.history || o.review);
   if (o.only) ok(o.only.length<=1000 && o.only.every(id) && new Set(o.only).size===o.only.length);
   ok(!(o.publish && o.editable));
   if (o.publish || o.editable) ok((o.apply || o.review) && extname(o.publish || o.editable).toLowerCase()===".pdf");
@@ -140,6 +143,7 @@ export function vault(o) {
   }
   ok(o.ui || fonts.body);
   const source=o.ui ? parse(take(o.ui,4*1024*1024)) : o.document ? take(o.document,64*1024*1024) : null;
+  if (o.expect) ok(sha(source)===o.expect,"source");
   const path=o.publish || o.editable || o.reply;
   const dest=path && output(path), root=o.review && output(o.review);
   let room, saved=false, copies=0, remaining=128*1024*1024;

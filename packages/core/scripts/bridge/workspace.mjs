@@ -6,6 +6,9 @@ import { validate,guide } from "./catalog.mjs";
 import { prove } from "./proof.mjs";
 
 const tips={
+  locked:"暗号化された文書は作成用の原稿として開けません。",
+  glyph:"この書体には必要な文字がありません。手元の書体と対象の文字を確認してください。",
+  lines:"文字量を減らすか、段落・表を分けてください。",
   overlap:"同じ場所を使う要素があります。固定枠の位置・大きさを見直してください。",
   outside:"領域の外に出ます。位置、余白、文章量またはページ上限を見直してください。",
   width:"幅を広げるか、文字を小さくするか、内容を分けてください。",
@@ -40,6 +43,7 @@ export async function workspace(o) {
   const ui=o.ui ? uiInput(source) : null;
   const mode=ui ? "handoff" : o.blank ? "blank" : "authored";
   const handle=nonce();
+  const history=!!(o.apply || o.history);
   const expiresAt=ui?.expiresAt ?? Date.now()+Number(o.minutes??30)*60_000;
   const deadline=performance.now()+(expiresAt-Date.now());
   const authorized=o.only && new Set(o.only);
@@ -55,7 +59,7 @@ export async function workspace(o) {
     parts:blocks.length,...(!ui && !authorized && {pages:s.inspect().layout.pages}),
     permissions:{review:!!o.review,direct:!!o.apply,
       save:saved ? "used" : o.publish ? "publish" : o.editable ? "editable" : "none",
-      ...(ui ? {reply:o.reply?"file":"packet",uiMode:ui.mode} : {undo:!!o.apply && s.canUndo,redo:!!o.apply && s.canRedo})},
+      ...(ui ? {reply:o.reply?"file":"packet",uiMode:ui.mode} : {history,undo:history && s.canUndo,redo:history && s.canRedo})},
   });
   function fresh(rehash=false) {
     ok(!sent,"consumed");
@@ -135,7 +139,7 @@ export async function workspace(o) {
     };
     switch (name) {
       case "pdf_connect": return status();
-      case "pdf_guide": return guide(scope,mode);
+      case "pdf_guide": return guide(scope,mode,assets.fonts);
       case "pdf_structure": return summary(data(),a);
       case "pdf_read": return {trust:"untrusted-document-data",...readPart(data(),a)};
       case "pdf_find": return search(data(),a);
@@ -143,6 +147,7 @@ export async function workspace(o) {
       case "pdf_discard": check(a.proposal);pending=undefined;return {discarded:true,base:base()};
       case "pdf_measure":
         ok(!ui && ["paragraph","heading","shape","equation","table","list"].includes(a.block.kind),"mode");
+        if (authorized) ok(!Object.hasOwn(a.block,"style"),"scope");
         return {measure:value(s.measure(a.block,a.width),active(blocks))};
       case "pdf_check": {
         ok(!ui,"mode");
@@ -166,7 +171,7 @@ export async function workspace(o) {
       }
       case "pdf_commit": return commit(a);
       case "pdf_history": {
-        ok(!ui && o.apply,"mode");ok(!pending,"proposal");
+        ok(!ui && history,"mode");ok(!pending,"proposal");
         const allowed=active(blocks),change=value(s[a.direction](base()),allowed);
         blocks=info(authorized,s);
         for (const b of blocks) allowed.add(b.id);

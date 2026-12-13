@@ -38,6 +38,7 @@ export function uiInput(raw) {
   ok(raw.schema===schema && hex(request,32) && hex(base,64) && ["preview","apply"].includes(mode));
   ok(Number.isSafeInteger(expiresAt) && expiresAt>Date.now() && expiresAt<=Date.now()+300_000,"expiry");
   ok(Array.isArray(blocks) && blocks.length<=4000 && record(scope));
+  ok(Buffer.byteLength(JSON.stringify({scope,blocks}))<=1_000_000,"limit");
   blocks.forEach(checkBlock);
   const known=new Set(blocks.map(b=>b.id));
   ok(known.size===blocks.length);
@@ -51,8 +52,7 @@ export function uiInput(raw) {
     case "range":
       exact(scope,"kind id");
       ok(blocks.length===1 && known.has(scope.id) && ["heading","paragraph"].includes(blocks[0].kind)
-        && blocks[0].text.length>0 && blocks[0].fragments.length===0);
-      // Whitespace-only selections are still valid inside real text.
+        && blocks[0].text.trim().length>0 && blocks[0].fragments.length===0);
       return raw;
     case "area":
       exact(scope,"kind box"); box(scope.box);
