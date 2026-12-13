@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { PdfDict, PdfDocument, PdfError, PdfName, PdfRef, PdfStream, latin1, rotatePages } from "../src";
+import { PdfDict, PdfDocument, PdfError, PdfName, PdfRef, PdfStream, latin1, reorderPages, rotatePages } from "../src";
 import { PdfBuilder, enc } from "./helpers/build";
 
 function sample(more = "", tail?: (b: PdfBuilder) => void): PdfDocument {
@@ -69,5 +69,35 @@ describe("rotatePages", () => {
     }
     expect(() => rotatePages(encrypted("aes-128-user.pdf"), [0], 90)).toThrow(/password/);
     expect(reopened(rotatePages(encrypted("aes-128.pdf"), [0], 90)).isEncrypted).toBe(true);
+  });
+});
+
+describe("reorderPages", () => {
+  it("moves inherited geometry, labels and targets with their pages", () => {
+    const doc = sample("/PageLabels 11 0 R /OpenAction [5 0 R /Fit]", b => b
+      .obj(11, "<< /Kids [12 0 R 13 0 R 11 0 R] >>")
+      .obj(12, "<< /Nums [0 << /S /r /St 3 >>] >>")
+      .obj(13, "<< /Nums [2 << /P (End) >>] >>"));
+    const out = reopened(reorderPages(doc, [2, 1, 0]));
+    expect(ink(out)).toEqual(["last", "middle", "first"]);
+    const pages = out.getPages();
+    expect(pages.map(p => p.dict.get("Rotate"))).toEqual([-90, 90, 90]);
+    expect(pages.map(p => p.dict.get("CropBox"))).toEqual([undefined, [5, 5, 230, 350], [5, 5, 230, 350]]);
+    for (const p of pages) {
+      expect(p.dict.get("MediaBox")).toEqual([0, 0, 240, 360]);
+      expect(p.dict.get("Resources")).toBeInstanceOf(PdfDict);
+      expect(p.dict.get("Parent")).toEqual(out.catalog!.get("Pages"));
+    }
+    const labels = (out.resolve(out.catalog!.get("PageLabels")) as PdfDict).get("Nums") as (number | PdfDict)[];
+    expect(labels.map(v => v instanceof PdfDict ? v.get("St") : v)).toEqual([0, undefined, 1, 4, 2, 3]);
+    expect(out.catalog!.get("OpenAction")).toEqual([pages[2]!.ref, new PdfName("Fit")]);
+    expect(ink(doc)).toEqual(["first", "middle", "last"]);
+    expect(doc.hasChanges).toBe(false);
+  });
+
+  it("requires a permutation, not an implicit copy or deletion", () => {
+    for (const order of [[1, 2], [], [1, 2, 0, 1], [0, 2, 2]]) {
+      expect(() => reorderPages(sample(), order)).toThrow(PdfError);
+    }
   });
 });
