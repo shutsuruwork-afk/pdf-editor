@@ -85,14 +85,14 @@ describe("作成する人と提案ツールの共通経路",()=>{
       expect(await handle.evaluate(api=>api.read())).toBeNull();
       expect(await handle.evaluate((api,r)=>api.propose(r),packet(second,batch))).toMatchObject({ok:false});
       const secondRevision=await rev(p),afterPixels=await drawing(p);
-      expect(await p.locator("[data-block]").count()).toBe(2);
+      expect(await p.locator(".folio-sheet [data-part]").count()).toBe(2);
       await change(p,()=>button(p,"元に戻す").click());
       // Exact former pixels, but not the old edit capability: undo and redo
       // must advance the epoch, so stale proposals cannot become valid again.
       expect(await rev(p)).not.toBe(before);
       expect(await text.inputValue()).toBe("午前9時、午前10時");
       expect(await drawing(p)===beforePixels).toBe(true);
-      expect(await p.locator("[data-block]").count()).toBe(1);
+      expect(await p.locator(".folio-sheet [data-part]").count()).toBe(1);
       await change(p,()=>button(p,"やり直す").click());
       const saved=await rev(p);
       expect(saved).not.toBe(secondRevision);
@@ -117,7 +117,7 @@ describe("作成する人と提案ツールの共通経路",()=>{
     try {
       await p.getByText("季節の展示案内").click();
       await loaded(p);
-      const top=p.locator("[data-block=program]");
+      const top=p.locator(".folio-sheet [data-part=program]");
       await top.click();
       const cell=p.locator('textarea[aria-label="2行目 時間"]');
       await cell.evaluate(el=>{
@@ -191,7 +191,7 @@ describe("作成する人と提案ツールの共通経路",()=>{
       expect(await rev(p)).toBe(base);
       await button(p,"警告を閉じる").tap();
       await button(p,"用紙に戻る").tap();
-      await button(p,"構成").tap();await button(p,"範囲を指定").tap();
+      await button(p,"ページ").tap();await button(p,"範囲を指定").tap();
       const c=p.locator(".folio-sheet");
       const b=(await c.boundingBox())!;
       const cdp=await p.context().newCDPSession(p);

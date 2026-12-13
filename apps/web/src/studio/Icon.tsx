@@ -8,6 +8,7 @@ const paths = {
   open:"M3 18V5h6l2 3h9v3M3 19h15l3-8H6Z",
   save:"M5 15v5h14v-5M12 3v12m-5-5 5 5 5-5", export:"M12 16V3M7 8l5-5 5 5M5 14v6h14v-6",
   undo:"M4 10h10c8 0 8 10 0 10H9M9 5l-5 5 5 5", redo:"M20 10H10c-8 0-8 10 0 10h5m0-15 5 5-5 5",
+  pages:"M7 3h13v15H7ZM4 6v15h13",
   paper:"M6 3h8l5 5v13H6ZM14 3v6h5M9 13h7m-7 4h5",
   new:"M6 3h8l5 5v13H6ZM14 3v6h5M9 14h6m-3-3v6",
   list:"M4 6h1m-1 6h1m-1 6h1M9 6h11M9 12h11M9 18h11",

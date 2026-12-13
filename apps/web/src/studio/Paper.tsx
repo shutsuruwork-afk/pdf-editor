@@ -1,58 +1,18 @@
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from "react";
 import type { AuthorBox } from "@pdf-editor/core";
 import { Icon, Tool } from "./Icon";
+import { usePageImage } from "./PageImages";
 import { shown, title, viewKey, type Studio, type View } from "./studio";
 import type { Visible } from "./protocol";
 
 /** Never stretch an old revision over a newly loaded page. pdf.js receives
  * exactly the worker's verified bytes; selection and marks are HTML overlays. */
 function Rendered({doc,page,studio}:{doc:Visible;page:number;studio:Studio}) {
-  const canvas=useRef<HTMLCanvasElement>(null);
-  const [state,setState]=useState<"loading"|"ready"|"error">("loading");
-  const [attempt,retry]=useState(0);
-  useEffect(()=>{
-    let ended=false;
-    let destroy: (()=>Promise<void>) | undefined;
-    let cancel: (()=>void) | undefined;
-    setState("loading");
-    void (async()=>{
-      try {
-        const pdfjs=await import("../view/pdfjs");
-        if (ended) return;
-        const open=pdfjs.open(doc.pdf,"");
-        destroy=open.destroy;
-        const file=await open.promise;
-        if (ended) return;
-        if (file.numPages!==doc.layout.pages) throw Error();
-        const p=await file.getPage(page);
-        if (ended) return;
-        const {width,height}=doc.layout.sheet;
-        const vp=p.getViewport({scale:Math.min(2.5,3040/Math.max(width,height))});
-        const image=document.createElement("canvas");
-        image.width=Math.ceil(vp.width);image.height=Math.ceil(vp.height);
-        const task=p.render({canvas:image,viewport:vp});
-        cancel=()=>task.cancel();
-        await task.promise;
-        cancel=undefined;
-        if (ended || !canvas.current) return;
-        const target=canvas.current;
-        target.width=image.width;target.height=image.height;
-        target.getContext("2d")!.drawImage(image,0,0);
-        setState("ready");
-        studio.painted(viewKey(doc.revision,page));
-      } catch {
-        if (!ended) setState("error");
-      } finally {
-        await destroy?.().catch(()=>{});
-        destroy=undefined;
-      }
-    })();
-    return ()=>{ended=true;cancel?.();const stop=destroy;destroy=undefined;void stop?.().catch(()=>{});};
-  },[doc.revision,page,studio,attempt]);
+  const {canvas,state,retry}=usePageImage(page,doc.revision,studio);
   return <>
     <canvas ref={canvas} data-revision={state==="ready"?doc.revision:undefined} data-sheet={page} aria-label={"原稿の"+page+"ページ"} />
     {state==="loading"&&<div className="folio-cover-state" role="status">ページを描画中…</div>}
-    {state==="error"&&<div className="folio-cover-state" role="alert">ページを表示できません。<Tool onClick={()=>retry(attempt+1)}>再試行</Tool></div>}
+    {state==="error"&&<div className="folio-cover-state" role="alert">ページを表示できません。<Tool onClick={retry}>再試行</Tool></div>}
   </>;
 }
 
@@ -117,7 +77,7 @@ function Sheet({studio,s,doc}:{studio:Studio;s:View;doc:Visible}) {
       <button type="button" key={p.id+":"+i} data-part={p.id}
         className={"folio-frame"+(s.pending&&changed.has(p.id)?" has-change":"")+(s.selected.includes(p.id)&&!s.pending?" is-picked":"")}
         disabled={!!s.pending||s.marking||!!s.busy} style={position(r,w,h)}
-        onClick={e=>studio.select(p.id,e.shiftKey||e.ctrlKey||e.metaKey)}
+        onClick={e=>studio.select(p.id,s.multiple||e.shiftKey||e.ctrlKey||e.metaKey,!s.multiple,undefined,page)}
         aria-label={title[p.kind]+"を編集："+p.preview.slice(0,36)}
         aria-pressed={s.selected.includes(p.id)} />))}
     {ready && area?.page===page && !s.pending && <div className="folio-area" style={position(area,w,h)}/>}
@@ -164,6 +124,10 @@ export function Paper({studio,s}:{studio:Studio;s:View}) {
       </div>
     </div>
     {s.marking&&<div className="folio-markhelp">用紙をドラッグして範囲を指定<Tool icon="close" label="範囲指定を終了" onClick={()=>studio.mark()}/></div>}
+    {s.multiple&&!s.pending&&<div className="folio-markhelp folio-picking">
+      <span role="status">{s.selected.length?s.selected.length+"件を選択中":"紙面の項目を選択"}</span>
+      <Tool icon="check" onClick={()=>studio.pickMany(false)}>選択終了</Tool>
+    </div>}
     <div className="folio-viewbar">
       <Tool icon="prev" label="前のページ" disabled={s.page===1||!!s.busy} onClick={()=>studio.page(s.page-1)}/>
       <label>
