@@ -4,8 +4,8 @@
 // 同じ文書の新しい版（編集のあと）は、裏で読み込んで描き終えてから、ページごとに差し替える（画面を消さない）。
 // 新しい版は、直しているページ（focus）を先に描き、見えているほかのページは、その後に描く（pdf.js は1ページずつ描く：
 // 大きな文書で、直したページが、隣のページの描き直しを待っていた）。
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { Opened, PDFDocumentProxy } from "./pdfjs";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { Opened, PDFDocumentProxy, Reader } from "./pdfjs";
 import { timedAsync } from "../perf";
 
 type PdfJs = typeof import("./pdfjs");
@@ -43,7 +43,7 @@ const GAP = 16;
 type State =
   | { status: "loading" }
   | { status: "error"; message: string }
-  | { status: "ready"; pdfjs: PdfJs; opened: Opened; pdf: PDFDocumentProxy; slots: Slot[]; revision: number; source: unknown };
+  | { status: "ready"; pdfjs: PdfJs; opened: Opened; pdf: PDFDocumentProxy; slots: Slot[]; revision: number; scope: object };
 
 export interface PdfViewProps {
   data: Uint8Array;
@@ -94,35 +94,45 @@ export function PdfView({ data, password, pages, source, revision = 0, overlay, 
   const box = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
 
+  // 文書（と開くための情報）をまたがない。一つの画面を離れたら解析用のワーカーも手放す。
+  const scope = useMemo<{ reader?: Reader }>(() => ({}), [source, password]);
+  const [retry, setRetry] = useState(0);
+  const current = state.status === "ready" && state.scope === scope ? state.opened : null;
+  const shown = useRef<Opened | null>(null);
+  useLayoutEffect(() => { shown.current = current; }, [current]);
+  useEffect(() => () => {
+    scope.reader?.close();
+    scope.reader = undefined;
+  }, [scope]);
+
   useEffect(() => {
     let cancelled = false;
     let opened: Opened | null = null;
-    let shown = false;
     // 同じ文書の次の版なら、読み込めるまで前の版を見せておく
-    setState((s) => (s.status === "ready" && source !== undefined && s.source === source ? s : { status: "loading" }));
+    setState((s) => (s.status === "ready" && source !== undefined && s.scope === scope ? s : { status: "loading" }));
     (async () => {
       const pdfjs = await import("./pdfjs");
       if (cancelled) return;
-      opened = pdfjs.open(data, password);
+      if (source !== undefined) scope.reader ??= new pdfjs.Reader(() => setRetry((n) => n + 1));
+      opened = (scope.reader ?? pdfjs).open(data, password);
       const o = opened;
       const { pdf, slots } = await timedAsync("pdfjs-open", async () => {
         const pdf = await o.promise;
         return { pdf, slots: await layout(pdf, pages) };
       });
       if (cancelled) return;
-      shown = true;
-      setState({ status: "ready", pdfjs, opened, pdf, slots, revision, source });
+      setState({ status: "ready", pdfjs, opened, pdf, slots, revision, scope });
     })().catch((err: unknown) => {
+      void opened?.destroy();
       if (!cancelled) setState({ status: "error", message: err instanceof Error ? err.message : String(err) });
     });
     return () => {
       cancelled = true;
       // 画面に出したものは、次の版に差し替わってから片づける（下の effect）
-      if (!shown) void opened?.destroy();
+      if (shown.current !== opened) void opened?.destroy();
     };
-  }, [data, password, pages, source, revision]);
+  }, [data, password, pages, source, revision, scope, retry]);
 
-  const current = state.status === "ready" ? state.opened : null;
   useEffect(() => {
     if (!current) return;
     return () => void current.destroy();
@@ -137,7 +147,7 @@ export function PdfView({ data, password, pages, source, revision = 0, overlay, 
   }, []);
 
   let body: React.ReactNode = null;
-  if (state.status === "loading") body = <p>表示を準備しています…</p>;
+  if (state.status === "loading" || (state.status === "ready" && state.scope !== scope)) body = <p>表示を準備しています…</p>;
   else if (state.status === "error") body = <p role="alert">ページを表示できませんでした：{state.message}</p>;
   else if (width > 0 && state.slots.length > 0) {
     // すべてのページに同じ倍率をかける（ページどうしの大きさの比を保つ）。いちばん幅の広いページを幅に合わせる。
