@@ -169,7 +169,7 @@ export class Studio {
   page(page: number, scrolling=false) {
     const s = this.state;
     const target = shown(s);
-    if (!target || page < 1 || page > target.layout.pages || !Number.isInteger(page) || s.busy) return;
+    if (!target || page < 1 || page > target.layout.pages || !Number.isInteger(page) || (s.busy&&!scrolling)) return;
     if (!scrolling || page!==s.page) this.set({page,jump:s.jump+(scrolling?0:1)});
   }
   painted(key: string) {

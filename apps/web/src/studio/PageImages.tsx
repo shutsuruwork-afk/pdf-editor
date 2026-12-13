@@ -1,10 +1,9 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { Opened, PDFDocumentProxy } from "../view/pdfjs";
 import type { Visible } from "./protocol";
-import { viewKey, type Studio } from "./studio";
 
 type Job = {
-  kind: "page" | "thumbnail";
+  kind: "page" | "near" | "thumbnail";
   page: number;
   canvas: HTMLCanvasElement;
   done: (success: boolean) => void;
@@ -50,7 +49,7 @@ class PageImages {
       const p=await pdf.getPage(job.page);
       if(job.stopped)return;
       const box=p.getViewport({scale:1});
-      const scale=job.kind==="page"
+      const scale=job.kind!=="thumbnail"
         ? Math.min(2.5,3040/Math.max(box.width,box.height))
         : Math.min(312/box.width,416/box.height);
       const viewport=p.getViewport({scale});
@@ -105,6 +104,12 @@ class PageImages {
     };
   }
 
+  focus(job:Job){
+    if(!this.queue.delete(job))return;
+    job.kind="page";
+    void this.paint(job);
+  }
+
   dispose(){
     this.version++;
     if(this.frame!==undefined)cancelAnimationFrame(this.frame);
@@ -128,21 +133,25 @@ export function VisualPages({doc,children}:{doc:Visible;children:ReactNode}){
   return <Context.Provider value={images}>{children}</Context.Provider>;
 }
 
-export function usePageImage(page:number, revision:string, studio?:Studio){
+export function usePageImage(page:number,revision:string,kind:Job["kind"]="thumbnail"){
   const canvas=useRef<HTMLCanvasElement>(null);
   const images=useContext(Context)!;
+  const jobs=useRef<Job|null>(null);
+  const full=kind!=="thumbnail";
   const [state,set]=useState<"loading"|"ready"|"error">("loading");
   const [attempt,tryAgain]=useState(0);
   useEffect(()=>{
     set("loading");
-    return images.draw({
-      kind:studio?"page":"thumbnail",page,canvas:canvas.current!,
-      done:ok=>{
-        set(ok?"ready":"error");
-        // Only the full, visible page may unlock approval of a suggestion.
-        if(ok&&studio)studio.painted(viewKey(revision,page));
-      },
-    });
-  },[images,page,revision,studio,attempt]);
+    const job=jobs.current={
+      kind:full?"near" as const:"thumbnail" as const,page,canvas:canvas.current!,
+      done:(ok:boolean)=>set(ok?"ready":"error"),
+    };
+    return images.draw(job);
+  },[images,page,revision,full,attempt]);
+  // Upgrade a waiting neighbour without repainting a completed one. A page
+  // change under an active scroll must not spin up a worker for every sheet.
+  useEffect(()=>{
+    if(kind==="page"&&jobs.current)images.focus(jobs.current);
+  },[images,page,kind,attempt]);
   return {canvas,state,retry:()=>tryAgain(n=>n+1)};
 }
