@@ -82,3 +82,47 @@ it("creates, rejects an invalid edit and verifies the actual successor with pdf.
     rmSync(tmp,{recursive:true,force:true});
   }
 });
+it("keeps live proposals byte-identical and detects changed CSV between two separate processes",{timeout:180_000},()=>{
+  const tmp=mkdtempSync(join(tmpdir(),"author-live-"));
+  try {
+    const file=(name:string)=>join(tmp,name);
+    const src=AuthorSession.create({title:"Code-5821",blocks:[
+      {kind:"paragraph",id:"p",text:"Code-5821"},
+      {kind:"table",id:"t",columns:[{id:"c",label:"Value"}],rows:[{id:"q",cells:{c:"10"}}]},
+    ]},{fonts});
+    if (!src.ok) throw Error(src.issue.message);
+    const base=src.value.revision;
+    writeFileSync(file("v1.pdf"),src.value.save());
+    const ops=[{op:"update",id:"p",fields:{text:"Public"}}];
+    const line=(action:string,args:object)=>JSON.stringify({action,...args});
+    const child=spawnSync(process.execPath,["--experimental-transform-types",tool,"pipe",file("v1.pdf"),file("out")],{
+      encoding:"utf8",env:{...process.env,PDF_CORPUS_DIR:corpus},timeout:60_000,input:[
+        line("preview",{base,ops}),line("apply",{base,ops}),line("undo",{base}),line("copy",{id:"@title"}),
+      ].join("\n")+"\n",
+    });
+    expect(child.status,child.stderr).toBe(0);
+    const [start,preview,change,stale,title]=child.stdout.trim().split("\n").map(s=>JSON.parse(s));
+    expect(start.revision).toBe(base);
+    expect(preview).toMatchObject({ok:true,revision:base,notices:[{code:"hidden-cleaned"}]});
+    expect(change).toMatchObject({ok:true,revision:preview.target,notices:preview.notices});
+    expect(stale).toMatchObject({ok:false,issue:{code:"stale"},revision:change.revision});
+    expect(title).toMatchObject({ok:true,text:"Public"});
+    expect(existsSync(file("out"))).toBe(false);
+
+    writeFileSync(file("ops.json"),JSON.stringify({base,ops}));
+    const args=(name:string)=>[file("v1.pdf"),file("ops.json"),file(name),"--rows","t="+file("t.csv")];
+    writeFileSync(file("t.csv"),"id,c\nq,21");
+    const shown=success("preview",...args("seen"));
+    expect(shown.review).toMatch(/^[a-f0-9]{64}$/);
+    writeFileSync(file("t.csv"),"id,c\nq,22");
+    const no=command(["apply",...args("declined"),"--expect",shown.review]);
+    expect(no.status).toBe(1);
+    expect(JSON.parse(no.stdout)).toMatchObject({ok:false,issue:{code:"review"}});
+    expect(existsSync(file("declined"))).toBe(false);
+    writeFileSync(file("t.csv"),"id,c\nq,21");
+    const accepted=success("apply",...args("accepted"),"--expect",shown.review);
+    expect(accepted).toMatchObject({review:shown.review,notices:[{code:"hidden-cleaned"}]});
+  } finally {
+    rmSync(tmp,{recursive:true,force:true});
+  }
+});

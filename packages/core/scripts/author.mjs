@@ -35,7 +35,7 @@ const usage = {
     "inspect editable.pdf [ID]", "find editable.pdf QUERY", "copy editable.pdf ID",
     "measure editable.pdf block.json WIDTH_PT",
     "preview editable.pdf batch.json NEW_DIR [--part ID]",
-    "apply editable.pdf batch.json NEW_DIR [--rows table=file.csv]",
+    "apply editable.pdf batch.json NEW_DIR [--rows table=file.csv] [--expect REVIEW_SHA256]",
     "check editable.pdf NEW_DIR [--part ID]", "publish editable.pdf NEW_DIR",
     "infer ordinary.pdf PAGE_NUMBER", "pipe editable.pdf|@blank NEW_DIR",
   ],
@@ -67,15 +67,19 @@ const parse = path => JSON.parse(read(path));
 function argumentsFor(args) {
   const input = [], font = new Map(), image = new Map(), rows = new Map();
   const options = { acceptWarnings:false };
-  let part, pictures = false;
+  let part, expected, pictures = false;
   for (let i=0;i<args.length;i++) {
     const option=args[i];
     if (!option.startsWith("--")) { input.push(option); continue; }
     if (option==="--render") { pictures=true; continue; }
     if (option==="--accept-warnings") { options.acceptWarnings=true; continue; }
-    if (!["--part","--font","--image","--rows"].includes(option)) reject("未知の指定です: "+option);
+    if (!["--part","--font","--image","--rows","--expect"].includes(option)) reject("未知の指定です: "+option);
     const v = args[++i];
     if (!v) reject("値を指定してください: "+option);
+    if (option==="--expect") {
+      if (expected!==undefined || !/^[a-f0-9]{64}$/.test(v)) reject("下見の review を1つ指定してください。");
+      expected=v;continue;
+    }
     if (option==="--part") { part=v; pictures=true; continue; }
     const list = option==="--font" ? font : option==="--image" ? image : rows;
     const cut=v.indexOf("="), name=v.slice(0,cut);
@@ -88,7 +92,8 @@ function argumentsFor(args) {
   if (count.get(cmd)!==pos.length && !(cmd==="inspect" && pos.length===2)) reject("引数の数または命令が違います。");
   if (rows.size && !["create","preview","apply"].includes(cmd)) reject("--rows は作成・編集の時だけ指定できます。");
   if (pictures && !["create","preview","apply","check","publish"].includes(cmd)) reject("この命令では画像を作成しません。");
-  return {cmd,pos,font,image,rows,options,part,pictures};
+  if (expected!==undefined && cmd!=="apply") reject("--expect は apply の確認用です。");
+  return {cmd,pos,font,image,rows,options,part,pictures,expected};
 }
 
 function assets(font,image) {
@@ -230,7 +235,7 @@ async function pipe(s, destination, options) {
 
 async function run(args) {
   if (!args.length || args[0]==="help" || args[0]==="--help") return usage;
-  const {cmd,pos:[input,argument,last],font,image,rows,options,part,pictures}=argumentsFor(args);
+  const {cmd,pos:[input,argument,last],font,image,rows,options,part,pictures,expected}=argumentsFor(args);
   if (cmd==="infer") return infer(load(input),Number(argument));
   const files=assets(font,image);
   if (cmd==="pipe") {
@@ -253,10 +258,16 @@ async function run(args) {
   const preview=cmd==="preview", editing=preview || cmd==="apply", publishing=cmd==="publish";
   const destination=editing ? last : argument;
   if (existsSync(destination)) reject("保存先は既にあります。","exists","別の新しいフォルダを指定してください。");
-  let change;
+  let change,review;
   if (editing) {
     const batch=fill(parse(argument),rows,false);
     change=value(s.preview(batch));
+    // A second process receives new PDF IDs and timestamps. Separately bind
+    // sign-off to the actual local inputs and resulting layout, never a path.
+    const hashes=map=>Object.keys(map).sort().map(name=>[name,digest(map[name])]);
+    review=digest(JSON.stringify([1,batch,hashes(files.fonts),hashes(files.images),change.layout,change.diff]));
+    if (expected!==undefined && review!==expected) reject(
+      "下見の後に変更内容・素材または組版結果が変わりました。","review","もう一度 preview して、新しい review を確認してください。");
     if (!preview) {
       const saved=value(s.apply(batch,options));
       if (saved.revision!==change.revision) throw Error("確認と保存の結果が異なります。");
@@ -267,7 +278,7 @@ async function run(args) {
   const report={
     source:publishing?"publication":"authored",revision:digest(bytes),pages:layout.pages,
     scale:layout.scale,notices:editing?change.layout.notices:layout.notices,
-    ...(editing?{base:change.base,diff:change.diff}:{}),
+    ...(editing?{base:change.base,diff:change.diff,review}:{}),
     ...(preview?{committed:false}:{}),
   };
   if (!publishing && report.revision!==revision) throw Error("保存したPDFの版が異なります。");
