@@ -234,6 +234,9 @@
 .folio-pair :is(del,ins) b {font-size:11px;margin-right:7px;color:inherit}
 .folio-pair del {background:#fdf0e9}
 .folio-pair ins {background:#e5f4eb}
+.folio-pair mark{color:inherit;box-shadow:inset 0 -1px currentColor;font-weight:700}
+.folio-pair del mark{background:#ffcfb5}
+.folio-pair ins mark{background:#a6e7c6}
 .folio-modal {width:min(92vw,460px);max-height:85dvh;padding:0;border:none;border-radius:14px;box-shadow:0 22px 55px #0c1b1635;color:inherit}
 .folio-modal::backdrop{background:#182d2870}
 .folio-modal>div {padding:21px 23px 26px;display:grid;gap:13px}

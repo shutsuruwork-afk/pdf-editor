@@ -66,6 +66,9 @@ describe("作成する人と提案ツールの共通経路",()=>{
       await button(p,"提案を下見").click();
       await p.locator(".folio-review").waitFor();await closed(p);
       expect(await rev(p)).toBe(original);
+      const pair=p.locator(".folio-review .folio-change > .folio-pair");
+      expect(await pair.locator("del mark").textContent()).toBe("9");
+      expect(await pair.locator("ins mark").textContent()).toBe("10");
       await button(p,"変更前").click();
       expect(await button(p,"一括反映").count()).toBe(0);
       await button(p,"変更後").click();

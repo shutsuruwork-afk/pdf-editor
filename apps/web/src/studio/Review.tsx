@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { memo, useState } from "react";
+import { changedSpan } from "./changes";
 import type { AuthorDiff, AuthorIssue, AuthorModel, NamedBlock } from "@pdf-editor/core";
 import { Tick, type Props } from "./Fields";
 import { Icon, Tool } from "./Icon";
@@ -25,13 +26,16 @@ function preview(b:NamedBlock) {
     default:return title[b.kind];
   }
 }
-function Pair({old,value}:{old?:string;value?:string}) {
+const Pair=memo(function Pair({old,value}:{old?:string;value?:string}) {
   if (old===value)return null;
+  const delta=old&&value?changedSpan(old,value):undefined;
+  const show=(parts:readonly [string,string,string])=>
+    <>{parts[0]}{parts[1]&&<mark>{parts[1]}</mark>}{parts[2]}</>;
   return <div className="folio-pair">
-    {old!==undefined&&<del><b>前</b>{old}</del>}
-    {value!==undefined&&<ins><b>後</b>{value}</ins>}
+    {old!==undefined&&<del><b>前</b>{delta?show(delta.was):old}</del>}
+    {value!==undefined&&<ins><b>後</b>{delta?show(delta.next):value}</ins>}
   </div>;
-}
+});
 const sections:Record<string,string>={paper:"用紙",title:"文書名",styles:"書式",language:"言語"};
 const json=(value:unknown)=>JSON.stringify(value,null,2);
 export function Difference({from,to,diff}:{from:AuthorModel;to:AuthorModel;diff:AuthorDiff}) {
