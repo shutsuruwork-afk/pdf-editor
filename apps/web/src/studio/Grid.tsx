@@ -41,7 +41,10 @@ export function pasteGrid({columns,rows}:Content, line:number, start:number, sou
 
 export function GridEdit({value,update,studio}:{value:Grid;update:(x:Partial<Content>)=>void;studio:Studio}) {
   const {columns,rows}=value;
-  const [view,setView]=useState(0);
+  const [view,setView]=useState(()=>{
+    const id=studio.get().focus?.key.split("/")[0];
+    return id?Math.max(0,Math.floor(rows.findIndex(r=>r.id===id)/group)):0;
+  });
   const page=Math.min(view,Math.floor((rows.length-1)/group));
   const first=page*group;
   function column(c:Column, label:string) {
@@ -74,13 +77,13 @@ export function GridEdit({value,update,studio}:{value:Grid;update:(x:Partial<Con
     <div className="folio-grid-scroll">
       <table>
         <thead><tr><th scope="col">#</th>{columns.map((c,i)=><th scope="col" key={c.id}>
-          <input value={c.label} required aria-label={"列名 "+(i+1)} onChange={e=>column(c,e.target.value)}/>
+          <input data-match={c.id} value={c.label} required aria-label={"列名 "+(i+1)} onChange={e=>column(c,e.target.value)}/>
         </th>)}<th/></tr></thead>
         <tbody>{rows.slice(first,first+group).map((r,i)=>
           <tr key={r.id}>
             <th scope="row">{i+first+1}</th>
             {columns.map((c,j)=><td key={c.id}>
-              <textarea rows={1} value={r.cells[c.id]} aria-label={(i+first+1)+"行目 "+c.label}
+              <textarea data-match={r.id+"/"+c.id} rows={1} value={r.cells[c.id]} aria-label={(i+first+1)+"行目 "+c.label}
                 onPaste={e=>paste(e,i+first,j)} onChange={e=>cell(r,c,e.target.value)}/>
             </td>)}
             <td><Tool icon="minus" label={i+first+1+"行目を削除"} disabled={rows.length===1}
