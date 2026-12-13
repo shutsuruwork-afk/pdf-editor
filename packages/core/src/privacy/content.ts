@@ -9,7 +9,7 @@ import { forbidsEditing } from "../font/license";
 import { TextExtractor, type PageText, type TextRun } from "../text/extract";
 import type { Scan } from "./graph";
 import { layers, type Changes } from "./layers";
-import { accounted, marked } from "./marked";
+import { accounted, finishProperties, marked, type Properties } from "./marked";
 
 interface Pending extends Changes {
   readonly page: number;
@@ -21,6 +21,11 @@ export function content(scan: Scan): void {
   const extractor = new TextExtractor(scan.doc);
   const count = new Map<PdfStream, number>();
   const pending: Pending[] = [];
+  const properties: Properties = new Map();
+  // 繰り返し描くフォーム（見出しや背景など）。命令は抽出器と共有し、展開したデータは
+  // 小さいものだけを覚える。再利用の有無を判定するための実行回数は、別に数える。
+  const decoded = new Map<PdfStream, Uint8Array>();
+  let remaining = 8 * 1024 * 1024;
   let complete = true;
   for (const [page, entry] of scan.pages.entries()) {
     try {
@@ -31,7 +36,7 @@ export function content(scan: Scan): void {
         complete = false;
         scan.report.add("uncertain-text", { area: "text", page });
       }
-      const changes: Changes[] = text.executions.map(() => ({ omit: new Set(), sites: [] }));
+      const changes = new Map<number, Changes>();
       const runs = new Map<number, TextRun[]>();
       for (const run of text.runs) {
         const group = runs.get(run.execution);
@@ -44,7 +49,12 @@ export function content(scan: Scan): void {
         let data: Uint8Array;
         if (execution.stream) {
           streams.push(execution.stream);
-          data = scan.doc.decodeStream(execution.stream);
+          const known = decoded.get(execution.stream);
+          data = known ?? scan.doc.decodeStream(execution.stream);
+          if (!known && decoded.size < 1024 && data.length <= remaining) {
+            decoded.set(execution.stream, data);
+            remaining -= data.length;
+          }
         } else {
           const root = pageContent(scan.doc, entry.dict);
           const original = scan.doc.resolve(entry.dict.get("Contents"));
@@ -65,16 +75,27 @@ export function content(scan: Scan): void {
           scan.readStreams.add(stream);
         }
         if (!streams.length || execution.guessed) continue;
-        const ops = parseContent(data);
+        const form = execution.stream && extractor.formOps(execution.stream);
+        if (typeof form === "string" || form?.guessed) {
+          complete = false;
+          scan.report.add("unreadable", { area: "text", page, object: scan.number(streams[0]!) });
+          continue;
+        }
+        const ops = form?.ops ?? parseContent(data);
         const group = runs.get(index) ?? [];
         if (!accounted(data, ops, group, text.chars)) {
           complete = false;
           scan.report.add("uncertain-text", { area: "text", page, object: scan.number(streams[0]!) });
           continue;
         }
-        const change = changes[index]!;
-        const edits = marked(scan, page, execution, data, ops, change, reliable);
+        const change: Changes = changes.get(index) ?? { omit: new Set(), sites: [] };
+        const edits = marked(scan, page, execution, data, ops, change, properties);
         if (!change.sites.length) continue;
+        // 2回目以降は書き戻しの候補自体を作らない。1回目の候補は全ページを見た後に退ける。
+        if (streams.some(s => count.get(s)! > 1)) {
+          for (const at of change.sites) scan.report.add("shared", at);
+          continue;
+        }
         // 書体の利用制限は OCR 層でも守る。後ろの字を置き直す場合も含め、制限があれば命令列を変えない。
         if (change.omit.size && group.some(r => forbidsEditing(r.font.permission))) {
           for (const site of change.sites) scan.report.add("permission", site);
@@ -99,6 +120,7 @@ export function content(scan: Scan): void {
       return;
     }
   }
+  finishProperties(scan, properties, complete);
   for (const change of pending) {
     const { streams, page, data, sites } = change;
     if (streams.some(s => count.get(s) !== 1 || !scan.writable(s) || (!complete && s.dict.get("Subtype")))) {

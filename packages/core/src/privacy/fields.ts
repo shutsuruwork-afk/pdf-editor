@@ -2,7 +2,7 @@
 // 辿ってきた木と、編集すると表示や動作が変わるかで扱いを分ける。
 import { PdfDict, PdfName, PdfRef, PdfStream, PdfString, type PdfObject } from "../objects";
 import { array, dictionary, name, type Scan } from "./graph";
-import { possibleText, type RemovalArea, type RemovalLocation } from "./report";
+import { possibleText, textString, type RemovalArea, type RemovalLocation } from "./report";
 
 export function fields(scan: Scan): void {
   const { doc, report } = scan;
@@ -30,6 +30,16 @@ export function fields(scan: Scan): void {
   const form = dictionary(doc, catalog.get("AcroForm"));
   const interactive = scan.scripted || !!(form?.get("XFA") || form?.get("CO") || catalog.get("AA") ||
     dictionary(doc, catalog.get("Names"))?.get("JavaScript"));
+  // §12.7.3。親を持たないように見えても、同じ完全修飾名を持つ別の欄があるなら
+  // 一方の値だけを書き換えると、もう一方の欄の表示や書き出しまで変わるおそれがある。
+  const named = new Map<string, PdfDict | null>();
+  for (const ref of array(doc, form?.get("Fields"))) {
+    const field = dictionary(doc, ref);
+    const key = doc.resolve(field?.get("T"));
+    const label = key instanceof PdfString ? textString(key) : null;
+    if (field && label && !label.includes(".")) named.set(label, named.has(label) ? null : field);
+  }
+  const unique = new Set(named.values());
   const widgets = new Set<PdfDict>();
   for (const [page, { dict }] of scan.pages.entries()) {
     // §12.3.4 古い縮小画像は変更したページのキャッシュだけを破棄。画像の本体を上書きしない。
@@ -62,7 +72,8 @@ export function fields(scan: Scan): void {
       if (widget) widgets.add(annot);
       const flags = doc.resolve(annot.get("F"));
       // §12.5.3。NoView は印刷・ポインターで表示しうる。Hidden とは区別する。
-      const hidden = typeof flags === "number" && (flags & 2) !== 0;
+      const hidden = typeof flags === "number" && Number.isInteger(flags) && flags >= 0 && flags <= 0xffffffff &&
+        (flags & 2) !== 0 && !scan.canBecomeVisible(annot, widget);
       const locked = typeof flags === "number" && (flags & (64 | 128 | 512)) !== 0;
       const allowed = !locked && (!doc.isEncrypted || doc.security?.allows(6));
       const how = !hidden ? "visible" : !allowed || annot.get("Popup") ? "review"
@@ -70,13 +81,21 @@ export function fields(scan: Scan): void {
       for (const key of widget ? ["Contents"] : ["Contents", "T", "Subj"]) {
         scan.field(annot, key, { area: "annotation", page }, how);
       }
-      if (annot.get("RC")) scan.field(annot, "RC", { area: "annotation", page }, "review");
+      // §12.7.3.4。リッチテキストはタグ・文字参照を除かなければ内容が読めない。
+      // 原文で一致したものは知らせるが、見つからなかっただけで確認済みにはしない。
+      if (annot.get("RC")) {
+        report.add("uninspected", { area: "annotation", page, object: scan.number(annot) });
+        scan.field(annot, "RC", { area: "annotation", page }, hidden ? "review" : "visible");
+      }
       if (widget) {
         // 欄名 /T は計算式・外部データとの結び付き。消す対象にしない。
         const ff = doc.resolve(annot.get("Ff"));
-        const simple = !interactive && (ff === null || (typeof ff === "number" && (ff & 3) === 0)) &&
+        const flagsOk = ff === null || (typeof ff === "number" && Number.isInteger(ff) && ff >= 0 &&
+          ff <= 0xffffffff && (ff & 3) === 0);
+        const simple = unique.has(annot) && !interactive && flagsOk &&
           name(doc, annot.get("FT")) === "Tx" && !annot.get("AP") && !annot.get("Parent") &&
           !annot.get("Kids") && !annot.get("AA") && !annot.get("A") && !annot.get("RV");
+        if (annot.get("RV")) report.add("uninspected", { area: "form", page, object: scan.number(annot) });
         for (const key of ["TU", "V", "DV", "RV"]) {
           const mode = !hidden ? "visible" : allowed && simple ? "blank" : "review";
           scan.field(annot, key, { area: "form", page }, mode);
@@ -88,6 +107,7 @@ export function fields(scan: Scan): void {
   if (form?.get("XFA")) report.add("uninspected", { area: "form" });
   walk(scan, form?.get("Fields"), ["Kids"], "form", item => {
     if (widgets.has(item)) return;
+    if (item.get("RV")) report.add("uninspected", { area: "form", object: scan.number(item) });
     for (const key of ["TU", "V", "DV", "RV"]) scan.field(item, key, { area: "form" }, "visible");
   });
 }
@@ -110,6 +130,30 @@ function walk(scan: Scan, root: PdfObject | undefined, keys: string[], area: Rem
       visit(item);
       for (const k of keys) todo.push(item.get(k));
     } else scan.report.add("unreadable", { area });
+  }
+}
+
+/** §12.6.4.7。リンク先のアドレスを実際に開かず、URI のパーセント表記も照合する。
+ * 文字列の一部を削ると別の場所を指す可能性がある。リンクは書き換えない。 */
+function uri(scan: Scan, action: PdfDict): void {
+  const raw = scan.doc.resolve(action.get("URI"));
+  const site: RemovalLocation = { area: "link", object: scan.number(action) };
+  const standard = raw instanceof PdfString ? textString(raw) : null;
+  if (!standard) {
+    scan.report.add("unreadable", site);
+    return;
+  }
+  const query = standard.indexOf("?");
+  const values = new Set([standard]);
+  if (query >= 0) values.add(standard.slice(0, query) + standard.slice(query).replace(/\+/g, " "));
+  for (const value of values) {
+    try {
+      const decoded = decodeURIComponent(value);
+      for (const { target } of scan.terms.matches(decoded)) scan.report.add("unsupported", { ...site, target });
+    } catch (e) {
+      if (!(e instanceof URIError)) throw e;
+      scan.report.add("unreadable", site);
+    }
   }
 }
 
@@ -141,7 +185,9 @@ export function remainder(scan: Scan): void {
         for (const { target } of terms.matches(value)) report.add("unsupported", { area: "other", object, target });
       }
     } else if (item instanceof PdfDict) {
-      if (item.get("JS") || name(doc, item.get("S")) === "JavaScript") report.add("uninspected", { area: "script", object });
+      const action = name(doc, item.get("S"));
+      if (action === "URI") uri(scan, item);
+      if (item.get("JS") || action === "JavaScript") report.add("uninspected", { area: "script", object });
       if (item.get("EF") || item.get("EmbeddedFiles")) report.add("uninspected", { area: "attachment", object });
       for (const key of item.map.keys()) {
         const target = terms.byText.get(key);

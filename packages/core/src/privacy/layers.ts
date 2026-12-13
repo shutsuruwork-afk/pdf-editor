@@ -2,7 +2,7 @@
 // 字の形で切り抜く命令や、後から表示できるレイヤー、Type 3 の字形プログラムは別扱い。
 import { bidiClass, bidiClassIndex } from "../text/bidi";
 import type { TextChar, PageText } from "../text/extract";
-import type { RemovalLocation } from "./report";
+import { occurrences, type RemovalLocation } from "./report";
 import type { Scan } from "./graph";
 
 export interface Changes {
@@ -49,30 +49,28 @@ function role(c: TextChar): Role {
  * 合字の一部、別の語の一部、Unicode の正規化や空白の除去で初めて合う場合は知らせるだけ。
  */
 function wholeWords(chars: readonly TextChar[], start: number, end: number, joined: string, text: string): number[] | null {
-  const positions = new Map<number, number>();
-  let offset = 0;
-  for (let i = start; i < end; i++) {
-    positions.set(offset, i);
-    offset += chars[i]!.text.length;
-  }
-  positions.set(offset, end);
+  // 一致を前から辿れば境目も一度ずつ通る。削除候補の文ごとに全文字分の索引を作らない。
+  let index = start, offset = 0;
   const indices: number[] = [];
   for (let at = joined.indexOf(text); at !== -1; at = joined.indexOf(text, at + text.length)) {
     const next = at + text.length;
-    const a = positions.get(at);
-    const b = positions.get(next);
-    if (a === undefined || b === undefined || (at > 0 && !/\s/u.test(joined[at - 1]!)) ||
-        (next < joined.length && !/\s/u.test(joined[next]!))) return null;
-    for (let i = a; i < b; i++) indices.push(i);
+    if ((at > 0 && !/\s/u.test(joined[at - 1]!)) || (next < joined.length && !/\s/u.test(joined[next]!))) return null;
+    while (index < end && offset < at) offset += chars[index++]!.text.length;
+    if (offset !== at) return null;
+    while (index < end && offset < next) {
+      indices.push(index);
+      offset += chars[index++]!.text.length;
+    }
+    if (offset !== next) return null;
   }
   return indices;
 }
 
 /** 同じ実行・行・役割の字を、Tj や TJ 内の文字列の境界を越えて調べる。 */
-export function layers(scan: Scan, page: number, text: PageText, changes: Changes[]): void {
+export function layers(scan: Scan, page: number, text: PageText, changes: Map<number, Changes>): void {
   const { chars, executions } = text;
   const { report, terms } = scan;
-  const detected = new Set<number>();
+  const detected = new Map<number, number>();
   for (let first = 0; first < chars.length;) {
     const initial = chars[first]!;
     const { execution, segment } = initial.run;
@@ -95,7 +93,8 @@ export function layers(scan: Scan, page: number, text: PageText, changes: Change
       group.some(c => !c.text || c.text.includes("\ufffd") || c.font.problems.length > 0);
     if (uncertain) report.add("uncertain-text", site);
     for (const { target, kind } of terms.matches(joined)) {
-      detected.add(target);
+      const wanted = terms.entriesByIndex.get(target)!;
+      detected.set(target, (detected.get(target) ?? 0) + occurrences(joined, wanted));
       const at = { ...site, target };
       if (mode === "visible" || mode === "optional") {
         report.add("visible", at);
@@ -106,9 +105,13 @@ export function layers(scan: Scan, page: number, text: PageText, changes: Change
           (mode === "transparent" && (scan.knockout || group.some(c => c.run.mask)))) {
         report.add("unsupported", at);
       } else {
-        const indices = kind === "variant" ? null : wholeWords(chars, first, end, joined, terms.entriesByIndex.get(target)!);
+        const indices = kind === "variant" ? null : wholeWords(chars, first, end, joined, wanted);
         if (indices?.length) {
-          const change = changes[execution]!;
+          let change = changes.get(execution);
+          if (!change) {
+            change = { omit: new Set(), sites: [] };
+            changes.set(execution, change);
+          }
           for (const i of indices) change.omit.add(i);
           change.sites.push(at);
         } else report.add(kind === "variant" ? "variant" : "partial", at);
@@ -117,7 +120,11 @@ export function layers(scan: Scan, page: number, text: PageText, changes: Change
     first = end;
   }
   // 別の行や実行をまたぐものは、描画順だけでは同じ語か決められない。黙って無視しない。
-  for (const { target } of terms.matches(chars.map(c => c.text).join(""))) {
-    if (!detected.has(target)) report.add("uncertain-text", { area: "text", page, target });
+  const all = chars.map(c => c.text).join("");
+  for (const { target } of terms.matches(all)) {
+    const count = detected.get(target) ?? 0;
+    if (!count || occurrences(all, terms.entriesByIndex.get(target)!) > count) {
+      report.add("uncertain-text", { area: "text", page, target });
+    }
   }
 }

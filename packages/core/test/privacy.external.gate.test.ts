@@ -48,7 +48,9 @@ async function read(bytes: Uint8Array, password: string) {
   }
 }
 
-test.each([false, true])("保存後の検査：qpdf・pdf.js・poppler で見た文字と画（暗号化 %s）", async encrypted => {
+test.each(["plain", "aes-256", "aes-256-cleartext-metadata"])("保存後の検査：qpdf・pdf.js・poppler で見た文字と画（%s）", async mode => {
+  const encrypted = mode !== "plain";
+  const cleartext = mode === "aes-256-cleartext-metadata";
   const dir = mkdtempSync(join(tmpdir(), "pdf-editor-privacy-"));
   try {
     const file = (name: string, bytes: Uint8Array) => {
@@ -70,7 +72,8 @@ test.each([false, true])("保存後の検査：qpdf・pdf.js・poppler で見た
     let input = ordinary;
     if (encrypted) {
       input = join(dir, "encrypted.pdf");
-      execFileSync("qpdf", ["--object-streams=generate", "--encrypt", password, "owner-test", "256", "--", ordinary, input]);
+      execFileSync("qpdf", ["--object-streams=generate", "--encrypt", password, "owner-test", "256",
+        ...(cleartext ? ["--cleartext-metadata"] : []), "--", ordinary, input]);
     }
     const bytes = new Uint8Array(readFileSync(input));
     const before = await read(bytes, password);
@@ -79,6 +82,12 @@ test.each([false, true])("保存後の検査：qpdf・pdf.js・poppler で見た
     expect(out.removed.map(r => r.area).sort()).toEqual([
       "annotation", "info", "marked-content", "metadata", "outline", "structure", "text", "thumbnail",
     ]);
+    const saved = PdfDocument.load(out.bytes, { password });
+    expect(saved.isEncrypted).toBe(encrypted);
+    if (encrypted) {
+      expect(PdfDocument.load(out.bytes).needsPassword).toBe(true);
+      expect(saved.security?.encryptMetadata).toBe(!cleartext);
+    }
     const output = file("removed", out.bytes);
     const after = await read(out.bytes, password);
     for (const key of ["text", "info", "xmp", "marks"] as const) {

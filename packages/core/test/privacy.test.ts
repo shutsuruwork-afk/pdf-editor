@@ -48,6 +48,8 @@ test("部分一致は文脈を自動で消さず、明示したときだけ検�
   expect(result.status).toBe("review");
   expect(result).not.toHaveProperty("bytes");
   expect(result).not.toHaveProperty("reviewCopy");
+  const ambiguous = { includeReviewCopy: "false" as unknown as boolean };
+  expect(rewriteAfterRemoval(doc, deleted, ambiguous)).not.toHaveProperty("reviewCopy");
   expect(result.audit.unverified).toContainEqual({ area: "info", target: 0, object: 4, reason: "partial" });
   const copy = rewriteAfterRemoval(doc, deleted, { includeReviewCopy: true });
   if (copy.status !== "review") throw new Error();
@@ -237,6 +239,11 @@ test("XMP：意味の異なる同名要素、複数の値、コメント、共�
     packet("<d:subject>Secret-Zephyr, Other</d:subject>"),
     packet("<!--Secret-Zephyr-->"),
     packet("<d:title>Secret-Zephyr</d:title></broken>"),
+    packet("<d:title>Secret-Zephyr</d:title>").replace('r:about=""', 'r:about="urn:unrelated"'),
+    packet("").replace('r:about=""', 'xmlns:q="http://ns.adobe.com/pdf/1.3/" q:Keywords="Secret-Zephyr" r:about="urn:other"'),
+    packet("<d:title>Secret-Zephyr</d:title>").replace("adobe:ns:meta/", "urn:unrelated"),
+    packet("<d:title>Secret-Zephyr</d:title>").replace("<x:xmpmeta", '<?xml version="1.0"?><x:xmpmeta'),
+    packet('<d:title xmlns:q="http://www.w3.org/XML/1998/namespace">Secret-Zephyr</d:title>'),
     packet('<d:title other="x" other="y">Secret-Zephyr</d:title>'),
     packet("<d:subject>&unknown;</d:subject>"),
     "<!DOCTYPE doc [<!ENTITY x 'Secret-Zephyr'>]><doc>&x;</doc>",
@@ -458,4 +465,168 @@ test("空白を TJ の送りで置いた見える文も利用者に知らせる"
   expect(out.audit.visible).toContainEqual({ area: "text", page: 0, object: 3, target: 0 });
   expect(out.removed).toHaveLength(0);
   expect(text(PdfDocument.load(out.reviewCopy!))).toBe("SecretZephyr");
+});
+
+test("Hidden でも /Hide で再表示される注釈は消さない。別の対象は変わらず処理する", () => {
+  const doc = picture("", {
+    catalog: "/OpenAction << /S /Hide /T [6 0 R] /H false >>",
+    page: "/Annots [6 0 R 7 0 R]",
+    objects: b => {
+      for (const id of [6, 7]) {
+        b.obj(id, "<< /Type /Annot /Subtype /Text /Rect [1 1 12 12] /F 2 /Contents (Secret-Zephyr) >>");
+      }
+    },
+  });
+  const out = rewriteAfterRemoval(doc, deleted, { includeReviewCopy: true });
+  expect(out.removed).toEqual([{ area: "annotation", page: 0, target: 0, object: 7 }]);
+  if (out.status !== "review") throw new Error();
+  expect(out.audit.visible).toContainEqual({ area: "annotation", page: 0, target: 0, object: 6 });
+  const saved = PdfDocument.load(out.reviewCopy!);
+  expect((saved.getObject(6, 0) as PdfDict).get("Contents")).toEqual(new PdfString(enc("Secret-Zephyr"), false));
+  expect((saved.getObject(7, 0) as PdfDict).get("Contents")).toBeUndefined();
+});
+
+test("同名欄・表示を切り替える欄は別の欄から独立した非表示の値ではない", () => {
+  for (const action of ["", "/OpenAction << /S /Hide /H false /T (Shared) >>", "/OpenAction << /S /JavaScript /JS (void 0) >>"]) {
+    const doc = picture("", {
+      catalog: action + " /AcroForm << /Fields [6 0 R 7 0 R] >>",
+      page: "/Annots [6 0 R 7 0 R]",
+      objects: b => b
+        .obj(6, "<< /Type /Annot /Subtype /Widget /Rect [0 0 10 10] /F 2 /FT /Tx /T (Shared) /V (Secret-Zephyr) >>")
+        .obj(7, "<< /Type /Annot /Subtype /Widget /Rect [0 0 10 10] /F 4 /FT /Tx /T " +
+          (action ? "(Different)" : "(Shared)") + " /V (Retain) >>"),
+    });
+    const out = rewriteAfterRemoval(doc, deleted, { includeReviewCopy: true });
+    if (out.status !== "review") throw new Error();
+    expect(out.removed).toHaveLength(0);
+    expect((action ? out.audit.visible : out.audit.unverified).some(v => v.area === "form" && v.object === 6)).toBe(true);
+    const saved = PdfDocument.load(out.reviewCopy!);
+    for (const [i, value] of ["Secret-Zephyr", "Retain"].entries()) {
+      expect((saved.getObject(i + 6, 0) as PdfDict).get("V")).toEqual(new PdfString(enc(value), false));
+    }
+  }
+});
+
+test("表示できるボタンの名前・複数選択欄の配列も候補として伝え、選択を保持する", () => {
+  const doc = picture("", {
+    catalog: "/AcroForm << /Fields [6 0 R 7 0 R 8 0 R] >>",
+    page: "/Annots [6 0 R 7 0 R 8 0 R]",
+    objects: b => {
+      for (const [i, attr] of ["/FT /Btn /V /On-Secret-Zephyr", "/FT /Ch /Ff 2097152 /V [(Keep) (Secret-Zephyr)]",
+        "/FT /Btn /V /#E7#A7#98#E5#AF#86"].entries()) {
+        b.obj(i + 6, "<< /Type /Annot /Subtype /Widget /Rect [0 0 10 10] /T (F" + i + ") " + attr + " >>");
+      }
+    },
+  });
+  const out = rewriteAfterRemoval(doc, [...deleted, { page: 0, text: "秘密" }], { includeReviewCopy: true });
+  if (out.status !== "review") throw new Error();
+  expect(out.removed).toHaveLength(0);
+  const saved = PdfDocument.load(out.reviewCopy!);
+  for (const object of [6, 7, 8]) {
+    expect(out.audit.visible).toContainEqual({ area: "form", page: 0, object, target: object === 8 ? 1 : 0 });
+    expect((saved.getObject(object, 0) as PdfDict).get("V")).toEqual((doc.getObject(object, 0) as PdfDict).get("V"));
+  }
+});
+
+test("BOM もゼロのバイトもない和文は、規格外の解釈で一致する疑いに留める", () => {
+  for (const [hex, text] of [["79D85BC6", "秘密"], ["D879C65B", "秘密"], ["67286750", "木材"], ["28675067", "木材"]] as const) {
+    const doc = simple("/Subject <" + hex + ">");
+    const out = rewriteAfterRemoval(doc, [{ page: 0, text }], { includeReviewCopy: true });
+    if (out.status !== "review") throw new Error();
+    expect(out.removed).toHaveLength(0);
+    expect(out.audit.unverified).toContainEqual({ area: "info", target: 0, object: 4, reason: "unknown-encoding" });
+    expect(PdfDocument.load(out.reviewCopy!).getObject(4, 0)).toEqual(doc.getObject(4, 0));
+  }
+});
+
+test("命令の中で BOM なしの和文を見つけても勝手に読んで消さない", () => {
+  const doc = picture("/Span << /ActualText <79d85bc6> >> DP");
+  const out = rewriteAfterRemoval(doc, [{ page: 0, text: "秘密" }], { includeReviewCopy: true });
+  if (out.status !== "review") throw new Error();
+  expect(out.removed).toHaveLength(0);
+  expect(out.audit.unverified).toContainEqual({ area: "marked-content", page: 0, object: 3, target: 0, reason: "unknown-encoding" });
+  expect(latin1(out.reviewCopy!)).toContain("79d85bc6");
+});
+
+test("資源の参照が1つでも、複数の命令が参照する属性は別々の文脈なので変更しない", () => {
+  const doc = picture("/Span /Property DP /Caption /Property DP", {
+    resources: "/Properties << /Property 6 0 R >>",
+    objects: b => b.obj(6, "<< /ActualText (Secret-Zephyr) >>"),
+  });
+  const out = rewriteAfterRemoval(doc, deleted, { includeReviewCopy: true });
+  if (out.status !== "review") throw new Error();
+  expect(out.removed).toHaveLength(0);
+  expect(out.audit.unverified.some(i => i.area === "marked-content" && i.target === 0)).toBe(true);
+  expect(PdfDocument.load(out.reviewCopy!).getObject(6, 0)).toEqual(doc.getObject(6, 0));
+});
+
+test("1行に複数の一致。何度保存しても他の字を動かさず、開き直した後は既に消えている", () => {
+  const doc = picture("BT /F 9 Tf 3 Tr 10 70 Td (Keep Secret-Zephyr X Secret-Zephyr Tail) Tj ET");
+  const fixed = { randomBytes: (n: number) => new Uint8Array(n) };
+  const original = doc.rewrite(fixed);
+  const out = rewriteAfterRemoval(doc, deleted, fixed);
+  if (out.status !== "text-checked") throw new Error();
+  expect(out.removed).toHaveLength(1);
+  const next = PdfDocument.load(out.bytes);
+  expect(text(next)).toBe("Keep  X  Tail");
+  expect(doc.rewrite(fixed)).toEqual(original);
+  expect(rewriteAfterRemoval(doc, deleted, fixed)).toEqual(out);
+  const again = rewriteAfterRemoval(next, deleted, fixed);
+  expect(again.removed).toHaveLength(0);
+  expect(again.status).toBe("text-checked");
+});
+
+test("根の /Count だけが合っても、下の枝で数が合わなければ拒否する", () => {
+  for (const count of [1, 2]) {
+    const b = new PdfBuilder()
+      .obj(1, "<< /Type /Catalog /Pages 2 0 R >>")
+      .obj(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+      .obj(3, "<< /Type /Pages /Parent 2 0 R /Kids [4 0 R] /Count " + count + " >>")
+      .obj(4, "<< /Type /Page /Parent 3 0 R /MediaBox [0 0 100 100] >>");
+    b.xrefTable("<< /Size 5 /Root 1 0 R >>");
+    const doc = PdfDocument.load(b.bytes());
+    expect(doc.getPages()).toHaveLength(1);
+    if (count === 1) expect(rewriteAfterRemoval(doc, deleted).status).toBe("text-checked");
+    else expect(() => rewriteAfterRemoval(doc, deleted)).toThrow();
+  }
+});
+
+test("同じページで一つの可視候補を見つけても、別の欄をまたいだ同文の疑いを落とさない", () => {
+  const doc = picture("BT /F 12 Tf 10 70 Td (Secret-Zephyr) Tj 3 Tr [(Secret-) -2200 (Zephyr)] TJ ET");
+  const out = rewriteAfterRemoval(doc, deleted, { includeReviewCopy: true });
+  if (out.status !== "review") throw new Error();
+  expect(out.removed).toHaveLength(0);
+  expect(out.audit.visible.some(i => i.area === "text" && i.page === 0 && i.target === 0)).toBe(true);
+  expect(out.audit.unverified).toContainEqual({ area: "text", page: 0, target: 0, reason: "uncertain-text" });
+  expect(text(PdfDocument.load(out.reviewCopy!))).toBe("Secret-ZephyrSecret-Zephyr");
+});
+
+test("リンク先にパーセント表記の同文。開かずに警告し、飛び先もアドレスも変えない", () => {
+  const doc = picture("", {
+    page: "/Annots [6 0 R]",
+    objects: b => b.obj(6, "<< /Type /Annot /Subtype /Link /Rect [1 1 12 12] /A 7 0 R >>")
+      .obj(7, "<< /S /URI /URI (mailto:secret%40example.invalid?subject=Secret+Zephyr) >>"),
+  });
+  const out = rewriteAfterRemoval(doc, [{ page: 0, text: "secret@example.invalid" }, { page: 0, text: "Secret Zephyr" }],
+    { includeReviewCopy: true });
+  if (out.status !== "review") throw new Error();
+  expect(out.removed).toHaveLength(0);
+  for (const target of [0, 1]) expect(out.audit.unverified).toContainEqual({ area: "link", object: 7, reason: "unsupported", target });
+  expect(JSON.stringify(out.audit)).not.toContain("example.invalid");
+  const next = PdfDocument.load(out.reviewCopy!);
+  for (const id of [6, 7]) expect(next.getObject(id, 0)).toEqual(doc.getObject(id, 0));
+});
+
+test("書式付きの注釈や欄ではタグ・文字参照で同文になりうる。原文だけで安全とはしない", () => {
+  const doc = picture("", {
+    catalog: "/AcroForm << /Fields [7 0 R] >>",
+    page: "/Annots [6 0 R 7 0 R]",
+    objects: b => b.obj(6, "<< /Type /Annot /Subtype /Text /Rect [1 1 10 10] /F 2 /RC (<p>Secret&#45;Zephyr</p>) >>")
+      .obj(7, "<< /Type /Annot /Subtype /Widget /Rect [0 0 10 10] /F 2 /FT /Tx /T (A) /RV (<p>Secret-<b>Zephyr</b></p>) >>"),
+  });
+  const out = rewriteAfterRemoval(doc, deleted);
+  expect(out.status).toBe("review");
+  expect(out).not.toHaveProperty("bytes");
+  expect(out.removed).toHaveLength(0);
+  expect(out.audit.unverified.map(i => i.area)).toEqual(expect.arrayContaining(["annotation", "form"]));
 });
