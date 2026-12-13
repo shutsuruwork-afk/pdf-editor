@@ -1,7 +1,7 @@
 import type { PdfDocument } from "../document";
 import { PdfError } from "../errors";
-import { PdfDict, type PdfRef } from "../objects";
-import { addAnnotation, attach, isAnnotation } from "./annotation";
+import { PdfDict, PdfName, type PdfRef } from "../objects";
+import { addAnnotation, attach, isAnnotation, warnIfCovered } from "./annotation";
 import { fits, overlay, visible } from "./page";
 import { checkDocument } from "./permissions";
 import { CannotAdd, check, strokes, type Painted } from "./primitives";
@@ -21,6 +21,14 @@ function paint(doc: PdfDocument, item: PageAddition, fonts: ReturnType<typeof fo
 function apply(doc: PdfDocument, requests: readonly PageAdditions[]): AddedArea[] {
   checkDocument(doc);
   const pages = doc.getPages();
+  // getPages は壊れた木からも読めたページを返す。他の読み手が同じページを
+  // 見つけられない木まで、書き足しとして保存してしまわない。
+  const root = doc.catalog;
+  const type = doc.resolve(root?.get("Type"));
+  const tree = doc.resolve(root?.get("Pages"));
+  check(type instanceof PdfName && type.name === "Catalog" && tree instanceof PdfDict &&
+    Array.isArray(doc.resolve(tree.get("Kids"))) && doc.resolve(tree.get("Count")) === pages.length,
+    "文書目録かページの一覧が壊れているため、書き足すページを確定できません。", "page");
   const groups = new Map<number, PageAddition[]>();
   for (const { page, items } of requests) {
     check(Number.isInteger(page) && page >= 0 && page < pages.length, "指定したページがありません。", "page");
@@ -45,20 +53,28 @@ function apply(doc: PdfDocument, requests: readonly PageAdditions[]): AddedArea[
     check(ref, "ページに独立した参照がありません。", "page");
     const updated = new PdfDict(new Map(dict.map));
     const bounds = visible(doc, dict);
+    const onPaper: AddedArea[] = [];
     const marks: Painted[] = [];
     const annotations: PdfRef[] = [];
     for (const item of items) {
       const entry = isAnnotation(item) ? addAnnotation(doc, ref, item) : paint(doc, item, fonts, images);
       const area = "mark" in entry ? entry.mark.bounds : entry.bounds;
       check(fits(area, bounds), "書き足しがページの表示範囲に収まりません。", "bounds");
-      areas.push({ page, kind: item.kind, bounds: area });
+      const placed = { page, kind: item.kind, bounds: area };
+      areas.push(placed);
       if ("ref" in entry) annotations.push(entry.ref);
-      else marks.push(entry);
+      else {
+        onPaper.push(placed);
+        marks.push(entry);
+      }
     }
     if (marks.length) overlay(doc, updated, marks);
     if (annotations.length) attach(doc, updated, annotations);
+    if (onPaper.length) warnIfCovered(doc, updated, onPaper);
     doc.setObject(ref, updated);
   }
+  // 読み直した相互参照表に非常に大きな番号があっても、新しい参照を上限外に作らない。
+  check(doc.changeMark().next <= 8_388_608, "書き足し用のオブジェクト番号が足りません。", "rewrite");
   return areas;
 }
 
