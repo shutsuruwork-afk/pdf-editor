@@ -1,0 +1,199 @@
+import { requireThat as ok, Problem, nonce, sha } from "./guard.mjs";
+import { authoring } from "./core.mjs";
+import { vault } from "./vault.mjs";
+import { schema,uiInput,visible,summary,readPart,search,restrict,validateUi } from "./policy.mjs";
+import { validate,guide } from "./catalog.mjs";
+import { prove } from "./proof.mjs";
+
+const tips={
+  overlap:"同じ場所を使う要素があります。固定枠の位置・大きさを見直してください。",
+  outside:"領域の外に出ます。位置、余白、文章量またはページ上限を見直してください。",
+  width:"幅を広げるか、文字を小さくするか、内容を分けてください。",
+  ambiguous:"候補は複数です。文字列を長くするか、部品内すべてなら all:true を指定してください。",
+  missing:"許可した部品内で対象を確認してください。",
+  unchanged:"前と同じ内容です。",
+  duplicate:"発行済みの名前です。別名にするか、自動発番を使ってください。",
+  style:"使える書式名を確認してください。全文許可なら先に書式を定義できます。",
+  asset:"登録済みの素材を手元で確認してください。",
+  shaping:"対応する文字または書体が必要です。",
+  hidden:"非表示の記述に変更が及びます。本人に確認を依頼してください。",
+  "hidden-reference":"削除した文字が参照名にもあります。参照先を含め、手元で点検してください。",
+};
+// Core errors are never relayed verbatim: they may name a private part, path,
+// document string or missing glyph outside the authorized range.
+function value(result,allowed) {
+  if (result.ok) return result.value;
+  const {code,operation,id,other,page}=result.issue;
+  const safe=/^[a-z][a-z0-9-]{0,40}$/.test(code) ? code : "input";
+  throw new Problem(safe,{
+    ...(tips[safe] && {next:tips[safe]}),
+    ...(Number.isInteger(operation) && {operation}),
+    ...(allowed?.has(id) && {id}),...(allowed?.has(other) && {other}),
+    ...(Number.isInteger(page) && (!allowed || allowed.has(id)) && {page}),
+  });
+}
+const active=blocks=>new Set(blocks.map(b=>b.id));
+const info=(blocks,v)=>visible(v.model(),v.inspect().layout,blocks);
+
+export async function workspace(o) {
+  const {assets,source,stable,stage,write}=vault(o);
+  const ui=o.ui ? uiInput(source) : null;
+  const mode=ui ? "handoff" : o.blank ? "blank" : "authored";
+  const handle=nonce();
+  const expiresAt=ui?.expiresAt ?? Date.now()+Number(o.minutes??30)*60_000;
+  const deadline=performance.now()+(expiresAt-Date.now());
+  const authorized=o.only && new Set(o.only);
+  const scope=ui?.scope ?? (authorized ? {kind:"selection"} : {kind:"document"});
+  const AuthorSession=ui ? null : await authoring();
+  const s=ui ? null : value(o.blank ? AuthorSession.create({blocks:[]},assets) : AuthorSession.open(source,assets));
+  let blocks=ui?.blocks ?? info(authorized,s);
+  if (authorized) ok(blocks.length===authorized.size,"scope");
+  let pending, sent=false, saved=false;
+  const base=()=>ui?.base ?? s.revision;
+  const status=()=>({handle,base:base(),expiresAt,mode,
+    scope:scope.kind==="area" ? scope : {kind:scope.kind},
+    parts:blocks.length,...(!ui && !authorized && {pages:s.inspect().layout.pages}),
+    permissions:{review:!!o.review,direct:!!o.apply,
+      save:saved ? "used" : o.publish ? "publish" : o.editable ? "editable" : "none",
+      ...(ui ? {reply:o.reply?"file":"packet",uiMode:ui.mode} : {undo:!!o.apply && s.canUndo,redo:!!o.apply && s.canRedo})},
+  });
+  function fresh(rehash=false) {
+    ok(!sent,"consumed");
+    ok(Date.now()<expiresAt && performance.now()<deadline,"expiry");
+    stable(rehash);
+  }
+  const check=p=>{ ok(pending && p===pending.proposal,"proposal");return pending;};
+  const deliver=(a,allowed)=>{
+    const {diff,layout}=a;
+    const ids=key=>diff[key].filter(k=>allowed.has(k));
+    const notices=layout.notices.map(n=>({
+      code:n.code,severity:n.severity,...(allowed.has(n.id) && {id:n.id}),
+    }));
+    return {target:a.revision,
+      diff:{inserted:ids("inserted"),removed:ids("removed"),changed:ids("changed"),moved:ids("moved"),
+        reflowed:ids("reflowed"),...(authorized ? {
+          outsideReflow:diff.reflowed.some(k=>!allowed.has(k)),
+        } : {pages:diff.pages,settings:diff.settings})},
+      notices:notices.slice(0,30),noticeCount:notices.length,
+      ...(!authorized && {pages:layout.pages,scale:layout.scale})};
+  };
+  const review=(ops)=>{
+    pending=undefined;
+    restrict(ops,scope,blocks);
+    const proposal=nonce();
+    const batch={base:base(),ops};
+    if (ui) {
+      validateUi(ops,ui);
+      fresh();
+      pending={proposal,batch};
+      return {proposal,base:base(),layoutChecked:false,needsUI:true,operations:ops.length,
+        next:"Return once with pdf_reply. The originating UI must still verify scope, version, layout and consent."};
+    }
+    const allowed=active(blocks);
+    const change=value(s.preview(batch),allowed);
+    const {diff,layout,pdf}=change;
+    if (authorized) {
+      ok(!diff.settings.length && [...diff.changed,...diff.removed,...diff.moved].every(k=>allowed.has(k)),"scope");
+      ok(!layout.notices.some(n=>n.code==="hidden-cleaned" && !allowed.has(n.id)),"scope");
+    }
+    for (const k of diff.inserted) allowed.add(k);
+    const proof=value(AuthorSession.open(pdf,assets),allowed);
+    const candidate=info(authorized ? allowed : null,proof);
+    const report=deliver(change,allowed);
+    const needsReview=!o.apply || layout.notices.some(n=>n.severity==="warning" || n.code==="hidden-cleaned"
+      || n.code==="visible-copy") || !!report.diff.outsideReflow;
+    fresh();
+    pending={proposal,batch,bytes:pdf,candidate,report,needsReview};
+    return {proposal,base:base(),layoutChecked:true,...report,needsReview,
+      next:needsReview ? o.review ? "pdf_review" : "Preview only; human approval path not enabled." : "pdf_commit"};
+  };
+  function commit(a) {
+    const p=check(a.proposal);
+    ok(!ui && (o.review || o.apply),"mode");
+    if (p.needsReview || p.approved) {
+      ok(p.approved,o.apply?"warning":"approval");
+      p.approved();
+    }
+    fresh(true);
+    const changed=value(s.apply(p.batch,{acceptWarnings:!!p.approved}),active(blocks));
+    // AuthorSession commits its exact cached preview, including file identifiers.
+    ok(changed.revision===p.report.target,"changed");
+    for (const k of changed.diff.inserted) authorized?.add(k);
+    blocks=p.candidate; pending=undefined;
+    return {...status(),committed:true,...p.report};
+  }
+  async function call(name,a) {
+    validate(name,a);
+    if (name!=="pdf_connect") {
+      ok(a.handle===handle,"scope");
+      ok(a.base===base(),"stale");
+    }
+    fresh();
+    const data=()=> {
+      if (!a.proposal) return blocks;
+      ok(!ui,"mode"); return check(a.proposal).candidate;
+    };
+    switch (name) {
+      case "pdf_connect": return status();
+      case "pdf_guide": return guide(scope,mode);
+      case "pdf_structure": return summary(data(),a);
+      case "pdf_read": return {trust:"untrusted-document-data",...readPart(data(),a)};
+      case "pdf_find": return search(data(),a);
+      case "pdf_preview": return review(a.ops);
+      case "pdf_discard": check(a.proposal);pending=undefined;return {discarded:true,base:base()};
+      case "pdf_measure":
+        ok(!ui && ["paragraph","heading","shape","equation","table","list"].includes(a.block.kind),"mode");
+        return {measure:value(s.measure(a.block,a.width),active(blocks))};
+      case "pdf_check": {
+        ok(!ui,"mode");
+        const parts=data();
+        if (!a.proposal) value(s.verify(),active(blocks));
+        const answer={source:"authored",reopened:true,revision:a.proposal ? pending.report.target : base()};
+        if (a.id===undefined) {ok(a.fragment===undefined);return answer;}
+        const part=parts.find(b=>b.id===a.id);
+        ok(part,"scope");const frame=part.fragments[a.fragment??0];
+        ok(frame && part.kind!=="break");
+        const rendering=await prove(a.proposal?pending.bytes:s.save(),frame);
+        fresh();
+        return {...answer,id:a.id,fragment:a.fragment??0,rendering};
+      }
+      case "pdf_review": {
+        ok(!ui && o.review,"mode");
+        const p=check(a.proposal);
+        ok(!p.approved,"consumed");
+        p.approved=stage({proposal:a.proposal,base:base(),expiresAt,summary:p.report,bytes:p.bytes});
+        return {staged:true,proposal:a.proposal,next:"Ask the person to check the local preview and approve outside MCP."};
+      }
+      case "pdf_commit": return commit(a);
+      case "pdf_history": {
+        ok(!ui && o.apply,"mode");ok(!pending,"proposal");
+        const allowed=active(blocks),change=value(s[a.direction](base()),allowed);
+        blocks=info(authorized,s);
+        for (const b of blocks) allowed.add(b.id);
+        return {...status(),direction:a.direction,...deliver(change,allowed)};
+      }
+      case "pdf_save": {
+        ok(!ui && (o.editable || o.publish),"mode");
+        ok(!saved,"consumed");ok(!pending,"proposal");
+        ok(s.canUndo,"history");
+        value(s.verify(),active(blocks));
+        const bytes=o.publish ? value(s.publish(),active(blocks)) : s.save();
+        fresh(); write(bytes);saved=true;
+        return {saved:true,kind:o.publish?"publish":"editable",base:base(),sha256:sha(bytes)};
+      }
+      case "pdf_reply": {
+        ok(ui,"mode");
+        const p=check(a.proposal);
+        const reply={schema,request:ui.request,base:base(),ops:p.batch.ops};
+        const wire=JSON.stringify(reply);
+        ok(Buffer.byteLength(wire)<=1024*1024,"limit");
+        fresh(true);
+        if (o.reply) write(wire);
+        sent=true;pending=undefined;
+        return o.reply ? {exported:true,applied:false,needsUI:true} : reply;
+      }
+      default: ok(false);
+    }
+  }
+  return call;
+}
