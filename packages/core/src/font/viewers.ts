@@ -8,10 +8,32 @@
 
 import { encodingTable } from "./encodings";
 import type { Cff } from "./cff";
+import type { CMap } from "./cmap";
 import { cffEncodingNames } from "./program";
 import { aglUnicode, glyphUnicode } from "./glyphs";
 import { freetypeFace, freetypeNameUnicode, type FreeTypeFace } from "./freetype";
 import type { Sfnt } from "./sfnt";
+
+// ---- 合成フォント（§9.7.5・§9.7.6） ---------------------------------------------------
+// PDF の codespace はバイトごとの上下限。pdf.js（CMap.readCharCode）はコード全体で上下限を比べる。
+// 短い方から試すので、新しい字の先頭が短いコードで切れてしまうときは書けない。poppler は
+// コードから CID を引く木をたどる。長いコードの先頭を短いコードに使うのも避ける。
+
+export function viewerCode(cmap: CMap, bytes: Uint8Array): boolean {
+  // poppler の CharCodeToUnicode::addMapping は 0xffffff より大きいコードを読まない。
+  // 4 バイトでも先頭が 0 ならよい。そうでなければ、ToUnicode が読める別のコードを探す。
+  if (bytes.length === 4 && bytes[0] !== 0) return false;
+  const c = cmap.readCode(bytes, 0);
+  if (c.invalid || c.length !== bytes.length) return false;
+  const number = (s: Uint8Array) => s.reduce((v, b) => v * 256 + b, 0);
+  for (const r of cmap.codespace) {
+    if (r.length === bytes.length) continue;
+    const n = Math.min(r.length, bytes.length);
+    const prefix = number(bytes.subarray(0, n));
+    if (prefix >= number(r.low.subarray(0, n)) && prefix <= number(r.high.subarray(0, n))) return false;
+  }
+  return true;
+}
 
 export interface SimpleTrueType {
   readonly sfnt: Sfnt;

@@ -13,6 +13,7 @@
 // フォントのプログラム・記述子・字幅の配列などは、ほかのフォントと共有されていることがあるので、変えずに新しい
 // オブジェクトを作る。置き換えるのは、このフォントの辞書（と CIDFont の辞書）だけ。
 
+import { latin1 } from "../bytes";
 import type { PdfDocument } from "../document";
 import { PdfError } from "../errors";
 import { deflate } from "../filters";
@@ -37,6 +38,8 @@ import { runType2 } from "../font/type2";
 import { PdfDict, PdfName, PdfRef, PdfStream, PdfString, type PdfObject } from "../objects";
 import type { Change } from "./editor";
 import { EditError } from "./patch";
+import { CompositeCodes, withWidths } from "./composite-codes";
+import { codeBytes } from "./encode";
 
 /**
  * 字形の取り寄せ元のグリフ：TrueType の輪郭（glyf）を持つフォントか、CFF のフォントの、グリフ番号。または、形を
@@ -85,10 +88,10 @@ export function extendFont(doc: PdfDocument, fontRef: PdfRef, additions: readonl
   }
   const before = new FontLoader(doc).load(fontRef);
   if (forbidsEditing(before.permission)) throw new EditError("the font's licence forbids editing documents with it");
-  let result: { changes: Change[]; codes: Map<string, Uint8Array>; added: Set<number> };
+  let result: { changes: Change[]; codes: Map<string, Uint8Array>; added: Set<number>; check?: (after: PdfFont) => void };
   if (subtype === "TrueType" || subtype === "Type1" || subtype === "MMType1") result = extendSimple(doc, fontRef, dict, additions, used);
   else if (subtype === "Type3") result = extendType3(doc, fontRef, dict, before, additions, used);
-  else if (subtype === "Type0") result = extendComposite(doc, fontRef, dict, additions, used);
+  else if (subtype === "Type0") result = extendComposite(doc, fontRef, dict, before, additions, used);
   else throw new EditError(`fonts of type ${subtype ?? "?"} are not extended yet`);
 
   // 当てて読み直し、前からのコードが同じに読めるかを確かめる（合わなければ戻す）
@@ -99,6 +102,7 @@ export function extendFont(doc: PdfDocument, fontRef: PdfRef, additions: readonl
     const after = new FontLoader(doc).load(fontRef);
     const problem = compareFonts(before, after, result.added, subtype === "Type0", used);
     if (problem) throw new EditError(`extending the font would change it: ${problem}`);
+    result.check?.(after);
     const afterDict = asDict(doc.resolve(fontRef));
     if (viewersBefore && after.trueType && afterDict) {
       const added = new Map([...result.added].map((code) => [code, after.trueType!.glyph(after.decode(Uint8Array.of(code))[0]!)] as const));
@@ -171,7 +175,26 @@ function compareFonts(before: PdfFont, after: PdfFont, added: ReadonlySet<number
   /** コードの着くグリフ（番号か名前。前からのグリフの番号・名前は、足しても変わらない） */
   const glyphOf = (f: PdfFont, g: FontGlyph): number | string | null => (f.trueType ? f.trueType.glyph(g) : f.cff ? f.cff.glyph(g) : f.type1 ? f.type1.glyph(g) : f.type3?.name(g.code) ?? null);
   const codes: number[] = [];
-  if (!twoByte) for (let c = 0; c < 256; c++) codes.push(c);
+  const lengths: number[] = [];
+  if (before.cidCodes) {
+    if (!after.cidCodes || before.vertical !== after.vertical) return "the CMap changed its writing mode or cannot be read";
+    // 同じ数でも、可変長の CMap ではバイトの数が違う。CID を引く・使っている全コードを実際の長さで読み直す。
+    const mapped = new Set(used);
+    for (const table of [before.cidCodes.cids, before.cidCodes.notdef, after.cidCodes.cids, after.cidCodes.notdef]) {
+      const entries = table.entries();
+      if (!entries) return "the CMap cannot be checked completely";
+      for (const [c] of entries) mapped.add(c);
+    }
+    for (const c of mapped) {
+      const ns = before.cidCodes.lengths(c);
+      if (!ns.length && used.has(c)) {
+        // 壊れた入力の切り方（§9.7.6.3）も保つ。範囲外の使用済みコードは候補にしない。
+        for (let n = 1; n <= 4; n++) if (c < 256 ** n && before.cidCodes.readCode(codeBytes(c, n), 0).length === n) ns.push(n);
+        if (!ns.length) return "a code outside the codespace cannot be checked";
+      }
+      for (const n of ns) { codes.push(c); lengths.push(n); }
+    }
+  } else if (!twoByte) for (let c = 0; c < 256; c++) codes.push(c);
   else {
     for (let c = 0; c < 0x10000; c++) codes.push(c);
     for (const c of used) if (c >= 0x10000) codes.push(c);
@@ -186,9 +209,10 @@ function compareFonts(before: PdfFont, after: PdfFont, added: ReadonlySet<number
     const [gx, gy] = [glyphOf(before, x), glyphOf(after, y)];
     return gx === gy && (typeof gx !== "number" || (oldGlyphs !== null && gx < oldGlyphs));
   };
-  for (const code of codes) {
+  for (let j = 0; j < codes.length; j++) {
+    const code = codes[j]!;
     if (added.has(code)) continue;
-    const bytes = twoByte ? Uint8Array.of(code >> 8, code & 0xff) : Uint8Array.of(code);
+    const bytes = lengths.length ? codeBytes(code, lengths[j]!) : twoByte ? Uint8Array.of(code >> 8, code & 0xff) : Uint8Array.of(code);
     const a = before.decode(bytes);
     const b = after.decode(bytes);
     if (a.length !== b.length) return `code ${code} reads differently`;
@@ -475,7 +499,7 @@ function toUnicodeWith(doc: PdfDocument, value: PdfObject | undefined, length: 1
     // codespace は見ない：ToUnicode はコードの値で引かれる（単純フォントに 2 バイトの codespace を宣言して、1 バイトの
     // コードで対応を書く ToUnicode が多い。読むソフトはコードの値で引く）。足す対応は、フォントのコードの長さで書く
     parseCMap(data);
-    text = String.fromCharCode(...data);
+    text = latin1(data);
     const end = text.lastIndexOf("endcmap");
     text = end < 0 ? text + block : text.slice(0, end) + block.slice(text[end - 1] === "\n" ? 1 : 0) + text.slice(end);
   } else if (resolved === undefined || resolved === null) {
@@ -785,11 +809,11 @@ function extendType3(doc: PdfDocument, fontRef: PdfRef, dict: PdfDict, font: Pdf
   return { changes: [{ ref: fontRef, before: dict, after: new PdfDict(map) }], codes, added };
 }
 
-// ---- 合成フォント（CIDFontType2、Identity-H・Identity-V） ----------------------------
+// ---- 合成フォント（CIDFontType0・CIDFontType2、§9.7） ------------------------------
 
-function extendComposite(doc: PdfDocument, fontRef: PdfRef, dict: PdfDict, additions: readonly FontAddition[], used: ReadonlySet<number>) {
+function extendComposite(doc: PdfDocument, fontRef: PdfRef, dict: PdfDict, font: PdfFont, additions: readonly FontAddition[], used: ReadonlySet<number>) {
   const encoding = nameOf(doc.resolve(dict.get("Encoding")));
-  if (encoding !== "Identity-H" && encoding !== "Identity-V") throw new EditError("only fonts with the Identity encodings are extended");
+  const identityCodes = encoding === "Identity-H" || encoding === "Identity-V";
   const descendants = doc.resolve(dict.get("DescendantFonts"));
   const cidRef = Array.isArray(descendants) ? descendants[0] : undefined;
   const cidFont = asDict(doc.resolve(cidRef));
@@ -813,6 +837,7 @@ function extendComposite(doc: PdfDocument, fontRef: PdfRef, dict: PdfDict, addit
       throw new EditError("the /CIDToGIDMap cannot be read");
     }
   }
+  const custom = identityCodes ? null : new CompositeCodes(doc, dict, font, used, gidMap);
   // CID：自分のプログラムの字形は、その字形の CID（CFF は文字集合、TrueType は Identity ならグリフ番号、表なら
   // その字形を指す CID）。書き足す字形は、CFF は文字集合の CID の後ろ（どのコードも指していない CID）、TrueType は
   // Identity ならグリフ番号、CIDToGIDMap があればその表の終わりの後ろ
@@ -826,23 +851,34 @@ function extendComposite(doc: PdfDocument, fontRef: PdfRef, dict: PdfDict, addit
   const fresh = additions.filter((a) => !a.glyph.own);
   let cfNext = cidKeyed ? Math.max(0, ...prog.cff.cids!) + 1 : 0;
   const cffCids = fresh.map(() => {
-    while (used.has(cfNext)) cfNext++;
+    while (custom ? custom.has(cfNext) : used.has(cfNext)) cfNext++;
     return cfNext++;
   });
+  const known = new Set(custom && prog.kind !== "TrueType" ? prog.cff.glyphNames ?? [] : []);
   const appendedFresh =
     fresh.length === 0
       ? { data: prog.data, gids: [] as number[], widths: [] as number[] }
-      : appendGlyphs(prog, fresh.map((a, i) => ({ glyph: a.glyph, name: glyphNameOf(a.text), cid: cffCids[i]!, codes: [{ platform: 3, encoding: 1, code: a.text.codePointAt(0)! }] })));
+      : appendGlyphs(prog, fresh.map((a, i) => {
+        const plain = glyphNameOf(a.text);
+        let name = plain;
+        for (let k = 1; known.has(name); k++) name = plain + "." + k;
+        known.add(name);
+        const p = a.text.codePointAt(0)!;
+        // CID で字形に、ToUnicode で文字に着く。プログラムの既存の対応は上書きしない。
+        const codes = custom && prog.kind === "TrueType" && prog.sfnt.cmaps.some((t) => t.glyph(p) > 0)
+          ? [] : [{ platform: 3, encoding: custom && p > 0xffff ? 10 : 1, code: p }];
+        return { glyph: a.glyph, name, cid: cffCids[i]!, codes };
+      }));
   let next = gidMap ? Math.max(1, Math.ceil(gidMap.length / 2)) : 0;
   const cids: number[] = [];
   const widths: number[] = [];
   const gidsOf: number[] = [];
   for (const a of additions) {
     if (a.glyph.own) {
-      const cid = ownCid(a.glyph.gid);
+      const cid = custom ? custom.claim(a.text, gidMap ? null : ownCid(a.glyph.gid), true) : ownCid(a.glyph.gid);
       const width = ownWidth(prog, a.glyph.gid);
       // 描かれている CID なら、字幅を書くと（既定の幅と違えば）見え方が変わる
-      if (cid < 0 || (used.has(cid) && Math.abs(width - dw) > 1e-9)) throw new EditError("the font's own glyph has no free CID");
+      if (cid < 0 || (!custom && used.has(cid) && Math.abs(width - dw) > 1e-9)) throw new EditError("the font's own glyph has no free CID");
       cids.push(cid);
       widths.push(width);
       gidsOf.push(a.glyph.gid);
@@ -852,20 +888,21 @@ function extendComposite(doc: PdfDocument, fontRef: PdfRef, dict: PdfDict, addit
     const gid = appendedFresh.gids[k]!;
     gidsOf.push(gid);
     widths.push(appendedFresh.widths[k]!);
-    if (cidKeyed) cids.push(cffCids[k]!);
+    if (custom) cids.push(custom.claim(a.text, gidMap ? null : cidKeyed ? cffCids[k]! : gid, false));
+    else if (cidKeyed) cids.push(cffCids[k]!);
     else if (identity) cids.push(gid);
     else {
       while (used.has(next)) next++;
       cids.push(next++);
     }
   }
-  for (const [i, cid] of cids.entries()) if (cid > 0xffff || (!additions[i]!.glyph.own && used.has(cid))) throw new EditError("no free CID for the added glyph");
+  for (const [i, cid] of cids.entries()) if (cid > 0xffff || (!custom && !additions[i]!.glyph.own && used.has(cid))) throw new EditError("no free CID for the added glyph");
   const appended = { data: fresh.length > 0 ? appendedFresh.data : null, gids: gidsOf, widths };
 
   const cidMap = new Map(cidFont.map);
   // 字幅：/W に [CID [幅]]
   const w = doc.resolve(cidFont.get("W"));
-  cidMap.set("W", [...(Array.isArray(w) ? w.map((x) => doc.resolve(x) ?? null) : []), ...cids.flatMap((cid, i) => [cid, [appended.widths[i]!]])]);
+  cidMap.set("W", custom ? withWidths(doc, w, cids, appended.widths) : [...(Array.isArray(w) ? w.map((x) => doc.resolve(x) ?? null) : []), ...cids.flatMap((cid, i) => [cid, [appended.widths[i]!]])]);
   if (gidMap) {
     const bytes = new Uint8Array(Math.max(gidMap.length, (Math.max(...cids) + 1) * 2));
     bytes.set(gidMap);
@@ -896,6 +933,15 @@ function extendComposite(doc: PdfDocument, fontRef: PdfRef, dict: PdfDict, addit
 
   const changes: Change[] = [];
   const fontMap = new Map(dict.map);
+  if (custom) {
+    // 同じ子フォントに別の Encoding で書く辞書もある。元の子フォントは変更しない。
+    fontMap.set("DescendantFonts", [doc.createObject(new PdfDict(cidMap))]);
+    custom.write(fontMap);
+    return {
+      changes: [{ ref: fontRef, before: dict, after: new PdfDict(fontMap) }], codes: custom.codes, added: custom.added,
+      check: (after: PdfFont) => custom.check(after, appended.gids, appended.widths),
+    };
+  }
   if (cidRef instanceof PdfRef) changes.push({ ref: cidRef, before: cidFont, after: new PdfDict(cidMap) });
   else fontMap.set("DescendantFonts", [new PdfDict(cidMap)]);
   if (dict.get("ToUnicode") !== undefined) {

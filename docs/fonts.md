@@ -75,7 +75,17 @@
       残りは issue19634（6 辞書）が元から poppler で描くたびに異なり、type3_glyph_error は pdf.js が元から描けず、
       一致と数えない。poppler の文字は 75 件一致。代表 6 辞書、入力と取り消し、/FontBBox の反例を
       `font-formats.external.gate.test.ts` に置いた。Type 3 は PDF の命令なので fontTools での照合は取り寄せ元のみ。
-- [ ] 同：Identity でない CMap の合成フォント（埋め込まれたものもある）
+- [x] 同：Identity でない CMap の合成フォント（2026-12-13）。文字列に書くコード・CID・グリフ番号を別々に
+      割り当てる。縦書き、可変長のコード、名前で引く CFF も含む。共有する子フォント・表を直接は変えない。
+      定義済みの CMap は、読み込んだ表の対応をそのまま使えるときだけ。文字の区切りや前の対応を保てないとき、
+      用意した上限では空きや対応を確かめられないときは断る（`src/edit/composite-codes.ts`）。
+      コーパスの埋め込み 16 辞書のうち、直接補えた 12 辞書を `font-formats.external.gate.test.ts` で検査。
+      fontTools と輪郭・寸法が合い、poppler・pdf.js・PDFium で前のページの画は全画素一致、足した字のインクの
+      端は 1 画素以内、poppler と pdf.js で足した字を読み取れた。元の文字の読み取りは 10 辞書で不変。
+      残る perf_text_cmap_mixed の横・縦は、/ToUnicode がなく、poppler は CID、pdf.js はコードを文字としていた。
+      補った後は、元の書体の cmap で同じ字形を指す文字になることを全字（空白を除く）で、他の位置は不変を確かめた。
+      行末に実際に打てる行がある 10 辞書でも補えた。うち issue9534_reduced の Q は元の字形をそのまま使えた。
+      断った 4 辞書は表示・印刷のみ 3 と、/Encoding が CID を一つも書かず bfchar だけの bug920426。
 - [x] 字の取り寄せ先：同じ文書の同じ書体の別の埋め込み（`src/edit/sources.ts`）
       同じ書体とみなすのは、名前・unitsPerEm・head の版と日時が同じで、どちらにもある字の輪郭と送り幅がすべて同じもの
       （コーパスには、同じ名前で太さ・傾きの違うもの、版の違うものがある）。字形は、表示するソフトがそのコードで描く
