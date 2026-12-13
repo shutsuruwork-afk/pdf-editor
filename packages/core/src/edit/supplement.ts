@@ -38,7 +38,7 @@ import { runType2 } from "../font/type2";
 import { PdfDict, PdfName, PdfRef, PdfStream, PdfString, type PdfObject } from "../objects";
 import type { Change } from "./editor";
 import { EditError } from "./patch";
-import { CompositeCodes, withWidths } from "./composite-codes";
+import { CompositeCodes, withWidths, writeByteUnicode } from "./composite-codes";
 import { codeBytes } from "./encode";
 
 /**
@@ -803,9 +803,30 @@ function extendType3(doc: PdfDocument, fontRef: PdfRef, dict: PdfDict, font: Pdf
   map.set("CharProcs", new PdfDict(procs));
   enc.set("Differences", differences);
   map.set("Encoding", new PdfDict(enc));
-  const toUnicode = toUnicodeWith(doc, dict.get("ToUnicode"), 1, [...codes].map(([text, bytes]) => [bytes[0]!, text] as const));
-  if (!toUnicode) throw new EditError("the /ToUnicode of the Type 3 font cannot be extended");
-  map.set("ToUnicode", toUnicode);
+  // 初めて /ToUnicode に文字を割り当てると、pdf.js は Type 3 の旧字を /Encoding の
+  // グリフ名から読まなくなる。使用中の字のほか、同じ辞書で後から打てる字も守る。
+  const previous = doc.resolve(dict.get("ToUnicode")) ?? null;
+  if (previous !== null && !(previous instanceof PdfStream)) throw new EditError("the /ToUnicode of the Type 3 font cannot be extended");
+  const entries = new Map<number, string>();
+  let firstMapping = previous === null;
+  if (previous) {
+    try {
+      const parsed = parseCMap(doc.decodeStream(previous));
+      firstMapping = parsed.unicode.size === 0 && !parsed.useCMap && !previous.dict.get("UseCMap");
+    } catch (e) {
+      if (!(e instanceof PdfError)) throw e;
+      throw new EditError("the /ToUnicode of the Type 3 font cannot be read");
+    }
+  }
+  if (firstMapping) {
+    for (const code of slots) {
+      if (added.has(code) || !occupied(code)) continue;
+      const text = font.decode(Uint8Array.of(code))[0]?.unicode;
+      if (text) entries.set(code, text); // 読めない字にコード値を当てない
+    }
+  }
+  for (const [text, bytes] of codes) entries.set(bytes[0]!, text);
+  map.set("ToUnicode", writeByteUnicode(doc, previous, entries));
   return { changes: [{ ref: fontRef, before: dict, after: new PdfDict(map) }], codes, added };
 }
 
