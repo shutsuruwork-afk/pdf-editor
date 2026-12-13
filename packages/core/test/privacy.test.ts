@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
-import { auditRemovedText, latin1, PdfDict, PdfDocument, PdfName, PdfRef, PdfString, rewriteAfterRemoval } from "../src";
-import { PdfBuilder } from "./helpers/build";
+import { auditRemovedText, latin1, pageContent, TextExtractor, PdfDict, PdfDocument, PdfName, PdfRef, PdfString, rewriteAfterRemoval } from "../src";
+import { enc, PdfBuilder } from "./helpers/build";
 
 const deleted = [{ text: "Secret-Zephyr", page: 0 }];
 
@@ -99,4 +99,91 @@ test("しおりは行き先を保ち、構造は代替文字だけ取り除き�
   expect(at(8).get("Contents")).toBeUndefined();
   expect(at(8).get("T")).toBeDefined();
   expect(at(9).get("Contents")).toBeDefined();
+});
+
+function picture(commands: string | string[], options: {
+  catalog?: string;
+  page?: string;
+  resources?: string;
+  objects?: (b: PdfBuilder) => void;
+} = {}): PdfDocument {
+  const streams = typeof commands === "string" ? [commands] : commands;
+  const contents = streams.map((_, i) => (5 + i) + " 0 R").join(" ");
+  const b = new PdfBuilder()
+    .obj(1, "<< /Type /Catalog /Pages 2 0 R " + (options.catalog ?? "") + " >>")
+    .obj(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+    .obj(3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 144] /Resources << /Font << /F 4 0 R >> " +
+      (options.resources ?? "") + " >> /Contents [" + contents + "] " + (options.page ?? "") + " >>")
+    .obj(4, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>");
+  streams.forEach((part, i) => b.stream(5 + i, "", enc(part)));
+  options.objects?.(b);
+  b.xrefTable("<< /Size " + (Math.max(...b.offsets.keys()) + 1) + " /Root 1 0 R >>");
+  return PdfDocument.load(b.bytes());
+}
+
+function text(doc: PdfDocument) {
+  return new TextExtractor(doc).page(doc.getPages()[0]!.dict).chars.map(c => c.text).join("");
+}
+
+test("同じ行の Tj・TJ とストリームをまたぐ OCR を消し、後ろの字の位置を保つ", () => {
+  const doc = picture(["BT /F 12 Tf 10 70 Td (Left) Tj 3 Tr (Secret-) Tj", "[(Ze) 5 (phyr)] TJ 0 Tr (Right) Tj ET"]);
+  const out = rewriteAfterRemoval(doc, deleted);
+  expect(out, JSON.stringify(out.audit)).toMatchObject({ status: "text-checked" });
+  if (out.status !== "text-checked") return;
+  expect(text(doc)).toBe("LeftSecret-ZephyrRight");
+  expect(text(PdfDocument.load(out.bytes))).toBe("LeftRight");
+  expect(out.removed.map(x => x.area)).toEqual(["text"]);
+});
+
+test("透明な塗りを消しても、不透明の線で描く同じ語は残して知らせる", () => {
+  const doc = picture("q /Invisible gs BT /F 12 Tf 10 70 Td (Secret-Zephyr) Tj 1 Tr (Secret-Zephyr) Tj ET Q", {
+    resources: "/ExtGState << /Invisible << /ca 0 /CA 1 >> >>",
+  });
+  const out = rewriteAfterRemoval(doc, deleted, { includeReviewCopy: true });
+  expect(out.audit.visible).toContainEqual({ area: "text", page: 0, target: 0, object: 3 });
+  if (out.status !== "review") throw new Error();
+  expect(text(PdfDocument.load(out.reviewCopy!))).toBe("Secret-Zephyr");
+  expect(out.removed.map(x => x.area)).toEqual(["text"]);
+});
+
+test("字で切り抜く Tr 7 と、長い別の語の一部分は不可視でも消さない", () => {
+  for (const [op, problem] of [["7 Tr (Secret-Zephyr)", "clipping"], ["3 Tr (Secret-Zephyrabc)", "partial"]]) {
+    const doc = picture("BT /F 12 Tf 10 70 Td " + op + " Tj ET 0 0 300 144 re f");
+    const out = rewriteAfterRemoval(doc, deleted, { includeReviewCopy: true });
+    expect(out.audit.unverified.map(i => i.reason)).toContain(problem);
+    if (out.status !== "review") throw new Error();
+    expect(text(PdfDocument.load(out.reviewCopy!))).toBe(text(doc));
+    expect(out.removed).toHaveLength(0);
+  }
+});
+
+test("同じフォームを不可視と可視の2通りで描くとき、共有する命令を変えない", () => {
+  const doc = picture("BT 3 Tr ET /X Do BT 0 Tr ET /X Do", {
+    resources: "/XObject << /X 6 0 R >>",
+    objects: b => b.stream(6, "/Type /XObject /Subtype /Form /BBox [0 0 300 144] /Resources << /Font << /F 4 0 R >> >>",
+      enc("BT /F 12 Tf 10 70 Td (Secret-Zephyr) Tj ET")),
+  });
+  const out = rewriteAfterRemoval(doc, deleted, { includeReviewCopy: true });
+  expect(out.audit.visible).toContainEqual({ area: "text", object: 6, page: 0, target: 0 });
+  expect(out.audit.unverified.map(i => i.reason)).toContain("shared");
+  expect(out.removed).toHaveLength(0);
+  if (out.status === "review") expect(text(PdfDocument.load(out.reviewCopy!))).toBe("Secret-ZephyrSecret-Zephyr");
+});
+
+test("命令の中と、名前つきの属性。MCID と関係ない代替文は保つ", () => {
+  const doc = picture("/Span << /ActualText (Secret-Zephyr) /MCID 12 /Alt (Keep) >> BDC " +
+    "BT /F 12 Tf 10 70 Td (Other) Tj ET EMC /Span /Property DP", {
+    resources: "/Properties << /Property 6 0 R >>",
+    objects: b => b.obj(6, "<< /ActualText (Secret-Zephyr) /MCID 13 >>"),
+  });
+  const out = rewriteAfterRemoval(doc, deleted);
+  if (out.status !== "text-checked") throw new Error(JSON.stringify(out.audit));
+  const saved = PdfDocument.load(out.bytes);
+  const data = latin1(pageContent(saved, saved.getPages()[0]!.dict).data);
+  expect(data).not.toContain("Secret-Zephyr");
+  expect(data).toContain("/MCID 12");
+  expect(data).toContain("Keep");
+  expect((saved.getObject(6, 0) as PdfDict).get("ActualText")).toBeUndefined();
+  expect((saved.getObject(6, 0) as PdfDict).get("MCID")).toBe(13);
+  expect(text(saved)).toBe("Other");
 });

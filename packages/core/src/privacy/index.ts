@@ -3,6 +3,7 @@ import { PdfDocument, type SaveOptions } from "../document";
 import { PdfError } from "../errors";
 import { findStartxref, readXrefSection } from "../xref";
 import { fields, remainder } from "./fields";
+import { content, checkPositions } from "./content";
 import { Scan } from "./graph";
 import type { RemovalAudit, RemovalLocation, TextRemoval } from "./report";
 export type { RemovalArea, RemovalAudit, RemovalDoubt, RemovalLocation, TextRemoval } from "./report";
@@ -10,6 +11,7 @@ export type { RemovalArea, RemovalAudit, RemovalDoubt, RemovalLocation, TextRemo
 function inspect(doc: PdfDocument, removed: readonly TextRemoval[]): Scan {
   const scan = new Scan(doc, removed);
   fields(scan);
+  content(scan);
   remainder(scan);
   return scan;
 }
@@ -69,6 +71,7 @@ export function rewriteAfterRemoval(doc: PdfDocument, removed: readonly TextRemo
   const next = PdfDocument.load(bytes, { password: options.password, maxOutput: doc.maxOutput });
   if (next.recovered || next.needsPassword || next.isEncrypted !== doc.isEncrypted ||
       next.getPages().length !== scan.pages.length) throw new PdfError("cannot verify rewritten document");
+  checkPositions(scan, next);
   const after = inspect(next, removed);
   for (const problem of scan.report.unverified) after.report.add(problem.reason, problem);
   const audit = findings(after);
