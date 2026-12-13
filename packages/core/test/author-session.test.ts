@@ -248,3 +248,28 @@ it("does not mutate references or turn a short numeral into a global edit",()=>{
   ok(s.apply({base:s.revision,ops:[{op:"update",id:"part-1",fields:{text:"4"}}]}));
   expect(ok(s.copyText("pic"))).toBe("Line 21");
 });
+
+it("recognizes a surname inside a nonprinting label, without treating unrelated digits and words as duplicates",()=>{
+  for (const [old,after] of [["山田","匿名"],["田中","匿名"],["AB","XY"]] as const) {
+    const suffix=old==="AB"?"":"さんの写真";
+    const s=ok(AuthorSession.create({blocks:[
+      {kind:"paragraph",text:old,id:"p"},
+      {kind:"shape",shape:"line",height:3,label:"担当者："+old+suffix,id:"pic"}]},
+      {fonts:{body:proofFace("山田中匿名")}}));
+    ok(s.apply({base:s.revision,ops:[{op:"update",id:"p",fields:{text:after}}]}));
+    expect(ok(s.copyText("pic"))).toBe("担当者："+after+suffix);
+  }
+  const s=ok(AuthorSession.create({blocks:[
+    {kind:"paragraph",text:"1"},{kind:"paragraph",text:"Jan"},
+    {kind:"shape",shape:"line",height:3,label:"January 2021年11月",id:"pic"}]},{fonts}));
+  ok(s.apply({base:s.revision,ops:[{op:"update",id:"part-1",fields:{text:"2"}},{op:"update",id:"part-2",fields:{text:"Feb"}}]}));
+  expect(ok(s.copyText("pic"))).toBe("January 2021年11月");
+});
+it("removes a running field and does not hide the old printed title in the editing copy",()=>{
+  const s=ok(AuthorSession.create({title:"Name",paper:{header:"{title}",footer:"{page}"},blocks:[]},{fonts}));
+  ok(s.apply({base:s.revision,ops:[{op:"paper",fields:{header:null,footer:null}}]}));
+  const r=ok(AuthorSession.open(s.save()));
+  expect(r.model().title).toBeUndefined();
+  expect(r.inspect().layout.fields).toEqual([]);
+  expect(r.apply({base:r.revision,ops:[{op:"paper",fields:{head:null}} as never]}).ok).toBe(false);
+});

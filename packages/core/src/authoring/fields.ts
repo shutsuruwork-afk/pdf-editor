@@ -109,12 +109,16 @@ function values(m: AuthorModel): Map<string,string> {
  * This is text hygiene, not an OCR/redaction guarantee about image pixels. */
 export function protect(old: AuthorModel, result: AuthorModel, ops: AuthorOperation[], report: AuthorIssue[]): void {
   const previous=values(copy(old)), current=values(result);
+  const visibleTitle=(m:AuthorModel)=>[m.paper?.header,m.paper?.footer].some(s=>s?.includes("{title}"));
   const removed=new Map<string,string>();
   const add=(from:string,to:string)=>{
     if (!from.trim() || to.includes(from)) return;
     // Two different replacements for the same string cannot justify guessing.
     removed.set(from,removed.has(from) && removed.get(from)!==to ? "" : to);
   };
+  // Removing the last {title} also removes that text from view. An
+  // unchanged title must not survive solely as invisible private data.
+  if (old.title && old.title===result.title && visibleTitle(old) && !visibleTitle(result)) add(old.title,"");
   for (const op of ops) if (op.op==="replace") add(op.find,op.with);
   for (const [k,s] of previous) {
     const t=current.get(k)??"";
@@ -125,48 +129,54 @@ export function protect(old: AuthorModel, result: AuthorModel, ops: AuthorOperat
       while (start<Math.min(s.length,t.length) && s[start]===t[start]) start++;
       while (end<Math.min(s.length,t.length)-start && s[s.length-1-end]===t[t.length-1-end]) end++;
       const part=s.slice(start,s.length-end);
-      if (part.trim().length>=3 && !/[\p{Cs}]/u.test(part)) add(part,t.slice(start,t.length-end));
+      if (part.trim().length>=2 && !/[\p{Cs}]/u.test(part)) add(part,t.slice(start,t.length-end));
     }
   }
   if (!removed.size) return;
 
   const buckets=new Map<string,string[]>();
-  for (const s of removed.keys()) if (s.length>=3) {
-    const key=s.slice(0,3);
+  for (const s of removed.keys()) {
+    const key=s.slice(0,Math.min(3,s.length));
     let list=buckets.get(key);
     if (!list) buckets.set(key,list=[]);
     list.push(s);
   }
   for (const list of buckets.values()) list.sort((a,b)=>b.length-a.length);
   let work=0, added=0;
-  const word=(c:string|undefined)=>!!c && /[A-Za-z0-9]/.test(c);
-  const scan=(s:string, change?:boolean)=>{
+  const latin=(c:string|undefined)=>!!c && /[\p{Script=Latin}\p{N}]/u.test(c);
+  const letters=(c:string|undefined)=>!!c && /[\p{L}\p{N}]/u.test(c);
+  const scan=(s:string, change=false, reference=false)=>{
     if (!s) return {hit:false,text:s};
     if (removed.has(s)) return {hit:true,text:removed.get(s)!};
     let i=0, start=0, out="";
-    while (i+2<s.length) {
-      const before=i, candidates=buckets.get(s.slice(i,i+3));
-      if (candidates) for (const v of candidates) {
-        need((work+=v.length)<24_000_000,"照合する候補が多すぎます。","limit","変更を小分けにしてください。");
-        if (!s.startsWith(v,i)) continue;
-        // A short digit or syllable is not evidence that an unrelated word
-        // or an internal name is an old copy of that value.
-        if (v.length<6 && ((word(v[0])&&word(s[i-1])) || (word(v.at(-1))&&word(s[i+v.length])))) continue;
-        if (!change) return {hit:true,text:s};
-        const next=removed.get(v)!;
-        need(out.length+i-start+next.length<=1_000_000,"更新後の説明文が長すぎます。","limit");
-        out+=s.slice(start,i)+next;
-        i+=v.length;
-        start=i;
-        break;
+    seek: while (i<s.length) {
+      for (let size=Math.min(3,s.length-i);size>0;size--) {
+        const candidates=buckets.get(s.slice(i,i+size));
+        if (!candidates) continue;
+        for (const v of candidates) {
+          need((work+=v.length)<24_000_000,"照合する候補が多すぎます。","limit","変更を小分けにしてください。");
+          if (!s.startsWith(v,i)) continue;
+          // '田中' in '田中さんの写真' and a stand-alone 'AB' are meaningful.
+          // A digit in part-1 or in 2021, or Jan inside January, is not.
+          if (reference && v.length<3 && /^[a-z0-9]+$/i.test(v)) continue;
+          const edge=v.length===1 && !latin(v) ? letters : latin;
+          if (v.length<6 && ((edge(v[0])&&edge(s[i-1])) || (edge(v.at(-1))&&edge(s[i+v.length])))) continue;
+          if (!change) return {hit:true,text:s};
+          const next=removed.get(v)!;
+          need(out.length+i-start+next.length<=1_000_000,"更新後の説明文が長すぎます。","limit");
+          out+=s.slice(start,i)+next;
+          i+=v.length;
+          start=i;
+          continue seek;
+        }
       }
-      if (i===before) i++;
+      i++;
     }
     return {hit:!!start,text:out+s.slice(start)};
   };
   const shown=new Set<string>(), cleaned=new Set<string>();
   const confirm="同じ変更の中で説明文・参照名・数式を別の内容に直してください。";
-  names(result,name=>need(!scan(name).hit,"消す文字が部品・行・書体などの参照名にも使われています。","hidden-reference",confirm));
+  names(result,name=>need(!scan(name,false,true).hit,"消す文字が部品・行・書体などの参照名にも使われています。","hidden-reference",confirm));
   walk(result,(owner,kind,s)=>{
     const r=scan(s,kind==="hidden");
     if (!r.hit) return s;

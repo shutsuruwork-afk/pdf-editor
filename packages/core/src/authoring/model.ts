@@ -249,11 +249,21 @@ export function edited(state: State, ops: AuthorOperation[], report: AuthorIssue
         m.styles[op.name] = { ...m.styles[op.name], ...op.fields };
         break;
       case "paper":
-        keys(op, "op fields"); plain(op.fields);
-        m.paper = { ...m.paper, ...op.fields };
+        keys(op, "op fields"); keys(op.fields, "width height margin header footer maxPages minScale");
+        m.paper ??= {};
+        for (const [k,v] of Object.entries(op.fields)) {
+          if (v === null) {
+            need(Object.hasOwn(m.paper, k), "外そうとした用紙の項目がありません: " + k);
+            Reflect.deleteProperty(m.paper, k);
+          } else Reflect.set(m.paper, k, v);
+        }
         sheet(m.paper);
         break;
-      case "title": keys(op, "op text"); text(op.text, 256); m.title = op.text; break;
+      case "title":
+        keys(op, "op text");
+        if (op.text === null) delete m.title;
+        else { text(op.text, 256); m.title = op.text; }
+        break;
       default: need(false, "未知の操作です。", "operation");
     }
   });
