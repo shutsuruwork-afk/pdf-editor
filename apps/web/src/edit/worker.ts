@@ -7,6 +7,7 @@ import { setOnMeasure, timed } from "../perf";
 import { lineKey, samePosition } from "./lines";
 import type { DocInfo, FromWorker, LocalFontInfo, SentView, ToWorker } from "./protocol";
 import { EditSession } from "./session";
+import { copyMath } from "@pdf-editor/core";
 
 const scope = self as unknown as DedicatedWorkerGlobalScope;
 const post = (message: FromWorker, transfer: Transferable[] = []) => scope.postMessage(message, transfer);
@@ -295,6 +296,22 @@ scope.onmessage = (event: MessageEvent<ToWorker>) => {
       if (!session) return;
       const view = viewOf(m.index);
       post({ type: "view", index: m.index, view: view && deliver(view, m.full) });
+      return;
+    }
+    case "mathCopy": {
+      const snap = session?.getSnapshot();
+      const sel = snap?.selection;
+      const r = m.range;
+      if (!session || snap?.revision !== m.revision || r.kind === "text" &&
+          (!sel || sel.page !== m.page || !samePosition(sel.anchor, r.anchor) || !samePosition(sel.focus, r.focus))) {
+        reply(m.id, { status: "unavailable", reason: "selection" });
+        return;
+      }
+      try {
+        reply(m.id, copyMath(session.editor, m.page, r));
+      } catch (e) {
+        fail(m.id, e);
+      }
       return;
     }
     case "similar": {

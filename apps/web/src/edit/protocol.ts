@@ -54,6 +54,7 @@ export type ToWorker =
   | { readonly type: "render"; readonly id: number }
   /** ページの写しを頼む（full：前の写しとの違いでなく、すべての行を） */
   | { readonly type: "page"; readonly index: number; readonly full?: boolean }
+  | { readonly type: "mathCopy"; readonly id: number; readonly revision: number; readonly page: number; readonly range: import("@pdf-editor/core").MathSelection }
   | { readonly type: "similar"; readonly value: boolean }
   /** EditSession の操作。seq は送った順の番号（worker は、どこまで行ったかを snapshot・ack で返す） */
   | ({ readonly type: "call"; readonly seq: number } & SessionCall)
