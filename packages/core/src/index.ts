@@ -7,6 +7,7 @@ export * from "./bytes";
 export * from "./filters";
 export * from "./xref";
 export * from "./document";
+export * from "./privacy";
 export * from "./security";
 export * from "./writer";
 export * from "./content";

@@ -1,0 +1,80 @@
+// 通常の編集・保存と混同しない、削除後の再検査付きの書き直し。
+import { PdfDocument, type SaveOptions } from "../document";
+import { PdfError } from "../errors";
+import { findStartxref, readXrefSection } from "../xref";
+import { fields, remainder } from "./fields";
+import { Scan } from "./graph";
+import type { RemovalAudit, RemovalLocation, TextRemoval } from "./report";
+export type { RemovalArea, RemovalAudit, RemovalDoubt, RemovalLocation, TextRemoval } from "./report";
+
+function inspect(doc: PdfDocument, removed: readonly TextRemoval[]): Scan {
+  const scan = new Scan(doc, removed);
+  fields(scan);
+  remainder(scan);
+  return scan;
+}
+
+function findings(scan: Scan): RemovalAudit {
+  const { pages, hidden, visible, unverified } = scan.report;
+  return { pages, hidden, visible, unverified };
+}
+
+/** 変更中の版で調べるだけ。前の版のバイト列や、既に届かなくなったオブジェクトは調べない。 */
+export function auditRemovedText(doc: PdfDocument, removed: readonly TextRemoval[]): RemovalAudit {
+  return findings(inspect(doc, removed));
+}
+
+export interface RemovalSaveOptions extends SaveOptions {
+  /** 暗号化文書を保存後に読み直すためのパスワード。 */
+  password?: string;
+  /** 確認が必要なときも、内容が残っているおそれのある検討用のコピーを要求する。 */
+  includeReviewCopy?: boolean;
+}
+
+export type RemovalResult = {
+  /** 一緒に取り除いた場所と、保存した版の検査結果。 */
+  removed: readonly RemovalLocation[];
+  audit: RemovalAudit;
+} & (
+  | { status: "text-checked"; bytes: Uint8Array }
+  | { status: "review"; reviewCopy?: Uint8Array }
+);
+
+/**
+ * 取り消されていない変更前の文を渡す。消した場所と同じ非表示の文を取り除いた
+ * 新しい版を作り、再度開いて調べる。編集中の記録・Undo には反映しない。
+ * text-checked は調べた文字列についての結果に限る。画像・描画からの復元等の保証ではない。
+ * 確認を要する場合は既定でファイルを返さない。例外時も通常の保存で代用しないこと。
+ */
+export function rewriteAfterRemoval(doc: PdfDocument, removed: readonly TextRemoval[],
+  options: RemovalSaveOptions = {}): RemovalResult {
+  const scan = inspect(doc, removed);
+  if (scan.signed || !doc.mayModify || doc.recovered || scan.pages.some(p => !p.ref)) {
+    throw new PdfError("cannot rewrite a signed, protected or recovered document after removal");
+  }
+  const mark = doc.changeMark();
+  let bytes: Uint8Array;
+  try {
+    scan.apply();
+    bytes = doc.rewrite({ randomBytes: options.randomBytes });
+  } finally {
+    doc.restoreChanges(mark);
+  }
+
+  // §7.5.6 増分保存でないことと、今の版に残っていないことは別の検査。
+  const xref = findStartxref(bytes);
+  if (xref === null || readXrefSection(bytes, xref).trailer.get("Prev") !== undefined) {
+    throw new PdfError("previous revisions may remain");
+  }
+  const next = PdfDocument.load(bytes, { password: options.password, maxOutput: doc.maxOutput });
+  if (next.recovered || next.needsPassword || next.isEncrypted !== doc.isEncrypted ||
+      next.getPages().length !== scan.pages.length) throw new PdfError("cannot verify rewritten document");
+  const after = inspect(next, removed);
+  for (const problem of scan.report.unverified) after.report.add(problem.reason, problem);
+  const audit = findings(after);
+  const result = { removed: scan.report.hidden, audit };
+  if (audit.hidden.length || audit.visible.length || audit.unverified.length) {
+    return options.includeReviewCopy ? { ...result, status: "review", reviewCopy: bytes } : { ...result, status: "review" };
+  }
+  return { ...result, status: "text-checked", bytes };
+}
