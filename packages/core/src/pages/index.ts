@@ -70,3 +70,5 @@ export function splitPdf(
   const pages = leaves(source);
   return ranges.map(({ first, last }) => select(source, pages.slice(first, last + 1), options));
 }
+
+export { mergePdfs } from "./merge";
