@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
+import { studioFonts } from "./src/studio/fonts";
 import { similarPart, SIMILAR_BASE } from "../../packages/core/src/font/similar";
 import { parseSfnt } from "../../packages/core/src/font/sfnt";
 import { OUTLINE_TABLES, subsetTrueType } from "../../packages/core/src/font/truetype-subset";
@@ -65,6 +66,8 @@ function splitFonts(): Map<string, Uint8Array> {
       const dir = id.replace(/\.ttf$/, "").replace(/[^A-Za-z0-9-]+/g, "-").replace(/-+$/, "");
       if (Object.values(manifest).some((m) => m.dir === dir)) throw new Error(`fonts: two typefaces in ${dir}`);
       const data = new Uint8Array(readFileSync(join(fontsDir, d, f)));
+      // 既存PDFの補完はこれまでどおり。白紙からの組版だけが3書体の全体を読む。
+      if (studioFonts.some(([, path]) => path === id)) out.set("studio/" + id, data);
       const sfnt = parseSfnt(data);
       const cmap = sfnt.cmaps.find((c) => c.platform === 3 && c.encoding === 10) ?? sfnt.cmaps.find((c) => c.platform === 3 && c.encoding === 1) ?? sfnt.cmaps.find((c) => c.platform === 0);
       if (!cmap) continue;
