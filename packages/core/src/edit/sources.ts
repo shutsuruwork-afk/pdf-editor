@@ -218,6 +218,11 @@ export class GlyphSources {
           ? Math.max(0, face.cff!.glyphNames?.indexOf(name) ?? 0)
           : face.type1!.names.indexOf(name) + 1;
     if (present(face, self)) return sourceOf(face, self, "document", true);
+    // OpenType 内の名前で引く CFF（§9.9）。AGL の名前ではない字形にも、Unicode の cmap で届くことがある。
+    if (target.cff?.openType) {
+      const gid = unicodeGlyph(target.cff.openType, ch);
+      if (present(face, gid)) return sourceOf(face, gid, "document", true);
+    }
     const family = familyOf(target.name);
     const characters = () => this.encoders.of(target).characters();
     const mine = this.dictionaryOf(fontRef);

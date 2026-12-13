@@ -14,7 +14,7 @@ import { cffPresence, glyfPresence, type1Presence, type GlyphPresence } from "./
 import type { Type1Program } from "./type1";
 import { programPermission, type EmbeddingPermission } from "./license";
 import { FontProgramCache, cffEncodingNames, sfntUnicodes, symbolicTrueTypeGlyph, trueTypeGlyphOfName, type FontProgram } from "./program";
-import { pdfiumGlyphs, pdfjsGlyphs, popplerGlyphs, type SimpleTrueType } from "./viewers";
+import { namedOpenTypeGlyphs, pdfiumGlyphs, pdfjsGlyphs, popplerGlyphs, type SimpleTrueType } from "./viewers";
 import type { Sfnt } from "./sfnt";
 import type { Cff } from "./cff";
 
@@ -70,7 +70,7 @@ export interface PdfFont {
   widthDeclared(glyph: FontGlyph): boolean;
   /**
    * 表示するソフト（poppler・pdf.js。font/viewers.ts）が、このグリフのコードに、こちらの読み取り（trueType.glyph）と
-   * 同じ字形を描くか。ソフトごとに引き方の違う、単純な TrueType のフォントでだけ false になりうる。編集で新しく書く
+   * 同じ字形を描くか。ソフトごとに引き方の違う、単純な TrueType・OpenType でだけ false になりうる。編集で新しく書く
    * コードは、これが true のものに限る（違えば、打った字が別の字形や空白で描かれる）
    */
   drawnAlike(glyph: FontGlyph): boolean;
@@ -79,8 +79,8 @@ export interface PdfFont {
    * 道筋で引く。§9.6.5.4・§9.7.4.2）。ほかは null。字形を足す（Phase 3）ときの取り寄せ元・足す先に使う。
    */
   readonly trueType: { readonly sfnt: Sfnt; glyph(glyph: FontGlyph): number } | null;
-  /** CFF のプログラム（FontFile3 の Type1C・CIDFontType0C）を埋め込んだフォントなら、そのプログラムとコードのグリフ番号 */
-  readonly cff: { readonly cff: Cff; glyph(glyph: FontGlyph): number } | null;
+  /** CFF のプログラム（FontFile3 の Type1C・CIDFontType0C や OpenType の中の CFF）を埋め込んだフォントなら、そのプログラムとコードのグリフ番号 */
+  readonly cff: { readonly cff: Cff; readonly openType?: Sfnt; glyph(glyph: FontGlyph): number } | null;
   /** Type 1 のプログラム（FontFile）を埋め込んだ単純フォントなら、そのプログラムとコードのグリフ名（名前がなければ null） */
   readonly type1: { readonly program: Type1Program; glyph(glyph: FontGlyph): string | null } | null;
 }
@@ -244,7 +244,15 @@ function simpleFont(doc: PdfDocument, dict: PdfDict, subtype: string | null, pro
 
   // 表示するソフトの引き方（単純な TrueType のフォント）。読み取りと食い違うコードを、初めて聞かれたときに求める
   let alike: boolean[] | null = null;
+  const openType = program?.format === "OpenType" && program.cff && cffGids ? program : null;
   const drawnAlike = (g: FontGlyph): boolean => {
+    if (openType && cffGids) {
+      if (!alike) {
+        const views = namedOpenTypeGlyphs(simpleTrueTypeInput(doc, dict, openType.sfnt), openType.cff!, kind === "TrueType");
+        alike = names.map((n, c) => views.every((v) => v[c] === cffGids.get(n)));
+      }
+      return alike[g.code] ?? false;
+    }
     if (kind !== "TrueType" || !sfnt || !glyfPresence(sfnt)) return true;
     if (!alike) {
       const input = simpleTrueTypeInput(doc, dict, sfnt, toUnicode ? (c) => toUnicode.get(c) : null);
@@ -273,7 +281,7 @@ function simpleFont(doc: PdfDocument, dict: PdfDict, subtype: string | null, pro
     widthDeclared: (g) => declared(g.code),
     drawnAlike,
     trueType: sfnt && program?.format === "TrueType" && glyfPresence(sfnt) ? { sfnt, glyph: trueTypeGid } : null,
-    cff: program?.format === "CFF" && cffGids ? { cff: program.cff, glyph: (g: FontGlyph) => cffGids.get(names[g.code] ?? "") ?? 0 } : null,
+    cff: (program?.format === "CFF" || program?.format === "OpenType") && program.cff && cffGids ? { cff: program.cff, ...(openType ? { openType: openType.sfnt } : {}), glyph: (g: FontGlyph) => cffGids.get(names[g.code] ?? "") ?? 0 } : null,
     type1: program?.format === "Type1" ? { program: program.type1, glyph: (g: FontGlyph) => names[g.code] || null } : null,
   };
 }

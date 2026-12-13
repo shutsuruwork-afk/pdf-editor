@@ -88,7 +88,7 @@ function headTooShort(sfnt: Sfnt): boolean {
 }
 
 /** FreeType が開くフォントの顔。開けない（PDFium は代わりの書体で描く）なら null */
-export function freetypeFace(sfnt: Sfnt): FreeTypeFace | null {
+export function freetypeFace(sfnt: Sfnt, cffNames?: readonly string[]): FreeTypeFace | null {
   const dir = directory(sfnt);
   // tt_face_lookup_table：長さ 0 の表はないのと同じ
   const bytes = (tag: string): Uint8Array | null => {
@@ -109,7 +109,7 @@ export function freetypeFace(sfnt: Sfnt): FreeTypeFace | null {
 
   const maxp = bytes("maxp");
   const numGlyphs = maxp && maxp.length >= 6 ? (maxp[4]! << 8) | maxp[5]! : 0;
-  const names = glyphNames(bytes("post"), numGlyphs);
+  const names = cffNames ?? glyphNames(bytes("post"), numGlyphs);
   const charmaps = buildCharmaps(bytes("cmap"));
   if (names && !charmaps.some((c) => c.kind === "unicode" || c.kind === "msSymbol")) {
     const synthesized = unicodeFromNames(names);
