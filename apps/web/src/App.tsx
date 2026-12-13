@@ -1,3 +1,4 @@
+import { useMathCopy } from "./math/useMathCopy";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Entrance, StudioDoor } from "./studio/Door";
 import type { StudioInput } from "./studio/protocol";
@@ -335,7 +336,10 @@ function Workspace({ worker, info, password, name, source, onDirty }: { worker: 
   }, [snap.notice]);
   const notice = snap.notice && snap.notice.id !== dismissed ? snap.notice : null;
 
-  const overlay = useCallback((page: number, geometry: PageGeometry) => (session ? <PageOverlay session={session} page={page} geometry={geometry} /> : null), [session]);
+  const { tools, overlay: math } = useMathCopy(worker, session, snap);
+  const overlay = useCallback((page: number, geometry: PageGeometry) => (session ? (
+    <><PageOverlay session={session} page={page} geometry={geometry} />{math?.(page, geometry)}</>
+  ) : null), [session, math]);
   // 道具を押しても、入力のフォーカス（キャレット）を奪わない
   const keepFocus = (e: React.MouseEvent) => e.preventDefault();
 
@@ -375,6 +379,7 @@ function Workspace({ worker, info, password, name, source, onDirty }: { worker: 
                     ? "保存していない変更があります"
                     : "文字をクリックすると、その行を書き換えられます"}
             </span>
+            {tools}
             <label className="option" onMouseDown={keepFocus}>
               <input type="checkbox" checked={similar} onChange={(e) => setSimilar(e.target.checked)} />
               書体にない字を似た書体で補う

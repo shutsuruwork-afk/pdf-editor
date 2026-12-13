@@ -1,0 +1,138 @@
+/* 数式はページとは別の層。選択中だけポインターを受ける。 */
+.formula-area {
+  position: absolute;
+  inset: 0;
+  touch-action: none;
+  cursor: crosshair;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.formula-frame {
+  position: absolute;
+  pointer-events: none;
+  background: rgba(26, 102, 217, 0.09);
+  outline: 1.5px solid var(--accent);
+  border-radius: 2px;
+}
+
+.formula-spot {
+  background: transparent;
+  outline: 2px dashed #a35e08;
+  outline-offset: 1px;
+  box-shadow: 0 0 0 3px #ffffffb8;
+  min-width: 1px;
+  min-height: 1px;
+}
+
+.toolbar button.formula-toggle {
+  display: inline-flex;
+  justify-content: center;
+  width: 88px; /* 選択で表示名が変わっても、道具やページを動かさない */
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px;
+}
+
+.toolbar .formula-toggle[aria-pressed="true"] {
+  background: #174d9e;
+  border-color: #174d9e;
+  color: #fff;
+}
+
+.formula-hint {
+  position: fixed;
+  left: 50%;
+  bottom: max(14px, env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: calc(100vw - 40px);
+  padding: 6px 10px;
+  border: 1px solid #b9cbe6;
+  border-radius: 7px;
+  background: #f1f6ff;
+  box-shadow: 0 2px 8px #142b4c1a;
+  pointer-events: none;
+  font-size: 13px;
+  color: #204e83;
+}
+
+.formula-panel {
+  position: fixed;
+  z-index: 3;
+  bottom: max(14px, env(safe-area-inset-bottom));
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(520px, calc(100vw - 24px));
+  max-height: min(46vh, 340px);
+  overflow: auto;
+  box-sizing: border-box;
+  padding: 13px 15px;
+  background: white;
+  border: 1px solid #b9cbe6;
+  box-shadow: 0 4px 20px #142b4c2b;
+  border-radius: 10px;
+  line-height: 1.45;
+}
+
+.formula-panel.above {
+  bottom: auto;
+  top: max(14px, env(safe-area-inset-top));
+}
+
+.formula-panel p {
+  font-size: 13px;
+  margin: 5px 0;
+}
+
+.formula-panel .formula-detail {
+  color: #525866;
+  font-size: 12px;
+}
+
+.formula-panel .formula-warning {
+  color: #784800;
+  border-left: 3px solid #ce841a;
+  padding: 3px 8px;
+  background: #fff6e6;
+}
+
+.formula-code {
+  display: block;
+  margin: 8px 0 6px;
+  padding: 8px 9px;
+  box-sizing: border-box;
+  width: 100%;
+  max-height: 16vh;
+  border: 1px solid #c9d4e6;
+  border-radius: 4px;
+  background: #f6f8fc;
+  color: #142439;
+  resize: vertical;
+  font: 16px / 1.35 ui-monospace, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.formula-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 9px;
+}
+
+.toolbar button.formula-copy {
+  color: #fff;
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.formula-actions button {
+  min-height: 34px;
+}
+
+@media (max-width: 480px) {
+  .formula-panel { padding: 10px; }
+  .formula-actions button { padding: 4px 8px; font-size: 13px; }
+}
