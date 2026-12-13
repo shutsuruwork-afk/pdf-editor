@@ -97,6 +97,9 @@ export function PdfView({ data, password, pages, source, revision = 0, overlay, 
   // 文書（と開くための情報）をまたがない。一つの画面を離れたら解析用のワーカーも手放す。
   const scope = useMemo<{ reader?: Reader }>(() => ({}), [source, password]);
   const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    if (focus !== null) scope.reader?.prepare();
+  }, [scope, focus]);
   const current = state.status === "ready" && state.scope === scope ? state.opened : null;
   const shown = useRef<Opened | null>(null);
   useLayoutEffect(() => { shown.current = current; }, [current]);
