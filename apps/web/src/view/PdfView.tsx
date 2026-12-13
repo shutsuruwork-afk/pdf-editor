@@ -236,37 +236,36 @@ function PageSlot({ pdfjs, pdf, slot, number, scale, revision, overlay, focus, f
     const resized = drawn.current !== null && drawn.current.pdf === pdf && drawn.current.scale !== scale;
     // 新しい版（前の版の画がある）で、ほかのページを直しているなら、そのページを描き終えるまで待つ
     const later = !resized && drawn.current !== null && drawn.current.pdf !== pdf && focus.current !== null && !focused;
-    const timer = setTimeout(
-      async () => {
-        try {
-          if (later) await Promise.race([first.wait(revision), new Promise((r) => setTimeout(r, FOCUS_WAIT))]);
-          if (stopped) return;
-          const started = performance.now();
-          const page = await pdf.getPage(index + 1);
-          if (stopped) return;
-          const ratio = Math.min(window.devicePixelRatio || 1, Math.sqrt(MAX_CANVAS_PIXELS / (cssWidth * cssHeight)));
-          const viewport = page.getViewport({ scale: scale * ratio });
-          const canvas = document.createElement("canvas");
-          canvas.width = Math.round(viewport.width);
-          canvas.height = Math.round(viewport.height);
-          canvas.style.cssText = "display:block;width:100%;height:100%";
-          const task = page.render({ canvas, viewport });
-          cancel = () => task.cancel();
-          await task.promise;
-          if (stopped) return;
-          performance.measure("page-render", { start: started, end: performance.now() });
-          el.replaceChildren(canvas);
-          drawn.current = { pdf, scale };
-          setStatus("rendered");
-          setRendered(revision);
-          if (focused) first.done(revision);
-        } catch (err) {
-          if (focused) first.done(revision);
-          if (!stopped && !pdfjs.isCancelled(err)) setStatus("error");
-        }
-      },
-      resized ? 150 : 0,
-    );
+    const draw = async () => {
+      try {
+        if (later) await Promise.race([first.wait(revision), new Promise((r) => setTimeout(r, FOCUS_WAIT))]);
+        if (stopped) return;
+        const started = performance.now();
+        const page = await pdf.getPage(index + 1);
+        if (stopped) return;
+        const ratio = Math.min(window.devicePixelRatio || 1, Math.sqrt(MAX_CANVAS_PIXELS / (cssWidth * cssHeight)));
+        const viewport = page.getViewport({ scale: scale * ratio });
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.round(viewport.width);
+        canvas.height = Math.round(viewport.height);
+        canvas.style.cssText = "display:block;width:100%;height:100%";
+        const task = page.render({ canvas, viewport });
+        cancel = () => task.cancel();
+        await task.promise;
+        if (stopped) return;
+        performance.measure("page-render", { start: started, end: performance.now() });
+        el.replaceChildren(canvas);
+        drawn.current = { pdf, scale };
+        setStatus("rendered");
+        setRendered(revision);
+        if (focused) first.done(revision);
+      } catch (err) {
+        if (focused) first.done(revision);
+        if (!stopped && !pdfjs.isCancelled(err)) setStatus("error");
+      }
+    };
+    const timer = resized ? setTimeout(draw, 150) : undefined;
+    if (!resized) void draw();
     return () => {
       stopped = true;
       clearTimeout(timer);

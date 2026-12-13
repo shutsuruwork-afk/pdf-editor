@@ -207,6 +207,13 @@ export class DocWorker {
  */
 export class SessionClient {
   private snapshot: Snapshot;
+
+  /** 書き出しも一緒に届いた版。表示用だけ。保存は要求のあったところで必ず書き出し直す。 */
+  private display?: { data: Uint8Array; revision: number };
+  displayFor(revision: number) {
+    return this.display?.revision === revision ? this.display : undefined;
+  }
+
   private readonly listeners = new Set<() => void>();
   /** ページの写し（いちばん新しく届いたもの）と、それが今のものか（worker が古いと知らせたら取り直す） */
   private readonly views = new Map<number, { view: PageView; current: boolean }>();
@@ -277,6 +284,8 @@ export class SessionClient {
       return;
     }
     if (m.type === "snapshot") {
+      if (m.display) this.display = { data: m.display, revision: m.snapshot.revision };
+      else if (this.display?.revision !== m.snapshot.revision) this.display = undefined;
       const answered = m.seq - this.done;
       this.done = m.seq;
       for (const index of m.stale) {

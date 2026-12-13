@@ -221,8 +221,14 @@ function Workspace({ worker, info, password, name, source, onDirty }: { worker: 
   const predicted = snap.predicted ?? 0;
   useEffect(() => {
     if (snap.revision === 0) return;
+    const ready = session?.displayFor(snap.revision);
+    if (ready && !echoing) {
+      show(ready);
+      return;
+    }
     const timer = setTimeout(
       () => {
+        if (ready) return show(ready);
         const started = performance.now();
         void render(worker).then((v) => {
           cost.current = performance.now() - started;
@@ -233,7 +239,7 @@ function Workspace({ worker, info, password, name, source, onDirty }: { worker: 
       echoing ? Math.max(ECHO_WAIT, cost.current) : Math.min(250, cost.current),
     );
     return () => clearTimeout(timer);
-  }, [worker, show, snap.revision, echoing, predicted]);
+  }, [worker, session, show, snap.revision, echoing, predicted]);
   const view = latest;
 
   useEffect(() => {
