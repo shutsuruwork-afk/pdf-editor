@@ -17,13 +17,40 @@ interface Units {
 
 export interface Type3Program extends Units {
   name(code: number): string;
-  /** 手本は画像マスクも使う。組み立てに渡すのは、輪郭として再利用できる字だけ */
+  /** 手本は画像マスクも使うが、自分で補った字は含めない。組み立てに渡すのは、輪郭として再利用できる字だけ */
   outline(code: number, sample?: boolean): GlyphOutline | null;
   byName(name: string): GlyphOutline | null;
 }
 
 const finite = (x: unknown): x is number => typeof x === "number" && Number.isFinite(x) && Math.abs(x) < 1e8;
 const positive = (x: unknown): x is number => finite(x) && x > 0;
+const far = (a: number, b: number) => a > 4 * b || a < b / 4;
+
+/** 字幅から決めた 1 em は、その書体に足す字すべてに共通。書いた字幅を平均に
+ * 戻して推定し直すと、続けて打つほど大きさがずれる。Unicode の名前の変種（最初の
+ * "." より後ろ）に、その輪郭をどの大きさで写したかを添える。例：uni0051.em1800。 */
+export function type3GlyphName(text: string, em: number): string {
+  const u = text.codePointAt(0)!;
+  const name = u <= 0xffff ? "uni" + u.toString(16).toUpperCase().padStart(4, "0") : "u" + u.toString(16).toUpperCase();
+  return name + ".em" + formatNumber(em);
+}
+
+function writtenUnits(procs: PdfDict, names: readonly string[], widths: readonly number[], estimate: number, design: number) {
+  const added = new Set<number>();
+  let common: number | null = null;
+  for (const [code, name] of names.entries()) {
+    if (!name || !name.includes(".em") || !procs.map.has(name) || !positive(widths[code])) continue;
+    const m = /^(?:uni[0-9A-F]{4}|u[0-9A-F]{5,6})\.em(\d{1,8}(?:\.\d{1,24})?)(?:\.alt\d+)?$/.exec(name);
+    if (!m) continue;
+    const em = Number(m[1]);
+    // 別の意味で同じ名前が付いていても、字幅とかけ離れた値・矛盾する値は採らない。
+    if (!positive(em) || formatNumber(em) !== m[1] || (em !== design && (!far(em, design) || far(em, estimate)))) return null;
+    if (common !== null && common !== em) return null;
+    common = em;
+    added.add(code);
+  }
+  return common === null ? null : { em: common, added };
+}
 
 /** 負の d を持つ下向きのグリフ空間もある。/FontMatrix が単位行列で、字幅が画素数のものは
  * 1 em が 1 ではない。そうしたときは type3Extent と同じく、正の字幅の平均の 2 倍で大きさを合わせる */
@@ -34,7 +61,9 @@ export function type3Program(doc: PdfDocument, procs: PdfDict, matrix: readonly 
   const advances = widths.filter(positive);
   const estimate = advances.length ? (2 * advances.reduce((s, w) => s + w, 0)) / advances.length : 0;
   const design = 1 / Math.abs(d);
-  const em = estimate > 0 && (estimate > 4 * design || estimate < 0.25 * design) ? estimate : design;
+  const implicit = estimate > 0 && far(estimate, design) ? estimate : design;
+  const written = writtenUnits(procs, names, widths, estimate, design);
+  const em = written?.em ?? implicit;
   if (!positive(em)) return null;
   const up = Math.sign(d);
   const seen = new Map<string, Drawing | null>();
@@ -60,6 +89,8 @@ export function type3Program(doc: PdfDocument, procs: PdfDict, matrix: readonly 
     em, up, name: (code) => names[code] ?? "",
     byName: (name) => read(name, false),
     outline(code, sample = false) {
+      // 似た書体を合わせるときも、足した字を見本に含めると、保存して開くたびに合わせ方が変わる。
+      if (sample && written?.added.has(code)) return null;
       const g = read(names[code] ?? "", sample);
       return g && Math.abs(g.advance - widths[code]!) < 0.001 * em ? g : null;
     },
