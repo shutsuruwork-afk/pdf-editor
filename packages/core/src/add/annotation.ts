@@ -60,7 +60,7 @@ function appearance(a: AddedAnnotation, props: Record<string, PdfObject>, color:
       props.CA = opacity;
       return {
         bounds: [...a.rect], commands: "/Tint gs " + numbers(color) + " rg " + numbers(box) + " re f",
-        resources: dict({ ExtGState: dict({ Tint: dict({ Type: name("ExtGState"), ca: opacity, BM: name("Multiply") }) }) }),
+        resources: dict({ ExtGState: dict({ Tint: dict({ Type: name("ExtGState"), ca: opacity, BM: name("Normal") }) }) }),
       };
     }
     case "square": {
