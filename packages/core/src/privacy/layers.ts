@@ -80,7 +80,10 @@ export function layers(scan: Scan, page: number, text: PageText, changes: Change
     let end = first + 1;
     while (end < chars.length) {
       const c = chars[end]!;
-      if (c.run.execution !== execution || c.run.segment !== segment || role(c) !== mode || apart(chars[end - 1]!, c)) break;
+      if (c.run.execution !== execution || c.run.segment !== segment || role(c) !== mode) break;
+      // 空白を文字でなく TJ の送りで置いた本文もある。離れていたら自動消去は避けるが、
+      // 見える字の候補を利用者へ知らせるときは、そのために候補を落としてはならない。
+      if ((mode === "invisible" || mode === "transparent") && apart(chars[end - 1]!, c)) break;
       end++;
     }
     const executionInfo = executions[execution]!;
