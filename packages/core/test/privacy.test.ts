@@ -450,3 +450,12 @@ test("同じ TJ でも数欄分離れている字の組は、1語として消さ
   expect(out.removed).toHaveLength(0);
   expect(out.audit.unverified).toContainEqual({ reason: "uncertain-text", area: "text", page: 0, target: 0 });
 });
+
+test("空白を TJ の送りで置いた見える文も利用者に知らせる", () => {
+  const doc = picture("BT /F 12 Tf 10 70 Td [(Secret) -333 (Zephyr)] TJ ET");
+  const out = rewriteAfterRemoval(doc, [{ page: 0, text: "Secret Zephyr" }], { includeReviewCopy: true });
+  if (out.status !== "review") throw new Error();
+  expect(out.audit.visible).toContainEqual({ area: "text", page: 0, object: 3, target: 0 });
+  expect(out.removed).toHaveLength(0);
+  expect(text(PdfDocument.load(out.reviewCopy!))).toBe("SecretZephyr");
+});
