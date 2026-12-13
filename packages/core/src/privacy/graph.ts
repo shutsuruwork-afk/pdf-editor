@@ -27,13 +27,14 @@ export class Scan {
   readonly report: Findings;
   readonly objects = new Map<number, { ref: PdfRef; value: PdfObject }>();
   readonly readStrings = new Set<PdfString>();
+  readonly metadata = new Set<PdfStream>();
   readonly readStreams = new Set<PdfStream>();
   readonly touchedPages = new Map<number, Set<number>>();
   knockout = false;
   private readonly owner = new WeakMap<object, PdfRef>();
   private readonly uses = new Map<number, number>();
   private readonly changes = new Map<PdfDict, Map<string, PdfObject | undefined>>();
-  private readonly data = new Map<PdfStream, Uint8Array>();
+  private readonly data = new Map<PdfStream, { bytes: Uint8Array; compress: boolean }>();
   private readonly dirty = new Set<number>();
   signed = false;
 
@@ -68,6 +69,11 @@ export class Scan {
       }
       if (ref) this.owner.set(item, ref);
       if (item instanceof PdfDict) {
+        if (item.get("Metadata") !== undefined) {
+          const stream = this.doc.resolve(item.get("Metadata"));
+          if (stream instanceof PdfStream) this.metadata.add(stream);
+          else this.report.add("unreadable", { area: "metadata", object: ref?.num });
+        }
         if (this.doc.resolve(item.get("K")) === true) this.knockout = true;
         if (item.get("ByteRange") !== undefined || name(this.doc, item.get("Type")) === "Sig" ||
             (name(this.doc, item.get("FT")) === "Sig" && item.get("V") != null)) this.signed = true;
@@ -98,13 +104,13 @@ export class Scan {
     return true;
   }
 
-  replaceStream(stream: PdfStream, data: Uint8Array): void {
+  replaceStream(stream: PdfStream, bytes: Uint8Array, compress = true): void {
     const num = this.number(stream);
     if (num === undefined || this.objects.get(num)?.value !== stream || this.data.has(stream)) {
       throw new PdfError("cannot replace an ambiguous stream");
     }
     this.dirty.add(num);
-    this.data.set(stream, data);
+    this.data.set(stream, { bytes, compress });
   }
 
   /** §7.3.8：元の圧縮・予測子・外部ファイルの指定と、新しい中身を混ぜない。 */
@@ -153,11 +159,12 @@ export class Scan {
     const rewrite = (item: PdfObject, depth: number): PdfObject => {
       if (depth > 256) throw new PdfError("object nesting is too deep for removal");
       if (item instanceof PdfStream) {
-        const bytes = this.data.get(item);
-        if (!bytes) return item;
-        const packed = deflate(bytes);
+        const data = this.data.get(item);
+        if (!data) return item;
+        const packed = data.compress ? deflate(data.bytes) : data.bytes;
         const dict = new PdfDict(new Map(item.dict.map));
-        dict.map.set("Filter", new PdfName("FlateDecode"));
+        if (data.compress) dict.map.set("Filter", new PdfName("FlateDecode"));
+        else dict.map.delete("Filter");
         dict.map.set("Length", packed.length);
         for (const key of ["DecodeParms", "F", "FFilter", "FDecodeParms", "DL"]) dict.map.delete(key);
         return new PdfStream(dict, packed, 0);

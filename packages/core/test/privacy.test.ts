@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { auditRemovedText, latin1, pageContent, TextExtractor, PdfDict, PdfDocument, PdfName, PdfRef, PdfString, rewriteAfterRemoval } from "../src";
+import { auditRemovedText, deflate, latin1, PdfStream, pageContent, TextExtractor, PdfDict, PdfDocument, PdfName, PdfRef, PdfString, rewriteAfterRemoval } from "../src";
 import { enc, PdfBuilder } from "./helpers/build";
 
 const deleted = [{ text: "Secret-Zephyr", page: 0 }];
@@ -186,4 +186,106 @@ test("命令の中と、名前つきの属性。MCID と関係ない代替文は
   expect((saved.getObject(6, 0) as PdfDict).get("ActualText")).toBeUndefined();
   expect((saved.getObject(6, 0) as PdfDict).get("MCID")).toBe(13);
   expect(text(saved)).toBe("Other");
+});
+
+function withMetadata(value: string, flate = false, shared = false): PdfDocument {
+  const bytes = new TextEncoder().encode(value);
+  return picture("BT /F 12 Tf 10 70 Td (Other) Tj ET", {
+    catalog: "/Metadata 6 0 R", page: shared ? "/Metadata 6 0 R" : "",
+    objects: b => b.stream(6, "/Type /Metadata /Subtype /XML" + (flate ? " /Filter /FlateDecode" : ""),
+      flate ? deflate(bytes) : bytes),
+  });
+}
+
+function packet(body: string, attributes = ""): string {
+  return '\ufeff<?xpacket begin="\ufeff"?>\n<x:xmpmeta xmlns:x="adobe:ns:meta/">' +
+    '<r:RDF xmlns:r="http://www.w3.org/1999/02/22-rdf-syntax-ns#">' +
+    '<r:Description r:about="" xmlns:d="http://purl.org/dc/elements/1.1/" ' +
+    'xmlns:p="http://ns.adobe.com/pdf/1.3/" ' + attributes + ">" +
+    body + '</r:Description></r:RDF></x:xmpmeta>\n<?xpacket end="w"?>';
+}
+
+function readMetadata(bytes: Uint8Array, flate = false): string {
+  const saved = PdfDocument.load(bytes);
+  const stream = saved.getObject(6, 0) as PdfStream;
+  expect(!!stream.dict.get("Filter")).toBe(flate);
+  return new TextDecoder("utf-8", { ignoreBOM: true }).decode(saved.decodeStream(stream));
+}
+
+test("XMP：名前空間で判定。属性・語の実体参照・CDATA を扱い、他の語と書き手の表記をそのまま残す", () => {
+  for (const flate of [true, false]) {
+    const value = packet('<d:title><r:Alt><r:li xml:lang="x-default">Secret&#45;Zephyr</r:li>' +
+      '<r:li xml:lang="ja-JP">残す &amp; そのまま</r:li></r:Alt></d:title>' +
+      '<d:creator><r:Seq><r:li><![CDATA[Secret-Zephyr]]></r:li><r:li>Other</r:li></r:Seq></d:creator>',
+      'p:Keywords="Secret-Zephyr"');
+    const doc = withMetadata(value, flate);
+    const out = rewriteAfterRemoval(doc, deleted);
+    if (out.status !== "text-checked") throw new Error(JSON.stringify(out.audit));
+    expect(out.removed).toContainEqual({ area: "metadata", target: 0, object: 6 });
+    expect(readMetadata(out.bytes, flate)).toBe(value.replaceAll("Secret-Zephyr", "").replaceAll("Secret&#45;Zephyr", ""));
+  }
+});
+
+test("XMP：意味の異なる同名要素、複数の値、コメント、共有先、壊れたXMLには手を付けない", () => {
+  const invalid = [
+    packet('<d:title xmlns:d="urn:other">Secret-Zephyr</d:title>'),
+    packet("<d:title>Secret-<!-- break -->Zephyr</d:title>"),
+    packet("<d:title>Secret-<item>Zephyr</item></d:title>"),
+    packet("<d:subject>Secret-Zephyr, Other</d:subject>"),
+    packet("<!--Secret-Zephyr-->"),
+    packet("<d:title>Secret-Zephyr</d:title></broken>"),
+    packet('<d:title other="x" other="y">Secret-Zephyr</d:title>'),
+    packet("<d:subject>&unknown;</d:subject>"),
+    "<!DOCTYPE doc [<!ENTITY x 'Secret-Zephyr'>]><doc>&x;</doc>",
+    '<?xml version="1.0" encoding="UTF-16"?>' + packet(""),
+  ];
+  for (const [i, source] of [...invalid, packet("<d:title>Secret-Zephyr</d:title>")].entries()) {
+    const out = rewriteAfterRemoval(withMetadata(source, false, i === invalid.length), deleted, { includeReviewCopy: true });
+    if (out.status !== "review") throw new Error("unexpectedly accepted XMP case " + i);
+    expect(out.removed).toHaveLength(0);
+    expect(out.audit.unverified.some(i => i.area === "metadata")).toBe(true);
+    expect(readMetadata(out.reviewCopy!)).toBe(source);
+  }
+});
+
+test("見えない単独のテキスト欄だけ空にする。欄名・読み取り専用の欄・表示する同文はそのまま", () => {
+  const doc = picture("", {
+    page: "/Annots [6 0 R 7 0 R 8 0 R]",
+    catalog: "/AcroForm << /Fields [6 0 R 7 0 R 8 0 R] >>",
+    objects: b => {
+      for (const [i, flags] of ["/F 2", "/F 2 /Ff 1", "/F 4"].entries()) {
+        b.obj(6 + i, "<< /Type /Annot /Subtype /Widget /Rect [0 0 10 10] /FT /Tx /T (Name" +
+          i + ") /V (Secret-Zephyr) /DV (Secret-Zephyr) " + flags + " >>");
+      }
+    },
+  });
+  const out = rewriteAfterRemoval(doc, deleted, { includeReviewCopy: true });
+  if (out.status !== "review") throw new Error();
+  const saved = PdfDocument.load(out.reviewCopy!);
+  const at = (id: number) => saved.getObject(id, 0) as PdfDict;
+  for (const key of ["V", "DV"]) {
+    expect(at(6).get(key)).toEqual(new PdfString(new Uint8Array(), false));
+    expect(at(7).get(key)).toEqual(new PdfString(enc("Secret-Zephyr"), false));
+    expect(at(8).get(key)).toEqual(new PdfString(enc("Secret-Zephyr"), false));
+  }
+  expect(at(6).get("T")).toEqual(new PdfString(enc("Name0"), false));
+  expect(out.audit.visible.some(i => i.object === 8)).toBe(true);
+  expect(out.audit.unverified.some(i => i.object === 7)).toBe(true);
+});
+
+test("編集したページの古い縮小画像だけ外し、画像の共有先には触れない", () => {
+  for (const shared of [false, true]) {
+    const doc = picture(shared ? "/Photo Do" : "", {
+      page: "/Thumb 6 0 R",
+      resources: shared ? "/XObject << /Photo 6 0 R >>" : "",
+      objects: b => b.stream(6, "/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray", enc("x")),
+    });
+    const out = rewriteAfterRemoval(doc, deleted, { includeReviewCopy: true });
+    expect(out.removed).toContainEqual({ area: "thumbnail", object: 3, page: 0 });
+    expect(out.status).toBe(shared ? "review" : "text-checked");
+    const saved = PdfDocument.load(out.status === "review" ? out.reviewCopy! : out.bytes);
+    expect(saved.getPages()[0]!.dict.get("Thumb")).toBeUndefined();
+    expect(saved.reachableObjects().has(6)).toBe(shared);
+    expect(doc.getPages()[0]!.dict.get("Thumb")).toBeDefined();
+  }
 });
