@@ -205,3 +205,32 @@ body {
   background: #fff;
   box-shadow: 0 0 0 1px var(--accent);
 }
+
+/* 書き出しの前に判断が必要なときだけ。時間で消えず、利用者が選ぶまで通常保存は無効。 */
+.toolbar .save-check {
+  flex: 1 0 100%;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  color: #613800;
+  background: #fff4d6;
+  border-radius: 4px;
+}
+
+.toolbar .save-reason {
+  flex: 1 1 24em;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.toolbar .save-reason summary {
+  cursor: pointer;
+}
+
+.toolbar .save-reason details div {
+  max-height: 22vh;
+  overflow: auto;
+}

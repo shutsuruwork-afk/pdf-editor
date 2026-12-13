@@ -3,15 +3,16 @@ import { DocWorker, type SessionClient } from "./edit/client";
 import { PageOverlay } from "./edit/PageOverlay";
 import type { DocInfo } from "./edit/protocol";
 import type { Snapshot } from "./edit/session";
-import { canChooseDestination, canPickFile, pickFile, saveFile, type SaveHandle } from "./save";
+import { canChooseDestination, canPickFile, pickFile, SaveTargets, type SaveHandle } from "./save";
+import { useDocumentSave } from "./useDocumentSave";
 import { PdfView, type PageGeometry } from "./view/PdfView";
 
 // 文書は、画面の流れでは持たない：読み込み・解析・編集・書き出しは worker（edit/worker.ts。画面を固まらせない）
-type Loaded = { name: string; size: number } & ({ info: DocInfo; worker: DocWorker } | { error: string });
-/** 読めて、中身まで見られる状態になった文書と、そのとき使ったパスワード。id は開くたびに変わる */
+type Loaded = { name: string; size: number } & ({ info: DocInfo; worker: DocWorker; source: SaveTargets } | { error: string });
 /** 開いたファイルそのもの（保存で上書きする先）。上書きできる形で開けなかったら null */
 type Source = SaveHandle | null;
-type Opened = { worker: DocWorker; info: DocInfo; password: string; id: number; source: Source };
+/** 読めて、中身まで見られる文書とその保存先。id は開くたびに変わる。 */
+type Opened = { worker: DocWorker; info: DocInfo; password: string; id: number; source: SaveTargets };
 let opens = 0;
 
 export function App() {
@@ -19,35 +20,41 @@ export function App() {
   const [opened, setOpened] = useState<Opened | null>(null);
   const [password, setPassword] = useState("");
   const [wrongPassword, setWrongPassword] = useState(false);
-  /** 保存していない変更があるか（別のファイルを開く前に確かめる） */
-  const dirty = useRef(false);
-  const setDirty = useCallback((d: boolean) => {
-    dirty.current = d;
-  }, []);
 
   const input = useRef<HTMLInputElement>(null);
-  const source = useRef<Source>(null);
+  const loading = useRef(0);
+  const unlocking = useRef(0);
   /** 今の文書の worker（別のファイルを開いたら止める） */
   const current = useRef<DocWorker | null>(null);
 
-  async function load(f: File, handle: Source) {
-    if (dirty.current && !window.confirm("保存していない変更があります。変更を捨てて、別のファイルを開きますか？")) return;
-    // ファイルはブラウザ内だけで読む。外部には送らない。
-    const data = new Uint8Array(await f.arrayBuffer());
-    dirty.current = false;
-    source.current = handle;
+  async function load(f: File, handle: Source, request = ++loading.current) {
+    let data: ArrayBuffer;
+    let source: SaveTargets;
+    try {
+      data = await f.arrayBuffer();
+      source = await SaveTargets.open(handle, data);
+    } catch {
+      if (loading.current === request) window.alert("このファイルを読み込めませんでした。");
+      return;
+    }
+    // 同じ名前の別の文書や、先に読み始めて遅れて届いたファイルの状態を取り違えない。
+    if (loading.current !== request) return;
+    const unsaved = current.current?.unsaved || document.querySelector(".edit-input.composing");
+    if (unsaved && !window.confirm("保存していない変更があります。変更を捨てて、別のファイルを開きますか？")) return;
     setPassword("");
     setWrongPassword(false);
     setOpened(null);
+    setFile(null);
     current.current?.terminate();
     const worker = new DocWorker();
     current.current = worker;
     try {
-      const info = await worker.load(data);
-      setFile({ name: f.name, size: f.size, info, worker });
-      if (!info.needsPassword && !info.securityError) setOpened({ worker, info, password: "", id: ++opens, source: handle });
+      const info = await worker.load(new Uint8Array(data));
+      if (current.current !== worker) return;
+      setFile({ name: f.name, size: f.size, info, worker, source });
+      if (!info.needsPassword && !info.securityError) setOpened({ worker, info, password: "", id: ++opens, source });
     } catch (err) {
-      // 読めない文書（core の PdfError。worker が答えた理由）
+      if (current.current !== worker) return;
       setFile({ name: f.name, size: f.size, error: err instanceof Error ? err.message : String(err) });
     }
   }
@@ -58,8 +65,13 @@ export function App() {
       input.current?.click();
       return;
     }
-    const picked = await pickFile();
-    if (picked) await load(picked.file, picked.handle);
+    const request = ++loading.current;
+    try {
+      const picked = await pickFile();
+      if (picked && request === loading.current) await load(picked.file, picked.handle, request);
+    } catch {
+      if (request === loading.current) window.alert("このファイルを読み込めませんでした。");
+    }
   }
 
   function onChange(e: React.ChangeEvent<HTMLInputElement>) {
@@ -72,11 +84,15 @@ export function App() {
   async function onUnlock(e: React.FormEvent) {
     e.preventDefault();
     if (!file || !("info" in file)) return;
-    const { ok, info } = await file.worker.unlock(password);
+    const attempt = ++unlocking.current;
+    const result = await file.worker.unlock(password).catch(() => null);
+    if (file.worker !== current.current || attempt !== unlocking.current) return;
+    if (!result) return setWrongPassword(true);
+    const { ok, info } = result;
     setWrongPassword(!ok);
     if (!ok) return;
     setFile({ ...file, info });
-    setOpened({ worker: file.worker, info, password, id: ++opens, source: source.current });
+    setOpened({ worker: file.worker, info, password, id: ++opens, source: file.source });
   }
 
   return (
@@ -137,7 +153,7 @@ export function App() {
         )}
       </header>
       {opened && file ? (
-        <Workspace key={opened.id} worker={opened.worker} info={opened.info} password={opened.password} name={file.name} source={opened.source} onDirty={setDirty} />
+        <Workspace key={opened.id} worker={opened.worker} info={opened.info} password={opened.password} name={file.name} source={opened.source} />
       ) : (
         <main />
       )}
@@ -160,7 +176,7 @@ const idle = () => IDLE;
 
 type View = { data: Uint8Array; revision: number } | { error: string };
 
-/** 画面に描くバイト列：保存と同じ、前の版を残さない書き直し（見えているもの＝保存されるもの）。worker が書き出す */
+/** 画面に描くバイト列。表示用で、保存時の付属情報の検査はまだ行っていない */
 async function render(worker: DocWorker): Promise<View> {
   try {
     return await worker.render();
@@ -171,7 +187,7 @@ async function render(worker: DocWorker): Promise<View> {
 }
 
 /** 開いた文書の表示と編集 */
-function Workspace({ worker, info, password, name, source, onDirty }: { worker: DocWorker; info: DocInfo; password: string; name: string; source: Source; onDirty: (dirty: boolean) => void }) {
+function Workspace({ worker, info, password, name, source }: { worker: DocWorker; info: DocInfo; password: string; name: string; source: SaveTargets }) {
   // 編集は、字を読むための表（CJK の CMap など）を読み込んでから始める。表示は待たない
   const [session, setSession] = useState<SessionClient | null>(null);
   // 書体にない字を似た書体で補うか（既定は補う。ブラウザに覚える）
@@ -237,38 +253,14 @@ function Workspace({ worker, info, password, name, source, onDirty }: { worker: 
   const view = latest;
 
   useEffect(() => {
-    onDirty(snap.dirty);
-  }, [onDirty, snap.dirty]);
-  useEffect(() => {
-    if (!snap.dirty) return;
-    // 保存していない変更があるまま閉じようとしたら、確かめる
-    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
+    const warn = (e: BeforeUnloadEvent) => {
+      if (worker.unsaved || document.querySelector(".edit-input.composing")) e.preventDefault();
+    };
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
-  }, [snap.dirty]);
+  }, [worker]);
 
-  // 保存先：開いたファイル（上書き）。別名で保存したら、そのファイル
-  const handle = useRef<Source>(source);
-  const [saving, setSaving] = useState(false);
-  const save = useCallback(
-    async (choose = false) => {
-      if (!session) return;
-      setSaving(true);
-      try {
-        const written = await worker.render();
-        const result = await saveFile(written.data, name, handle.current, choose);
-        if (result.status === "cancelled") return;
-        handle.current = result.handle;
-        session.saved(written.revision);
-        session.notify(result.status === "downloaded" ? `「${name}」としてダウンロードしました。` : `「${result.name}」に保存しました。`);
-      } catch (err) {
-        session.notify(`保存できませんでした：${err instanceof Error ? err.message : String(err)}`);
-      } finally {
-        setSaving(false);
-      }
-    },
-    [worker, name, session],
-  );
+  const { save, disabled, feedback } = useDocumentSave(worker, session, snap, source, name);
 
   // 文書全体のキー：保存、取り消し、やり直し（ほかの入力欄にフォーカスがあるときの取り消しは、その欄のもの）
   useEffect(() => {
@@ -280,7 +272,7 @@ function Workspace({ worker, info, password, name, source, onDirty }: { worker: 
       const elsewhere = !!target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable) && !target.classList.contains("edit-input");
       if (key === "s") {
         e.preventDefault();
-        void save();
+        void save(e.shiftKey);
       } else if (!elsewhere && key === "z") {
         e.preventDefault();
         if (e.shiftKey) session.redo();
@@ -327,17 +319,18 @@ function Workspace({ worker, info, password, name, source, onDirty }: { worker: 
             <button type="button" onMouseDown={keepFocus} onClick={() => session?.redo()} disabled={!snap.canRedo}>
               やり直す
             </button>
-            <button type="button" onMouseDown={keepFocus} onClick={() => void save()} disabled={!session || saving}>
+            <button type="button" onMouseDown={keepFocus} onClick={() => void save()} disabled={disabled}>
               保存
             </button>
             {canChooseDestination() && (
-              <button type="button" onMouseDown={keepFocus} onClick={() => void save(true)} disabled={!session || saving}>
+              <button type="button" onMouseDown={keepFocus} onClick={() => void save(true)} disabled={disabled}>
                 別名で保存
               </button>
             )}
             <span className={snap.dirty ? "state dirty" : "state"}>
               {unavailable
                 ? `文字を読む準備ができなかったため、編集できません（${unavailable}）`
+                : snap.readOnly ? snap.readOnly.message
                 : !session
                   ? "編集の準備をしています…"
                   : snap.dirty
@@ -348,13 +341,14 @@ function Workspace({ worker, info, password, name, source, onDirty }: { worker: 
               <input type="checkbox" checked={similar} onChange={(e) => setSimilar(e.target.checked)} />
               書体にない字を似た書体で補う
             </label>
+            {feedback}
             {notice && (
               <p className={notice.tone === "info" ? "notice info" : "notice"} role="status">
                 {notice.text}
               </p>
             )}
           </div>
-          <PdfView data={view.data} password={password} pages={pages} source={worker} revision={view.revision} overlay={session ? overlay : undefined} focus={snap.selection?.page ?? null} />
+          <PdfView data={view.data} password={password} pages={pages} source={worker} revision={view.revision} overlay={session && (!snap.readOnly || snap.readOnly.reason === "permission") ? overlay : undefined} focus={snap.selection?.page ?? null} />
         </>
       )}
     </main>

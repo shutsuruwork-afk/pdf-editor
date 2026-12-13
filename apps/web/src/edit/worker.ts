@@ -2,10 +2,10 @@
 // 文書を持つ流れ（Web Worker）。文書の読み込み・字と行の解析・編集・書き出しを、すべてここで行う：どれも、大きな
 // 文書・字や図形の多いページでは 0.1〜0.5 秒かかり、画面の流れで行うと、そのあいだ画面が固まる（入力にも応えない）。
 // 編集の状態（EditSession）も、ここに置く。画面の流れ（client.ts）は、操作を送り、編集の状態とページの写しを受け取る。
-import { DocumentEditor, OutlineTable, PdfDocument, PdfError, caretPalette, loadPredefined, pageView, predefinedResources, sameViewLine, type CaretPalette, type EditableLine, type PageViewData } from "@pdf-editor/core";
+import { DocumentEditor, OutlineTable, PdfDocument, PdfError, caretPalette, loadPredefined, pageView, predefinedResources, sameViewLine, type CaretPalette, type EditableLine, type PageViewData, type TextSavePlan } from "@pdf-editor/core";
 import { setOnMeasure, timed } from "../perf";
 import { lineKey, samePosition } from "./lines";
-import type { DocInfo, FromWorker, LocalFontInfo, SentView, ToWorker } from "./protocol";
+import type { DocInfo, FromWorker, LocalFontInfo, PreparedSave, SentView, ToWorker } from "./protocol";
 import { EditSession } from "./session";
 
 const scope = self as unknown as DedicatedWorkerGlobalScope;
@@ -20,6 +20,8 @@ setOnMeasure((name, start, end) => {
 let doc: PdfDocument | null = null;
 let session: EditSession | null = null;
 let similar = true;
+let password = "";
+let candidate: { token: number; revision: number; plan: Extract<TextSavePlan, { status: "confirm" }> } | null = null;
 /** 行った操作の番号（画面が送った順）と、いま行っている操作で、編集の状態を送ったか */
 let seq = 0;
 let published = false;
@@ -252,6 +254,8 @@ scope.onmessage = (event: MessageEvent<ToWorker>) => {
       if (m.localFonts) installLocalFonts();
       try {
         doc = PdfDocument.load(m.data);
+        password = "";
+        candidate = null;
         reply(m.id, info(doc));
       } catch (e) {
         if (!(e instanceof PdfError)) throw e;
@@ -261,6 +265,7 @@ scope.onmessage = (event: MessageEvent<ToWorker>) => {
     }
     case "unlock": {
       const ok = doc!.unlock(m.password);
+      if (ok) password = m.password;
       reply(m.id, { ok, info: info(doc!) });
       return;
     }
@@ -269,7 +274,11 @@ scope.onmessage = (event: MessageEvent<ToWorker>) => {
       const d = doc!;
       loadPredefined(predefinedResources(d)).then(
         () => {
-          session = new EditSession(d);
+          try {
+            session = new EditSession(d);
+          } catch {
+            return fail(m.id, new Error("この文書の編集条件を確認できませんでした。"));
+          }
           session.similar = similar;
           session.subscribe(publish);
           reply(m.id, session.getSnapshot());
@@ -278,6 +287,38 @@ scope.onmessage = (event: MessageEvent<ToWorker>) => {
         },
         (e: unknown) => fail(m.id, e),
       );
+      return;
+    }
+    case "cancelSave": {
+      if (candidate?.token === m.token) candidate = null;
+      return;
+    }
+    case "save": {
+      const previous = candidate;
+      candidate = null;
+      if (!session) return fail(m.id, new Error("まだ編集の準備ができていません。"));
+      const revision = session.editor.revision;
+      const answer = (value: PreparedSave) => reply(m.id, value, value.status === "ready" ? [value.data.buffer] : []);
+      if (m.accept !== undefined) {
+        if (!previous || previous.token !== m.accept || revision !== previous.revision) {
+          return fail(m.id, new Error("確認した版が変わりました。もう一度保存してください。"));
+        }
+        const { plan } = previous;
+        return answer({ status: "ready", revision, audit: plan.audit, removed: plan.removed.length, data: plan.acceptNotices() });
+      }
+      try {
+        const plan = session.prepareSave(password);
+        const audit = plan.audit;
+        if (plan.status === "blocked") return answer({ status: "blocked", revision, audit, removed: 0 });
+        const removed = plan.removed.length;
+        if (plan.status === "confirm") {
+          candidate = { token: m.id, revision, plan };
+          return answer({ status: "confirm", revision, audit, removed, token: m.id });
+        }
+        return answer({ status: "ready", revision, audit, removed, data: plan.bytes });
+      } catch (e) {
+        fail(m.id, e);
+      }
       return;
     }
     case "render": {
@@ -303,6 +344,7 @@ scope.onmessage = (event: MessageEvent<ToWorker>) => {
       return;
     }
     case "call": {
+      if (m.method === "insert" || m.method === "remove" || m.method === "undo" || m.method === "redo") candidate = null;
       seq = m.seq;
       published = false;
       if (session) (session[m.method] as (...args: unknown[]) => void).apply(session, m.args);

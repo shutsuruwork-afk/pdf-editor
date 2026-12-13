@@ -1,7 +1,7 @@
 // 画面の流れ（main thread）と、文書を持つ流れ（worker.ts）の間のやりとり。文書の読み込み・解析・編集・書き出しは
 // すべて worker で行い、画面の流れは、ページの写し（PageViewData）と編集の状態（Snapshot）を受け取って描くだけ
 // （画面を固まらせない：docs/decisions.md 2026-12-07）。
-import type { CaretPalette, EditableLine, PageViewData } from "@pdf-editor/core";
+import type { CaretPalette, EditableLine, PageViewData, RemovalAudit } from "@pdf-editor/core";
 import type { Snapshot } from "./session";
 
 /** 開いた文書のこと（App の見出しに出す） */
@@ -44,13 +44,23 @@ export type SessionCall =
   | { readonly method: "rendered"; readonly args: [page: number, revision: number] }
   | { readonly method: "unshown"; readonly args: [revision: number] };
 
+/** 検査の結果。対象の文字そのものや未確認のバイト列を画面へ渡さない。 */
+export type PreparedSave = { readonly revision: number; readonly audit: RemovalAudit | null; readonly removed: number } & (
+  | { readonly status: "blocked" }
+  | { readonly status: "confirm"; readonly token: number }
+  | { readonly status: "ready"; readonly data: Uint8Array }
+);
+
 /** 画面 → worker。id のあるものには、同じ id で答える */
 export type ToWorker =
   | { readonly type: "load"; readonly id: number; readonly data: Uint8Array; readonly localFonts: boolean }
   | { readonly type: "unlock"; readonly id: number; readonly password: string }
   /** 編集を始める（字を読む表を読み込み、EditSession を作る） */
   | { readonly type: "start"; readonly id: number; readonly similar: boolean }
-  /** 描く・保存するバイト列（前の版を残さない書き直し） */
+  /** 表示ではなくファイルに渡すための書き直し。確認は同じ worker・版の候補を一度だけ受け取る。 */
+  | { readonly type: "save"; readonly id: number; readonly accept?: number }
+  | { readonly type: "cancelSave"; readonly token: number }
+  /** 描画用のバイト列。保存には使わない。 */
   | { readonly type: "render"; readonly id: number }
   /** ページの写しを頼む（full：前の写しとの違いでなく、すべての行を） */
   | { readonly type: "page"; readonly index: number; readonly full?: boolean }
