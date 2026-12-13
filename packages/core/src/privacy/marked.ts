@@ -7,7 +7,7 @@ import { PdfDict, PdfName, PdfString, type PdfObject } from "../objects";
 import type { TextChar, TextExecution, TextRun } from "../text/extract";
 import { dictionary, type Scan } from "./graph";
 import type { Changes } from "./layers";
-import { possibleText, suspectText, textString, type RemovalLocation } from "./report";
+import { possibleText, suspectText, type RemovalLocation } from "./report";
 
 const labels = ["ActualText", "Alt", "E"];
 const show = new Set(["Tj", "TJ", "'", '"']);
@@ -43,8 +43,19 @@ function unknown(scan: Scan, item: PdfObject, site: RemovalLocation): void {
   }
 }
 
+/** 同じ辞書が /Properties から1回参照されていても、命令では何度でも使える。
+ * たとえば本文と注釈の双方で使ったものを、本文を読んだ時点で消すと別の文脈まで変えてしまう。 */
+export type Properties = Map<PdfDict, { site: RemovalLocation; writable: boolean }>;
+
+export function finishProperties(scan: Scan, properties: Properties, complete: boolean): void {
+  for (const [dict, { site, writable }] of properties) {
+    const remove = complete && writable && !scan.shared(dict);
+    for (const key of labels) scan.field(dict, key, site, remove ? "remove" : "review");
+  }
+}
+
 export function marked(scan: Scan, page: number, execution: TextExecution, data: Uint8Array,
-  ops: readonly ContentOp[], changes: Changes, reliable: boolean): ContentEdit[] {
+  ops: readonly ContentOp[], changes: Changes, properties: Properties): ContentEdit[] {
   const edits: ContentEdit[] = [];
   const site: RemovalLocation = { area: "marked-content", page, object: execution.form?.num ?? scan.pages[page]!.ref?.num };
   comments(scan, data, ops, { ...site, area: "other" });
@@ -62,7 +73,13 @@ export function marked(scan: Scan, page: number, execution: TextExecution, data:
       const resources = dictionary(scan.doc, execution.resources?.get("Properties"));
       const named = dictionary(scan.doc, resources?.get(props.name));
       if (!named) scan.report.add("unreadable", site);
-      else for (const key of labels) scan.field(named, key, site, !reliable || execution.fromAnnotation ? "review" : "remove");
+      else {
+        const known = properties.get(named);
+        if (known) {
+          known.writable = false;
+          for (const key of labels) scan.field(named, key, site, "review");
+        } else properties.set(named, { site, writable: !execution.fromAnnotation });
+      }
       continue;
     }
     if (!(props instanceof PdfDict)) {
@@ -75,13 +92,7 @@ export function marked(scan: Scan, page: number, execution: TextExecution, data:
         unknown(scan, v, site);
         continue;
       }
-      const text = textString(v);
-      const other = suspectText(v.bytes);
-      if (text === null || (other && other !== text)) {
-        scan.report.add("unknown-encoding", site);
-        continue;
-      }
-      const hits = scan.terms.matches(text);
+      const hits = scan.textMatches(v, site);
       const exact = hits.find(hit => hit.kind === "exact");
       if (exact) {
         changes.sites.push({ ...site, target: exact.target });

@@ -4,7 +4,7 @@ import type { PageEntry, PdfDocument } from "../document";
 import { PdfError } from "../errors";
 import { deflate } from "../filters";
 import { PdfDict, PdfName, PdfRef, PdfStream, PdfString, type PdfObject } from "../objects";
-import { Findings, Terms, suspectText, textString, type RemovalLocation, type TextRemoval } from "./report";
+import { Findings, Terms, possibleText, suspectText, textString, type RemovalLocation, type TextRemoval } from "./report";
 
 export function dictionary(doc: PdfDocument, raw: PdfObject | undefined): PdfDict | undefined {
   const v = doc.resolve(raw);
@@ -27,12 +27,15 @@ export class Scan {
   readonly invalidTree: boolean;
   readonly report: Findings;
   readonly objects = new Map<number, { ref: PdfRef; value: PdfObject }>();
-  readonly readStrings = new Set<PdfString>();
+  readonly readStrings = new WeakSet<PdfString>();
   readonly metadata = new Set<PdfStream>();
   readonly readStreams = new Set<PdfStream>();
   readonly touchedPages = new Map<number, Set<number>>();
   knockout = false;
   scripted = false;
+  private readonly show = new Set<PdfDict>();
+  private mayShowFields = false;
+  private unknownShow = false;
   private readonly owner = new WeakMap<object, PdfRef>();
   private readonly ambiguous = new WeakSet<object>();
   private readonly uses = new Map<number, number>();
@@ -82,7 +85,19 @@ export class Scan {
           if (stream instanceof PdfStream) this.metadata.add(stream);
           else this.report.add("unreadable", { area: "metadata", object: ref?.num });
         }
-        if (item.get("JS") || name(this.doc, item.get("S")) === "JavaScript") this.scripted = true;
+        const action = name(this.doc, item.get("S"));
+        if (item.get("JS") || action === "JavaScript") this.scripted = true;
+        // §12.6.4.10。一度 Hidden にされていても、/Hide /H false の対象なら表示される。
+        // /T が文字列なら、その名前に対応する親子の欄を特定できない限り欄には手を出さない。
+        if (action === "Hide" && item.get("H") !== undefined && this.doc.resolve(item.get("H")) !== true) {
+          const target = this.doc.resolve(item.get("T"));
+          for (const raw of Array.isArray(target) ? target : [target]) {
+            const entry = this.doc.resolve(raw);
+            if (entry instanceof PdfDict) this.show.add(entry);
+            else if (entry instanceof PdfString) this.mayShowFields = true;
+            else this.unknownShow = true;
+          }
+        }
         if (this.doc.resolve(item.get("K")) === true) this.knockout = true;
         if (item.get("ByteRange") !== undefined || name(this.doc, item.get("Type")) === "Sig" ||
             (name(this.doc, item.get("FT")) === "Sig" && item.get("V") != null)) this.signed = true;
@@ -91,6 +106,10 @@ export class Scan {
         for (const child of item) todo.push(child);
       } else if (item instanceof PdfStream) todo.push(item.dict);
     }
+  }
+
+  canBecomeVisible(annot: PdfDict, widget: boolean): boolean {
+    return this.scripted || this.unknownShow || this.show.has(annot) || (widget && this.mayShowFields);
   }
 
   number(value: object): number | undefined {
@@ -130,29 +149,49 @@ export class Scan {
     return (Array.isArray(filter) ? filter : [filter]).every(raw => name(this.doc, raw) !== "Crypt");
   }
 
+  /** テキスト文字列の読みは、命令の中の属性でも辞書でも同じ。別の読みで一致すれば手を出さない。 */
+  textMatches(value: PdfString, at: RemovalLocation) {
+    this.readStrings.add(value);
+    const text = textString(value);
+    if (text === null) this.report.add("unknown-encoding", at);
+    const other = suspectText(value.bytes);
+    let ambiguous = !!other && other !== text;
+    for (const candidate of possibleText(value, text, other)) {
+      if (candidate === text) continue;
+      for (const { target } of this.terms.matches(candidate)) {
+        this.report.add("unknown-encoding", { ...at, target });
+        ambiguous = true;
+      }
+    }
+    const hits = text ? this.terms.matches(text) : [];
+    if (!ambiguous) return hits;
+    for (const { target } of hits) this.report.add("unknown-encoding", { ...at, target });
+    return [];
+  }
+
   /** 自動で消すのはその用途の値全体だけ。混在する文や、符号化の解釈に依存する一致は知らせる。 */
   field(dict: PdfDict, key: string, site: RemovalLocation, how: "remove" | "blank" | "visible" | "review"): void {
     const value = this.doc.resolve(dict.get(key));
     if (value === null) return;
     const at = { ...site, object: this.number(dict) };
     if (!(value instanceof PdfString)) {
-      if (!(value instanceof PdfName) && typeof value !== "number") this.report.add("unsupported", at);
+      // §12.7.4。ボタンの /V は名前、複数選択は配列になり得る。表示できる候補を知らせ、
+      // 書き出し値や選択肢への対応を推測で変えない。
+      const values = Array.isArray(value) && site.area === "form" ? value : [value];
+      for (const raw of values) {
+        const item = this.doc.resolve(raw);
+        if (item instanceof PdfName || item instanceof PdfString || typeof item === "number") {
+          const candidates = item instanceof PdfString ? possibleText(item) : item instanceof PdfName
+            ? [item.name, suspectText(Uint8Array.from(item.name, c => c.charCodeAt(0))) ?? ""] : [String(item)];
+          for (const candidate of candidates) for (const { target } of this.terms.matches(candidate)) {
+            this.report.add(how === "visible" ? "visible" : "unsupported", { ...at, target });
+          }
+        } else this.report.add("unsupported", at);
+      }
       return;
     }
-    this.readStrings.add(value);
-    const text = textString(value);
-    if (text === null) this.report.add("unknown-encoding", at);
-    const other = suspectText(value.bytes);
-    if (other && other !== text) {
-      for (const { target } of this.terms.matches(other)) this.report.add("unknown-encoding", { ...at, target });
-    }
-    if (!text) return;
-    const hits = this.terms.matches(text);
+    const hits = this.textMatches(value, at);
     const exact = hits.find(x => x.kind === "exact");
-    if (exact && other && other !== text) {
-      this.report.add("unknown-encoding", { ...at, target: exact.target });
-      return;
-    }
     if (exact && (how === "remove" || how === "blank")) {
       const ok = this.replace(dict, key, how === "blank" ? new PdfString(new Uint8Array(), value.hex) : undefined);
       this.report.add(ok ? "hidden" : "unsupported", { ...at, target: exact.target });
@@ -200,11 +239,16 @@ export class Scan {
 function validTree(doc: PdfDocument, pages: readonly PageEntry[]): boolean {
   const root = dictionary(doc, doc.catalog?.get("Pages"));
   if (!root || doc.resolve(root.get("Count")) !== pages.length) return false;
-  const todo = [root];
+  const todo: { node: PdfDict; first?: number }[] = [{ node: root }];
   const seen = new Set<PdfDict>();
   let index = 0;
   while (todo.length) {
-    const node = todo.pop()!;
+    const { node, first } = todo.pop()!;
+    if (first !== undefined) {
+      // /Count は直下の子の数ではなく、その部分木にあるページの総数。途中の分岐も確かめる。
+      if (doc.resolve(node.get("Count")) !== index - first) return false;
+      continue;
+    }
     if (seen.has(node)) return false;
     seen.add(node);
     if (name(doc, node.get("Type")) === "Page") {
@@ -214,10 +258,11 @@ function validTree(doc: PdfDocument, pages: readonly PageEntry[]): boolean {
     }
     const children = doc.resolve(node.get("Kids"));
     if (name(doc, node.get("Type")) !== "Pages" || !Array.isArray(children)) return false;
+    todo.push({ node, first: index });
     for (let i = children.length - 1; i >= 0; i--) {
       const child = dictionary(doc, children[i]);
       if (!child || doc.resolve(child.get("Parent")) !== node) return false;
-      todo.push(child);
+      todo.push({ node: child });
     }
   }
   return index === pages.length;

@@ -80,7 +80,7 @@ function decode(value: string): string {
   });
 }
 
-type Role = "root" | "description" | "property" | "array" | "item" | "other";
+type Role = "packet" | "root" | "description" | "property" | "array" | "item" | "other";
 interface Piece {
   start: number;
   end: number;
@@ -94,8 +94,9 @@ interface Element {
   mixed: boolean;
 }
 function role(parent: Role | undefined, uri: string, local: string): Role {
+  if (!parent && uri === "adobe:ns:meta/" && local === "xmpmeta") return "packet";
   if (uri === rdf) {
-    if (local === "RDF") return "root";
+    if (local === "RDF" && (!parent || parent === "packet")) return "root";
     if (parent === "root" && local === "Description") return "description";
     if (parent === "property" && ["Alt", "Seq", "Bag"].includes(local)) return "array";
     if (parent === "array" && local === "li") return "item";
@@ -115,6 +116,7 @@ function read(source: string, terms: Terms) {
   const word = /[A-Za-z_][\w.-]*(?::[A-Za-z_][\w.-]*)?/y;
   const spaces = /[\t\n\r ]*/y;
   let i = source.startsWith("\ufeff") ? 1 : 0;
+  const initial = i;
   let roots = 0;
   for (const c of source) check(valid(c.codePointAt(0)!));
   function readName(): string {
@@ -187,11 +189,12 @@ function read(source: string, terms: Terms) {
       continue;
     }
     if (source[i] === "?") {
+      const first = i === initial + 1;
       i++;
       const mark = readName();
       const body = until("?>");
       if (mark.toLowerCase() === "xml") {
-        check(mark === "xml" && !roots &&
+        check(first && mark === "xml" && !roots &&
           /^\s+version\s*=\s*(?:"1\.0"|'1\.0')(?:\s+encoding\s*=\s*(?:"utf-8"|'utf-8'))?(?:\s+standalone\s*=\s*(?:"(?:yes|no)"|'(?:yes|no)'))?\s*$/i.test(body.value));
       } else inspect(body, false);
       if (parent) parent.mixed = true;
@@ -228,7 +231,8 @@ function read(source: string, terms: Terms) {
       attrs.set(key, attr);
       if (key === "xmlns" || key.startsWith("xmlns:")) {
         const prefix = key.slice(6);
-        check(prefix !== "xmlns" && (prefix !== "xml" || attr.value === xml) && (!prefix || !!attr.value));
+        check(prefix !== "xmlns" && attr.value !== "http://www.w3.org/2000/xmlns/" &&
+          (prefix === "xml") === (attr.value === xml) && (!prefix || !!attr.value));
         namespaces.set(prefix, attr.value);
       }
     }
@@ -240,14 +244,30 @@ function read(source: string, terms: Terms) {
       return [uri, pieces[1]!];
     };
     const el: Element = { tag, namespaces, role: role(parent?.role, ...expanded(tag)), parts: [], mixed: false };
+    // 主語を指定する属性は、記述する属性より前とも後ろとも限らない。
+    // 別の資源についての RDF を文書そのものの標題や著者と決めつけない。
+    if (el.role === "description") {
+      for (const [key, attr] of attrs) {
+        if (key === "xmlns" || key.startsWith("xmlns:")) continue;
+        const [uri, local] = expanded(key, true);
+        if ((uri === rdf && (local !== "about" || attr.value !== "")) ||
+            (uri === xml && local === "base")) el.role = "other";
+      }
+    }
     const seen = new Set<string>();
     for (const [key, attr] of attrs) {
-      if (key === "xmlns" || key.startsWith("xmlns:")) continue;
+      if (key === "xmlns" || key.startsWith("xmlns:")) {
+        inspect(attr, false);
+        continue;
+      }
       const [uri, local] = expanded(key, true);
       const full = uri + "\0" + local;
       check(!seen.has(full));
       seen.add(full);
-      if (uri === xml && local === "lang") continue;
+      if (uri === xml && local === "lang") {
+        inspect(attr, false);
+        continue;
+      }
       if (el.role === "property" || el.role === "item") el.role = "other";
       inspect(attr, el.role === "description" && !!labels.get(uri)?.includes(local));
     }

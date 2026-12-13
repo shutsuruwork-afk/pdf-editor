@@ -12,7 +12,7 @@ export interface TextRemoval {
 export type RemovalArea =
   | "info" | "outline" | "annotation" | "form" | "structure" | "marked-content"
   | "metadata" | "thumbnail" | "text" | "appearance" | "image" | "attachment"
-  | "script" | "other" | "document";
+  | "script" | "link" | "other" | "document";
 
 export interface RemovalLocation {
   readonly area: RemovalArea;
@@ -68,6 +68,15 @@ export class Findings implements RemovalAudit {
 // 取り除かないと一致しないものは、人の確認に回す。NFKC で似たものを勝手に消してはいけない。
 function fold(s: string): string {
   return s.normalize("NFKC").replace(/[\s\u0000-\u001f\u007f-\u009f\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/gu, "");
+}
+
+/** 一致が別の場所にもあるとき、境目をまたいだ候補だけを見落とさないための数。 */
+export function occurrences(source: string, target: string): number {
+  const s = fold(source);
+  const t = fold(target);
+  let n = 0;
+  if (t) for (let at = s.indexOf(t); at >= 0; at = s.indexOf(t, at + 1)) n++;
+  return n;
 }
 
 export type Match = { target: number; kind: "exact" | "partial" | "variant" };
@@ -138,11 +147,14 @@ export function suspectText(bytes: Uint8Array): string | null {
 }
 
 /** 日付・任意の値・規格にない符号列を、別の読み方でも照合する。自動削除の根拠にはしない。 */
-export function possibleText(value: PdfString): string[] {
+export function possibleText(value: PdfString, standard = textString(value), utf8 = suspectText(value.bytes)): string[] {
   const texts = new Set<string>();
-  for (const text of [textString(value), suspectText(value.bytes)]) if (text) texts.add(text);
+  for (const text of [standard, utf8]) if (text) texts.add(text);
   const b = value.bytes;
-  if (b.length % 2 === 0 && (b.includes(0) || (b[0] === 255 && b[1] === 254))) {
+  // 例：「木材」の UTF-16BE は 67 28 67 50、全て ASCII の印字可能な値にもなる。
+  // 正式な BOM がないときは両方の順で照合する。規格外の読み方を採って書き換えてはならない。
+  const bom = (b[0] === 0xfe && b[1] === 0xff) || (b[0] === 0xef && b[1] === 0xbb && b[2] === 0xbf);
+  if (!bom && b.length && b.length % 2 === 0) {
     for (const encoding of ["utf-16le", "utf-16be"]) {
       try {
         texts.add(new TextDecoder(encoding, { fatal: true }).decode(b));
