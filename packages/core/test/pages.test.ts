@@ -439,3 +439,38 @@ it("does not turn an unrelated dictionary in place of a page tree into a blank p
   expect(() => rotatePages(src, [0], 90)).toThrow(/page tree/);
   expect(src.hasChanges).toBe(false);
 });
+
+it("does not mix the field tree with page nodes or point a field at a missing page", () => {
+  const src = sample("/AcroForm << /Fields [2 0 R 5 0 R 11 0 R 12 0 R] >>", b => b
+    .obj(11, "<< /FT /Tx /T (orphan) /P 100 0 R /V (keep) >>")
+    .obj(12, "<< /FT /Tx /T (nonnumeric) /P 3 /V (keep) >>"));
+  for (const output of [deletePages(src, [2]), mergePdfs([src, sample()])]) {
+    const doc = reopened(output);
+    expect(ink(doc).slice(0, 2)).toEqual(["first", "middle"]);
+    expect(doc.getPages()[0]!.dict.get("Parent")).toEqual(doc.catalog!.get("Pages"));
+    const form = D(doc, doc.catalog!.get("AcroForm"));
+    const fields = A(doc, form.get("Fields"));
+    expect(fields).toHaveLength(2);
+    for (const raw of fields) {
+      expect(D(doc, raw).get("P")).toBeUndefined();
+      expect(latin1((D(doc, raw).get("V") as PdfString).bytes)).toBe("keep");
+    }
+  }
+});
+
+it("uses the editor's default paper for missing media and makes a bare child into a valid page list", () => {
+  const b = new PdfBuilder()
+    .obj(1, "<< /Type /Catalog /Pages 2 0 R >>")
+    .obj(2, "<< /Type /Pages /Count 1 /Kids 3 0 R >>")
+    .obj(3, "<< /Type /Page /Parent 2 0 R /Resources << >> /Contents 4 0 R >>")
+    .stream(4, "", enc("1 1 1 1 re f % first"));
+  b.xrefTable("<< /Root 1 0 R /Size 5 >>");
+  const src = PdfDocument.load(b.bytes());
+  for (const output of [rotatePages(src, [0], 90), mergePdfs([src, sample()])]) {
+    const doc = reopened(output);
+    const page = doc.getPages()[0]!;
+    expect(ink(doc)[0]).toBe("first");
+    expect(page.dict.get("MediaBox")).toEqual([0, 0, 612, 792]);
+    expect(A(doc, D(doc, doc.catalog!.get("Pages")).get("Kids"))[0]).toEqual(page.ref);
+  }
+});
