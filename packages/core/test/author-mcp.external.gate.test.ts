@@ -199,3 +199,19 @@ it("manual mode can opt into undo without authorizing any unreviewed change or p
     expect((await call("history",{direction:"undo"})).parts).toBe(0);
   });
 }));
+it("asks before changing even generated page totals outside a narrow selection",gate,()=>temp(async f=>{
+  const result=AuthorSession.create({paper:{footer:"{page} / {pages}"},
+    blocks:[{id:"note",kind:"paragraph",text:"お知らせ"}]},{fonts:{body:readFileSync(face)}});
+  if(!result.ok) throw new Error(result.issue.code);
+  writeFileSync(f("note.pdf"),result.value.save());
+  await client(["--document",f("note.pdf"),"--only","note",...fonts,"--apply"],async({call})=>{
+    const ops=[
+      {op:"insert",after:"note",block:{kind:"paragraph",id:"extra",text:"追伸"}},
+      {op:"insert",after:"note",block:{kind:"break",id:"next"}},
+    ];
+    const p=await call("preview",{ops});
+    expect(p).toMatchObject({needsReview:true,diff:{outsideReflow:true,reflowed:[]}});
+    await call("commit",{proposal:p.proposal},"warning");
+    expect((await call("connect")).parts).toBe(1);
+  });
+}));
