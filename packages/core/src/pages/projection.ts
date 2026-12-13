@@ -13,7 +13,8 @@ export class Projection {
   private readonly pending = new Map<number, { ref: PdfRef; value: PdfObject }>();
 
   constructor(readonly source: Input, readonly pages: Leaf[]) {
-    const doc = this.doc = source.doc;
+    const { doc } = source;
+    this.doc = doc;
     for (const page of pages) {
       this.kept.set(page.dict, page);
       for (const item of array(doc, page.dict.get("Annots"))) {
