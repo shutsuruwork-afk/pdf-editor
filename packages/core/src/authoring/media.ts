@@ -1,0 +1,112 @@
+import type { ImageCache, Raster } from "../add/image";
+import { jpeg } from "../add/jpeg";
+import { png } from "../add/png";
+import { name, stream } from "../add/primitives";
+import type { PdfDocument } from "../document";
+import { inflate } from "../filters";
+import { PdfName, PdfStream, type PdfObject } from "../objects";
+import type { AuthorAssets } from "./types";
+import { context, id, integer, keys, need, plain } from "./validate";
+
+export interface MediaIndex { asset: string; number: number; orientation: number }
+export interface Library { fonts: Map<string, Uint8Array>; pictures: Map<string, Raster> }
+const maxBytes = 128 * 1024 * 1024;
+
+function visiblePixels(p: Raster): Raster {
+  const { alpha, samples } = p;
+  if (alpha) {
+    const channels = p.color === "DeviceRGB" ? 3 : 1, step = p.bits / 8;
+    // Fully invisible colours are not a place to keep private data.
+    for (let i = 0; i < alpha.length; i += step) {
+      if (!alpha[i] && (step === 1 || !alpha[i+1])) samples.fill(0, i * channels, (i + step) * channels);
+    }
+  }
+  return p;
+}
+
+function stored(doc: PdfDocument, entry: MediaIndex, budget: number): Raster {
+  const bad = "原稿に対応する画像が壊れています。";
+  integer(entry.number, 1, 2_147_483_647, "画像番号");
+  integer(entry.orientation, 1, 8, "画像の向き");
+  const s = doc.getObject(entry.number, 0);
+  need(s instanceof PdfStream && s.raw.length <= budget, bad, "image");
+  const filter = s.dict.get("Filter");
+  need(filter instanceof PdfName, bad, "image");
+  if (filter.name === "DCTDecode") {
+    need(s.raw[0] === 255 && s.raw[1] === 216, bad, "image");
+    return { ...jpeg(s.raw), orientation: entry.orientation };
+  }
+  const width = s.dict.get("Width"), height = s.dict.get("Height"), bits = s.dict.get("BitsPerComponent");
+  const space = s.dict.get("ColorSpace");
+  need(filter.name === "FlateDecode" && space instanceof PdfName &&
+    (space.name === "DeviceGray" || space.name === "DeviceRGB") && (bits === 8 || bits === 16) && entry.orientation === 1, bad, "image");
+  integer(width, 1, 24_000_000, "画像幅");
+  integer(height, 1, 24_000_000, "画像の高さ");
+  const plane = width * height * bits / 8;
+  const len = plane * (space.name === "DeviceRGB" ? 3 : 1);
+  const mask = doc.resolve(s.dict.get("SMask"));
+  need(width * height <= 24_000_000 && len + (mask ? plane : 0) <= budget, bad, "limit");
+  const samples = inflate(s.raw, len);
+  need(samples.length === len, bad, "image");
+  let alpha: Uint8Array | undefined;
+  if (mask) {
+    need(mask instanceof PdfStream, bad, "image");
+    alpha = inflate(mask.raw, plane);
+    need(alpha.length === plane && alpha.some(c => c !== 0), bad, "image");
+  }
+  return visiblePixels({ width, height, bits, color: space.name, samples, alpha });
+}
+
+/** Only explicit local byte arrays are accepted. An asset name from a PDF is never a path. */
+export function library(assets: AuthorAssets, previous?: { doc: PdfDocument; index: MediaIndex[] }): Library {
+  const fonts = new Map<string, Uint8Array>(), pictures = new Map<string, Raster>();
+  keys(assets, "fonts images");
+  let budget = maxBytes;
+  function register(key: string, p: Raster) {
+    need(!pictures.has(key), "画像名が重複しています: " + key, "duplicate", "置き換える素材には新しい名前を指定してください。");
+    budget -= p.samples.length + (p.alpha?.length ?? 0);
+    need(budget >= 0, "展開後の画像が多すぎます。", "limit");
+    pictures.set(key, p);
+  }
+  if (previous) {
+    need(Array.isArray(previous.index) && previous.index.length <= 512, "画像の参照が多すぎます。", "limit");
+    for (const item of previous.index) {
+      keys(item, "asset number orientation"); id(item.asset);
+      register(item.asset, stored(previous.doc, item, budget));
+    }
+  }
+  for (const [kind, record] of [["images", assets.images], ["fonts", assets.fonts]] as const) {
+    if (record === undefined) continue;
+    plain(record);
+    need(Object.keys(record).length <= (kind === "fonts" ? 64 : 512), "素材が多すぎます。", "limit");
+    for (const [key, value] of Object.entries(record)) context({ id: key }, () => {
+      id(key);
+      need(value instanceof Uint8Array && value.length > 0 && value.length <= budget, "素材が大きすぎるか空です。", "asset");
+      const bytes = new Uint8Array(value);
+      if (kind === "fonts") {
+        budget -= bytes.length;
+        fonts.set(key, bytes);
+      } else {
+        const image = bytes[0] === 255 && bytes[1] === 216 ? jpeg(bytes) : png(bytes);
+        register(key, visiblePixels(image));
+      }
+    });
+  }
+  need(pictures.size <= 512, "画像が多すぎます。", "limit");
+  return { fonts, pictures };
+}
+
+/** §8.9, §11.6.5. Recreate a closed Image XObject from pixels, never graft an
+ * arbitrary object graph or untrusted dictionary from the input document. */
+export function paintAsset(doc: PdfDocument, p: Raster, cache: ImageCache): void {
+  if (cache.has(p.samples)) return;
+  const properties = {
+    Type: name("XObject"), Subtype: name("Image"), Width: p.width, Height: p.height, BitsPerComponent: p.bits,
+  };
+  const d: Record<string, PdfObject> = { ...properties, ColorSpace: name(p.color) };
+  if (p.alpha) d.SMask = stream(doc, { ...properties, ColorSpace: name("DeviceGray") }, p.alpha, true);
+  if (p.invert) d.Decode = [1, 0, 1, 0, 1, 0, 1, 0];
+  if (p.dct) d.Filter = name("DCTDecode");
+  const ref = stream(doc, d, p.samples, !p.dct);
+  cache.set(p.samples, { ref, orientation: p.orientation ?? 1 });
+}
