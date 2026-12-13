@@ -1,7 +1,7 @@
 // フォントに字を足す（Phase 3）：書体のプログラムに字形を書き足し、その字を書くコードを、辞書（字幅・エンコーディング・
 // ToUnicode・CIDToGIDMap・CIDSet・CharSet）に足す。書体は TrueType（単純フォント・CIDFontType2）と CFF（FontFile3 の
-// Type1C・CIDFontType0C）、その両方の OpenType（§9.9）、Type 1（FontFile の単純フォント）。字形は同じ形式の
-// プログラムから写す（形式が違えば、輪郭を写しかえる：outline.ts。Type 1 はいつも輪郭から）。
+// Type1C・CIDFontType0C）、その両方の OpenType（§9.9）、Type 1（FontFile の単純フォント）、Type 3（CharProcs）。字形は同じ形式の
+// プログラムから写す（形式が違えば、輪郭を写しかえる：outline.ts。Type 1・Type 3 はいつも輪郭から）。
 //
 // 前からあるコードの意味（字形・字幅・Unicode）は変えない：
 // - 使うコードは、文書のどこでもこのフォントで描かれていないもの（used）で、字形のないもの。32 は使わない
@@ -30,6 +30,7 @@ import { parseType1, type Type1Program } from "../font/type1";
 import { namedOpenTypeGlyphs, macRomanCode, pdfiumCmap, pdfiumGlyphs, pdfjsCmap, pdfjsGlyphs, popplerCmap, popplerGlyphs, type SimpleTrueType } from "../font/viewers";
 import { type1GlyphOutline } from "../font/type1-charstring";
 import { appendType1Glyphs } from "../font/type1-write";
+import { writeType3Glyph } from "../font/type3";
 import { parseCff, type Cff } from "../font/cff";
 import { cffEncodingNames, trueTypeGlyphOfName } from "../font/program";
 import { runType2 } from "../font/type2";
@@ -86,6 +87,7 @@ export function extendFont(doc: PdfDocument, fontRef: PdfRef, additions: readonl
   if (forbidsEditing(before.permission)) throw new EditError("the font's licence forbids editing documents with it");
   let result: { changes: Change[]; codes: Map<string, Uint8Array>; added: Set<number> };
   if (subtype === "TrueType" || subtype === "Type1" || subtype === "MMType1") result = extendSimple(doc, fontRef, dict, additions, used);
+  else if (subtype === "Type3") result = extendType3(doc, fontRef, dict, before, additions, used);
   else if (subtype === "Type0") result = extendComposite(doc, fontRef, dict, additions, used);
   else throw new EditError(`fonts of type ${subtype ?? "?"} are not extended yet`);
 
@@ -103,7 +105,7 @@ export function extendFont(doc: PdfDocument, fontRef: PdfRef, additions: readonl
       const viewer = compareViewers(viewersBefore, simpleTrueTypeInput(doc, afterDict, after.trueType.sfnt), used, added);
       if (viewer) throw new EditError(`extending the font would change it: ${viewer}`);
     }
-    if (before.cff?.openType && after.cff?.openType && afterDict) {
+    if (subtype !== "Type0" && before.cff?.openType && after.cff?.openType && afterDict) {
       const from = namedOpenTypeGlyphs(simpleTrueTypeInput(doc, dict, before.cff.openType), before.cff.cff, subtype === "TrueType");
       const to = namedOpenTypeGlyphs(simpleTrueTypeInput(doc, afterDict, after.cff.openType), after.cff.cff, subtype === "TrueType");
       for (const code of used) {
@@ -114,7 +116,8 @@ export function extendFont(doc: PdfDocument, fontRef: PdfRef, additions: readonl
       const bytes = result.codes.get(a.text)!;
       const glyphs = after.decode(bytes);
       const g = glyphs[0];
-      if (glyphs.length !== 1 || !g || g.unicode !== a.text || after.presence(g) !== "present" || !after.widthDeclared(g) || !after.drawnAlike(g)) {
+      if (glyphs.length !== 1 || !g || g.unicode !== a.text || after.presence(g) !== "present" || !after.widthDeclared(g) || !after.drawnAlike(g) ||
+          (subtype === "Type3" && !after.type3?.outline(g.code))) {
         throw new EditError(`the added character ${JSON.stringify(a.text)} does not read back`);
       }
     }
@@ -166,7 +169,7 @@ function compareFonts(before: PdfFont, after: PdfFont, added: ReadonlySet<number
     return null;
   };
   /** コードの着くグリフ（番号か名前。前からのグリフの番号・名前は、足しても変わらない） */
-  const glyphOf = (f: PdfFont, g: FontGlyph): number | string | null => (f.trueType ? f.trueType.glyph(g) : f.cff ? f.cff.glyph(g) : f.type1 ? f.type1.glyph(g) : null);
+  const glyphOf = (f: PdfFont, g: FontGlyph): number | string | null => (f.trueType ? f.trueType.glyph(g) : f.cff ? f.cff.glyph(g) : f.type1 ? f.type1.glyph(g) : f.type3?.name(g.code) ?? null);
   const codes: number[] = [];
   if (!twoByte) for (let c = 0; c < 256; c++) codes.push(c);
   else {
@@ -686,6 +689,100 @@ function extendSimple(doc: PdfDocument, fontRef: PdfRef, dict: PdfDict, addition
     codes: new Map(plan.map((p) => [p.text, Uint8Array.of(p.code)] as const)),
     added: new Set(plan.map((p) => p.code)),
   };
+}
+
+// ---- Type 3（§9.6.4） -------------------------------------------------------------
+
+/** CharProcs の辞書そのものや、参照している資源・命令列には触れない。新しい名前と命令列だけを足す */
+function extendType3(doc: PdfDocument, fontRef: PdfRef, dict: PdfDict, font: PdfFont, additions: readonly FontAddition[], used: ReadonlySet<number>) {
+  const program = font.type3;
+  const procedures = asDict(doc.resolve(dict.get("CharProcs")));
+  const encoding = doc.resolve(dict.get("Encoding"));
+  const old = doc.resolve(dict.get("Widths"));
+  const first = numberOf(doc.resolve(dict.get("FirstChar")));
+  const bbox = doc.resolve(dict.get("FontBBox"));
+  const matrix = doc.resolve(dict.get("FontMatrix"));
+  if (!program || !procedures || !Array.isArray(matrix) || matrix.length !== 6 || !matrix.every((v) => numberOf(doc.resolve(v)) !== null))
+    throw new EditError("the Type 3 font has no usable CharProcs or FontMatrix");
+  if (!Array.isArray(old) || !old.length || first === null || !Number.isInteger(first) || first < 0 || first + old.length > 256 ||
+      numberOf(doc.resolve(dict.get("LastChar"))) !== first + old.length - 1 || old.some((v) => numberOf(doc.resolve(v)) === null))
+    throw new EditError("invalid Type 3 widths");
+  if (!Array.isArray(bbox) || bbox.length !== 4 || !bbox.every((v) => numberOf(doc.resolve(v)) !== null))
+    throw new EditError("invalid Type 3 FontBBox");
+  const box = bbox.map((v) => doc.resolve(v)) as [number, number, number, number];
+  const [flipX, flipY] = [box[0] > box[2], box[1] > box[3]];
+  const lo = [Math.min(box[0], box[2]), Math.min(box[1], box[3])] as const;
+  const hi = [Math.max(box[0], box[2]), Math.max(box[1], box[3])] as const;
+  const bounds = [...lo, ...hi];
+  // 形だけの範囲（例：幅 50 の字に [0 0 1 -1]）。ここを広げると Poppler が前からの字まで
+  // 別の方法で描く（SplashOutputDev::type3D1 の画像キャッシュ）。[0 0 0 0] は §9.6.4 の明示的な例外。
+  if (box.some((v) => v !== 0) && (hi[1] - lo[1] < program.em * 0.1 || hi[1] - lo[1] > program.em * 4))
+    throw new EditError("the Type 3 FontBBox cannot be enlarged safely");
+
+  const enc = new Map<string, PdfObject>(encoding instanceof PdfDict ? encoding.map : []);
+  if (encoding instanceof PdfName) enc.set("BaseEncoding", encoding);
+  const base = doc.resolve(enc.get("BaseEncoding"));
+  if ((base && (!(base instanceof PdfName) || !namedEncoding(base.name))) || !(encoding instanceof PdfName || encoding instanceof PdfDict))
+    throw new EditError("unknown encoding for the Type 3 font");
+  const diffs = doc.resolve(enc.get("Differences"));
+  if (diffs && !Array.isArray(diffs)) throw new EditError("invalid Type 3 Differences");
+  const differences: PdfObject[] = Array.isArray(diffs) ? [...diffs] : [];
+  const procs = new Map(procedures.map);
+  const slots = Array.from({ length: 256 }, (_, c) => c);
+  const names = new Set([...procs.keys(), ...slots.map((c) => program.name(c))]);
+  const added = new Set<number>();
+  const codes = new Map<string, Uint8Array>();
+  const width = new Map<number, number>();
+  let lower = first, upper = first + old.length - 1;
+  // /Widths の範囲外の、幅を宣言していない既存の字をまたがない。範囲内の空き、範囲のすぐ隣の順。
+  const occupied = (c: number) => used.has(c) || procs.has(program.name(c));
+  const free = slots.filter((c) => c > 0 && c !== 32 && !occupied(c));
+  const distance = (c: number) => Math.max(0, lower - c, c - upper);
+  const safe = (c: number) => {
+    for (let j = c + 1; j < lower; j++) if (occupied(j)) return false;
+    for (let j = upper + 1; j < c; j++) if (occupied(j)) return false;
+    return true;
+  };
+  for (const a of additions) {
+    const code = free.filter((c) => !added.has(c) && safe(c)).sort((x, y) => distance(x) - distance(y) || y - x)[0];
+    if (code === undefined) throw new EditError("the Type 3 font has no free character code");
+    // Poppler は Type 3 の一文字の欧字名の幅から他の字の大きさも見積もる。初めて /Q の
+    // ような名前を持たせると、前からの字の間に空白が入ることがあるので Unicode の名前にする。
+    const u = a.text.codePointAt(0)!;
+    const plain = u <= 0xffff ? "uni" + u.toString(16).toUpperCase().padStart(4, "0") : "u" + u.toString(16).toUpperCase();
+    let name = plain;
+    for (let i = 1; names.has(name); i++) name = `${plain}.${i}`;
+    names.add(name);
+    let written: ReturnType<typeof writeType3Glyph>;
+    try {
+      written = writeType3Glyph(glyphOutline(a.glyph), program);
+    } catch (e) {
+      if (!(e instanceof PdfError)) throw e;
+      throw new EditError(e.message);
+    }
+    lower = Math.min(lower, code);
+    upper = Math.max(upper, code);
+    width.set(code, written.width);
+    for (let i = 0; i < 4; i++) bounds[i] = (i < 2 ? Math.min : Math.max)(bounds[i]!, written.box[i]!);
+    const stream = new PdfStream(new PdfDict(new Map([["Filter", new PdfName("FlateDecode")]])), deflate(written.data), 0);
+    procs.set(name, doc.createObject(stream));
+    differences.push(code, new PdfName(name));
+    added.add(code);
+    codes.set(a.text, Uint8Array.of(code));
+  }
+  const map = new Map(dict.map);
+  map.set("FirstChar", lower);
+  map.set("LastChar", upper);
+  map.set("Widths", Array.from({ length: upper - lower + 1 }, (_, i) => width.get(lower + i) ?? old[lower + i - first] ?? 0));
+  // すべて 0 は範囲不明の印（§9.6.4）。前からの字の範囲を、新しい字の範囲と決めつけない
+  if (box.some((v) => v !== 0)) map.set("FontBBox", [bounds[flipX ? 2 : 0]!, bounds[flipY ? 3 : 1]!, bounds[flipX ? 0 : 2]!, bounds[flipY ? 1 : 3]!]);
+  map.set("CharProcs", new PdfDict(procs));
+  enc.set("Differences", differences);
+  map.set("Encoding", new PdfDict(enc));
+  const toUnicode = toUnicodeWith(doc, dict.get("ToUnicode"), 1, [...codes].map(([text, bytes]) => [bytes[0]!, text] as const));
+  if (!toUnicode) throw new EditError("the /ToUnicode of the Type 3 font cannot be extended");
+  map.set("ToUnicode", toUnicode);
+  return { changes: [{ ref: fontRef, before: dict, after: new PdfDict(map) }], codes, added };
 }
 
 // ---- 合成フォント（CIDFontType2、Identity-H・Identity-V） ----------------------------

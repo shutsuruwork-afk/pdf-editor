@@ -206,6 +206,11 @@ export class GlyphSources {
   /** フォント fontRef（の書体）の字 ch の字形を、同じ書体の別の埋め込み・外のフォントから探す。なければ null */
   find(fontRef: PdfRef, ch: string): GlyphSource | null {
     const target = this.loader.load(fontRef);
+    if (target.type3) {
+      // Type 3 の /Name は資源の呼び名であって、同じ書体の証拠にはならない。別の埋め込みは当てにしない。
+      const outline = target.type3.byName(glyphNameOf(ch));
+      return outline ? { format: "outline", outline, kind: "document" } : null;
+    }
     const face = this.faceOf(target);
     if (!face) return null;
     // 自分のプログラムにある字形（辞書が字幅・コードを持たないだけ）：TrueType は Unicode の cmap か post の名前、
@@ -289,6 +294,11 @@ export class GlyphSources {
    */
   private sameTypeface(fontRef: PdfRef): ((c: string) => GlyphOutline | null) | null {
     const target = this.loader.load(fontRef);
+    const type3 = target.type3;
+    if (type3) return (c) => {
+      const code = this.encoders.of(target).encode(c)?.glyph.code;
+      return code !== undefined ? type3.outline(code) : type3.byName(glyphNameOf(c));
+    };
     const face = this.faceOf(target);
     if (!face) return null;
     const known = new Map<string, GlyphOutline | null>();
@@ -425,11 +435,17 @@ export class GlyphSources {
     if (known !== undefined) return known;
     const face = this.faceOf(font);
     const glyphs = new Map<string, GlyphOutline>();
-    if (face) {
+    if (face || font.type3) {
       let ideographs = 0;
       for (const ch of this.encoders.of(font).characters()) {
         if (isIdeograph(ch) && ideographs < 16) ideographs++;
         else if (!isSampleCharacter(ch) && !isKanaSample(ch)) continue;
+        if (!face) {
+          const code = this.encoders.of(font).encode(ch)!.glyph.code;
+          const shape = font.type3!.outline(code, true);
+          if (shape) glyphs.set(ch, shape);
+          continue;
+        }
         const gid = face.glyph(ch);
         if (gid <= 0) continue;
         try {
