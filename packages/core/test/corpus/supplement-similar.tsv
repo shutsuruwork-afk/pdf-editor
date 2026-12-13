@@ -81,7 +81,7 @@ highlights.pdf	2	RBFYGC+Helvetica	TrueType	Z	added	Arimo[wght]	10.7
 issue1002.pdf	1	LTHAJE+Adelle-Regular	CFF	8	added	SourceSerif4[opsz,wght]	13.9
 issue10084_reduced.pdf	1	ASJHET+Helvetica	CFF	Q	rejected:
 issue10175.pdf	1	EX_CFF_AIG_HelveticaBold	CFF	s	rejected:extending the font would change it: code N would be written with a wid
-issue10519_reduced.pdf	1	JONKYI+Calibri,Bold-OneByteIdentityH	TrueType	B	added	Carlito-Bold	7.5
+issue10519_reduced.pdf	1	JONKYI+Calibri,Bold-OneByteIdentityH	TrueType	B	rejected:
 issue10529.pdf	1	FNJGNT+SourceSansPro-Regular	CFF	M	added	SourceSans3[wght]	1.4
 issue10640.pdf	1	KUEKMM+OpenSans	Type1	I	added	from the same typeface
 issue10900.pdf	1	BHFBVG+ArialMT	TrueType	K	added	Arimo[wght]	8.9

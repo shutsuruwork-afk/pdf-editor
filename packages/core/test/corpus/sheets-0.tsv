@@ -65,7 +65,7 @@ issue1002.pdf	215+282	1+0	0+0	0+0	split
 issue10175.pdf	548+540	0+2	1+2	0+0	split
 issue10301.pdf	6+6	0+0	0+0	0+0	split
 issue10529.pdf	10+104	0+0	0+0	0+0	split
-issue10640.pdf	364+674	0+0	0+0	10+5	split
+issue10640.pdf	406+632	0+0	0+0	11+4	split
 issue10900.pdf	92+136	0+0	0+0	0+0	split
 issue11473.pdf	40+35	3+1	0+0	0+0	split
 issue11656.pdf	65+70	0+0	0+0	0+0	split
@@ -194,9 +194,9 @@ perf_text_type3_bitmap.pdf	2836+2866	0+0	0+0	0+0	split
 perf_text_type3_vector.pdf	3079+3035	0+0	0+0	0+0	split
 perf_transparency_group_stacks.pdf	434+462	490+279	101+43	0+0	split
 poppler-90-0-fuzzed.pdf	0+1312	0+0	0+0	0+0	cannot: content that was read by guessing cannot be rewritten
-pr12564.pdf	1861+2877	10+11	2+0	5+8	split
+pr12564.pdf	1753+2985	10+11	2+0	5+8	split
 pr12828.pdf	74+78	0+0	0+0	3+3	split
-prefilled_f1040.pdf	2396+1939	247+262	0+0	59+61	split
+prefilled_f1040.pdf	2304+2031	237+272	0+0	57+63	split
 quadpoints.pdf	378+551	0+0	0+0	3+2	split
 radial_gradients.pdf	64+123	4+8	0+4	0+0	split
 scripting_user_activation.pdf	0+0	0+0	0+0	13+11	split
