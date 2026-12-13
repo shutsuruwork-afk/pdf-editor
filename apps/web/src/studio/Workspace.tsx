@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Icon, Mark, Tool, type SymbolName } from "./Icon";
-import { Studio, title, type Kind, type Panel, type View } from "./studio";
+import { Studio, shown, title, type Kind, type Panel, type View } from "./studio";
 import type { StudioInput } from "./protocol";
 import { Paper } from "./Paper";
+import { VisualPages } from "./PageImages";
 import { Outline } from "./Outline";
 import { EditPanel } from "./EditPanel";
 import { PageForm } from "./PageForm";
@@ -92,9 +93,9 @@ function Status({s,studio,history}:{history:()=>void}&Props) {
     <span>{ready.layout.pages}ページ　{ready.layout.parts.length}項目{ready.layout.scale!==1?"　縮小 "+Math.round(ready.layout.scale*100)+"%":""}</span>
   </div>;
 }
-function SmallNav({s,studio,search}:{search:()=>void}&Props){
+function SmallNav({s,studio,search,pages}:{search:()=>void;pages:()=>void}&Props){
   return <nav className="folio-small-nav" aria-label="編集ツール">
-    <Tool icon="list" className="folio-menu" disabled={!!s.pending} onClick={()=>studio.drawer("list")}>構成</Tool>
+    <Tool icon="pages" className="folio-menu" onClick={pages}>ページ</Tool>
     <Tool icon="search" className="folio-menu" disabled={!!s.pending} onClick={search}>検索</Tool>
     {s.pending?
       <Tool icon="eye" className="primary" onClick={()=>studio.drawer("inspector")}>下見を確認</Tool>
@@ -134,12 +135,14 @@ export default function Workspace({initial,leave}:{initial:StudioInput;leave:()=
   const s=useSyncExternalStore(studio.subscribe,studio.get);
   const [modal,open]=useState<Dialog>(null);
   const drawer=useDrawer(studio,s);
+  const [query,setQuery]=useState("");
+  const pages=()=>{setQuery("");studio.drawer("list");};
   const back=()=>{if(studio.mayLeave())leave();};
   const history=()=>{studio.revoke();open("history");};
   const search=()=>{
     if(studio.get().pending)return;
     studio.drawer("list");
-    requestAnimationFrame(()=>document.getElementById("studio-find")?.focus());
+    requestAnimationFrame(()=>{const box=document.querySelector<HTMLInputElement>("#studio-find");box?.focus();box?.select();});
   };
   useEffect(()=>studio.bind(input.current),[studio]);
   useEffect(()=>{
@@ -161,6 +164,7 @@ export default function Workspace({initial,leave}:{initial:StudioInput;leave:()=
       if(key==="escape"){
         if(drawer)studio.drawer(null);
         else if(v.marking)studio.mark();
+        else if(v.multiple)studio.pickMany(false);
         else if(v.pending)void studio.cancel();
       }
       if(!cmd&&!native&&!drawer&&!e.altKey&&(key==="pagedown"||key==="pageup")) {
@@ -177,19 +181,19 @@ export default function Workspace({initial,leave}:{initial:StudioInput;leave:()=
   const props={studio,s};
   const dismiss=()=>open(null);
   const save=(publish:boolean)=>{dismiss();void studio.save(publish);};
-  return <main className="folio" data-drawer={drawer??"none"} data-wide-panel={s.panel==="write"&&
+  return <VisualPages doc={shown(s)!}><main className="folio" data-drawer={drawer??"none"} data-wide-panel={s.panel==="write"&&
       (s.newKind==="table"||!s.newKind&&s.current.model.blocks.some(b=>b.kind==="table"&&b.id===s.selected.at(-1)))} data-studio={s.current.revision}>
     <div inert={!!drawer}><Header {...props} back={back} save={()=>{studio.revoke();open("save");}} history={history}/></div>
     <div className="folio-main">
       {drawer&&<button type="button" tabIndex={-1} aria-label="パネルを閉じる" className="folio-backdrop" onClick={()=>studio.drawer(null)}/>}
-      <aside id="studio-list" className="folio-outline" tabIndex={-1} inert={drawer==="inspector"} aria-label="文書内を探す">
-        <div className="folio-list-head"><h2>構成と検索</h2><Tool icon="close" label="構成を閉じる" onClick={()=>studio.drawer(null)}/></div>
-        <Outline {...props}/>
+      <aside id="studio-list" className="folio-outline" tabIndex={-1} inert={drawer==="inspector"} aria-label="ページと検索">
+        <div className="folio-list-head"><h2>ページと検索</h2><Tool icon="close" label="一覧を閉じる" onClick={()=>studio.drawer(null)}/></div>
+        <Outline {...props} query={query} setQuery={setQuery}/>
       </aside>
       <div className="folio-center" inert={!!drawer}>
         <Insert {...props}/>
         <Paper {...props}/>
-        <SmallNav {...props} search={search}/>
+        <SmallNav {...props} search={search} pages={pages}/>
       </div>
       <aside id="studio-inspector" className="folio-inspector" tabIndex={-1} aria-label="編集パネル" inert={drawer==="list"}>
         <Inspector {...props}/>
@@ -210,5 +214,5 @@ export default function Workspace({initial,leave}:{initial:StudioInput;leave:()=
       <Difference from={s.previous.from} to={s.current.model} diff={s.previous.diff}/>
       <Tool icon="undo" disabled={!!s.busy||!!s.pending||!s.current.canUndo} onClick={()=>{dismiss();void studio.history("undo");}}>この変更を元に戻す</Tool>
     </Modal>}
-  </main>;
+  </main></VisualPages>;
 }

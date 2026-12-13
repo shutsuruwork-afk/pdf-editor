@@ -137,6 +137,7 @@ export function EditPanel({studio,s}:Props) {
   const can=!!(!s.busy && (!a || s.draft) && (b.kind!=="image"||b.asset));
   const sheet=current.layout.sheet;
   const bound=sheet.width-sheet.margin[1]-sheet.margin[3];
+  const pages=a?current.layout.parts.find(p=>p.id===a.id)?.fragments.map(b=>b.page):undefined;
   let body:ReactNode;
   switch(b.kind) {
     case "paragraph":case "heading":body=<>{b.kind==="heading"&&<Depth label="階層" value={b.level??1} choose={level=>patch({level})}/>}
@@ -201,6 +202,8 @@ export function EditPanel({studio,s}:Props) {
       <div className="folio-between"><h2><Icon name={b.kind}/>{title[b.kind]}{!a&&"を追加"}</h2>
         {a?<details className="folio-id"><summary>識別子</summary><code>{a.id}</code></details>:
           selected?<Tool icon="close" label="追加をやめる" onClick={()=>studio.select(selected)}/>:null}</div>
+      {pages?.length && !pages.includes(s.page)?<Tool className="folio-source-page" icon="left"
+        onClick={()=>{studio.page(pages[0]!);studio.drawer(null);}}>{pages[0]}ページの編集箇所へ戻る</Tool>:null}
       {!a&&model.blocks.length>0&&!b.at&&<Field label="挿入位置">
         <select value={where} onChange={e=>setWhere(e.target.value as typeof where)}>
           {selected&&<option value="after">選択項目の後</option>}<option value="first">文書の先頭</option><option value="last">文書の末尾</option>
