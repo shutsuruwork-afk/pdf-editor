@@ -3,11 +3,15 @@ import { align, color, context, copy, id, integer, keys, need, number, plain, te
 
 export interface State { model: AuthorModel; next: number }
 const maxBlocks = 4000;
-const fresh = (state: State): string => {
-  let name: string;
-  do { name = "part-" + state.next++; } while (state.model.blocks.some(b => b.id === name));
-  return name;
-};
+// A deleted ID must not silently start referring to a new element. The
+// high-water mark survives saving, reopening, undo and branching, not a list
+// of deleted names. Reserve explicit names in the generated namespace too.
+function serial(name: string): number {
+  return /^part-[1-9][0-9]*$/.test(name) ? Number(name.slice(5)) : 0;
+}
+function reserve(state: State, name: string): void {
+  state.next = Math.max(state.next, serial(name) + 1);
+}
 
 function checkStyle(s: TypeStyle): void {
   keys(s, "font size leading color align before after padding fill accent");
@@ -138,6 +142,7 @@ function validate(state: State): State {
       need(!ids.has(b.id), "名前が重複しています: " + b.id, "duplicate");
       if (b.style) need(model.styles && Object.hasOwn(model.styles, b.style), "スタイルがありません: " + b.style, "style", "名前付きのスタイルを先に定義してください。");
     });
+    need(serial(b.id) < state.next, "識別番号が原稿に追いついていません。", "version");
     ids.add(b.id);
   }
   integer(state.next, 1, 1_000_000_000, "次の識別番号");
@@ -151,10 +156,8 @@ export function initialize(input: AuthorDraft, next = 1, restoring = false): Sta
   const state = { model, next };
   for (const b of model.blocks) plain(b);
   if (!restoring) {
-    const used = new Set(model.blocks.map(b => b.id));
-    for (const b of model.blocks) if (b.id === undefined) {
-      do { b.id = "part-" + state.next++; } while (used.has(b.id));
-    }
+    for (const b of model.blocks) if (typeof b.id === "string") reserve(state, b.id);
+    for (const b of model.blocks) if (b.id === undefined) b.id = "part-" + state.next++;
   }
   return validate(state);
 }
@@ -199,15 +202,24 @@ function replace(m: AuthorModel, op: Extract<AuthorOperation, { op: "replace" }>
 export function edited(state: State, ops: AuthorOperation[]): State {
   need(Array.isArray(ops) && ops.length > 0 && ops.length <= 512, "操作は1〜512件です。");
   const draft = copy(state), m = draft.model;
+  const used = new Set(m.blocks.map(b => b.id));
   for (const [i,op] of copy(ops).entries()) context({ operation: i }, () => {
     plain(op);
     switch (op.op) {
       case "insert": {
         keys(op, "op block after"); plain(op.block);
         const block = op.block as NamedBlock;
-        if (block.id === undefined) block.id = fresh(draft);
+        if (block.id === undefined) block.id = "part-" + draft.next++;
+        else {
+          id(block.id);
+          const n = serial(block.id);
+          need(!n || n >= draft.next, "発行済みの番号は再使用できません。", "duplicate",
+            "自動で名前を振るか、part-番号 以外の未使用の名前を指定してください。");
+          reserve(draft, block.id);
+        }
         validateBlock(block);
-        need(!m.blocks.some(b => b.id === block.id), "同名の部品があります。", "duplicate");
+        need(!used.has(block.id), "同じ操作の中で部品名は再使用できません。", "duplicate");
+        used.add(block.id);
         place(m, block, op.after);
         break;
       }
@@ -216,8 +228,10 @@ export function edited(state: State, ops: AuthorOperation[]): State {
         const b = lookup(m, op.id);
         for (const [k,v] of Object.entries(op.fields)) {
           need(k !== "id" && k !== "kind", "名前や種類は変更できません。");
-          if (v === null) Reflect.deleteProperty(b, k);
-          else Reflect.set(b, k, v);
+          if (v === null) {
+            need(Object.hasOwn(b, k), "外そうとした項目がありません: " + k);
+            Reflect.deleteProperty(b, k);
+          } else Reflect.set(b, k, v);
         }
         validateBlock(b);
         break;

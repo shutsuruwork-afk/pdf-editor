@@ -165,3 +165,30 @@ it("does not write through a signed page tree or revive removed metadata",()=>{
     expect(pics instanceof PdfDict && pics.map.size===0).toBe(true);
   }
 });
+
+it("reserves explicit part numbers across removal, reopening, undo and a new branch",()=>{
+  const s=ok(AuthorSession.create({blocks:[{kind:"paragraph",id:"part-1",text:"Old"}]},{fonts}));
+  const base=s.revision;
+  for (const fields of [{txt:null},{typo:null,text:"Next"}]) {
+    expect(s.apply({base,ops:[{op:"update",id:"part-1",fields}]})).toMatchObject({ok:false,issue:{code:"input"}});
+  }
+  const r=ok(s.apply({base,ops:[{op:"remove",id:"part-1"},{op:"insert",block:{kind:"paragraph",text:"Other"}}]}));
+  expect(r.diff).toMatchObject({inserted:["part-2"],removed:["part-1"],changed:[]});
+  const u=ok(AuthorSession.open(r.pdf,{fonts}));
+  expect(u.read("part-1").ok).toBe(false);
+  expect(u.apply({base:u.revision,ops:[{op:"insert",block:{kind:"break",id:"part-1"}}]})).toMatchObject({ok:false,issue:{code:"duplicate"}});
+  ok(s.undo(r.revision));
+  const fresh=ok(s.apply({base:s.revision,ops:[{op:"insert",block:{kind:"paragraph",text:"More"}}]}));
+  expect(fresh.diff.inserted).toEqual(["part-3"]);
+  const a=example();
+  expect(a.apply({base:a.revision,ops:[{op:"remove",id:"name"},{op:"insert",block:{kind:"break",id:"name"}}]}))
+    .toMatchObject({ok:false,issue:{code:"duplicate"}});
+});
+
+it("redraws every sheet on a MediaBox-only change and measures a real table of contents",()=>{
+  const s=ok(AuthorSession.create({blocks:[{kind:"heading",text:"First"},{kind:"break"},{kind:"heading",text:"Second"}]},{fonts}));
+  expect(ok(s.measure({kind:"contents"},420))).toMatchObject({lines:2});
+  const r=ok(s.apply({base:s.revision,ops:[{op:"paper",fields:{height:920}}]}));
+  expect(r.diff.pages).toEqual([1,2]);
+  expect(ok(AuthorSession.open(r.pdf,{fonts})).inspect().layout.sheet.height).toBe(920);
+});
