@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { PdfDict, PdfDocument, PdfError, PdfName, PdfRef, PdfStream, latin1, reorderPages, rotatePages } from "../src";
+import { PdfDict, PdfDocument, PdfError, PdfName, PdfRef, PdfStream, type PdfObject, deletePages, latin1, reorderPages, rotatePages } from "../src";
 import { PdfBuilder, enc } from "./helpers/build";
 
 function sample(more = "", tail?: (b: PdfBuilder) => void): PdfDocument {
@@ -99,5 +99,125 @@ describe("reorderPages", () => {
     for (const order of [[1, 2], [], [1, 2, 0, 1], [0, 2, 2]]) {
       expect(() => reorderPages(sample(), order)).toThrow(PdfError);
     }
+  });
+});
+
+const D = (doc: PdfDocument, item: PdfObject | undefined) => doc.resolve(item) as PdfDict;
+const A = (doc: PdfDocument, item: PdfObject | undefined) => doc.resolve(item) as PdfObject[];
+
+function linked(): PdfDocument {
+  const doc = sample(
+    "/OpenAction [6 0 R /Fit] /Outlines 30 0 R /AcroForm 25 0 R /StructTreeRoot 40 0 R " +
+    "/Names << /Dests << /Kids [26 0 R] >> >> /Dests << /chapter [4 0 R /Fit] /deleted [6 0 R /Fit] >> " +
+    "/Private [6 0 R 18 0 R 19 0 R 22 0 R 34 0 R 42 0 R]",
+    b => b
+      .obj(11, "<< /Subtype /Link /Dest (dead) /P 6 0 R /Rect [0 0 5 5] >>")
+      .obj(12, "<< /Subtype /Link /A 13 0 R /Rect [10 0 15 5] >>")
+      .obj(13, "<< /S /GoTo /D (live) /Next [<< /S /GoTo /D [6 0 R /Fit] >> 13 0 R << /S /URI /URI (https://example.org) >>] >>")
+      .obj(14, "<< /Subtype /Link /Dest /chapter /Rect [20 0 25 5] >>")
+      .obj(15, "<< /Subtype /Link /A << /S /GoToR /F (elsewhere.pdf) /D [1 /Fit] >> /Rect [30 0 35 5] >>")
+      .obj(16, "<< /Subtype /Widget /Parent 20 0 R /P 5 0 R /Rect [0 0 20 20] >>")
+      .obj(17, "<< /Subtype /Text /Popup 18 0 R /IRT 19 0 R /RT /R /Rect [0 0 20 20] >>")
+      .obj(18, "<< /Subtype /Popup /Parent 17 0 R /P 6 0 R /Contents (secret-popup) >>")
+      .obj(19, "<< /Subtype /Text /P 6 0 R /Contents (secret-text) /StructParent 2 >>")
+      .obj(20, "<< /FT /Tx /T (shared) /V (retained-value) /Kids [16 0 R 21 0 R] >>")
+      .obj(21, "<< /Subtype /Widget /P 6 0 R /Parent 20 0 R >>")
+      .obj(22, "<< /Subtype /Widget /FT /Tx /T (secret-name) /V (secret-value) >>")
+      .obj(23, "<< /FT /Tx /T (secret-branch) /Kids [24 0 R] >>")
+      .obj(24, "<< /Subtype /Widget /P 6 0 R /Parent 23 0 R >>")
+      .obj(25, "<< /Fields [20 0 R 22 0 R 23 0 R] /CO [20 0 R 22 0 R] /XFA (secret-xml) >>")
+      .obj(26, "<< /Names [(dead) [6 0 R /Fit] (loop) (loop) (live) << /D [4 0 R /XYZ null 1 1] >>] >>")
+      .obj(30, "<< /Type /Outlines /First 31 0 R /Last 35 0 R /Count 4 >>")
+      .obj(31, "<< /Title (group) /Dest (dead) /First 32 0 R /Last 33 0 R /Count -2 /Next 34 0 R >>")
+      .obj(32, "<< /Title (chapter) /Dest /chapter /Next 33 0 R >>")
+      .obj(33, "<< /Title (secret-child) /Dest /deleted >>")
+      .obj(34, "<< /Title (secret-section) /A << /S /GoTo /D (dead) >> /Next 35 0 R >>")
+      .obj(35, "<< /Title (final) /A 13 0 R /Prev 34 0 R /Next 31 0 R >>")
+      .obj(40, "<< /Type /StructTreeRoot /K [41 0 R 42 0 R] /ParentTree << /Nums [0 [41 0 R] 1 [42 0 R] 2 42 0 R] >> " +
+        "/IDTree << /Names [(A) 41 0 R (B) 42 0 R] >> >>")
+      .obj(41, "<< /Type /StructElem /S /P /P 40 0 R /Pg 5 0 R /K [0 << /Type /OBJR /Obj 19 0 R >>] /ID (A) >>")
+      .obj(42, "<< /Type /StructElem /S /P /P 40 0 R /Pg 6 0 R /K 0 /Alt (secret-alt) /ID (B) >>"),
+  );
+  const [first, middle] = doc.getPages();
+  const p = new PdfDict(new Map(first!.dict.map));
+  p.map.set("Annots", [11, 12, 14, 15, 16, 17].map(i => new PdfRef(i, 0)));
+  p.map.set("StructParents", 0);
+  const aa = new PdfDict();
+  aa.map.set("O", new PdfRef(13, 0));
+  p.map.set("AA", aa);
+  doc.setObject(first!.ref!, p);
+  const m = new PdfDict(new Map(middle!.dict.map));
+  m.map.set("Annots", [18, 19, 21, 22].map(i => new PdfRef(i, 0)));
+  m.map.set("StructParents", 1);
+  doc.setObject(middle!.ref!, m);
+  return doc;
+}
+
+describe("deletePages", () => {
+  it("removes every route to omitted pages, even through forms, tags and private references", () => {
+    const input = linked();
+    const before = input.changeMark();
+    const bytes = deletePages(input, [1]);
+    const doc = reopened(bytes);
+    expect(ink(doc)).toEqual(["first", "last"]);
+    expect(latin1(bytes)).not.toMatch(/secret-|middle/);
+    expect(input.changeMark()).toEqual(before);
+    expect(ink(input)).toEqual(["first", "middle", "last"]);
+    const cat = doc.catalog!;
+    expect(A(doc, cat.get("Private"))).toEqual([null, null, null, null, null, null]);
+    const form = D(doc, cat.get("AcroForm"));
+    expect(form.get("Fields")).toEqual([new PdfRef(20, 0)]);
+    expect(form.get("CO")).toEqual(form.get("Fields"));
+    expect(form.get("XFA")).toBeUndefined();
+    const field = D(doc, A(doc, form.get("Fields"))[0]);
+    expect(field.get("Kids")).toEqual([new PdfRef(16, 0)]);
+    expect(latin1(bytes)).toContain("retained-value");
+    const tree = D(doc, cat.get("StructTreeRoot"));
+    expect(tree.get("K")).toEqual([new PdfRef(41, 0)]);
+    expect(D(doc, A(doc, tree.get("K"))[0]).get("K")).toEqual([0]);
+    expect(D(doc, tree.get("ParentTree")).get("Nums")).toEqual([0, [new PdfRef(41, 0)]]);
+    expect(A(doc, D(doc, tree.get("IDTree")).get("Names"))).toHaveLength(2);
+  });
+
+  it("makes a dead link inert, keeping its border, the correct page and surviving actions", () => {
+    const doc = reopened(deletePages(linked(), [1]));
+    const [first, last] = doc.getPages();
+    const annots = A(doc, first!.dict.get("Annots")).map(a => D(doc, a));
+    expect(annots).toHaveLength(6);
+    expect(annots[0]!.get("P")).toEqual(first!.ref);
+    expect(annots[0]!.get("Dest")).toBeUndefined();
+    expect(annots[0]!.get("Rect")).toEqual([0, 0, 5, 5]);
+    const action = D(doc, annots[1]!.get("A"));
+    expect(action.get("D")).toEqual([last!.ref, new PdfName("XYZ"), null, 1, 1]);
+    expect(D(doc, action.get("Next")).get("S")).toEqual(new PdfName("URI"));
+    expect(D(doc, first!.dict.get("AA")).get("O")).toEqual(annots[1]!.get("A"));
+    expect(annots[2]!.get("Dest")).toEqual([last!.ref, new PdfName("Fit")]);
+    expect(D(doc, annots[3]!.get("A")).get("D")).toEqual([1, new PdfName("Fit")]);
+    for (const key of ["Popup", "IRT", "RT"]) expect(annots[5]!.get(key)).toBeUndefined();
+    const cat = doc.catalog!;
+    expect(cat.get("OpenAction")).toBeUndefined();
+    expect(D(doc, cat.get("Dests")).get("deleted")).toBeUndefined();
+    expect(A(doc, D(doc, D(doc, cat.get("Names")).get("Dests")).get("Names"))).toHaveLength(2);
+  });
+
+  it("repairs both directions of outline lists, their parent links and signed counts", () => {
+    const doc = reopened(deletePages(linked(), [1]));
+    const root = D(doc, doc.catalog!.get("Outlines"));
+    const group = D(doc, root.get("First"));
+    const last = D(doc, root.get("Last"));
+    expect(root.get("Count")).toBe(2);
+    expect(group.get("Count")).toBe(-1);
+    expect(group.get("Dest")).toBeUndefined();
+    expect(group.get("First")).toEqual(group.get("Last"));
+    expect(D(doc, group.get("First")).get("Parent")).toEqual(root.get("First"));
+    expect(group.get("Next")).toEqual(root.get("Last"));
+    expect(last.get("Prev")).toEqual(root.get("First"));
+    expect(last.get("Next")).toBeUndefined();
+    expect(last.get("Parent")).toEqual(doc.catalog!.get("Outlines"));
+  });
+
+  it("rejects bad indices or deletion of every page, and rewrites even a no-op", () => {
+    for (const bad of [[1, 1], [0, 2, 1], [3]]) expect(() => deletePages(sample(), bad)).toThrow(PdfError);
+    expect(ink(reopened(deletePages(sample(), [])))).toEqual(["first", "middle", "last"]);
   });
 });

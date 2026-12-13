@@ -1,3 +1,4 @@
+import { select } from "./select";
 import { install, leaves } from "./tree";
 import type { PdfDocument } from "../document";
 import { PdfError } from "../errors";
@@ -37,4 +38,14 @@ export function reorderPages(
   if (indices(source.pages, order).size !== source.pages.length) throw new PdfError("expected a permutation of all pages");
   const pages = leaves(source);
   return write(doc, options, () => install(source, order.map(i => pages[i]!)));
+}
+
+/** 指定のページ（0始まり）を削除する。最後の1ページまで削除する指定は受け付けない。 */
+export function deletePages(
+  doc: PdfDocument, selection: readonly number[], options: PageOperationOptions = {},
+): Uint8Array {
+  const source = input(doc, options);
+  const removed = indices(source.pages, selection);
+  if (removed.size === source.pages.length) throw new PdfError("cannot remove all pages");
+  return select(source, leaves(source).filter((_, i) => !removed.has(i)), options);
 }
