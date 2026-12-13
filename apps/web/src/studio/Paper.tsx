@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent } from "react";
 import type { AuthorBox } from "@pdf-editor/core";
 import { Icon, Tool } from "./Icon";
 import { pagePositions } from "./pagePositions";
@@ -15,7 +15,23 @@ function position(box:AuthorBox,w:number,h:number) {
   return {left:100*box.x/w+"%",width:100*box.width/w+"%",top:100*box.y/h+"%",height:100*box.height/h+"%"};
 }
 
-function Sheet({studio,s,doc,page}:{studio:Studio;s:View;doc:Visible;page:number}) {
+type Item=Visible["layout"]["parts"][number];
+type Fragment={part:Item;box:Item["fragments"][number]};
+
+function fragments(doc:Visible){
+  const map=new Map<number,Fragment[]>();
+  for(const part of doc.layout.parts){
+    for(const box of part.fragments){
+      if(box.width<=0||box.height<=0)continue;
+      const list=map.get(box.page)??[];
+      list.push({part,box});
+      map.set(box.page,list);
+    }
+  }
+  return map;
+}
+
+function Sheet({studio,s,doc,page,parts}:{studio:Studio;s:View;doc:Visible;page:number;parts:Fragment[]}) {
   const active=page===s.page;
   const {canvas,state,retry}=usePageImage(page,doc.revision,active?"page":"near");
   const ready=state==="ready";
@@ -72,13 +88,13 @@ function Sheet({studio,s,doc,page}:{studio:Studio;s:View;doc:Visible;page:number
       data-sheet={page} aria-label={"原稿の"+page+"ページ"}/>
     {state==="loading"&&<div className="folio-cover-state" role={active?"status":undefined}>ページを描画中…</div>}
     {state==="error"&&<div className="folio-cover-state" role="alert">ページを表示できません。<Tool onClick={retry}>再試行</Tool></div>}
-    {ready && doc.layout.parts.map(p=>p.fragments.filter(r=>r.page===page&&r.width>0&&r.height>0).map((r,i)=>
+    {ready && parts.map(({part:p,box:r},i)=>
       <button type="button" key={p.id+":"+i} data-part={p.id}
         className={"folio-frame"+(s.pending&&changed.has(p.id)?" has-change":"")+(s.selected.includes(p.id)&&!s.pending?" is-picked":"")}
         disabled={!!s.pending||s.marking||!!s.busy} style={position(r,w,h)}
         onClick={e=>studio.select(p.id,s.multiple||e.shiftKey||e.ctrlKey||e.metaKey,!s.multiple,undefined,page)}
         aria-label={title[p.kind]+"を編集："+p.preview.slice(0,36)}
-        aria-pressed={s.selected.includes(p.id)} />))}
+        aria-pressed={s.selected.includes(p.id)} />)}
     {ready && area?.page===page && !s.pending && <div className="folio-area" style={position(area,w,h)}/>}
     {ready && issue?.page===page && <div className="folio-area invalid" style={position(issue,w,h)}/>}
     {ready && !doc.layout.parts.length && !area && !s.pending && !s.marking &&
@@ -91,6 +107,7 @@ function Sheet({studio,s,doc,page}:{studio:Studio;s:View;doc:Visible;page:number
 
 export function Paper({studio,s}:{studio:Studio;s:View}) {
   const doc=shown(s)!;
+  const sheets=useMemo(()=>fragments(doc),[doc.layout]);
   const canvasArea=useRef<HTMLDivElement>(null);
   const [size,resize]=useState({w:520,h:680});
   const [zoom,setZoom]=useState<"page"|"width"|number>("width");
@@ -106,12 +123,12 @@ export function Paper({studio,s}:{studio:Studio;s:View}) {
   const scale=typeof zoom==="number"?zoom:zoom==="page"?fit:Math.max(.04,Math.min(1.45,(size.w-pad)/width));
   const gap=size.w<500?12:24;
   const positions=pagePositions(height*scale,size.h,doc.layout.pages,gap);
-  const last=useRef<{page:number;step:number;jump:number;revision:string} | null>(null);
+  const last=useRef<{page:number;step:number;jump:number} | null>(null);
   useLayoutEffect(()=>{
     const root=canvasArea.current!;
     const old=last.current;
     const step=positions.step;
-    last.current={page:s.page,step,jump:s.jump,revision:doc.revision};
+    last.current={page:s.page,step,jump:s.jump};
     const top=positions.top(s.page);
     if(!old || old.jump!==s.jump || (old.page!==s.page && positions.active(root.scrollTop)!==s.page)) {
       root.scrollTo(0,top);
@@ -153,7 +170,7 @@ export function Paper({studio,s}:{studio:Studio;s:View}) {
       <div className="folio-desk" style={{width:width*scale,height:positions.total,marginBlock:gap}}>
         {positions.visible(s.page).map(n=><div key={viewKey(doc.revision,n)} className="folio-slot"
             style={{top:positions.top(n),width:width*scale}}>
-          <Sheet studio={studio} s={s} doc={doc} page={n}/>
+          <Sheet studio={studio} s={s} doc={doc} page={n} parts={sheets.get(n)??[]}/>
         </div>)}
       </div>
     </div>
