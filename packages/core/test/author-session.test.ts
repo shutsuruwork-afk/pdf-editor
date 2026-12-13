@@ -192,3 +192,59 @@ it("redraws every sheet on a MediaBox-only change and measures a real table of c
   expect(r.diff.pages).toEqual([1,2]);
   expect(ok(AuthorSession.open(r.pdf,{fonts})).inspect().layout.sheet.height).toBe(920);
 });
+
+const secret="INTERNAL_CODE_5821";
+function privateExample(printed:boolean) {
+  return ok(AuthorSession.create({
+    title:secret,paper:printed?{header:"{title}",footer:secret+" {page}"}:{footer:"{page}"},
+    blocks:[
+      {kind:"paragraph",id:"p",text:secret},
+      {kind:"shape",shape:"line",label:"A "+secret+" B",height:2,id:"bar"},
+      {kind:"image",asset:"art",alt:secret,width:36,id:"pic"},
+      {kind:"table",id:"table",columns:[{id:"col",label:secret}],rows:[{id:"r",cells:{col:123}}]},
+      {kind:"list",id:"options",items:["Visible "+secret]},
+    ],
+  },{fonts,images:{art:img}}));
+}
+it("matches and replaces the same fields, including template literals, names, Alt, labels and numeric cells",()=>{
+  const s=privateExample(true),base=s.revision;
+  expect(ok(s.find(secret)).map(p=>p.id)).toEqual(["p","bar","pic","table","options","@title","@footer"]);
+  expect(ok(s.find("title"))).toEqual([]);
+  expect(ok(s.find("123")).map(p=>p.id)).toEqual(["table"]);
+  expect(s.apply({base,ops:[{op:"replace",find:secret,with:"OK"}]})).toMatchObject({ok:false,issue:{code:"ambiguous"}});
+  const r=ok(s.apply({base,ops:[{op:"replace",find:secret,with:"OK",all:true},{op:"replace",find:"123",with:"029"}]}));
+  expect(r.diff.changed).toEqual(["p","bar","pic","table","options"]);
+  const t=ok(AuthorSession.open(r.pdf,{fonts}));
+  expect(ok(t.find(secret))).toEqual([]);
+  expect(ok(t.copyText("@title"))).toBe("OK");
+  expect(ok(t.copyText("@footer"))).toBe("OK {page}");
+  expect(ok(t.copyText("table"))).toBe("OK\n029");
+  expect(ok(t.copyText("pic"))).toBe("OK");
+  expect(ok(t.copyText("bar"))).toBe("A OK B");
+  expect(JSON.stringify(t.model())).not.toContain(secret);
+});
+it("cleans hidden copies and reports visible copies for a targeted change or removal without saving the warning",()=>{
+  for (const op of [{op:"update",id:"p",fields:{text:"Public"}},{op:"remove",id:"p"},
+    {op:"replace",id:"p",find:secret,with:"Public"}] as const) {
+    const s=privateExample(false),base=s.revision;
+    const r=ok(s.apply({base,ops:[op]}));
+    const collect=(code:string)=>r.layout.notices.filter(v=>v.code===code).map(n=>n.id);
+    expect(collect("hidden-cleaned")).toEqual(["@title","bar","pic"]);
+    expect(collect("visible-copy")).toEqual(["table","options"]);
+    expect(ok(AuthorSession.open(r.pdf,{fonts})).inspect().layout.notices).toEqual([]);
+    expect(ok(s.find(secret)).map(p=>p.id)).toEqual(["table","options"]);
+    expect(ok(s.copyText("pic"))).toBe(op.op==="remove"?"画像":"Public");
+    ok(s.undo(r.revision));
+    expect(ok(s.copyText("pic"))).toBe(secret);
+    ok(s.redo(s.revision));
+    expect(ok(s.find(secret)).map(p=>p.id)).toEqual(["table","options"]);
+  }
+});
+it("does not mutate references or turn a short numeral into a global edit",()=>{
+  const s=ok(AuthorSession.create({styles:{[secret]:{size:14}},blocks:[
+    {kind:"paragraph",text:secret,id:"p"}, {kind:"paragraph",text:"1"},
+    {kind:"shape",shape:"line",height:2,label:"Line 21",id:"pic"}]},{fonts}));
+  expect(s.apply({base:s.revision,ops:[{op:"remove",id:"p"}]})).toMatchObject({ok:false,issue:{code:"hidden-reference"}});
+  ok(s.apply({base:s.revision,ops:[{op:"update",id:"part-1",fields:{text:"4"}}]}));
+  expect(ok(s.copyText("pic"))).toBe("Line 21");
+});

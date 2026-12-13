@@ -1,17 +1,18 @@
+import { matches } from "./fields";
 import { inspectFrames } from "./layout";
 import { library, type Library } from "./media";
 import { edited, initialize, lookup, type State } from "./model";
 import { blank, compile, restore, type Compiled } from "./pdf";
 import { prepare } from "./type";
 import type {
-  AuthorAssets, AuthorBatch, AuthorBlock, AuthorDiff, AuthorDraft, AuthorModel, AuthorOptions, AuthorPart, AuthorPreview,
+  AuthorAssets, AuthorBatch, AuthorBlock, AuthorDiff, AuthorDraft, AuthorIssue, AuthorModel, AuthorOptions, AuthorPart, AuthorPreview,
   AuthorResult, AuthorRevision, NamedBlock,
 } from "./types";
 import { units } from "./units";
 import { AuthorError, attempt, canonical, copy, keys, need, number, text } from "./validate";
 
 interface Change { state: State; moved: string[]; weight: number }
-interface Proposal { key: string; next: Compiled; moved: string[] }
+interface Proposal { key: string; next: Compiled; moved: string[]; notices: AuthorIssue[] }
 export interface AuthorMeasurement {
   width: number; lines: number; height: number; heightMm: number; before: number; after: number;
 }
@@ -71,8 +72,10 @@ function confirm(c: Compiled, options?: AuthorOptions) {
 function summary(c: Compiled): AuthorRevision {
   return { source:"authored",revision:c.revision,layout:copy(c.plan.layout) };
 }
-function preview(a: Compiled, b: Compiled, moved: string[]): AuthorPreview {
-  return { ...summary(b),base:a.revision,diff:diff(a,b,moved),pdf:b.pdf.slice() };
+function preview(a: Compiled, b: Compiled, moved: string[], notices: AuthorIssue[]=[]): AuthorPreview {
+  const proposal=summary(b);
+  proposal.layout.notices.push(...copy(notices));
+  return { ...proposal,base:a.revision,diff:diff(a,b,moved),pdf:b.pdf.slice() };
 }
 
 function push(stack: Change[], c: Compiled, moved: string[]) {
@@ -116,13 +119,21 @@ export class AuthorSession {
   model(): AuthorModel { return copy(this.current.state.model); }
   read(id: string): AuthorResult<NamedBlock> { return attempt(()=>copy(lookup(this.current.state.model,id))); }
   /** Exact author-provided equation, never recovered by text heuristics. */
-  copyText(id: string): AuthorResult<string> { return attempt(()=>content(lookup(this.current.state.model,id))); }
+  copyText(id: string): AuthorResult<string> {
+    return attempt(()=>{
+      const m=this.current.state.model;
+      if (id==="@title" && m.title) return m.title;
+      if (id==="@header" && m.paper?.header) return m.paper.header;
+      if (id==="@footer" && m.paper?.footer) return m.paper.footer;
+      return content(lookup(m,id));
+    });
+  }
   find(query: string): AuthorResult<AuthorPart[]> {
     return attempt(()=>{
       text(query,8192);
-      const parts=this.current.plan.layout.parts;
-      return copy(this.current.state.model.blocks.flatMap((b,i)=>
-        b.id===query || content(b).includes(query) ? [parts[i]!] : []));
+      const {parts,fields}=this.current.plan.layout;
+      const names=matches(this.current.state.model,query);
+      return copy([...parts,...fields].filter(b=>names.has(b.id)));
     });
   }
   hit(page: number, x: number, y: number): string | null {
@@ -168,23 +179,24 @@ export class AuthorSession {
     this.same(request.base);
     const key=JSON.stringify(request);
     if (this.proposal?.key===key) return this.proposal;
-    const state=edited(this.current.state,request.ops);
+    const notices:AuthorIssue[]=[];
+    const state=edited(this.current.state,request.ops,notices);
     need(canonical(state.model)!==canonical(this.current.state.model),"前と同じ内容です。","unchanged","変更は必要ありません。");
     const next=compile(state,this.lib,this.current.epoch+1);
     const moved=request.ops.flatMap(op=>op.op==="move"?[op.id]:[]);
-    return this.proposal={key,next,moved};
+    return this.proposal={key,next,moved,notices};
   }
   preview(batch: AuthorBatch): AuthorResult<AuthorPreview> {
     return attempt(()=>{
       const p=this.propose(batch);
-      return preview(this.current,p.next,p.moved);
+      return preview(this.current,p.next,p.moved,p.notices);
     });
   }
   apply(batch: AuthorBatch, options?: AuthorOptions): AuthorResult<AuthorPreview> {
     return attempt(()=>{
       const p=this.propose(batch);
       confirm(p.next,options);
-      const result=preview(this.current,p.next,p.moved);
+      const result=preview(this.current,p.next,p.moved,p.notices);
       push(this.past,this.current,p.moved);
       this.current=p.next;
       this.future.length=0;

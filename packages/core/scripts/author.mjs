@@ -180,7 +180,7 @@ async function pipe(s, destination, options) {
   };
   const change=async (result,id)=>{
     const {base,revision:target,diff,layout,pdf}=value(result);
-    return {base,target,diff,pages:layout.pages,scale:layout.scale,notices:layout.notices,
+    return {base,target,diff,pages:layout.pages,scale:layout.scale,notices:editing?change.layout.notices:layout.notices,
       ...(id!==undefined ? await crop(pdf,layout,id) : {})};
   };
   const answer=async r=>{

@@ -7,8 +7,8 @@ const root = dirname(createRequire(import.meta.url).resolve("pdfjs-dist/package.
 
 /** Render a whole page or just the selected fragment(s), not a screenshot of a layout model. */
 export async function render(bytes, layout, { part, pages }, emit) {
-  const selected = part === undefined ? undefined : layout.parts.find(b => b.id === part);
-  if (part !== undefined && (!selected || selected.kind === "break")) {
+  const selected = part === undefined ? undefined : [...layout.parts,...layout.fields].find(b => b.id === part);
+  if (part !== undefined && (!selected || selected.kind === "break" || !selected.fragments.length)) {
     throw new Error("指定した絵のある部品が見つかりません。inspect で名前を確認してください。");
   }
   const { getDocument, VerbosityLevel, OPS } = await import(pathToFileURL(join(root, "legacy/build/pdf.mjs")).href);
@@ -23,7 +23,11 @@ export async function render(bytes, layout, { part, pages }, emit) {
     if (doc.numPages !== layout.pages) throw new Error("再読込したページ数が違います。");
     const report = [];
     for (let n = 1; n <= doc.numPages; n++) {
-      const frame = selected?.fragments.find(b => b.page === n);
+      const boxes = selected?.fragments.filter(b => b.page === n) ?? [];
+      const frame = boxes.length===0 ? undefined : boxes.reduce((a,b)=>{
+        const x=Math.min(a.x,b.x), y=Math.min(a.y,b.y);
+        return {page:n,x,y,width:Math.max(a.x+a.width,b.x+b.width)-x,height:Math.max(a.y+a.height,b.y+b.height)-y};
+      });
       if (selected ? !frame : pages && !pages.includes(n)) continue;
       const page = await doc.getPage(n);
       const scale = Math.min(selected ? 2 : 4/3, 3200 / Math.max(layout.sheet.width, layout.sheet.height));

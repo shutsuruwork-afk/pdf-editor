@@ -1,4 +1,5 @@
-import type { AuthorBlock, AuthorDraft, AuthorModel, AuthorRow, AuthorOperation, NamedBlock, Paper, TypeStyle } from "./types";
+import { protect, replace } from "./fields";
+import type { AuthorBlock, AuthorDraft, AuthorIssue, AuthorModel, AuthorRow, AuthorOperation, NamedBlock, Paper, TypeStyle } from "./types";
 import { align, color, context, copy, id, integer, keys, need, number, plain, text } from "./validate";
 
 export interface State { model: AuthorModel; next: number }
@@ -174,32 +175,7 @@ function place(m: AuthorModel, block: NamedBlock, after: string | null | undefin
   m.blocks.splice(i, 0, block);
 }
 
-function replace(m: AuthorModel, op: Extract<AuthorOperation, { op: "replace" }>): void {
-  keys(op, "op id find with all");
-  text(op.find, 8192); text(op.with, 8192, true);
-  if (op.all !== undefined) need(typeof op.all === "boolean", "all は真偽値です。");
-  const scope = op.id === undefined ? m.blocks : [lookup(m, op.id)];
-  let count = 0, added = 0;
-  const change = (s: string) => {
-    const parts = s.split(op.find);
-    const n = parts.length - 1;
-    count += n;
-    added += n * op.with.length;
-    need(added <= 1_000_000, "置き換え後の文が長すぎます。", "limit");
-    return parts.join(op.with);
-  };
-  for (const b of scope) {
-    if (b.kind === "heading" || b.kind === "paragraph") b.text = change(b.text);
-    if (b.kind === "list") b.items = b.items.map(change);
-    if (b.kind === "table") for (const r of b.rows) {
-      for (const [c,v] of Object.entries(r.cells)) if (typeof v === "string") r.cells[c] = change(v);
-    }
-  }
-  need(count, "置き換える語がありません。", "missing", "表記と対象の名前を確認してください。");
-  need(count === 1 || op.all, count + "か所が該当します。", "ambiguous", "名前で対象を絞るか、全件なら all: true を付けてください。");
-}
-
-export function edited(state: State, ops: AuthorOperation[]): State {
+export function edited(state: State, ops: AuthorOperation[], report: AuthorIssue[] = []): State {
   need(Array.isArray(ops) && ops.length > 0 && ops.length <= 512, "操作は1〜512件です。");
   const draft = copy(state), m = draft.model;
   const used = new Set(m.blocks.map(b => b.id));
@@ -275,10 +251,13 @@ export function edited(state: State, ops: AuthorOperation[]): State {
       case "paper":
         keys(op, "op fields"); plain(op.fields);
         m.paper = { ...m.paper, ...op.fields };
+        sheet(m.paper);
         break;
       case "title": keys(op, "op text"); text(op.text, 256); m.title = op.text; break;
       default: need(false, "未知の操作です。", "operation");
     }
   });
-  return validate(draft);
+  const checked = validate(draft);
+  protect(state.model, checked.model, ops, report);
+  return validate(checked);
 }
