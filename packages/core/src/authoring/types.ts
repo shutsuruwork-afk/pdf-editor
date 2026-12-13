@@ -116,6 +116,18 @@ export interface AuthorFragment extends AuthorBox {
   /** Table row IDs, excluding the repeated heading. */
   rows?: string[];
 }
+/** A match stays within one author field, not across neighbouring cells.
+ * Coordinates are UTF-16 indices, as for text controls. */
+export interface AuthorMatch {
+  id: string;
+  field: "text" | "hidden" | "formula" | "folio";
+  key: string;
+  count: number;
+  offset: number;
+  length: number;
+  left: string;
+  right: string;
+}
 export interface AuthorPart {
   id: string;
   kind: AuthorBlock["kind"];
