@@ -11,6 +11,7 @@
 | `docs/fonts.md` | Phase 3 書体：元の書体にない字を補う |
 | `docs/layout.md` | Phase 4 組版：段落の推定の研究 |
 | `docs/decisions.md` | 決定の記録（日付順） |
+| [`docs/author-mcp.md`](author-mcp.md) | 文書作成を手元の AI に頼む：標準入出力・範囲・下見と承認・保存の許可 |
 | `docs/product/` | ユーザーのプロダクトデザイン（要件の一次情報） |
 
 ## 第一原理
