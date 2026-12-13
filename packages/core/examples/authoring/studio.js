@@ -55,6 +55,15 @@ const names={heading:"見出し",paragraph:"段落",list:"箇条書き",equation
   table:"表",shape:"図形",contents:"目次",break:"改ページ"};
 let current, pending, page=1, selected, dirty=false, typing=false, tab="text", busy=false;
 let queue=Promise.resolve();
+let committing=false;
+// A download being requested is not proof that it reached disk. Keep the
+// guard until the user deliberately switches documents. No data goes into
+// storage, beacons, or unload handlers, including unapproved proposals.
+window.addEventListener("beforeunload",event=>{
+  if (!(typing || pending || dirty || committing)) return;
+  event.preventDefault();
+  event.returnValue=true;
+});
 const display=()=>pending?.candidate??current;
 function say(text,error=false) {
   $("message").textContent=text;
@@ -172,7 +181,7 @@ function revision(result) {
   const {pdf,...publicPart}=result;
   return structuredClone(publicPart);
 }
-function confirmLeave() { return !(dirty||typing)||confirm("未保存の変更を破棄して別の文書を開きますか？"); }
+function confirmLeave() { return !(dirty||typing||pending)||confirm("変更がこのタブにあります。必要な版の保存を確認して、別の文書を開きますか？"); }
 async function start(input) {
   if (!confirmLeave()) return;
   const opened=await call("start",input);
@@ -211,8 +220,12 @@ async function preview(batch) {
 }
 async function commit(action,args) {
   if (pending && (action!=="apply" || JSON.stringify(pending.batch)!==JSON.stringify(args.batch))) blocked();
-  const result=await call(action,args);
-  dirty=true;
+  let result;
+  committing=true;
+  try {
+    result=await call(action,args);
+    dirty=true;
+  } finally { committing=false; }
   await show(result,result.diff.inserted.at(-1)??selected?.id);
   say([action==="apply"?"反映しました。":action==="undo"?"元に戻しました。":"やり直しました。",warnings(result)].filter(Boolean).join("\n"));
   return revision(result);
