@@ -7,6 +7,8 @@
 // 例：/Encoding のある記号の書体に (3,1) の cmap を足すと、poppler は前からの字もすべて (3,1) で引くようになる。
 
 import { encodingTable } from "./encodings";
+import type { Cff } from "./cff";
+import { cffEncodingNames } from "./program";
 import { aglUnicode, glyphUnicode } from "./glyphs";
 import { freetypeFace, freetypeNameUnicode, type FreeTypeFace } from "./freetype";
 import type { Sfnt } from "./sfnt";
@@ -60,6 +62,28 @@ const pdfjsUnicode = (name: string): number | undefined => {
   if (a) return singleCodePoint(a);
   return /^uni[0-9A-F]{4}$|^u[0-9A-F]{4,6}$/.test(name) ? singleCodePoint(glyphUnicode(name)) : undefined;
 };
+
+/**
+ * 単純な OpenType（CFF、§9.6.2・§9.9）。poppler は実体が OTTO なら SplashFTFontFile::loadType1Font で、
+ * pdf.js は checkAndRepair → convert → type1FontGlyphMapping で、PDFium の Type 1 は LoadGlyphMap で、いずれも
+ * /Differences の名前を CFF の文字集合で引く。基本の表は同じとは限らない。とくに記号の書体で /Encoding の
+ * 指定がないと、pdf.js は組み込み、poppler は Standard。PDFium は辞書が /TrueType ならそちらの規則で引く。
+ * 書くための照合なので、名前が見つからないときの別名などへの振り替えは当てにしない。
+ */
+export function namedOpenTypeGlyphs(f: SimpleTrueType, cff: Cff, trueType: boolean): number[][] {
+  const names = cff.glyphNames ?? [];
+  const index = new Map<string, number>();
+  names.forEach((name, gid) => { if (!index.has(name)) index.set(name, gid); });
+  const standard = encodingTable("Standard");
+  const explicit = f.baseEncoding && KNOWN.has(f.baseEncoding) ? popplerEncoding(f).enc : null;
+  const symbolic = (f.flags & 4) !== 0;
+  const builtin = symbolic ? cffEncodingNames(cff) : null;
+  const map = (base: readonly string[]) => Array.from({ length: 256 }, (_, code) => index.get(f.differences?.get(code) ?? base[code] ?? "") ?? 0);
+  const poppler = map(explicit ?? standard);
+  const pdfjs = map(explicit ?? builtin ?? standard);
+  const pdfium = trueType ? pdfiumGlyphs(f, names) : map(explicit ?? (f.encodingDict ? standard : builtin) ?? standard);
+  return [poppler, pdfjs, pdfium ?? new Array<number>(256).fill(0)];
+}
 
 /** 表示するソフトが引く cmap の表（sfnt.cmaps の番号。なければ -1）と、引く値 */
 export interface CmapChoice {
@@ -293,8 +317,8 @@ function pdfiumName(f: SimpleTrueType, base: string | null, code: number): strin
 }
 
 /** PDFium の、コード 0〜255 のグリフ番号（0 は .notdef か、描かない）。FreeType がフォントを開けなければ null（代わりの書体で描く） */
-export function pdfiumGlyphs(f: SimpleTrueType): number[] | null {
-  const face = freetypeFace(f.sfnt);
+export function pdfiumGlyphs(f: SimpleTrueType, cffNames?: readonly string[]): number[] | null {
+  const face = freetypeFace(f.sfnt, cffNames);
   if (!face) return null;
   const base = pdfiumBase(f, face);
   const charmaps = face.charmaps;

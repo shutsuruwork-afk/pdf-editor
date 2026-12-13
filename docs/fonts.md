@@ -55,10 +55,15 @@
       Type 1 を2つ埋め込んだ文書がないので、兄弟からの写しは単体テストで確かめる。
       fontTools との突き合わせの道具は、/Type を書いていないフォント記述子（古い pdfTeX の出力）も見るようにした（前は
       見落とし、その Type 1 は突き合わせから漏れていた）。
-- [ ] 同：Type 3・OpenType（FontFile3 の OpenType）・Identity でない CMap の合成フォント
-      CFF の輪郭の OpenType の合成フォント（CIDFontType0。CIDFontType0C と名乗るものも）は済んだ（`opentype-write.ts`。
-      docs/decisions.md 2026-12-11）。残りは、単純フォントの OpenType・CIDFontType2 の OpenType・Type 3・Identity でない
-      CMap（コーパスでは、Identity でない CMap の書体はどれも埋め込まれていない）
+- [x] 同：OpenType。合成フォントの CIDFontType0（CIDFontType0C と名乗るものも）は 2026-12-11。単純フォントは
+      名前で引く CFF（OTTO）と glyf（FontFile3 の OpenType も）。足すコードの名前を /Differences に明記し、
+      poppler・pdf.js・PDFium で同じ字形に着くかも見る（`namedOpenTypeGlyphs`。docs/decisions.md 2026-12-13）。
+      コーパスで単純な OTTO は 5 辞書、4 プログラム。表示・印刷のみの issue7598 は断る。残る 4 辞書
+      （annotation-choice-widget・annotation-text-widget・issue14130・issue215）には Arimo の字形を足せ、fontTools と
+      輪郭・寸法が合い、3 ソフトで先頭ページの画が 1 画素も変わらず、足した字のインクの端が取り寄せ元と 1 画素以内。
+      フォームなど元の行を編集できない文書もあるので、直接書体に足した検査（`font-formats.external.gate.test.ts`）。
+      issue215 では行の編集からも確認。/CIDFontType2 と名乗る OTTO は別（未対応）。
+- [ ] 同：Type 3・Identity でない CMap の合成フォント（埋め込まれたものもある）
 - [x] 字の取り寄せ先：同じ文書の同じ書体の別の埋め込み（`src/edit/sources.ts`）
       同じ書体とみなすのは、名前・unitsPerEm・head の版と日時が同じで、どちらにもある字の輪郭と送り幅がすべて同じもの
       （コーパスには、同じ名前で太さ・傾きの違うもの、版の違うものがある）。字形は、表示するソフトがそのコードで描く
