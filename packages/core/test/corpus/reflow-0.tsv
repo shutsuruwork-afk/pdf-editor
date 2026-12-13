@@ -341,7 +341,7 @@ perf_transparency_soft_masks.pdf	1	0/0	0/0/0	-	-	-	-	-	-	-	-
 poppler-67295-0.pdf	1	0/1	3/3/3	-	same	back	skip:render	-	-	-	-
 poppler-90-0-fuzzed.pdf	2	1/7	3/3/3	-	same	back	same	-	-	-	-
 poppler-937-0-fuzzed.pdf	1	0/0	0/0/0	-	-	-	-	-	-	-	-
-pr12564.pdf	1	14/34	8/8/12	font:2,room:1,size:1	same	back	same	sent:4	-	-	-
+pr12564.pdf	1	14/34	9/9/12	font:2,size:1	same	back	same	sent:5	-	-	-
 pr20043.pdf	1	0/1	3/3/3	-	same	back	skip:rotated	sent:1	-	-	-
 pr6531_2.pdf	1	0/1	0/0/0	-	-	-	-	-	-	-	-
 rc_annotation.pdf	2	0/0	0/0/0	-	-	-	-	-	-	-	-

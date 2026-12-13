@@ -269,6 +269,25 @@ describe("sending what follows a paragraph", () => {
     expect(blanks()).toEqual([620]);
   });
 
+  it("sends the blank lines along inside a rectangle the whole page is clipped to", () => {
+    // ページの全体を矩形で切り抜いた文書（コーパスの pr12564）：空白だけの行（620）も、行と同じに、窓の中で運ぶ。
+    // 置いていくと、送った行（616）が、残った空白の所に来て1つの行に読まれ、送れない（行の増える編集が断られる）
+    const blank = "BT /F2 10 Tf 100 620 Td (   ) Tj ET";
+    const editor = open(`q 50 50 500 720 re W n ${body} ${stack(100, 640, NEXT)} ${blank} BT /F2 10 Tf 100 600 Td (Heading) Tj ET Q`);
+    const blanks = () => editor.page(0).text.chars.filter((c) => c.text === " " && round(c.matrix[4]) === 100).map((c) => round(c.matrix[5]));
+    const before = [contentOf(editor), ink(editor)];
+    expect(insert(editor, "qqqq.", ONE, 5)).toMatchObject({ changed: true, added: 1, overlap: false, sent: 12 });
+    expect([where(editor, "Second"), where(editor, "on here."), where(editor, "Heading")]).toEqual([[100, 628], [100, 616], [100, 588]]);
+    expect(blanks()).toEqual([608]);
+    expect(read(editor).slice(1)).toEqual([NEXT, ["Heading"]]);
+    expect(remove(editor, " rrrr", "uuuu")).toMatchObject({ changed: true, sent: -12 });
+    expect(blanks()).toEqual([620]);
+    expect([contentOf(editor), ink(editor)]).toEqual(before);
+    // 1字ずつ打っても、同じ
+    type(editor, "qqqq.", ONE, 5);
+    expect([where(editor, "Second"), where(editor, "Heading"), blanks()]).toEqual([[100, 628], [100, 588], [608]]);
+  });
+
   it("holds a row when the column beside the paragraph runs through it", () => {
     // 右の段（360〜）は、段落の横（700）から下（640）まで続く。その最後の行と同じ高さに、段落の下の項目（Label）と、
     // 段の向こうの値（value）：1つの行で、間に右の段の行がある。右の段は流れのものではないので、行も動かさない

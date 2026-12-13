@@ -2413,6 +2413,8 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
   const carry = new Map<number, number>();
   /** 運ぶ字 → 札（ページでの動きと、載るページ） */
   const tagged = new Map<number, number>();
+  /** 運ぶ字のうち、行に入らない命令の、切り抜きの中の、描く字：動かした先で切り抜かれないことを、ここで確かめる */
+  const windowed = new Set<number>();
   if (lineTags.size > 0) {
     const lineOfChar = new Map<number, number>();
     page.lines.forEach((l, i) => {
@@ -2433,7 +2435,11 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     // 字のどれも行に入らない命令（空白だけの行など。行の推定には現れないが、文字列の取り出しに現れ、表示する
     // ソフトによっては、字のない所に印を描く）：内容の順で、すぐ前の「行の字のある命令」と同じだけ運ぶ。前が
     // 運ばれなければ、すぐ後ろの命令と同じだけ。付く先を、内容の順だけで決める（位置で決めない）：送った後も、
-    // 同じ先に付く（打って消せば、元の場所に戻る）。列の外の命令・切り抜きの中の命令は、置いていく
+    // 同じ先に付く（打って消せば、元の場所に戻る）。列の外の命令は、置いていく。切り抜きの中の命令は、行と同じ
+    // （flow.ts の carryOf）：切り抜きが、ちょうど矩形のときだけ運ぶ。置いていくと、送った行が、残った空白の所に
+    // 来て、1つの行に読まれる（送った後の読み直しが合わず、送れない：ページの全体を矩形で切り抜いた文書では、
+    // 行の増える編集が、どれも断られる）。運ぶかどうかを、動かす長さから決めない（送って戻せば、元の場所）：
+    // 描く字が、動かした先で切り抜かれるなら、組み直せない（下の visible。何も描かない字は、見ない）
     const execution = [...executions][0]!;
     const ordered = page.text.runs.filter((r) => r.execution === execution && r.count > 0);
     /** 命令の、行にある字が、すべて同じだけ運ばれるなら、その長さ。行にある字がなければ undefined、そろわなければ null */
@@ -2453,7 +2459,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
       const run = ordered[k]!;
       const unit = run.font.vertical ? run.fontSize : run.fontSize * run.hScale;
       const det = run.matrix[0] * run.matrix[3] - run.matrix[1] * run.matrix[2];
-      if (run.fromAnnotation || run.clip || !(Math.abs(unit) > 0) || !Number.isFinite(unit) || !(Math.abs(det) > 0) || !Number.isFinite(det)) continue;
+      if (run.fromAnnotation || (run.clip && !run.clipExact) || !(Math.abs(unit) > 0) || !Number.isFinite(unit) || !(Math.abs(det) > 0) || !Number.isFinite(det)) continue;
       const [first, last] = [chars[run.first]!, chars[run.first + run.count - 1]!];
       const [a, b] = [first.matrix[4] * d[0] + first.matrix[5] * d[1], (last.matrix[4] + last.advance[0]) * d[0] + (last.matrix[5] + last.advance[1]) * d[1]];
       if (!(Math.min(a, b) < flowColumn[1] + tol && Math.max(a, b) > flowColumn[0] - tol)) continue;
@@ -2461,7 +2467,11 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
       while (before >= 0 && each[before] === undefined) before--;
       while (after < ordered.length && each[after] === undefined) after++;
       const by = (before >= 0 ? each[before] : null) ?? (after < ordered.length ? each[after] : null);
-      if (by != null) for (let i = run.first; i < run.first + run.count; i++) tagged.set(i, by);
+      if (by == null) continue;
+      for (let i = run.first; i < run.first + run.count; i++) {
+        tagged.set(i, by);
+        if (run.clip && !drawsNothing(chars[i]!)) windowed.add(i);
+      }
     }
   }
   for (const [c, tag] of tagged) if (tags[tag]!.by !== 0) carry.set(c, tags[tag]!.by);
@@ -2592,7 +2602,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
         if (lifted !== undefined && !move) {
           // 後ろに続く行の字：行ごと運ぶ（行の中の字の並びは、元のまま。切り抜きの中に収まることは、流れの推定が見た）
           touched = true;
-          if (keptMoved.has(i)) visible(c, i, 0, lifted);
+          if (keptMoved.has(i) || windowed.has(i)) visible(c, i, 0, lifted);
           const placed: PlacedGlyph = { bytes, glyph: c.glyph, pen: lift(c, c.pen, lifted), edited: false, carried: true, source: i };
           own.set(i, placed);
           glyphs.push(placed);
