@@ -1,7 +1,7 @@
 // 画面の流れの、文書と編集の窓口。文書は worker（worker.ts）が持ち、ここは操作を送り、編集の状態（Snapshot）と
 // ページの写し（PageView）を受け取って、画面に渡す。点から行を探す・選んだ文字列を写すなど、すぐ答えの要るものは、
 // 写しで答える（core の同じ関数。答えは worker と変わらない）。
-import { linePoint, locateLine, nearestStop, neighbourLine, paragraphIndex, textBetween, unpackOutline, type CaretPalette, type EditableLine, type LineLock, type PageViewData, type PathSegment, type Position, type Vector, type ViewChar } from "@pdf-editor/core";
+import { linePoint, locateLine, nearestStop, neighbourLine, paragraphIndex, textBetween, unpackOutline, type EditableLine, type LineLock, type PageViewData, type PathSegment, type Position, type Vector, type ViewChar } from "@pdf-editor/core";
 import { ordered } from "./lines";
 import { navDrag, navLine, navMove, navParagraph, navPress, navToEdge, type Nav } from "./navigate";
 import { predictTyping, standIn, type Prediction } from "./predict";
@@ -228,7 +228,7 @@ export class SessionClient {
   private unpredicted = 0;
   /** worker から届いた、いちばん新しい編集の状態と、キャレットで打つ字の見本（作った状態の操作の番号） */
   private real: Snapshot;
-  private palette: { seq: number; palette: CaretPalette | null } = { seq: -1, palette: null };
+  private palette: Omit<Extract<FromWorker, { type: "palette" }>, "type"> = { seq: -1, palette: null };
   /** 見本を作った後に、答えの届いた打鍵の送り（見本の、折り返さない幅のうち使った分） */
   private used = 0;
   /** 答えの届いていない打鍵（送った番号と字と、見本の送り）と、それを映した予測（predict.ts） */
@@ -238,7 +238,7 @@ export class SessionClient {
   private unpredictable = 0;
 
   constructor(
-    private readonly link: DocWorker,
+    private readonly link: Pick<DocWorker, "send" | "onSession">,
     first: Snapshot,
   ) {
     this.snapshot = first;
@@ -278,8 +278,8 @@ export class SessionClient {
       this.used = 0;
       if (m.palette) this.outlines.add(m.palette.outlines);
       if (this.typed.length > 0) {
-        if (!this.repredict()) this.dropPrediction();
-        this.changed();
+        if (this.repredict()) this.changed();
+        else this.dropPrediction();
       }
       return;
     }
@@ -486,7 +486,8 @@ export class SessionClient {
   /** 予測をやめて、届いた状態を見せる */
   private dropPrediction(): void {
     this.typed.length = 0;
-    if (!this.prediction) return;
+    // 作り直せず prediction が null になっても、画面の状態には前の予測が残っている。
+    if (!this.prediction && !this.snapshot.predicted) return;
     this.prediction = null;
     this.snapshot = this.real;
     this.changed();
