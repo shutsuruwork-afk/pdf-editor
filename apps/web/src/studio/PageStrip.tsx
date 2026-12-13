@@ -14,18 +14,18 @@ function Mini({page,revision}:{page:number;revision:string}){
     {state==="error"&&<Tool className="folio-mini-retry" onClick={retry} label={page+"ページの縮小表示を再試行"}>再試行</Tool>}
   </>;
 }
-const distance=(n:number,top:number,bottom:number)=>n<top?n-top:n>bottom?n-bottom:0;
 function reveal(root:HTMLElement,child:HTMLElement) {
   const r=root.getBoundingClientRect(),b=child.getBoundingClientRect();
   if(!r.height)return;
   if(b.height+12>r.height)root.scrollTop+=b.top-r.top-4;
-  else root.scrollTop+=distance(b.top-6,r.top,Infinity)+distance(b.bottom+6,-Infinity,r.bottom);
+  else root.scrollTop+=Math.min(0,b.top-6-r.top)+Math.max(0,b.bottom+6-r.bottom);
 }
 
 type StripProps={
   doc:Visible;
   studio:Studio;
   current:number;
+  jumpKey:number;
   disabled:boolean;
   review?:number[];
   selecting:boolean;
@@ -33,7 +33,7 @@ type StripProps={
 
 /** Reserve each page's aspect ratio even when there is no canvas. A fast
  * scroll cannot change the range of the scrollbar or render the entire PDF. */
-export const PageStrip=memo(function PageStrip({doc,studio,current,disabled,review,selecting}:StripProps){
+export const PageStrip=memo(function PageStrip({doc,studio,current,jumpKey,disabled,review,selecting}:StripProps){
   const root=useRef<HTMLElement>(null);
   const {pages,sheet}=doc.layout;
   const [near,keep]=useState<Set<number>>(()=>new Set());
@@ -70,7 +70,7 @@ export const PageStrip=memo(function PageStrip({doc,studio,current,disabled,revi
     const size=new ResizeObserver(go);
     size.observe(el);
     return ()=>size.disconnect();
-  },[current,doc.revision]);
+  },[current,jumpKey,doc.revision]);
   const jump=(page:number,close:boolean)=>{
     if(disabled)return;
     studio.page(page);
@@ -100,7 +100,7 @@ export const PageStrip=memo(function PageStrip({doc,studio,current,disabled,revi
           disabled={disabled} aria-current={current===page?"page":undefined}
           tabIndex={current===page?0:-1}
           onClick={()=>jump(page,true)} onKeyDown={e=>key(e,page)}>
-          <span className="folio-number">{page}</span>
+          <span className="folio-page-no">{page}</span>
           {changed&&<span className="folio-delta">変更</span>}
         </button>
         {cut&&!review&&<Tool className="folio-cut" label={page+"ページの直前の改ページを編集"}

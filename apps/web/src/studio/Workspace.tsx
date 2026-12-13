@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 import { Icon, Mark, Tool, type SymbolName } from "./Icon";
 import { Studio, shown, title, type Kind, type Panel, type View } from "./studio";
 import type { StudioInput } from "./protocol";
@@ -141,8 +142,11 @@ export default function Workspace({initial,leave}:{initial:StudioInput;leave:()=
   const history=()=>{studio.revoke();open("history");};
   const search=()=>{
     if(studio.get().pending)return;
-    studio.drawer("list");
-    requestAnimationFrame(()=>{const box=document.querySelector<HTMLInputElement>("#studio-find");box?.focus();box?.select();});
+    // Keep focus in the initiating gesture. Waiting for the next frame
+    // loses the first key on desktop and won't summon some touch keyboards.
+    flushSync(()=>studio.drawer("list"));
+    const box=document.querySelector<HTMLInputElement>("#studio-find");
+    box?.focus();box?.select();
   };
   useEffect(()=>studio.bind(input.current),[studio]);
   useEffect(()=>{

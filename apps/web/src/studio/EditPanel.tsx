@@ -200,7 +200,7 @@ export function EditPanel({studio,s}:Props) {
   return <form className="folio-form" ref={form} onKeyDown={shortcut} onSubmit={e=>{e.preventDefault();apply(false);}}>
     <fieldset disabled={!!s.busy} className="folio-fields">
       <div className="folio-between"><h2><Icon name={b.kind}/>{title[b.kind]}{!a&&"を追加"}</h2>
-        {a?<details className="folio-id"><summary>識別子</summary><code>{a.id}</code></details>:
+        {a?(pages?.length?<small>{pages[0]}{pages.at(-1)!==pages[0]&&"–"+pages.at(-1)}ページ</small>:null):
           selected?<Tool icon="close" label="追加をやめる" onClick={()=>studio.select(selected)}/>:null}</div>
       {pages?.length && !pages.includes(s.page)?<Tool className="folio-source-page" icon="left"
         onClick={()=>{studio.page(pages[0]!);studio.drawer(null);}}>{pages[0]}ページの編集箇所へ戻る</Tool>:null}
