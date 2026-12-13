@@ -1,3 +1,4 @@
+import { install, leaves } from "./tree";
 import type { PdfDocument } from "../document";
 import { PdfError } from "../errors";
 import { inherited } from "../text/extract";
@@ -26,4 +27,14 @@ export function rotatePages(
       doc.setObject(ref, changed(dict, { Rotate: rotation }));
     }
   });
+}
+
+/** ページ番号（0始まり）を、出力の順に、すべて1回ずつ指定する。 */
+export function reorderPages(
+  doc: PdfDocument, order: readonly number[], options: PageOperationOptions = {},
+): Uint8Array {
+  const source = input(doc, options);
+  if (indices(source.pages, order).size !== source.pages.length) throw new PdfError("expected a permutation of all pages");
+  const pages = leaves(source);
+  return write(doc, options, () => install(source, order.map(i => pages[i]!)));
 }
