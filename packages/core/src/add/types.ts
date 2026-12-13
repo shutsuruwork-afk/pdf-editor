@@ -37,7 +37,20 @@ export interface AddedImage {
   height: number;
 }
 
-export type PageAddition = AddedStroke | AddedText | AddedImage;
+/** 保存後もページの本文とは独立した注釈。付箋の x, y はアイコンの左下。 */
+export type AddedAnnotation = {
+  color?: AddColor;
+  contents?: string;
+  author?: string;
+} & (
+  | { kind: "note"; x: number; y: number; size?: number; contents: string }
+  | { kind: "highlight"; rect: AddBox; opacity?: number }
+  | { kind: "square"; rect: AddBox; width?: number }
+  | { kind: "line"; from: AddPoint; to: AddPoint; width?: number }
+  | { kind: "ink"; paths: readonly (readonly AddPoint[])[]; width?: number }
+);
+
+export type PageAddition = AddedStroke | AddedText | AddedImage | AddedAnnotation;
 
 export interface PageAdditions {
   /** 先頭は 0。 */
