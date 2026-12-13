@@ -1,0 +1,85 @@
+import type { AuthorDraft } from "@pdf-editor/core";
+
+export const examples = {
+  garden: {
+    title:"庭の編集室",
+    paper:{margin:[49,43,48,43],footer:"庭の編集室　　　　　春の展示記録　　　　　　{page} / {pages}"},
+    styles:{
+      body:{font:"body",size:11.8,color:"#193f38",leading:1.75},
+      label:{size:9,font:"bold",color:"#95451d",before:5,after:10},
+      heading1:{font:"serif",size:33,before:2,after:12,color:"#173831"},
+      heading2:{font:"bold",size:15,before:11,after:6},
+      image:{after:14},
+      caption:{size:9.5,color:"#575647",after:14},
+      table:{accent:"#235544",fill:"#f1f4ed",size:10,padding:6},
+    },
+    blocks:[
+      {id:"catalog",kind:"paragraph",style:"label",text:"GARDEN NOTES     /     01                              観察と記録の小さな展示"},
+      {id:"title",kind:"heading",text:"一輪から、春を見つける。"},
+      {id:"botanical",kind:"image",asset:"garden",alt:"春の花と葉を重ねた植物の版画"},
+      {id:"credit",kind:"paragraph",style:"caption",text:"図 1　ひなげしと野の草花　　植物観察ノートより"},
+      {id:"intro",kind:"paragraph",text:"身近な花を一輪、手にとって眺めてみましょう。ちいさな葉の輪郭、光に透ける花びら。散歩の途中で出会った植物を、線と色で記録する展示です。"},
+      {id:"time",kind:"heading",level:2,text:"季節のスケッチ会"},
+      {id:"program",kind:"table",columns:[{id:"when",label:"時間"},{id:"what",label:"内容",weight:2.2},{id:"where",label:"会場"}],
+       rows:[
+        {id:"one",cells:{when:"10:00",what:"庭を歩いて、春の草花を集める",where:"庭園入口"}},
+        {id:"two",cells:{when:"11:00",what:"葉の輪郭を線でたどる",where:"展示室"}},
+        {id:"three",cells:{when:"13:00",what:"表紙に色を重ねて仕上げる",where:"アトリエ"}},
+      ]},
+      {id:"note",kind:"paragraph",style:"caption",text:"道具はこちらで用意します。雨の日はアトリエで観察を行います。"},
+    ],
+  },
+  meeting: {
+    title:"編集会議の議事録",
+    paper:{margin:50,header:"記録　 / 　編集部",footer:"編集会議　　{page} / {pages}"},
+    styles:{
+      body:{color:"#243952",size:11.5,leading:1.6},
+      heading1:{size:26,font:"bold",color:"#213b77",before:6,after:14},
+      heading2:{size:15,font:"bold",color:"#213b77",before:18,after:6},
+      tag:{size:9.5,color:"#415e93",font:"bold",after:15},
+      table:{accent:"#2c4983",fill:"#f1f5fd",padding:7,size:11},
+      callout:{size:12,fill:"#f1f5fd",padding:12,accent:"#2c4983"},
+    },
+    blocks:[
+      {kind:"shape",id:"rule",shape:"line",height:3,fill:"#24467f"},
+      {kind:"heading",id:"title",text:"月例編集会議　議事録"},
+      {kind:"paragraph",id:"date",style:"tag",text:"4月16日（水）　 10:00 - 11:00　　 会場 / 第2会議室"},
+      {kind:"paragraph",id:"purpose",style:"callout",text:"今月の議題　　夏号の企画と、取材日程の確認"},
+      {kind:"heading",level:2,id:"summary",text:"01　決定事項"},
+      {kind:"list",id:"decisions",items:["特集テーマを「水辺の暮らし」に決定。","巻頭の写真は見開きで掲載し、取材地の地図を添える。","次回の会議で本文の初稿を読み合わせる。"]},
+      {kind:"heading",level:2,id:"todo",text:"02　次回までの作業"},
+      {kind:"table",id:"tasks",columns:[{id:"what",label:"作業",weight:2},{id:"who",label:"担当"},{id:"deadline",label:"期限"}],
+       rows:[{id:"r1",cells:{what:"取材候補の連絡先を整理",who:"編集",deadline:"4月18日"}},
+         {id:"r2",cells:{what:"見開きの仮組みを共有",who:"デザイン",deadline:"4月24日"}},
+         {id:"r3",cells:{what:"初稿と写真を提出",who:"執筆",deadline:"5月7日"}}]},
+      {kind:"heading",level:2,id:"next",text:"03　次の予定"},
+      {kind:"paragraph",id:"next-time",text:"5月14日（水）10時から。候補写真を各自3点持ち寄ること。"},
+    ],
+  },
+  study:{
+    title:"観測レポート", paper:{margin:50,footer:"観測レポート　　{page} / {pages}"},
+    styles:{
+      body:{size:11.3,leading:1.65,color:"#25292c"},
+      tag:{size:10,color:"#903c23",font:"bold"},
+      heading1:{font:"serif",size:26,color:"#2b2a2a",before:8,after:17},
+      heading2:{font:"bold",size:15,color:"#903c23",before:15,after:6},
+      equation:{fill:"#f6f3ed",size:17,padding:14,before:5,after:12},
+      table:{accent:"#453f37",fill:"#f5f2ec",padding:6},
+    },
+    blocks:[
+      {id:"series",kind:"paragraph",style:"tag",text:"FIELD STUDY     /     03　　　 町の緑を調べる"},
+      {id:"title",kind:"heading",text:"木陰では、どれくらい涼しいか"},
+      {id:"rule",kind:"shape",shape:"line",height:1,fill:"#aa5334"},
+      {id:"methods",kind:"heading",level:2,text:"1　観測の方法"},
+      {id:"conditions",kind:"paragraph",text:"公園の木陰と日向で、地上1.5 mの気温を同時に測った。時刻ごとに2地点の値を記録し、それぞれの平均を比べる。以下の数値は説明のための架空の例である。"},
+      {id:"table",kind:"table",columns:[{id:"t",label:"時刻"},{id:"a",label:"木陰（℃）"},{id:"b",label:"日向（℃）"}],
+        rows:[{id:"one",cells:{t:"12:00",a:"25.6",b:"27.0"}},{id:"two",cells:{t:"13:00",a:"26.0",b:"27.8"}},{id:"three",cells:{t:"14:00",a:"25.8",b:"27.4"}}]},
+      {id:"result",kind:"heading",level:2,text:"2　平均値の計算"},
+      {id:"definition",kind:"paragraph",text:"3回の観測値を x で表すと、平均値は次の式で求められる。"},
+      {id:"mean",kind:"equation",latex:"x = \\frac{x_1 + x_2 + x_3}{3}"},
+      {id:"note",kind:"paragraph",text:"木陰の平均気温は25.8℃、日向は27.4℃で、差は1.6℃だった。この観察だけで他の天候や場所に同じ傾向があるとは言えない。"},
+    ],
+  },
+} satisfies Record<string,AuthorDraft>;
+
+export type Example = keyof typeof examples;

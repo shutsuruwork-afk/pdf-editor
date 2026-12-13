@@ -1,6 +1,6 @@
 /// <reference lib="webworker" />
 import {
-  AuthorSession, type AuthorBatch, type AuthorResult, type AuthorDraft,
+  AuthorSession, authorRoleStyle, type AuthorBatch, type AuthorResult, type AuthorDraft,
 } from "@pdf-editor/core";
 import { problem, toIssue, type Candidate, type Command, type Response, type Snapshot, type StudioInput } from "./protocol";
 import { studioFonts } from "./fonts";
@@ -47,7 +47,8 @@ async function start(input: StudioInput): Promise<Snapshot> {
       try { draft = JSON.parse(await input.file.text()); }
       catch { throw problem("原稿 JSON を読めません。", "input", "UTF-8 の文書原稿を選んでください。"); }
     } else draft = input.draft;
-    result = AuthorSession.create(draft, assets);
+    const pictures = input.kind === "paper" && input.art ? {images:{garden:new Uint8Array(await input.art.arrayBuffer())}} : {};
+    result = AuthorSession.create(draft, { ...assets, ...pictures });
   }
   const next = value(result);
   const snapshot = read(next);
@@ -56,8 +57,11 @@ async function start(input: StudioInput): Promise<Snapshot> {
   return snapshot;
 }
 
-function read(s: AuthorSession): Snapshot {
-  return { ...s.inspect(), model: s.model(), pdf: s.save(), canUndo: s.canUndo, canRedo: s.canRedo };
+function read(s: AuthorSession, ready?: {pdf:Uint8Array}): Snapshot {
+  const model = s.model();
+  const roles = Object.fromEntries(["heading1","heading2","heading3","paragraph","list","table","image",
+    "shape","equation","contents"].map(role => [role,authorRoleStyle(model, role)]));
+  return { ...s.inspect(), model, roles, pdf: ready?.pdf ?? s.save(), canUndo: s.canUndo, canRedo: s.canRedo };
 }
 function stale(): never {
   throw problem("開いている版と合いません。", "stale", "今の文書をもとに、もう一度提案してください。");
@@ -97,12 +101,12 @@ async function handle(msg: Command): Promise<unknown> {
       if (result.revision !== entry.revision) throw problem("下見と異なる版を受け取りました。", "revision");
       pending = undefined;
       current = entry.work;
-      return { ...result, model: current.model(), canUndo: current.canUndo, canRedo: current.canRedo };
+      return read(current,result);
     }
     case "history": {
       pending = undefined;
       const p = value(s[msg.body.direction](s.revision));
-      return { ...p, model: s.model(), canUndo: s.canUndo, canRedo: s.canRedo };
+      return read(s,p);
     }
     case "verify": return value(s.verify());
     case "export":

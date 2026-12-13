@@ -1,3 +1,5 @@
+import { Entrance, StudioDoor } from "./studio/Door";
+import type { StudioInput } from "./studio/protocol";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { DocWorker, type SessionClient } from "./edit/client";
 import { PageOverlay } from "./edit/PageOverlay";
@@ -15,6 +17,8 @@ type Opened = { worker: DocWorker; info: DocInfo; password: string; id: number; 
 let opens = 0;
 
 export function App() {
+  const [studio, setStudio] = useState<StudioInput | null>(null);
+  const inputs = useRef(new WeakMap<DocWorker,File>());
   const [file, setFile] = useState<Loaded | null>(null);
   const [opened, setOpened] = useState<Opened | null>(null);
   const [password, setPassword] = useState("");
@@ -41,6 +45,7 @@ export function App() {
     setOpened(null);
     current.current?.terminate();
     const worker = new DocWorker();
+    inputs.current.set(worker, f);
     current.current = worker;
     try {
       const info = await worker.load(data);
@@ -78,6 +83,15 @@ export function App() {
     setFile({ ...file, info });
     setOpened({ worker: file.worker, info, password, id: ++opens, source: source.current });
   }
+
+  const fromFile = file && "info" in file && file.info.authorSource ? inputs.current.get(file.worker) : undefined;
+  useEffect(() => {
+    if (fromFile && file && "worker" in file) file.worker.terminate();
+  }, [fromFile, file]);
+  if (studio || fromFile) return <StudioDoor input={studio ?? { kind:"pdf", file:fromFile! }}
+    onClose={() => { current.current?.terminate(); current.current=null; setStudio(null); setOpened(null); setFile(null); }} />;
+  if (!file) return <Entrance start={setStudio} choose={() => void choose()} drop={f => void load(f,null)}
+    picker={<input ref={input} type="file" accept="application/pdf" onChange={onChange} hidden />} />;
 
   return (
     <div className="app">
