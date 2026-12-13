@@ -1,4 +1,4 @@
-import type { AuthorIssue, AuthorModel, AuthorOperation } from "./types";
+import type { AuthorIssue, AuthorModel, AuthorOperation, AuthorMatch } from "./types";
 import { copy, id, keys, need, text } from "./validate";
 
 type Field = "text" | "hidden" | "formula" | "folio";
@@ -49,14 +49,29 @@ function walk(m: AuthorModel, visit: Visit, scope?: string): void {
   }
 }
 
-export function matches(model: AuthorModel, query: string): Set<string> {
-  // A lookup must not modify the live session, including the spelling of a number.
-  const ids=new Set<string>();
-  walk(copy(model),(owner,_kind,s)=>{
-    if (s.includes(query)) ids.add(owner);
+export function matches(model: AuthorModel, query: string): Map<string,AuthorMatch> {
+  // Search and replace traverse exactly the same fields, so a hit in a cell,
+  // hidden label or folio can be distinguished before overwriting it.
+  text(query,8192);
+  const hits=new Map<string,AuthorMatch>();
+  walk(copy(model),(id,field,s,key)=>{
+    let offset=s.indexOf(query);
+    if (offset<0) return s;
+    let hit=hits.get(id);
+    if (!hit) {
+      const end=offset+query.length;
+      const left=s.slice(Math.max(0,offset-12),offset).replace(/^[\uDC00-\uDFFF]/u,"");
+      const right=s.slice(end,end+34).replace(/[\uD800-\uDBFF]$/u,"");
+      const pattern=field==="folio" ? (id==="@header"?model.paper?.header:model.paper?.footer) : undefined;
+      const start=pattern?.split(token).slice(0,Number(key)).join("").length ?? 0;
+      hit={id,field,key,count:0,offset:start+offset,length:query.length,
+        left:(offset>left.length?"…":"")+left,right:right+(s.length>end+right.length?"…":"")};
+      hits.set(id,hit);
+    }
+    while (offset>=0) { hit.count++; offset=s.indexOf(query,offset+query.length); }
     return s;
   });
-  return ids;
+  return hits;
 }
 
 export function replace(m: AuthorModel, op: Extract<AuthorOperation,{op:"replace"}>): void {
