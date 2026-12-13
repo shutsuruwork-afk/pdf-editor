@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { PdfDict, PdfDocument, PdfError, PdfName, PdfRef, PdfStream, type PdfObject, deletePages, latin1, reorderPages, rotatePages } from "../src";
+import { PdfDict, PdfDocument, PdfError, PdfName, PdfRef, PdfStream, type PdfObject, deletePages, latin1, reorderPages, rotatePages, splitPdf } from "../src";
 import { PdfBuilder, enc } from "./helpers/build";
 
 function sample(more = "", tail?: (b: PdfBuilder) => void): PdfDocument {
@@ -219,5 +219,31 @@ describe("deletePages", () => {
   it("rejects bad indices or deletion of every page, and rewrites even a no-op", () => {
     for (const bad of [[1, 1], [0, 2, 1], [3]]) expect(() => deletePages(sample(), bad)).toThrow(PdfError);
     expect(ink(reopened(deletePages(sample(), [])))).toEqual(["first", "middle", "last"]);
+  });
+});
+
+describe("splitPdf", () => {
+  it("returns independent files in caller order, even when ranges overlap", () => {
+    const doc = linked();
+    const before = doc.changeMark();
+    const out = splitPdf(doc, [{ first: 1, last: 2 }, { first: 0, last: 1 }, { first: 2, last: 2 }]).map(reopened);
+    expect(out.map(ink)).toEqual([["middle", "last"], ["first", "middle"], ["last"]]);
+    const fieldKids = out.slice(0, 2).map(d => {
+      const form = D(d, d.catalog!.get("AcroForm"));
+      return D(d, A(d, form.get("Fields"))[0]).get("Kids");
+    });
+    expect(fieldKids).toEqual([[new PdfRef(21, 0)], [new PdfRef(16, 0), new PdfRef(21, 0)]]);
+    expect(out[2]!.catalog!.get("AcroForm")).toBeUndefined();
+    expect(out[2]!.catalog!.get("StructTreeRoot")).toBeUndefined();
+    expect(doc.changeMark()).toEqual(before);
+  });
+
+  it("checks every range before starting to write", () => {
+    const doc = sample();
+    expect(() => splitPdf(doc, [])).toThrow(PdfError);
+    for (const bad of [{ first: 1, last: 0 }, { first: -1, last: 1 }, { first: 0, last: 3 }, { first: 1.1, last: 2 }]) {
+      expect(() => splitPdf(doc, [{ first: 0, last: 0 }, bad])).toThrow(PdfError);
+    }
+    expect(doc.hasChanges).toBe(false);
   });
 });
