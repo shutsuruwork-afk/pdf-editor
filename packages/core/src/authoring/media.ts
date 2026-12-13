@@ -96,6 +96,23 @@ export function library(assets: AuthorAssets, previous?: { doc: PdfDocument; ind
   return { fonts, pictures };
 }
 
+/** A separate, bounded table for a not-yet-accepted edit. Only retain assets
+ * reachable from the current document or one of its possible undo/redo states.
+ * No file names or original image bytes need to be persisted outside this tab. */
+export function withPictures(lib: Library, inputs: NonNullable<AuthorAssets["images"]>, keep: Set<string>): Library {
+  const pictures = new Map([...lib.pictures].filter(([name]) => keep.has(name)));
+  const additions = library({images: inputs});
+  for (const [name, image] of additions.pictures) {
+    need(!pictures.has(name), "同名の画像が履歴にあります。", "duplicate", "別の画像名を使ってください。");
+    pictures.set(name, image);
+  }
+  let budget = maxBytes;
+  for (const font of lib.fonts.values()) budget -= font.length;
+  for (const image of pictures.values()) budget -= image.samples.length + (image.alpha?.length ?? 0);
+  need(budget >= 0 && pictures.size <= 512, "画像と履歴が大きすぎます。", "limit", "編集用PDFを保存して開き直してください。");
+  return { fonts: lib.fonts, pictures };
+}
+
 /** §8.9, §11.6.5. Recreate a closed Image XObject from pixels, never graft an
  * arbitrary object graph or untrusted dictionary from the input document. */
 export function paintAsset(doc: PdfDocument, p: Raster, cache: ImageCache): void {
