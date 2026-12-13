@@ -45,6 +45,17 @@ export function leaves({ doc, catalog, pages }: Input): Leaf[] {
   });
 }
 
+/** 必須の用紙が壊れている場合は、編集時と同じく切り抜き範囲、次いで US Letter を使う。 */
+function paper(doc: PdfDocument, page: PdfDict): PdfObject | undefined {
+  for (const key of ["MediaBox", "CropBox"]) {
+    const raw = inherited(doc, page, key);
+    const box = array(doc, raw);
+    if (box.length < 4 || !box.slice(0, 4).every(v => typeof doc.resolve(v) === "number")) continue;
+    return key === "MediaBox" ? undefined : raw;
+  }
+  return [0, 0, 612, 792];
+}
+
 /**
  * 既存のページ自体の参照はそのまま。ページを指すリンク・注釈・しおりも一緒に動く。
  * 親を替える前に、親から引き継いだ4つの属性を葉の側で確定する（§7.7.3.4）。
@@ -62,6 +73,8 @@ export function install({ doc, root, catalog, reserve }: Input, order: readonly 
       const value = inherited(doc, page, key);
       if (value !== undefined) leaf.map.set(key, value);
     }
+    const fallback = paper(doc, page);
+    if (fallback) leaf.map.set("MediaBox", fallback);
     doc.setObject(ref, leaf);
     if (labeled && (label || i === 0 || order[i - 1]?.label)) {
       nums.push(i, label ?? changed(new PdfDict(), { S: new PdfName("D"), St: i + 1 }));
@@ -81,10 +94,18 @@ export function sameOrder(source: Input, options: PageOperationOptions, apply?: 
   return write(doc, options, () => {
     apply?.();
     const top = catalog.get("Pages");
-    if (top instanceof PdfRef && pages.some(page => page.ref.num === top.num)) {
+    if ((top instanceof PdfRef && pages.some(page => page.ref.num === top.num)) ||
+        dict(doc, dict(doc, top)?.get("Kids"))) {
       // 回転済みなら、変更後の向きのほうを採る。
       install(source, leaves(source).map(page => ({ ...page, dict: dict(doc, page.ref)! })));
-    } else if (name(doc, catalog.get("Type")) !== "Catalog") {
+      return;
+    }
+    for (const { ref } of pages) {
+      const page = dict(doc, ref)!;
+      const fallback = paper(doc, page);
+      if (fallback) doc.setObject(ref, changed(page, { MediaBox: fallback }));
+    }
+    if (name(doc, catalog.get("Type")) !== "Catalog") {
       doc.setObject(root, changed(catalog, { Type: new PdfName("Catalog") }));
     }
   });

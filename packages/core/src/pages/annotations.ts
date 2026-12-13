@@ -20,6 +20,9 @@ export function fields(plan: Projection, nav: Navigation): PdfObject | undefined
     for (const item of items) {
       const field = dict(doc, item);
       if (!field || seen.has(field) || plan.dropped.has(field)) continue;
+      // 壊れた /Fields にページや中間節が混ざっても、欄としてその /Parent・/Kids を書き換えない。
+      if (field === catalog || field === form || plan.kept.has(field) ||
+          name(doc, field.get("Type")) === "Pages" || name(doc, field.get("Type")) === "Page") continue;
       seen.add(field);
       const owner = plan.owner.get(field);
       const kids = array(doc, field.get("Kids"));
@@ -28,10 +31,11 @@ export function fields(plan: Projection, nav: Navigation): PdfObject | undefined
         plan.remove(item, field);
         continue;
       }
+      const target = dict(doc, field.get("P"));
       const value = changed(nav.links(field), {
         Parent: parent instanceof PdfRef ? parent : undefined,
         Kids: children.length ? children : undefined,
-        P: owner?.ref ?? (plan.gone(field.get("P")) ? undefined : field.get("P")),
+        P: owner?.ref ?? (target && plan.kept.get(target)?.ref),
       });
       alive.add(field);
       result.push(plan.replace(item, value));
