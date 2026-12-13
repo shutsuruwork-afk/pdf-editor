@@ -1,12 +1,13 @@
 import type { PdfDocument } from "../document";
 import { PdfError } from "../errors";
-import { PdfDict } from "../objects";
+import { PdfDict, type PdfRef } from "../objects";
+import { addAnnotation, attach, isAnnotation } from "./annotation";
 import { fits, overlay, visible } from "./page";
 import { checkDocument } from "./permissions";
 import { CannotAdd, check, strokes, type Painted } from "./primitives";
 import { imageMark, type ImageCache } from "./image";
 import { fontsFor, textMark } from "./text";
-import type { AddedArea, AdditionOutput, AdditionResult, PageAddition, PageAdditions } from "./types";
+import type { AddedArea, AdditionFailure, AdditionOutput, AdditionResult, PageAddition, PageAdditions } from "./types";
 
 export type * from "./types";
 
@@ -29,7 +30,13 @@ function apply(doc: PdfDocument, requests: readonly PageAdditions[]): AddedArea[
     for (const item of items) group.push(item);
   }
   check(groups.size, "書き足すページがありません。");
-  check(doc.mayModify, "本文の変更が許可されていません。", "permission");
+  // 暗号化辞書の許可は本文（ビット 4）と注釈（ビット 6）が別。混在時は双方が必要。
+  for (const items of groups.values()) {
+    for (const item of items) {
+      if (isAnnotation(item)) check(!doc.security || doc.security.allows(6), "注釈の変更が許可されていません。", "permission");
+      else check(doc.mayModify, "本文の変更が許可されていません。", "permission");
+    }
+  }
   const fonts = fontsFor(doc, groups.values());
   const images: ImageCache = new Map();
   const areas: AddedArea[] = [];
@@ -39,19 +46,23 @@ function apply(doc: PdfDocument, requests: readonly PageAdditions[]): AddedArea[
     const updated = new PdfDict(new Map(dict.map));
     const bounds = visible(doc, dict);
     const marks: Painted[] = [];
+    const annotations: PdfRef[] = [];
     for (const item of items) {
-      const entry = paint(doc, item, fonts, images);
-      check(fits(entry.mark.bounds, bounds), "書き足しがページの表示範囲に収まりません。", "bounds");
-      areas.push({ page, kind: entry.kind, bounds: entry.mark.bounds });
-      marks.push(entry);
+      const entry = isAnnotation(item) ? addAnnotation(doc, ref, item) : paint(doc, item, fonts, images);
+      const area = "mark" in entry ? entry.mark.bounds : entry.bounds;
+      check(fits(area, bounds), "書き足しがページの表示範囲に収まりません。", "bounds");
+      areas.push({ page, kind: item.kind, bounds: area });
+      if ("ref" in entry) annotations.push(entry.ref);
+      else marks.push(entry);
     }
-    overlay(doc, updated, marks);
+    if (marks.length) overlay(doc, updated, marks);
+    if (annotations.length) attach(doc, updated, annotations);
     doc.setObject(ref, updated);
   }
   return areas;
 }
 
-function failure(e: unknown, saving: boolean): import("./types").AdditionFailure {
+function failure(e: unknown, saving: boolean): AdditionFailure {
   if (e instanceof CannotAdd) return { ok: false, reason: e.reason, message: e.message };
   if (e instanceof PdfError) return { ok: false, reason: saving ? "rewrite" : "content", message: e.message };
   throw e;
