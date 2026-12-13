@@ -1,6 +1,6 @@
 import { matches } from "./fields";
 import { inspectFrames } from "./layout";
-import { library, type Library } from "./media";
+import { library, withPictures, type Library } from "./media";
 import { edited, initialize, lookup, type State } from "./model";
 import { blank, compile, restore, type Compiled } from "./pdf";
 import { prepare } from "./type";
@@ -110,6 +110,26 @@ export class AuthorSession {
       const {current,lib}=restore(pdf,assets);
       return new AuthorSession(current,lib);
     });
+  }
+
+  /** Stage a local pick for a proposal. Dropping the returned session cancels
+   * the pick. A successful apply on this branch continues the same history. */
+  withImages(base: string, images: NonNullable<AuthorAssets["images"]>): AuthorResult<AuthorSession> {
+    return attempt(() => {
+      this.same(base);
+      const keep = new Set<string>();
+      for (const {state} of [this.current, ...this.past, ...this.future]) {
+        for (const b of state.model.blocks) if (b.kind === "image") keep.add(b.asset);
+      }
+      const fork = new AuthorSession(this.current, withPictures(this.lib, images, keep));
+      fork.past.push(...this.past);
+      fork.future.push(...this.future);
+      return fork;
+    });
+  }
+  /** Detailed comparison (including non-drawn fields), before any consent. */
+  previewModel(batch: AuthorBatch): AuthorResult<AuthorModel> {
+    return attempt(() => copy(this.propose(batch).next.state.model));
   }
 
   get revision(): string { return this.current.revision; }
