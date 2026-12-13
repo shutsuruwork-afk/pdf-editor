@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { expect, test } from "vitest";
 import { auditRemovedText, deflate, DocumentEditor, latin1, lineText, pageContent, PdfDict, PdfDocument, PdfName, PdfRef, PdfStream, PdfString, rewriteAfterRemoval, TextExtractor } from "../src";
 import { enc, PdfBuilder } from "./helpers/build";
+import { empty, font, simple as glyph, square } from "./helpers/truetype";
 
 const deleted = [{ text: "Secret-Zephyr", page: 0 }];
 
@@ -104,6 +105,7 @@ test("しおりは行き先を保ち、構造は代替文字だけ取り除き�
 
 function picture(commands: string | string[], options: {
   catalog?: string;
+  font?: string;
   page?: string;
   resources?: string;
   objects?: (b: PdfBuilder) => void;
@@ -115,7 +117,7 @@ function picture(commands: string | string[], options: {
     .obj(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
     .obj(3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 144] /Resources << /Font << /F 4 0 R >> " +
       (options.resources ?? "") + " >> /Contents [" + contents + "] " + (options.page ?? "") + " >>")
-    .obj(4, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>");
+    .obj(4, options.font ?? "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>");
   streams.forEach((part, i) => b.stream(5 + i, "", enc(part)));
   options.objects?.(b);
   b.xrefTable("<< /Size " + (Math.max(...b.offsets.keys()) + 1) + " /Root 1 0 R >>");
@@ -372,4 +374,79 @@ test.each(["rc4-40-user", "aes-128-user", "aes-256-user"])("%s：書き直した
   expect(text(next)).toBe("Hello, encrypted world");
   expect((next.resolve(info) as PdfDict).get("Title")).toBeUndefined();
   expect((doc.resolve(info) as PdfDict).get("Title")).toBeDefined();
+});
+
+test("型の指定を省いた縮小画像も、編集したページのものだけを無効にする", () => {
+  const b = new PdfBuilder()
+    .obj(1, "<< /Type /Catalog /Pages 2 0 R >>")
+    .obj(2, "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 100 100] >>")
+    .obj(3, "<< /Type /Page /Parent 2 0 R /Thumb 5 0 R >>")
+    .obj(4, "<< /Type /Page /Parent 2 0 R /Thumb 6 0 R >>");
+  for (const id of [5, 6]) b.stream(id, "/Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray", enc("p"));
+  b.xrefTable("<< /Size 7 /Root 1 0 R >>");
+  const doc = PdfDocument.load(b.bytes());
+  const out = rewriteAfterRemoval(doc, deleted, { includeReviewCopy: true });
+  if (out.status !== "review") throw new Error();
+  expect(out.audit.unverified).toContainEqual({ area: "thumbnail", page: 1, object: 4, reason: "uninspected" });
+  const saved = PdfDocument.load(out.reviewCopy!);
+  expect(saved.reachableObjects().has(5)).toBe(false);
+  expect(saved.getPages()[1]!.dict.get("Thumb")).toEqual(new PdfRef(6, 0));
+  expect(saved.reachableObjects().has(6)).toBe(true);
+});
+
+test("木を読めるところまで読んだ結果を、全ページ確認済みと扱わない", () => {
+  const b = new PdfBuilder()
+    .obj(1, "<< /Type /Catalog /Pages 2 0 R >>")
+    .obj(2, "<< /Type /Pages /Kids [3 0 R 2 0 R] /Count 1 >>")
+    .obj(3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>");
+  b.xrefTable("<< /Size 4 /Root 1 0 R >>");
+  const doc = PdfDocument.load(b.bytes());
+  expect(doc.getPages()).toHaveLength(1);
+  expect(auditRemovedText(doc, deleted).unverified).toContainEqual({ area: "document", reason: "unreadable" });
+  expect(() => rewriteAfterRemoval(doc, deleted)).toThrow();
+});
+
+test("命令の後に残る文字・未知の命令・余分な引数は、表示側が無視しても未確認", () => {
+  for (const op of ["(Secret-Zephyr)", "(Secret-Zephyr) bogus", "(Hello) (Secret-Zephyr) Tj"]) {
+    const doc = picture("BT /F 12 Tf (Visible) Tj ET " + op);
+    const out = rewriteAfterRemoval(doc, deleted);
+    expect(out.status).toBe("review");
+    expect(out.audit.scope).toBe("specified-text");
+    expect(out.audit.unverified.some(i => i.area === "text")).toBe(true);
+    expect(out).not.toHaveProperty("bytes");
+  }
+});
+
+test("独自の辞書や不明な符号化の疑いを報告するが、報告に元のキーや文字列を漏らさない", () => {
+  const doc = simple("/Title (Secret-Zephyr)", "/Secret-Zephyr true /Private <fffed879c65b>");
+  const out = rewriteAfterRemoval(doc, [...deleted, { text: "秘密", page: 0 }]);
+  expect(out.status).toBe("review");
+  expect(JSON.stringify(out)).not.toContain("Secret-Zephyr");
+  expect(out.audit.unverified.map(x => x.target)).toEqual(expect.arrayContaining([0, 1]));
+});
+
+test("表示・印刷専用の書体では OCR 層の命令も書き直さない", () => {
+  const os2 = new Array<number>(78).fill(0);
+  os2[9] = 4;
+  const program = font({ glyphs: [empty, glyph([square(0, 0, 500, 700)]), glyph([square(0, 0, 450, 700)])],
+    advances: [500, 600, 600], cmap: [[3, 1, { 65: 1, 66: 2 }]], extra: { "OS/2": os2 } });
+  const doc = picture("BT /F 12 Tf 3 Tr (ABBA) Tj ET", {
+    font: "<< /Type /Font /Subtype /TrueType /BaseFont /Sample /FirstChar 65 /LastChar 66 " +
+      "/Widths [600 600] /Encoding /WinAnsiEncoding /FontDescriptor 6 0 R >>",
+    objects: b => b.obj(6, "<< /Type /FontDescriptor /FontName /Sample /Flags 32 /FontBBox [0 0 1000 1000] " +
+        "/ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 /FontFile2 7 0 R >>")
+      .stream(7, "", program),
+  });
+  const out = rewriteAfterRemoval(doc, [{ text: "ABBA", page: 0 }]);
+  expect(out.status).toBe("review");
+  expect(out.removed).toHaveLength(0);
+  expect(out.audit.unverified.map(i => i.reason)).toContain("permission");
+});
+
+test("同じ TJ でも数欄分離れている字の組は、1語として消さない", () => {
+  const doc = picture("BT /F 12 Tf 10 70 Td 3 Tr [(Secret-) -5000 (Zephyr)] TJ ET");
+  const out = rewriteAfterRemoval(doc, deleted);
+  expect(out.status).toBe("review");
+  expect(out.removed).toHaveLength(0);
+  expect(out.audit.unverified).toContainEqual({ reason: "uncertain-text", area: "text", page: 0, target: 0 });
 });

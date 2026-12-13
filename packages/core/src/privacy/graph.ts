@@ -24,6 +24,7 @@ export function array(doc: PdfDocument, raw: PdfObject | undefined): PdfObject[]
 export class Scan {
   readonly pages: readonly PageEntry[];
   readonly terms: Terms;
+  readonly invalidTree: boolean;
   readonly report: Findings;
   readonly objects = new Map<number, { ref: PdfRef; value: PdfObject }>();
   readonly readStrings = new Set<PdfString>();
@@ -31,7 +32,9 @@ export class Scan {
   readonly readStreams = new Set<PdfStream>();
   readonly touchedPages = new Map<number, Set<number>>();
   knockout = false;
+  scripted = false;
   private readonly owner = new WeakMap<object, PdfRef>();
+  private readonly ambiguous = new WeakSet<object>();
   private readonly uses = new Map<number, number>();
   private readonly changes = new Map<PdfDict, Map<string, PdfObject | undefined>>();
   private readonly data = new Map<PdfStream, { bytes: Uint8Array; compress: boolean }>();
@@ -42,6 +45,7 @@ export class Scan {
     if (doc.isEncrypted && !doc.security?.hasKey) throw new PdfError("authentication is required to check removed text");
     this.pages = doc.getPages();
     if (!this.pages.length || !doc.catalog) throw new PdfError("cannot audit a document without a page tree");
+    this.invalidTree = !validTree(doc, this.pages);
     this.terms = new Terms(removed, this.pages.length);
     this.report = new Findings(this.pages.length);
     for (const [num, gen] of doc.reachableObjects()) {
@@ -51,10 +55,11 @@ export class Scan {
       this.index(value, ref);
     }
     this.index(doc.trailer);
-    if (doc.catalog.get("Perms")) this.signed = true;
+    const perms = dictionary(doc, doc.catalog.get("Perms"));
+    if (perms && ["DocMDP", "UR", "UR3"].some(k => perms.get(k) != null)) this.signed = true;
     if (this.signed) this.report.add("signature", { area: "document" });
     if (!doc.mayModify) this.report.add("permission", { area: "document" });
-    if (doc.recovered || this.pages.some(p => !p.ref)) this.report.add("unreadable", { area: "document" });
+    if (doc.recovered || this.invalidTree) this.report.add("unreadable", { area: "document" });
   }
 
   // 探索を間接オブジェクトの境界で止める。循環・同じ辞書を共有する親子があっても一度だけ読む。
@@ -67,13 +72,17 @@ export class Scan {
         this.uses.set(item.num, (this.uses.get(item.num) ?? 0) + 1);
         continue;
       }
-      if (ref) this.owner.set(item, ref);
+      if (ref) {
+        if (this.owner.has(item)) this.ambiguous.add(item);
+        this.owner.set(item, ref);
+      }
       if (item instanceof PdfDict) {
         if (item.get("Metadata") !== undefined) {
           const stream = this.doc.resolve(item.get("Metadata"));
           if (stream instanceof PdfStream) this.metadata.add(stream);
           else this.report.add("unreadable", { area: "metadata", object: ref?.num });
         }
+        if (item.get("JS") || name(this.doc, item.get("S")) === "JavaScript") this.scripted = true;
         if (this.doc.resolve(item.get("K")) === true) this.knockout = true;
         if (item.get("ByteRange") !== undefined || name(this.doc, item.get("Type")) === "Sig" ||
             (name(this.doc, item.get("FT")) === "Sig" && item.get("V") != null)) this.signed = true;
@@ -90,13 +99,14 @@ export class Scan {
 
   shared(value: object): boolean {
     const ref = this.owner.get(value);
-    return !ref || (this.uses.get(ref.num) ?? 0) !== 1;
+    return !ref || this.ambiguous.has(value) || (this.uses.get(ref.num) ?? 0) !== 1;
   }
 
   // 外側がストリームのとき、その辞書だけ差し替えて暗号化済みの raw を新しい平文にしない。
   replace(dict: PdfDict, key: string, value?: PdfObject): boolean {
     const num = this.number(dict);
-    if (num === undefined || this.doc.isEncryptionObject(num) || this.objects.get(num)?.value instanceof PdfStream) return false;
+    if (num === undefined || this.ambiguous.has(dict) || this.doc.isEncryptionObject(num) ||
+        this.objects.get(num)?.value instanceof PdfStream) return false;
     let changes = this.changes.get(dict);
     if (!changes) this.changes.set(dict, changes = new Map());
     changes.set(key, value);
@@ -184,4 +194,31 @@ export class Scan {
       this.doc.setObject(ref, rewrite(value, 0));
     }
   }
+}
+
+// §7.7.3。読めるところだけを返す getPages の振る舞いを「全部調べた」とはしない。
+function validTree(doc: PdfDocument, pages: readonly PageEntry[]): boolean {
+  const root = dictionary(doc, doc.catalog?.get("Pages"));
+  if (!root || doc.resolve(root.get("Count")) !== pages.length) return false;
+  const todo = [root];
+  const seen = new Set<PdfDict>();
+  let index = 0;
+  while (todo.length) {
+    const node = todo.pop()!;
+    if (seen.has(node)) return false;
+    seen.add(node);
+    if (name(doc, node.get("Type")) === "Page") {
+      const entry = pages[index++];
+      if (!entry?.ref || entry.dict !== node) return false;
+      continue;
+    }
+    const children = doc.resolve(node.get("Kids"));
+    if (name(doc, node.get("Type")) !== "Pages" || !Array.isArray(children)) return false;
+    for (let i = children.length - 1; i >= 0; i--) {
+      const child = dictionary(doc, children[i]);
+      if (!child || doc.resolve(child.get("Parent")) !== node) return false;
+      todo.push(child);
+    }
+  }
+  return index === pages.length;
 }

@@ -9,7 +9,7 @@ import { forbidsEditing } from "../font/license";
 import { TextExtractor, type PageText, type TextRun } from "../text/extract";
 import type { Scan } from "./graph";
 import { layers, type Changes } from "./layers";
-import { marked } from "./marked";
+import { accounted, marked } from "./marked";
 
 interface Pending extends Changes {
   readonly page: number;
@@ -21,12 +21,16 @@ export function content(scan: Scan): void {
   const extractor = new TextExtractor(scan.doc);
   const count = new Map<PdfStream, number>();
   const pending: Pending[] = [];
+  let complete = true;
   for (const [page, entry] of scan.pages.entries()) {
     try {
       const text = extractor.page(entry.dict);
       if (text.images.some(image => image.kind === "inline")) scan.report.add("uninspected", { area: "image", page });
       const reliable = text.complete && text.problems.length === 0 && text.executions.every(e => !e.guessed);
-      if (!reliable) scan.report.add("uncertain-text", { area: "text", page });
+      if (!reliable) {
+        complete = false;
+        scan.report.add("uncertain-text", { area: "text", page });
+      }
       const changes: Changes[] = text.executions.map(() => ({ omit: new Set(), sites: [] }));
       const runs = new Map<number, TextRun[]>();
       for (const run of text.runs) {
@@ -63,6 +67,11 @@ export function content(scan: Scan): void {
         if (!streams.length || execution.guessed) continue;
         const ops = parseContent(data);
         const group = runs.get(index) ?? [];
+        if (!accounted(data, ops, group, text.chars)) {
+          complete = false;
+          scan.report.add("uncertain-text", { area: "text", page, object: scan.number(streams[0]!) });
+          continue;
+        }
         const change = changes[index]!;
         const edits = marked(scan, page, execution, data, ops, change, reliable);
         if (!change.sites.length) continue;
@@ -92,7 +101,7 @@ export function content(scan: Scan): void {
   }
   for (const change of pending) {
     const { streams, page, data, sites } = change;
-    if (streams.some(s => count.get(s) !== 1 || !scan.writable(s))) {
+    if (streams.some(s => count.get(s) !== 1 || !scan.writable(s) || (!complete && s.dict.get("Subtype")))) {
       for (const at of sites) scan.report.add("shared", at);
       continue;
     }

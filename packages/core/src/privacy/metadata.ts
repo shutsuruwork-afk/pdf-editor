@@ -16,16 +16,18 @@ const labels = new Map([
 export function metadata(scan: Scan): void {
   for (const stream of scan.metadata) {
     const site = { area: "metadata" as const, object: scan.number(stream) };
-    if (scan.readStreams.has(stream) || name(scan.doc, stream.dict.get("Type")) !== "Metadata" ||
+    const otherUse = scan.readStreams.has(stream);
+    scan.readStreams.add(stream);
+    if (otherUse || name(scan.doc, stream.dict.get("Type")) !== "Metadata" ||
         name(scan.doc, stream.dict.get("Subtype")) !== "XML") {
       scan.report.add("unsupported", site);
       continue;
     }
-    scan.readStreams.add(stream);
     try {
       const notes: string[] = [];
       const bytes = scan.doc.decodeStream(stream, notes);
       if (notes.length) throw new PdfError("unreliable XMP data");
+      if (!bytes.length) continue; // 空のメタデータには元の文はない
       if (bytes.length > 2_000_000) {
         scan.report.add("limit", site);
         continue;
