@@ -25,7 +25,7 @@ annotation-underline.pdf	1	ABCDEE+Calibri	TrueType	P	added	OpenSans[wdth,wght]	5
 arial_unicode_en_cidfont.pdf	1	BAAAAA+ArialUnicodeMS	TrueType	G	added	Arimo[wght]	7.4
 attachment.pdf	1	BAAAAA+Calibri	TrueType	Y	added	SourceSans3[wght]	5.2
 bigboundingbox.pdf	1	SUBSET+CalibriBold	TrueType	Y	added	Carlito-Bold	8.8
-bug1019475_1.pdf	1	PXAAAE+ArialMT	TrueType	X	rejected:only fonts with the Identity encodings are extended
+bug1019475_1.pdf	1	PXAAAE+ArialMT	TrueType	X	added	Arimo[wght]	6.1
 bug1057544.pdf	1	ERGOKS+HelveticaNeue-Light	TrueType	G	added	Roboto[wdth,wght]	10.6
 bug1200096.pdf	1	KVIQXV+Times New Roman	TrueType	Q	added	Tinos-Regular	10.0
 bug1308536.pdf	1	BAFOKE+UltraCondensedSansTwo	CFF	k	rejected:the glyph cannot be added: CFF DICT: DICT: reserved byte N
@@ -81,7 +81,7 @@ highlights.pdf	2	RBFYGC+Helvetica	TrueType	Z	added	Arimo[wght]	10.7
 issue1002.pdf	1	LTHAJE+Adelle-Regular	CFF	8	added	SourceSerif4[opsz,wght]	13.9
 issue10084_reduced.pdf	1	ASJHET+Helvetica	CFF	Q	added	Roboto[wdth,wght]	12.5
 issue10175.pdf	1	EX_CFF_AIG_HelveticaBold	CFF	s	rejected:extending the font would change it: code N would be written with a wid
-issue10519_reduced.pdf	1	JONKYI+Calibri,Bold-OneByteIdentityH	TrueType	B	rejected:only fonts with the Identity encodings are extended
+issue10519_reduced.pdf	1	JONKYI+Calibri,Bold-OneByteIdentityH	TrueType	B	added	Carlito-Bold	7.5
 issue10529.pdf	1	FNJGNT+SourceSansPro-Regular	CFF	M	added	SourceSans3[wght]	1.4
 issue10640.pdf	1	KUEKMM+OpenSans	Type1	I	added	from the same typeface
 issue10900.pdf	1	BHFBVG+ArialMT	TrueType	K	added	Arimo[wght]	8.9
@@ -90,7 +90,7 @@ issue11045.pdf	1	ZHNKXM+CMTI12	Type1	P	added	cmu-serif-500-italic	2.1
 issue11473.pdf	1	NVAGUW+CMR10	Type1	2	added	cmu-serif-500-roman	0.3
 issue11477_reduced.pdf	1	RBSQRS+URWPalladioL-Bold	Type1	v	added	SourceSerif4[opsz,wght]	14.1
 issue11718_reduced.pdf	1	ZQIDRK+CMR9	CFF	7	added	cmu-serif-500-roman	1.2
-issue11768_reduced.pdf	1	IPOJEB+MTOc3m-UniJIS-UTF8-H	TrueType	X	rejected:only fonts with the Identity encodings are extended
+issue11768_reduced.pdf	1	IPOJEB+MTOc3m-UniJIS-UTF8-H	TrueType	X	added	NotoSansMono[wdth,wght]	18.4
 issue11913.pdf	1	VerdanaRegular	TrueType	X	added	Roboto[wdth,wght]	9.4
 issue12120_reduced.pdf	1	Arial,Bold	TrueType	w	added	Barlow-Bold	11.7
 issue12337.pdf	1	RRLDLB+CMTT9	Type1	Y	added	cmu-typewriter-text-500-roman	2.3
@@ -99,7 +99,7 @@ issue1249.pdf	1	FAAABC+ArialMT	TrueType	U	rejected:the glyph cannot be added: Tr
 issue13107_reduced.pdf	1	AAAAAA+DejaVuSans	TrueType	q	added	OpenSans[wdth,wght]	10.0
 issue13201.pdf	1	CAAAAA+TimesNewRomanPSMT	TrueType	K	added	Tinos-Regular	10.8
 issue13211.pdf	1	OSEUJZ+MYR-CmPrasanmit	TrueType	G	added	DidactGothic-Regular	20.4
-issue13242.pdf	1	RDIVQV+Calibri	TrueType	P	rejected:only fonts with the Identity encodings are extended
+issue13242.pdf	1	RDIVQV+Calibri	TrueType	P	added	Carlito-Regular	6.3
 issue1350.pdf	1		TrueType	H	added	Arimo[wght]	7.0
 issue14048.pdf	1	AQUJKF+Times-Roman	CFF	j	added	Tinos-Regular	9.4
 issue14117.pdf	1	QIJLAK+Calibri	TrueType	Q	added	OpenSans[wdth,wght]	6.6
@@ -127,7 +127,7 @@ issue17492.pdf	1	BAAAAA+Arial-BoldMT	TrueType	y	added	Roboto[wdth,wght]	8.8
 issue17730.pdf	1	RXZZEC+Arial-BoldMT	TrueType	8	added	Roboto[wdth,wght]	8.2
 issue17846.pdf	1	BSPAGB+MinionPro-Regular	CFF	1	added	SourceSerif4[opsz,wght]	8.8
 issue18036.pdf	1	DEVEXP+Arial	TrueType	K	added	Arimo[wght]	7.0
-issue18117.pdf	1	AAAAAA+SourceHanSansTC-Regular	TrueType	D	rejected:only fonts with the Identity encodings are extended
+issue18117.pdf	1	AAAAAA+SourceHanSansTC-Regular	TrueType	D	added	SourceSans3[wght]	2.2
 issue18645.pdf	1	BAAAAA+DejaVuSansMono	TrueType	y	added	NotoSansMono[wdth,wght]	7.3
 issue18823.pdf	1	BGAJRU+CMR17	Type1	s	added	cmu-serif-500-roman	5.1
 issue18911.pdf	2	TIVRUK+Helvetica-Bold	TrueType	F	added	Arimo[wght]	8.6
@@ -143,7 +143,7 @@ issue2176.pdf	1	NPIZFR+MinionPro-Bold	Type1	G	added	SourceSerif4[opsz,wght]	13.8
 issue2462.pdf	1	WNKAVX+MyriadPro-Bold	Type1	x	added	from the same typeface
 issue2537r.pdf	1	XGFEMV+Helvetica-Bold	TrueType	n	added	Arimo[wght]	9.9
 issue269_2.pdf	1	FHHLEJ+ArialMT	TrueType	L	added	Arimo[wght]	10.5
-issue2931.pdf	1	MBFYMM+TimesNewRoman	TrueType	R	rejected:only fonts with the Identity encodings are extended
+issue2931.pdf	1	MBFYMM+TimesNewRoman	TrueType	R	added	Tinos-Regular	9.5
 issue2948.pdf	1	TWPWAV+Verdana	TrueType	V	added	Roboto[wdth,wght]	10.8
 issue3061.pdf	1	VHWPKL+ACaslonPro-Italic-Identity-H	CFF	5	added	EBGaramond-Italic[wght]	19.2
 issue3205r.pdf	1	SEZODE+TimesNewRomanPS-ItalicMT	TrueType	9	added	Tinos-Italic	17.3
@@ -186,7 +186,7 @@ issue8844.pdf	1	IGCDXC+CMR10	Type1	3	added	cmu-serif-500-roman	0.2
 issue8960_reduced.pdf	1	Embedded_Subset_Lucida Console	Type1	Z	added	Cousine-Regular	15.1
 issue925.pdf	1	OWBFME+Book-Antiqua,Italic	CFF	Y	added	Tinos-Italic	19.4
 issue9278.pdf	1	DYTNSQ+NotoSerifCJKjp-Bold-Identity-H	CFF	f	rejected:the glyph cannot be added: CFF: too many glyphs
-issue9534_reduced.pdf	1	EugenioSerif-Regular-F2043+0	CFF	X	rejected:only fonts with the Identity encodings are extended
+issue9534_reduced.pdf	1	EugenioSerif-Regular-F2043+0	CFF	X	added	from the same typeface
 issue9940.pdf	1	OLHJIN+HelveticaNeue-CondensedObl	CFF	Z	added	Roboto[wdth,wght]	9.0
 issue9972-2.pdf	1	QEHFWP+Helvetica-Bold	TrueType	j	added	Roboto[wdth,wght]	8.0
 issue9972-3.pdf	1	EXBUYP+Helvetica	TrueType	K	added	Arimo[wght]	10.5
