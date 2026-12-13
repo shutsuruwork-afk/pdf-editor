@@ -21,6 +21,16 @@ export function mergePdfs(documents: readonly PdfDocument[], options: PageOperat
   const first = sources[0]!;
   const out = first.doc;
   if (sources.length === 1) return sameOrder(first, options);
+  // §7.6.5：文字列とストリームの暗号フィルター名が違うと、同じ暗号方式でも
+  // 追加したページを白紙にする表示ソフトがある。元の暗号化を変えず、結合を断る。
+  if (out.isEncrypted) {
+    const encrypt = dict(out, out.trailer.get("Encrypt"));
+    const version = out.resolve(encrypt?.get("V"));
+    if (typeof version === "number" && version >= 4 &&
+      (name(out, encrypt?.get("StmF")) ?? "Identity") !== (name(out, encrypt?.get("StrF")) ?? "Identity")) {
+      throw new PdfError("cannot merge into a document with different stream and string crypt filters");
+    }
+  }
   return write(out, options, () => {
     let nextKey = 0;
     const keys = sources.map(({ doc, catalog }, i) => {

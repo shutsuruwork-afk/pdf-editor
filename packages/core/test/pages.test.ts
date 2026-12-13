@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { PdfDict, PdfDocument, PdfError, PdfName, PdfRef, PdfStream, PdfString, type PdfObject, deletePages, latin1, mergePdfs, reorderPages, rotatePages, splitPdf } from "../src";
+import { ByteWriter, writeObject, PdfDict, PdfDocument, PdfError, PdfName, PdfRef, PdfStream, PdfString, type PdfObject, deletePages, latin1, mergePdfs, reorderPages, rotatePages, splitPdf } from "../src";
 import { PdfBuilder, enc } from "./helpers/build";
 
 function sample(more = "", tail?: (b: PdfBuilder) => void): PdfDocument {
@@ -317,14 +317,50 @@ describe("mergePdfs", () => {
     expect(doc.catalog!.get("Version")).toEqual(new PdfName("2.0"));
   });
 
+  const encrypted = (file: string) => PdfDocument.load(readFileSync(new URL("fixtures/" + file + ".pdf", import.meta.url)));
+
   it("retains encryption on output and refuses to silently strip another document's protection", () => {
-    const secure = PdfDocument.load(readFileSync(new URL("fixtures/aes-128.pdf", import.meta.url)));
-    const doc = reopened(mergePdfs([secure, sample()]));
-    expect(doc.isEncrypted).toBe(true);
-    const page = doc.getPages().at(-1)!;
-    expect(latin1(doc.decodeStream(doc.resolve(page.dict.get("Contents")) as PdfStream))).toContain("% last");
-    expect(() => mergePdfs([sample(), secure])).toThrow(/encrypted/);
+    for (const file of ["rc4-40", "rc4-128", "aes-128", "aes-128-cleartext-metadata", "aes-128-annotate-only",
+      "aes-256-r5", "aes-256", "aes-256-objstm"]) {
+      const secure = encrypted(file);
+      const doc = reopened(mergePdfs([secure, sample()]));
+      expect(doc.isEncrypted).toBe(true);
+      const page = doc.getPages().at(-1)!;
+      expect(latin1(doc.decodeStream(doc.resolve(page.dict.get("Contents")) as PdfStream))).toContain("% last");
+      expect(() => mergePdfs([sample(), secure])).toThrow(/encrypted/);
+      expect(secure.hasChanges).toBe(false);
+    }
     expect(() => mergePdfs([])).toThrow(PdfError);
+  });
+
+  it("does not import pages that readers could show as blank with mixed crypt filters", () => {
+    const serialize = (item: PdfObject) => {
+      const writer = new ByteWriter();
+      writeObject(writer, item);
+      return latin1(writer.toBytes());
+    };
+    for (const file of ["aes-128", "aes-256"]) {
+      const doc = encrypted(file);
+      const e = new PdfDict(new Map(D(doc, doc.trailer.get("Encrypt")).map));
+      const cf = new PdfDict(new Map(D(doc, e.get("CF")).map));
+      cf.map.set("Other", cf.get("StdCF")!); // 同じ暗号方式でも、名前だけで判定するソフトがある。
+      e.map.set("CF", cf);
+      for (const [str, stm] of [["StdCF", "Other"], ["Other", "StdCF"], ["StdCF", "Identity"], ["Identity", "StdCF"]] as const) {
+        e.map.set("StrF", new PdfName(str));
+        e.map.set("StmF", new PdfName(stm));
+        const b = new PdfBuilder()
+          .obj(1, "<< /Type /Catalog /Pages 2 0 R >>")
+          .obj(2, "<< /Type /Pages /Count 1 /Kids [3 0 R] >>")
+          .obj(3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << >> >>")
+          .obj(4, serialize(e));
+        b.xrefTable("<< /Root 1 0 R /Size 5 /Encrypt 4 0 R /ID " + serialize(doc.trailer.get("ID")!) + " >>");
+        const src = PdfDocument.load(b.bytes());
+        const mark = src.changeMark();
+        expect(() => mergePdfs([src, sample()])).toThrow(/crypt filter/);
+        expect(src.changeMark()).toEqual(mark);
+        expect(reopened(rotatePages(src, [0], 90)).isEncrypted).toBe(true);
+      }
+    }
   });
 });
 
