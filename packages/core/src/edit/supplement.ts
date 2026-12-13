@@ -31,7 +31,7 @@ import { parseType1, type Type1Program } from "../font/type1";
 import { namedOpenTypeGlyphs, macRomanCode, pdfiumCmap, pdfiumGlyphs, pdfjsCmap, pdfjsGlyphs, popplerCmap, popplerGlyphs, type SimpleTrueType } from "../font/viewers";
 import { type1GlyphOutline } from "../font/type1-charstring";
 import { appendType1Glyphs } from "../font/type1-write";
-import { writeType3Glyph } from "../font/type3";
+import { type3GlyphName, writeType3Glyph } from "../font/type3";
 import { parseCff, type Cff } from "../font/cff";
 import { cffEncodingNames, trueTypeGlyphOfName } from "../font/program";
 import { runType2 } from "../font/type2";
@@ -772,10 +772,9 @@ function extendType3(doc: PdfDocument, fontRef: PdfRef, dict: PdfDict, font: Pdf
     if (code === undefined) throw new EditError("the Type 3 font has no free character code");
     // Poppler は Type 3 の一文字の欧字名の幅から他の字の大きさも見積もる。初めて /Q の
     // ような名前を持たせると、前からの字の間に空白が入ることがあるので Unicode の名前にする。
-    const u = a.text.codePointAt(0)!;
-    const plain = u <= 0xffff ? "uni" + u.toString(16).toUpperCase().padStart(4, "0") : "u" + u.toString(16).toUpperCase();
+    const plain = type3GlyphName(a.text, program.em);
     let name = plain;
-    for (let i = 1; names.has(name); i++) name = `${plain}.${i}`;
+    for (let i = 1; names.has(name); i++) name = `${plain}.alt${i}`;
     names.add(name);
     let written: ReturnType<typeof writeType3Glyph>;
     try {
