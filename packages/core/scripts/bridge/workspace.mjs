@@ -67,7 +67,7 @@ export async function workspace(o) {
     stable(rehash);
   }
   const check=p=>{ ok(pending && p===pending.proposal,"proposal");return pending;};
-  const deliver=(a,allowed)=>{
+  const deliver=(a,allowed,before)=>{
     const {diff,layout}=a;
     const ids=key=>diff[key].filter(k=>allowed.has(k));
     const notices=layout.notices.map(n=>({
@@ -76,7 +76,10 @@ export async function workspace(o) {
     return {target:a.revision,
       diff:{inserted:ids("inserted"),removed:ids("removed"),changed:ids("changed"),moved:ids("moved"),
         reflowed:ids("reflowed"),...(authorized ? {
-          outsideReflow:diff.reflowed.some(k=>!allowed.has(k)),
+          // Generated page numbers and headers may change even when
+          // no other named block has moved. Confirm those changes too.
+          outsideReflow:layout.pages!==before.pages || layout.scale!==before.scale ||
+            diff.reflowed.some(k=>!allowed.has(k)),
         } : {pages:diff.pages,settings:diff.settings})},
       notices:notices.slice(0,30),noticeCount:notices.length,
       ...(!authorized && {pages:layout.pages,scale:layout.scale})};
@@ -103,7 +106,7 @@ export async function workspace(o) {
     for (const k of diff.inserted) allowed.add(k);
     const proof=value(AuthorSession.open(pdf,assets),allowed);
     const candidate=info(authorized ? allowed : null,proof);
-    const report=deliver(change,allowed);
+    const report=deliver(change,allowed,s.inspect().layout);
     const needsReview=!o.apply || layout.notices.some(n=>n.severity==="warning" || n.code==="hidden-cleaned"
       || n.code==="visible-copy") || !!report.diff.outsideReflow;
     fresh();
@@ -172,10 +175,11 @@ export async function workspace(o) {
       case "pdf_commit": return commit(a);
       case "pdf_history": {
         ok(!ui && history,"mode");ok(!pending,"proposal");
-        const allowed=active(blocks),change=value(s[a.direction](base()),allowed);
+        const allowed=active(blocks),before=s.inspect().layout;
+        const change=value(s[a.direction](base()),allowed);
         blocks=info(authorized,s);
         for (const b of blocks) allowed.add(b.id);
-        return {...status(),direction:a.direction,...deliver(change,allowed)};
+        return {...status(),direction:a.direction,...deliver(change,allowed,before)};
       }
       case "pdf_save": {
         ok(!ui && (o.editable || o.publish),"mode");
