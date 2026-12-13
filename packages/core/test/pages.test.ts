@@ -359,3 +359,25 @@ it("does not silently shorten a cyclic page tree or a page listed twice", () => 
     expect(doc.hasChanges).toBe(false);
   }
 });
+
+it("keeps a link into the second copy after combining all five operations and removing the entire first copy", () => {
+  const src = linked();
+  const joined = reopened(mergePdfs([src, src]));
+  const reversed = reopened(reorderPages(joined, [5, 4, 3, 2, 1, 0]));
+  const rotated = reopened(rotatePages(reversed, [2, 5], 90));
+  const [left, right] = splitPdf(rotated, [{ first: 0, last: 4 }, { first: 5, last: 5 }]);
+  expect(ink(reopened(right!))).toEqual(["first"]);
+  const doc = reopened(deletePages(reopened(left!), [1, 3, 4]));
+  expect(ink(doc)).toEqual(["last", "first"]);
+  const [last, first] = doc.getPages();
+  expect(first!.dict.get("Rotate")).toBe(180);
+  const links = A(doc, first!.dict.get("Annots")).map(a => D(doc, a));
+  expect(links[0]!.get("Dest")).toBeUndefined();
+  expect(A(doc, D(doc, links[1]!.get("A")).get("D"))[0]).toEqual(last!.ref);
+  expect(A(doc, links[2]!.get("Dest"))[0]).toEqual(last!.ref);
+  const form = D(doc, doc.catalog!.get("AcroForm"));
+  const roots = A(doc, form.get("Fields"));
+  expect(roots).toHaveLength(1);
+  expect(links[4]!.get("Parent")).toEqual(roots[0]);
+  expect(latin1((D(doc, roots[0]).get("T") as PdfString).bytes)).toBe("shared_2");
+});
