@@ -1,4 +1,4 @@
-import { dict,name } from "../add/primitives";
+import { dict,name } from "./primitives";
 import { PdfRef,type PdfDict } from "../objects";
 import { ByteWriter,writeIndirect,writeXrefTable,type XrefRow } from "../writer";
 
