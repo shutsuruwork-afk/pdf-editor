@@ -7,6 +7,7 @@ import { PageOverlay } from "./edit/PageOverlay";
 import type { DocInfo } from "./edit/protocol";
 import type { Snapshot } from "./edit/session";
 import { rerouteFor, saveTarget, type Reroute } from "./reroute";
+import { Saving, type SavingState } from "./saving";
 import { canChooseDestination, canPickFile, pickFile, saveFile, type SaveHandle } from "./save";
 import { PdfView, type PageGeometry, type ShownDocument } from "./view/PdfView";
 import { PageRail, useCurrentPage, useWide } from "./shell/PageRail";
@@ -215,6 +216,7 @@ const ECHO_WAIT = 350;
 const IDLE: Snapshot = { revision: 0, selection: null, ghost: null, notice: null, canUndo: false, canRedo: false, dirty: false, echo: null };
 const noSubscription = () => () => {};
 const idle = () => IDLE;
+const NOT_SAVING: SavingState = { busy: false, receipt: null };
 
 type View = { data: Uint8Array; revision: number } | { error: string };
 
@@ -325,26 +327,32 @@ function Workspace({ worker, info, password, name, source, rerouted, onDirty, on
   const target = saveTarget(name, source, rerouted);
   const handle = useRef<Source>(target.handle);
   const saveName = target.name;
-  const [saving, setSaving] = useState(false);
-  const save = useCallback(
-    async (choose = false) => {
-      if (!session) return;
-      setSaving(true);
+  // 保存は1本：ボタンも Ctrl+S も同じ順番に並ぶ（src/saving.ts）。ダウンロードは、利用者が保存できたと
+  // 確かめるまで保存済みにしない
+  const saving = useMemo(() => session && new Saving(
+    async (choose) => {
       try {
         const written = await worker.render();
         const result = await saveFile(written.data, saveName, handle.current, choose);
-        if (result.status === "cancelled") return;
+        if (result.status === "cancelled") return result;
         handle.current = result.handle;
-        session.saved(written.revision);
-        session.notify(result.status === "downloaded" ? `「${saveName}」としてダウンロードしました。` : `「${result.name}」に保存しました。`);
+        session.notify(result.status === "downloaded"
+          ? `「${saveName}」としてダウンロードを始めました。保存できたら「保存できた」を押してください。`
+          : `「${result.name}」に保存しました。`);
+        return { status: result.status, revision: written.revision };
       } catch (err) {
         session.notify(`保存できませんでした：${err instanceof Error ? err.message : String(err)}`);
-      } finally {
-        setSaving(false);
+        return { status: "cancelled" };
       }
     },
-    [worker, saveName, session],
+    () => session.getSnapshot().revision,
+    (revision) => session.saved(revision),
+  ), [worker, saveName, session]);
+  const saves = useSyncExternalStore(
+    useCallback((listener: () => void) => saving?.subscribe(listener) ?? (() => {}), [saving]),
+    () => saving?.snapshot ?? NOT_SAVING,
   );
+  const save = useCallback((choose = false) => saving?.request(choose) ?? Promise.resolve(), [saving]);
 
   // 文書全体のキー：保存、取り消し、やり直し（ほかの入力欄にフォーカスがあるときの取り消しは、その欄のもの）
   useEffect(() => {
@@ -429,11 +437,11 @@ function Workspace({ worker, info, password, name, source, rerouted, onDirty, on
           </button>
           {picker}
           {canChooseDestination() && (
-            <button type="button" onMouseDown={keepFocus} onClick={() => void save(true)} disabled={!session || saving}>
+            <button type="button" onMouseDown={keepFocus} onClick={() => void save(true)} disabled={!session || saves.busy}>
               別名で保存
             </button>
           )}
-          <button type="button" className="primary" onMouseDown={keepFocus} onClick={() => void save()} disabled={!session || saving} title="保存（Ctrl+S）">
+          <button type="button" className="primary" onMouseDown={keepFocus} onClick={() => void save()} disabled={!session || saves.busy} title="保存（Ctrl+S）">
             保存
           </button>
         </div>
@@ -443,6 +451,12 @@ function Workspace({ worker, info, password, name, source, rerouted, onDirty, on
               ? <>新しい版のエディタで作られたPDFのため、見るだけで開きました。直すには、エディタを新しくしてください。</>
               : <>作成画面では開けなかったため、通常の編集画面で開きました。元のファイルには上書きせず、保存は別の名前で行います。理由：{rerouted.message}</>}
             <button type="button" className="quiet" onMouseDown={keepFocus} onClick={() => setRerouteSeen(true)}>閉じる</button>
+          </p>
+        )}
+        {saves.receipt !== null && saves.receipt === snap.revision && (
+          <p className="notice download" role="status">
+            ダウンロードを始めました。ファイルが保存できたことを確かめるまで、保存していない変更として扱います。
+            <button type="button" onMouseDown={keepFocus} onClick={() => saving?.confirm()}>保存できた</button>
           </p>
         )}
         {notice && (

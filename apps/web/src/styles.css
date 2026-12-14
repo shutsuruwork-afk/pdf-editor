@@ -293,17 +293,23 @@ main [data-page] {
 }
 
 /* 作成画面で開けなかったので、ここで開いた：閉じるまで残す。ほかの知らせは、その下に出す */
-.toolbar .notice.rerouted {
+.toolbar .notice.rerouted,
+.toolbar .notice.download {
   display: flex;
   align-items: center;
   gap: 12px;
 }
-.toolbar .notice.rerouted button {
+.toolbar .notice.rerouted button,
+.toolbar .notice.download button {
   margin-left: auto;
   flex: none;
 }
-.toolbar .notice.rerouted ~ .notice {
+.toolbar .notice.rerouted ~ .notice,
+.toolbar .notice.download ~ .notice {
   top: calc(100% + 3.2em);
+}
+.toolbar .notice.rerouted ~ .notice.download ~ .notice {
+  top: calc(100% + 6.4em);
 }
 
 /* ページの上の編集の層 */
