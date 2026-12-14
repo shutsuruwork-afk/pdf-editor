@@ -2,7 +2,7 @@
 // （scripts/bridge/policy.mjs）が同じこの関数を使う。前は2つの写しがあり、画面の側だけが
 // 代替テキストと label の書き換えを通していた。
 import { describe, expect, it } from "vitest";
-import { proposalRefusal, type ProposalPart, type ProposalScope } from "../src";
+import { proposalImpact, proposalRefusal, type ProposalPart, type ProposalScope } from "../src";
 
 const parts: ProposalPart[] = [
   { id: "lead", kind: "paragraph", text: "午前9時に集合" },
@@ -93,5 +93,46 @@ describe("one rule for every way an AI proposal comes in", () => {
     expect(proposalRefusal(Array(101).fill({ op: "remove", id: "lead" }), document, parts)?.code).toBe("limit");
     expect(refusal(document, { op: "update", id: "lead", fields: { text: "x".repeat(1024 * 1024) } })?.code).toBe("limit");
     expect(proposalRefusal("ops", document, parts)?.code).toBe("limit");
+  });
+});
+
+describe("proposalImpact: one judgment for the tab, the bridge and the CLI", () => {
+  const diff = { inserted: [], removed: [], changed: [], moved: [], reflowed: [], pages: [1], settings: [] };
+  const layout = { pages: 1, scale: 1, parts: [], notices: [] };
+  const before = { pages: 1, scale: 1 };
+  const sel = { kind: "selection", ids: ["a"] } as const;
+  const judge = (p: Partial<Parameters<typeof proposalImpact>[0]>) =>
+    proposalImpact({ scope: sel, granted: new Set(["a"]), diff, layout, before, direct: true, ...p });
+  it("rejects a change to a source outside the grant, or to the settings", () => {
+    expect(judge({ diff: { ...diff, changed: ["a", "b"] } }).kind).toBe("reject");
+    expect(judge({ diff: { ...diff, settings: ["title"] } }).kind).toBe("reject");
+    expect(judge({ diff: { ...diff, moved: ["b"] } }).kind).toBe("reject");
+  });
+  it("previews a postscript that adds a page and changes the page-count field, even when direct is allowed", () => {
+    const r = judge({ diff: { ...diff, inserted: ["p"], reflowed: ["@footer"] }, layout: { ...layout, pages: 2 } });
+    expect(r).toEqual({ kind: "preview", reasons: ["reflow", "pages"] });
+  });
+  it("applies directly only when asked, within the grant and with nothing to show", () => {
+    expect(judge({ diff: { ...diff, changed: ["a"] } })).toEqual({ kind: "apply" });
+    expect(judge({ diff: { ...diff, changed: ["a"] }, direct: false })).toEqual({ kind: "preview", reasons: ["asked"] });
+    expect(judge({ diff: { ...diff, changed: ["a"] }, layout: { ...layout, scale: 0.9 } }).kind).toBe("preview");
+  });
+  it("previews any notice, and refuses hidden text cleaned outside the grant", () => {
+    const notice = (code: string, id?: string) => ({ severity: "notice" as const, code, message: "", next: "", id });
+    expect(judge({ layout: { ...layout, notices: [notice("fit")] } }).kind).toBe("preview");
+    expect(judge({ layout: { ...layout, notices: [notice("hidden-cleaned", "a")] } }).kind).toBe("preview");
+    expect(judge({ layout: { ...layout, notices: [notice("hidden-cleaned", "b")] } }).kind).toBe("reject");
+  });
+  it("lets a whole-document grant change anything, but still previews notices", () => {
+    const doc = { scope: { kind: "document" } as const, granted: new Set<string>() };
+    expect(judge({ ...doc, diff: { ...diff, changed: ["x"], reflowed: ["y"] }, layout: { ...layout, pages: 3 } })).toEqual({ kind: "apply" });
+    expect(judge({ ...doc, layout: { ...layout, notices: [{ severity: "warning", code: "faint", message: "", next: "" }] } }).kind).toBe("preview");
+  });
+  it("rejects a part inserted outside the marked area", () => {
+    const box = { page: 1, x: 0, y: 0, width: 100, height: 100 };
+    const part = (y: number) => ({ id: "n", kind: "paragraph", fragments: [{ page: 1, x: 10, y, width: 50, height: 20 }] });
+    const area = { scope: { kind: "area", box } as const, granted: new Set<string>(), diff: { ...diff, inserted: ["n"] } };
+    expect(judge({ ...area, layout: { ...layout, parts: [part(10)] as never } }).kind).toBe("apply");
+    expect(judge({ ...area, layout: { ...layout, parts: [part(90)] as never } }).kind).toBe("reject");
   });
 });

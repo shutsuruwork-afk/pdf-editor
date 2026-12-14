@@ -3,7 +3,7 @@ import type {
 } from "@pdf-editor/core";
 import { StudioClient } from "./client";
 import {
-  checkImpact, decodeProposal, envelope, grant, valid, type Grant, type Permission, type ProposalAPI, type Scope,
+  judgeImpact, decodeProposal, envelope, grant, valid, type Grant, type Permission, type ProposalAPI, type Scope,
 } from "./grant";
 import { problem, toIssue, type Candidate, type Job, type Snapshot, type StudioInput } from "./protocol";
 
@@ -392,9 +392,9 @@ export class Studio {
         candidate = await c.ask("preview",{batch});
         if (this.state.grant !== g || this.disposed) return blocked;
         valid(g,s);
-        checkImpact(g,candidate);
+        const impact = judgeImpact(g,candidate,s);
         this.revoke();
-        if (g.mode === "apply" && !candidate.layout.notices.length) {
+        if (impact === "apply") {
           await this.commit(c,s,{next:candidate,batch,source:"agent",previousPage:this.state.page},false);
           return {ok:true as const,status:"applied" as const};
         }

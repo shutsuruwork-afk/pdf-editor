@@ -1,5 +1,5 @@
 import { requireThat as ok, Problem, nonce, sha } from "./guard.mjs";
-import { authoring } from "./core.mjs";
+import { authoring,proposalImpact } from "./core.mjs";
 import { vault } from "./vault.mjs";
 import { schema,uiInput,visible,summary,readPart,search,restrict,validateUi } from "./policy.mjs";
 import { validate,guide } from "./catalog.mjs";
@@ -99,16 +99,16 @@ export async function workspace(o) {
     const allowed=active(blocks);
     const change=value(s.preview(batch),allowed);
     const {diff,layout,pdf}=change;
-    if (authorized) {
-      ok(!diff.settings.length && [...diff.changed,...diff.removed,...diff.moved].every(k=>allowed.has(k)),"scope");
-      ok(!layout.notices.some(n=>n.code==="hidden-cleaned" && !allowed.has(n.id)),"scope");
-    }
+    const before=s.inspect().layout;
+    // The same judgment as the editing tab (core authoring/proposal.ts): reject, preview or apply.
+    const impact=proposalImpact({scope:authorized ? {kind:"selection",ids:[...allowed]} : {kind:"document"},
+      granted:allowed,diff,layout,before,direct:!!o.apply});
+    ok(impact.kind!=="reject","scope");
     for (const k of diff.inserted) allowed.add(k);
     const proof=value(AuthorSession.open(pdf,assets),allowed);
     const candidate=info(authorized ? allowed : null,proof);
-    const report=deliver(change,allowed,s.inspect().layout);
-    const needsReview=!o.apply || layout.notices.some(n=>n.severity==="warning" || n.code==="hidden-cleaned"
-      || n.code==="visible-copy") || !!report.diff.outsideReflow;
+    const report=deliver(change,allowed,before);
+    const needsReview=impact.kind!=="apply";
     fresh();
     pending={proposal,batch,bytes:pdf,candidate,report,needsReview};
     return {proposal,base:base(),layoutChecked:true,...report,needsReview,

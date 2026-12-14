@@ -1,5 +1,5 @@
 import {
-  proposalLimits, proposalRefusal,
+  proposalImpact, proposalLimits, proposalRefusal,
   type AuthorBatch, type AuthorBox, type AuthorOperation, type NamedBlock,
 } from "@pdf-editor/core";
 import { problem, type Candidate, type Snapshot } from "./protocol";
@@ -83,10 +83,6 @@ function isRecord(x: unknown): x is Dict {
   return !!x && typeof x === "object" && !Array.isArray(x) &&
     (Object.getPrototypeOf(x) === Object.prototype || Object.getPrototypeOf(x) === null);
 }
-function inside(frame: AuthorBox, box: AuthorBox) {
-  return frame.page === box.page && frame.x >= box.x - 0.001 && frame.y >= box.y - 0.001 &&
-    frame.x + frame.width <= box.x + box.width + 0.001 && frame.y + frame.height <= box.y + box.height + 0.001;
-}
 export function decodeProposal(s: Snapshot, g: Grant, packet: unknown): AuthorBatch {
   valid(g,s);
   if (!isRecord(packet) || Object.keys(packet).some(k => !["schema","request","base","ops"].includes(k)) ||
@@ -115,20 +111,21 @@ export function decodeProposal(s: Snapshot, g: Grant, packet: unknown): AuthorBa
   return {base:g.base, ops};
 }
 
-/** The core can propagate a textual change to hidden equivalences. A narrow
- * grant must not alter ANY out-of-scope source, even for this good reason. */
-export function checkImpact(g: Grant, p: Candidate) {
+/** How the proposal may reach the document: the one judgment every way in uses
+ * (core authoring/proposal.ts). A narrow grant must not alter ANY out-of-scope
+ * source, even when the core propagates a textual change to hidden equivalences:
+ * that is refused. Notices, a reflow beyond the grant and a change in pages or
+ * type scale go to the preview, even when the person allowed direct application. */
+export function judgeImpact(g: Grant, p: Candidate, before: Snapshot): "preview" | "apply" {
   if (p.base !== g.base) return reject();
   const scope = g.scope;
-  if (scope.kind === "document") return;
-  const ids = new Set(scope.kind === "selection" ? scope.ids : scope.kind === "range" ? [scope.id] : []);
-  if (p.diff.settings.length || [...p.diff.changed, ...p.diff.removed, ...p.diff.moved].some(k => !ids.has(k))) return reject();
-  if (scope.kind === "area") {
-    for (const id of p.diff.inserted) {
-      const part = p.layout.parts.find(x => x.id === id);
-      if (!part?.fragments.length || !part.fragments.every(x => inside(x,scope.box))) return reject();
-    }
-  }
+  const granted = new Set(scope.kind === "selection" ? scope.ids : scope.kind === "range" ? [scope.id] : []);
+  const impact = proposalImpact({
+    scope: scope.kind === "range" ? { kind: "range", id: scope.id } : scope,
+    granted, diff: p.diff, layout: p.layout, before: before.layout, direct: g.mode === "apply",
+  });
+  if (impact.kind === "reject") return reject();
+  return impact.kind;
 }
 
 export type ProposalAPI = Readonly<{

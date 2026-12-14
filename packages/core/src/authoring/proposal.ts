@@ -1,4 +1,4 @@
-import type { AuthorBox } from "./types";
+import type { AuthorBox, AuthorDiff, AuthorLayout } from "./types";
 
 /** What an AI proposal may change, for a scope the person granted.
  *
@@ -98,4 +98,64 @@ export function proposalRefusal(ops: unknown, scope: ProposalScope, parts: reado
     if (block && has(block, "at")) return refused;
   }
   return null;
+}
+
+/** How a proposal that passed proposalRefusal may reach the document. One judgment
+ * for every way in (the editing tab, the local bridge, the CLI), so the same change
+ * is never applied directly through one and only previewed through another:
+ * - reject: it changes a source outside the grant (or the settings), or puts a new
+ *   part outside the marked area. Never shown, never applied.
+ * - preview: the person looks first. Asked for, any notice (a warning, shrunken type,
+ *   cleaned hidden text, a visible copy), a reflow that reaches parts outside the grant,
+ *   or a change in the number of pages or the type scale.
+ * - apply: none of the above, and the person allowed direct application. */
+export type ProposalImpact =
+  | { kind: "reject"; code: "scope" }
+  | { kind: "preview"; reasons: ImpactReason[] }
+  | { kind: "apply" };
+export type ImpactReason = "asked" | "notice" | "reflow" | "pages" | "scale";
+
+export interface ImpactInput {
+  scope: ProposalScope;
+  /** IDs the grant covers (selection / range). Ignored for the whole document. */
+  granted: ReadonlySet<string>;
+  diff: AuthorDiff;
+  layout: Pick<AuthorLayout, "pages" | "scale" | "parts" | "notices">;
+  /** The layout the proposal was made against. */
+  before: Pick<AuthorLayout, "pages" | "scale">;
+  /** The person allowed direct application. */
+  direct: boolean;
+}
+
+function inside(frame: AuthorBox, box: AuthorBox) {
+  return frame.page === box.page && frame.x >= box.x - 0.001 && frame.y >= box.y - 0.001 &&
+    frame.x + frame.width <= box.x + box.width + 0.001 && frame.y + frame.height <= box.y + box.height + 0.001;
+}
+
+export function proposalImpact(p: ImpactInput): ProposalImpact {
+  const whole = p.scope.kind === "document";
+  const allowed = new Set(whole ? [] : p.scope.kind === "area" ? [] : p.granted);
+  if (!whole) {
+    if (p.diff.settings.length || [...p.diff.changed, ...p.diff.removed, ...p.diff.moved].some(k => !allowed.has(k)))
+      return { kind: "reject", code: "scope" };
+    if (p.layout.notices.some(n => n.code === "hidden-cleaned" && !(n.id && allowed.has(n.id))))
+      return { kind: "reject", code: "scope" };
+    if (p.scope.kind === "area") {
+      const box = p.scope.box;
+      for (const id of p.diff.inserted) {
+        const part = p.layout.parts.find(x => x.id === id);
+        if (!part?.fragments.length || !part.fragments.every(x => inside(x, box))) return { kind: "reject", code: "scope" };
+      }
+    }
+  }
+  const reasons: ImpactReason[] = [];
+  if (!p.direct) reasons.push("asked");
+  if (p.layout.notices.length) reasons.push("notice");
+  if (!whole) {
+    for (const id of p.diff.inserted) allowed.add(id);
+    if (p.diff.reflowed.some(k => !allowed.has(k))) reasons.push("reflow");
+    if (p.layout.pages !== p.before.pages) reasons.push("pages");
+    if (p.layout.scale !== p.before.scale) reasons.push("scale");
+  }
+  return reasons.length ? { kind: "preview", reasons } : { kind: "apply" };
 }

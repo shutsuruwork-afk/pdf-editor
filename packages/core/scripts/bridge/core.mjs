@@ -14,4 +14,4 @@ registerHooks({resolve(specifier,ctx,next) {
 }});
 export async function authoring() { return (await import("../../src/index.ts")).AuthorSession; }
 export const { initialize,edited }=await import("../../src/authoring/model.ts");
-export const { proposalRefusal }=await import("../../src/authoring/proposal.ts");
+export const { proposalRefusal,proposalImpact }=await import("../../src/authoring/proposal.ts");

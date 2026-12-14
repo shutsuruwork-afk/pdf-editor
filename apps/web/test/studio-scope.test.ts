@@ -1,6 +1,6 @@
 import {describe, expect, it} from "vitest";
 import {proposalRefusal, type AuthorDiff, type AuthorLayout, type AuthorModel} from "@pdf-editor/core";
-import { checkImpact, decodeProposal, envelope, grant, share, type Grant, type Scope } from "../src/studio/grant";
+import { judgeImpact, decodeProposal, envelope, grant, share, type Grant, type Scope } from "../src/studio/grant";
 import type { Candidate, Snapshot } from "../src/studio/protocol";
 
 const base = "a".repeat(64);
@@ -21,7 +21,9 @@ const selection:Scope={kind:"selection",ids:["body"]};
 function lease(scope:Scope=selection) { return grant(s,scope,"preview"); }
 function batch(g:Grant,...ops:unknown[]) {return decodeProposal(s,g,{base,request:g.request,ops});}
 const diff:AuthorDiff={inserted:[],removed:[],changed:[],moved:[],reflowed:[],pages:[1],settings:[]};
-function impact(g:Grant,d:Partial<AuthorDiff>) {checkImpact(g,{base,layout,diff:{...diff,...d}} as Candidate);}
+function impact(g:Grant,d:Partial<AuthorDiff>,after:Partial<AuthorLayout>={}) {
+  return judgeImpact(g,{base,layout:{...layout,...after},diff:{...diff,...d}} as Candidate,s);
+}
 
 describe("an explicit, bounded, one-turn request",()=>{
   it("contains only visible content from the permitted selection",()=>{
@@ -101,3 +103,19 @@ describe("an explicit, bounded, one-turn request",()=>{
     }
   });
 });
+
+describe("the same judgment as the local bridge (core proposalImpact)",()=>{
+  const direct=(scope:Scope=selection)=>grant(s,scope,"apply");
+  it("applies directly only within the grant, with no notice, reflow beyond it, or new page count",()=>{
+    expect(impact(direct(),{changed:["body"]})).toBe("apply");
+    expect(impact(lease(),{changed:["body"]})).toBe("preview");
+    expect(impact(direct(),{changed:["body"],reflowed:["other"]})).toBe("preview");
+    expect(impact(direct(),{changed:["body"]},{pages:2})).toBe("preview");
+    expect(impact(direct(),{changed:["body"]},{scale:0.9})).toBe("preview");
+    expect(impact(direct(),{changed:["body"]},{notices:[{severity:"notice",code:"fit",message:"",next:""}]})).toBe("preview");
+  });
+  it("refuses hidden text cleaned outside the grant",()=>{
+    expect(()=>impact(direct(),{changed:["body"]},{notices:[{severity:"notice",code:"hidden-cleaned",id:"other",message:"",next:""}]})).toThrow();
+  });
+});
+
