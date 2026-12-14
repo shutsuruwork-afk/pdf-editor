@@ -4,6 +4,7 @@ import type { PageEntry, PdfDocument } from "../document";
 import { PdfError } from "../errors";
 import { deflate } from "../filters";
 import { PdfDict, PdfName, PdfRef, PdfStream, PdfString, type PdfObject } from "../objects";
+import { marksSignature, signedPermissions } from "../signature";
 import { Findings, Terms, possibleText, suspectText, textString, type RemovalLocation, type TextRemoval } from "./report";
 
 export function dictionary(doc: PdfDocument, raw: PdfObject | undefined): PdfDict | undefined {
@@ -58,8 +59,7 @@ export class Scan {
       this.index(value, ref);
     }
     this.index(doc.trailer);
-    const perms = dictionary(doc, doc.catalog.get("Perms"));
-    if (perms && ["DocMDP", "UR", "UR3"].some(k => perms.get(k) != null)) this.signed = true;
+    if (signedPermissions(doc)) this.signed = true;
     if (this.signed) this.report.add("signature", { area: "document" });
     if (!doc.mayModify) this.report.add("permission", { area: "document" });
     if (doc.recovered || this.invalidTree) this.report.add("unreadable", { area: "document" });
@@ -99,8 +99,8 @@ export class Scan {
           }
         }
         if (this.doc.resolve(item.get("K")) === true) this.knockout = true;
-        if (item.get("ByteRange") !== undefined || name(this.doc, item.get("Type")) === "Sig" ||
-            (name(this.doc, item.get("FT")) === "Sig" && item.get("V") != null)) this.signed = true;
+        // 署名の決め方は src/signature.ts（書き足し・通常の編集と同じ）
+        if (marksSignature(this.doc, item)) this.signed = true;
         for (const child of item.map.values()) todo.push(child);
       } else if (Array.isArray(item)) {
         for (const child of item) todo.push(child);
