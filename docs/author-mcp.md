@@ -1,6 +1,6 @@
 # 必要なところだけを AI に頼む
 
-[文書作成](authoring.md)の共通基盤を、本人が起動するローカル MCP の標準入出力から使う。
+[受け取った PDF を直接直す場合はこちら](ordinary-mcp.md)。以下は[文書作成](authoring.md)の共通基盤を、本人が起動するローカル MCP の標準入出力から使う。
 [選択と許可の考え方](product/local-author-bridge.md) ・ [操作の型](../packages/core/src/authoring/types.ts)
 ・ [手元の動作例](../packages/core/examples/local-author/)
 
@@ -120,6 +120,22 @@ node packages/core/scripts/author-approve.mjs ./new-review/確認する候補名
   新しい `base` を使う。`stale` なら前の操作を送り直さず、最新の版を読み直す。
   下見が残っている間は取消や保存はできない。保存は別操作の `pdf_save`。
   キャンセルや切断で、すでに確定した操作や保存を巻き戻すことはできない。
+
+## 手元に原稿があるときの追加操作
+
+- `pdf_format {id}` はその部品の実効書式と配置。原稿全体の許可があれば ID なしで用紙を読める。
+  `pdf_preview` の `{op:"format",id:"lead",fields:{size:16}}` は Studio と同じ操作で、
+  ほかの段落と書式を共有していれば指定箇所の分だけ分ける。
+- `{op:"duplicate",id:"lead"}` で部品を直後に複製。対象は変更前の部品一つで、目次は除く。
+  同じ組でその部品を編集しながら古い値を残すことはできない。
+- `pdf_find {query,details:true}` は欄と先頭の位置・件数まで。原稿全体なら `@header`・`@footer` の置換にも使える。
+  ID を指定しない全体置換は非表示説明も対象になるため、全文・説明の両方の許可と `all:true` が必要。
+- `--image map=/path/map.png` のように起動時に指定した素材だけ、`insert.block.asset` や
+  `update.fields.asset` に別名で使える（この例は `map`）。渡した画像の中身を API から見ることはできない。
+  既存の代替文や図の説明を読み書きするには `--descriptions` を別に指定。
+  既存の説明の変更は手元での確認が必要。ユーザーがすでに与えた文書・部品範囲を広げる指定ではない。
+- これらは `--blank`・`--document` 向け。次の JSON だけの受け渡しでは、画面の中にある
+  原稿・書体・画像を受け取らないため、手元の原稿が必要な操作は扱わない。
 
 ## 画面で選んで頼む
 

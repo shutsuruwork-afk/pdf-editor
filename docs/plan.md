@@ -12,6 +12,7 @@
 | `docs/layout.md` | Phase 4 組版：段落の推定の研究 |
 | `docs/decisions.md` | 決定の記録（日付順） |
 | [`docs/author-mcp.md`](author-mcp.md) | 文書作成を手元の AI に頼む：標準入出力・範囲・下見と承認・保存の許可 |
+| [`docs/ordinary-mcp.md`](ordinary-mcp.md) | 受け取った PDF の編集：人の操作と同じ範囲編集・下見・確認・一括取消を手元の MCP から使う |
 | `docs/product/` | ユーザーのプロダクトデザイン（要件の一次情報） |
 
 ## 第一原理
