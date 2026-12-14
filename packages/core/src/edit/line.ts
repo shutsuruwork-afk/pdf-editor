@@ -797,3 +797,6 @@ export function inferAnchor(layout: TextLayout, line: TextLine, bounds?: readonl
   }
   return "start";
 }
+
+// 既存ページを手元のツールに渡すときも、同じ規則で明示的な不可視文字を除く。
+export { invisible as invisibleForEditing };
