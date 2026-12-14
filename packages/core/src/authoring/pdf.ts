@@ -192,6 +192,11 @@ export function restore(pdf: Uint8Array, assets: AuthorAssets): { current: Compi
   let raw:SourceFile;
   try { raw=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(inflate(data.raw,4*1024*1024))); }
   catch { throw new AuthorError({code:"changed",message:old,next}); }
+  // 新しい版のエディタが書いた原稿は、項目が増えていることもあるので、項目を見る前に版で断る（画面は、編集できる形で
+  // 開かず、エディタを新しくするよう勧める。古い版で上書きすると、新しい版の情報が消えるため）
+  const format=(raw as {format?:unknown}|null)?.format;
+  need(!(typeof raw==="object" && Number.isInteger(format) && (format as number)>1),
+    "新しい版のエディタで作られたPDFです。エディタを新しくしてから開いてください。","newer",next);
   keys(raw,"format epoch model next images");
   need(raw.format===1,"対応していない原稿の版です。","version",next);
   integer(raw.epoch,1,1_000_000_000,"原稿の版");
