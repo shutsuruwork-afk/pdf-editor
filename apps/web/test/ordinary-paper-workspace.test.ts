@@ -107,6 +107,15 @@ it("replaces only the second visible match, keeps paper stable and clears the se
     await upload(p,"existing.pdf",input);await ready(p,0);
     await p.getByText("文字をクリックすると、その行を書き換えられます",{exact:true}).waitFor();
     const before=await pixels(p,1),rect=(await slot(p,1).boundingBox())!;
+    // Closed menus do not own any floating box over the visible paper.
+    const boxed=p.locator(".desk-zoom > .desk-zoom-choices").first();
+    expect(await boxed.boundingBox()).toBeNull();
+    const zoom=p.locator('summary[aria-label="表示倍率"]');
+    await zoom.click();
+    expect(await boxed.boundingBox()).not.toBeNull();
+    await zoom.click();
+    expect(await boxed.boundingBox()).toBeNull();
+
     await small(p,1,0).waitFor();await small(p,2,0).waitFor();
     const turn=await small(p,2,0).evaluate((n:HTMLCanvasElement)=>[n.width,n.height]);
     expect(turn[0]).toBeGreaterThan(turn[1]!);

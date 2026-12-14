@@ -101,6 +101,11 @@
 .desk .desk-search-pane .desk-strip-title { padding:7px 12px 12px; font-size:13px; color:var(--desk-muted) }
 .desk .desk-scrim { display:none }
 .desk .desk-zoom summary { color:inherit; border:1px solid var(--border); background:#fff }
+/* A closed control must not keep a floating box above the paper. Chromium
+   can retain rectangles for native details contents even when they are not
+   painted; make the closed state explicit for these portaled-looking menus. */
+.desk :is(.desk-zoom,.desk-replace):not([open]) > :not(summary) {display:none}
+
 .desk .desk-other { white-space:nowrap }
 @media(max-width:1000px){
   .app.desk { --bar:78px }
