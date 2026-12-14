@@ -4,6 +4,7 @@ import { usePaperMarks } from "./desk/Markup";
 import { SelectionTransfer, LocalPaperReview } from "./edit/SelectionTransfer";
 import { samePosition } from "./edit/lines";
 import { Icon } from "./studio/Icon";
+import { useDocumentSave } from "./useDocumentSave";
 import "./desk/desk.css";
 import { useMathCopy } from "./math/useMathCopy";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -13,7 +14,7 @@ import { DocWorker, type SessionClient } from "./edit/client";
 import { PageOverlay } from "./edit/PageOverlay";
 import type { DocInfo } from "./edit/protocol";
 import type { Selection, Snapshot } from "./edit/session";
-import { canChooseDestination, canPickFile, pickFile, saveFile, type SaveHandle } from "./save";
+import { canChooseDestination, canPickFile, pickFile, SaveTargets, type SaveHandle } from "./save";
 import { PdfView, type PageBox, type PageGeometry, type PaperZoom, type ShownDocument } from "./view/PdfView";
 import { PageRail, useCurrentPage, useWide } from "./shell/PageRail";
 
@@ -22,7 +23,7 @@ type Loaded = { name: string; size: number } & ({ info: DocInfo; worker: DocWork
 /** 読めて、中身まで見られる状態になった文書と、そのとき使ったパスワード。id は開くたびに変わる */
 /** 開いたファイルそのもの（保存で上書きする先）。上書きできる形で開けなかったら null */
 type Source = SaveHandle | null;
-type Opened = { worker: DocWorker; info: DocInfo; password: string; id: number; source: Source };
+type Opened = { worker: DocWorker; info: DocInfo; password: string; id: number; source: SaveTargets };
 let opens = 0;
 
 export function App() {
@@ -41,23 +42,30 @@ export function App() {
   }, []);
 
   const input = useRef<HTMLInputElement>(null);
-  const source = useRef<Source>(null);
+  const source = useRef<SaveTargets|null>(null);
   /** 今の文書の worker（別のファイルを開いたら止める） */
   const current = useRef<DocWorker | null>(null);
 
   async function load(f: File, handle: Source, prepared?: { worker: DocWorker; data: Uint8Array }) {
-    if (dirty.current && !window.confirm("保存していない変更があります。変更を捨てて、別のファイルを開きますか？")) return;
+    const confirm="保存していない変更があります。変更を捨てて、別のファイルを開きますか？";
+    if ((dirty.current||current.current?.unsaved) && !window.confirm(confirm)) return;
+    current.current?.invalidateSave();
+    const held=current.current?.saveGuard();
     // ファイルはブラウザ内だけで読む。外部には送らない。
     const ticket = ++request.current;
-    let data: Uint8Array;
-    try { data = prepared?.data ?? new Uint8Array(await f.arrayBuffer()); }
+    let data:Uint8Array,targets:SaveTargets;
+    try {
+      data=prepared?.data??new Uint8Array(await f.arrayBuffer());
+      targets=await SaveTargets.open(handle,data.buffer as ArrayBuffer);
+    }
     catch {
       if (ticket===request.current) window.alert("ファイルを読めませんでした。もう一度選んでください。");
       return;
     }
     if (ticket!==request.current) return;
+    if(held&&!held()&&(dirty.current||current.current?.unsaved)&&!window.confirm(confirm))return;
     dirty.current = false;
-    source.current = handle;
+    source.current = targets;
     setPassword("");
     setWrongPassword(false);
     setOpened(null);
@@ -69,7 +77,7 @@ export function App() {
       const info = await worker.load(data);
       if (ticket!==request.current) return;
       setFile({ name: f.name, size: f.size, info, worker });
-      if (!info.needsPassword && !info.securityError) setOpened({ worker, info, password: "", id: ++opens, source: handle });
+      if (!info.needsPassword && !info.securityError) setOpened({ worker, info, password: "", id: ++opens, source: targets });
     } catch (err) {
       if (ticket!==request.current) return;
       // 読めない文書（core の PdfError。worker が答えた理由）
@@ -111,8 +119,9 @@ export function App() {
     e.preventDefault();
     if (!file || !("info" in file)) return;
     const ticket=request.current;
-    const { ok, info } = await file.worker.unlock(password);
-    if(ticket!==request.current)return;
+    const result=await file.worker.unlock(password).catch(()=>null);
+    if(ticket!==request.current||!source.current||!result)return;
+    const {ok,info}=result;
     setWrongPassword(!ok);
     if (!ok) return;
     setFile({ ...file, info });
@@ -135,7 +144,7 @@ export function App() {
 
   /** 最初の画面へ戻る（保存していない変更があれば確かめる） */
   function back() {
-    if (dirty.current && !window.confirm("保存していない変更があります。変更を捨てて、最初の画面へ戻りますか？")) return;
+    if ((dirty.current||current.current?.unsaved) && !window.confirm("保存していない変更があります。変更を捨てて、最初の画面へ戻りますか？")) return;
     dirty.current = false;
     request.current++;
     current.current?.terminate();
@@ -233,7 +242,7 @@ async function render(worker: DocWorker): Promise<View> {
 
 /** 開いた文書の表示と編集 */
 function Workspace({ worker, info, password, name, source, onDirty, onBack, onChoose, picker }: {
-  worker: DocWorker; info: DocInfo; password: string; name: string; source: Source; onDirty: (dirty: boolean) => void;
+  worker: DocWorker; info: DocInfo; password: string; name: string; source: SaveTargets; onDirty: (dirty: boolean) => void;
   /** 最初の画面へ戻る・別の PDF を選ぶ（どちらも、保存していない変更があれば確かめる） */
   onBack: () => void; onChoose: () => void; picker: React.ReactNode;
 }) {
@@ -318,35 +327,7 @@ function Workspace({ worker, info, password, name, source, onDirty, onBack, onCh
     return () => window.removeEventListener("beforeunload", warn);
   }, [snap.dirty]);
 
-  // 保存先：開いたファイル（上書き）。別名で保存したら、そのファイル
-  const handle = useRef<Source>(source);
-  const [saving, setSaving] = useState(false);
-  const savePending=useRef(false);
-  const save = useCallback(
-    async (choose = false) => {
-      if (!session || savePending.current || session.getSnapshot().signatureLocked) return;
-      savePending.current=true;
-      setSaving(true);
-      try {
-        const written = await worker.write();
-        if(session.getSnapshot().revision!==written.revision){
-          session.notify("文書の版が変わりました。もう一度保存してください。");
-          return;
-        }
-        const result = await saveFile(written.data, name, handle.current, choose);
-        if (result.status === "cancelled") return;
-        handle.current = result.handle;
-        if(result.status==="saved")session.saved(written.revision);
-        session.notify(result.status==="downloaded" ?"ダウンロードを始めました。保存先をご確認ください。" : "「"+result.name+"」に保存しました。");
-      } catch (err) {
-        session.notify(`保存できませんでした：${err instanceof Error ? err.message : String(err)}`);
-      } finally {
-        savePending.current=false;
-        setSaving(false);
-      }
-    },
-    [worker, name, session],
-  );
+  const {save,feedback,disabled:saveDisabled}=useDocumentSave(worker,session,snap,source,name);
 
   const [panel,setPanel] = useState<"search"|"pages"|null>(null);
   const [light,setLight] = useState<Light|null>(null);
@@ -429,7 +410,7 @@ function Workspace({ worker, info, password, name, source, onDirty, onBack, onCh
   const notice = snap.notice && snap.notice.id !== dismissed ? snap.notice : null;
 
   const { tools, overlay: math } = useMathCopy(worker, session, snap);
-  const marks=usePaperMarks({worker,password,revision:snap.revision,disabled:!session||!!math||!!replacement||!!snap.signatureLocked});
+  const marks=usePaperMarks({worker,password,revision:snap.revision,disabled:!session||!!math||!!replacement||!!snap.readOnly});
   const stamp=marks.layer;
   const overlay = useCallback((page: number, geometry: PageGeometry) => (session ? (
     <><PageOverlay session={session} page={page} geometry={geometry} />
@@ -471,8 +452,10 @@ function Workspace({ worker, info, password, name, source, onDirty, onBack, onCh
     : !session
       ? "編集の準備をしています…"
       : snap.dirty
-        ? "保存していない変更があります"
-        : snap.signatureLocked ? "電子署名を保護しています" : name==="無題.pdf"&&snap.revision===0 ? "書き足しから文字や図を入れられます" : "文字をクリックすると、その行を書き換えられます";
+        ? snap.downloadedRevision===snap.revision
+          ? "ダウンロードを開始しました。保存先を確認してください"
+          : "保存していない変更があります"
+        : snap.readOnly ? (snap.readOnly.reason==="signature"?"電子署名を保護しています":snap.readOnly.message) : name==="無題.pdf"&&snap.revision===0 ? "書き足しから文字や図を入れられます" : "文字をクリックすると、その行を書き換えられます";
 
   return (
     <div className="app desk">
@@ -514,11 +497,11 @@ function Workspace({ worker, info, password, name, source, onDirty, onBack, onCh
           </button>
           {picker}
           {canChooseDestination() && (
-            <button type="button" onMouseDown={keepFocus} onClick={() => void save(true)} aria-label="別名で保存" disabled={!session || saving || snap.signatureLocked}>
+            <button type="button" onMouseDown={keepFocus} onClick={() => void save(true)} aria-label="別名で保存" disabled={saveDisabled}>
               <span className="desk-caption">別名で保存</span><Icon name="export"/>
             </button>
           )}
-          <button type="button" className="primary" onMouseDown={keepFocus} onClick={() => void save()} disabled={!session || saving || snap.signatureLocked} title="保存（Ctrl+S）">
+          <button type="button" className="primary" onMouseDown={keepFocus} onClick={() => void save()} disabled={saveDisabled} title="保存（Ctrl+S）">
             保存
           </button>
         </div>
@@ -549,6 +532,7 @@ function Workspace({ worker, info, password, name, source, onDirty, onBack, onCh
           )}
         </main>
       </div>
+      {feedback}
       {marks.review}
       {replacement&&localHere&&<LocalPaperReview worker={worker} password={password} anchor={replacement.anchor}
         text={replacement.text} close={()=>setReplacement(undefined)}/>}

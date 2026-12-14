@@ -5,7 +5,7 @@ import { linePoint, locateLine, nearestStop, neighbourLine, paragraphIndex, text
 import { ordered } from "./lines";
 import { navDrag, navLine, navMove, navParagraph, navPress, navToEdge, type Nav } from "./navigate";
 import { predictTyping, standIn, type Prediction } from "./predict";
-import type { DocInfo, FromWorker, LocalFontInfo, SentView, SessionCall, ToWorker } from "./protocol";
+import type { DocInfo, FromWorker, LocalFontInfo, PreparedSave, SentView, SessionCall, ToWorker } from "./protocol";
 import type { Snapshot } from "./session";
 
 /**
@@ -100,6 +100,24 @@ export class OutlineStore {
 export class DocWorker {
   private readonly worker = new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });
   private next = 0;
+  /** 文書の切り替え・まだ答えの届いていない打鍵も、古い版へ書き戻さないための境目。 */
+  private closed = false;
+  private changes = 0;
+  private pendingChange = 0;
+  private dirty = false;
+  private started?: Promise<SessionClient>;
+
+  /** 画面を描き直す前の変更や、まだ受理されたか分からない入力も、別の文書で捨てない。 */
+  get unsaved(): boolean {
+    return !!this.pendingChange || this.dirty;
+  }
+
+  invalidateSave(): void { this.changes++; }
+
+  saveGuard(): () => boolean {
+    const changes = this.changes;
+    return () => !this.closed && this.changes === changes;
+  }
   private readonly replies = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
   /** 編集の状態・ページの写し・打つ字の見本を受け取る（SessionClient） */
   onSession: ((m: Extract<FromWorker, { type: "snapshot" | "view" | "ack" | "palette" }>) => void) | null = null;
@@ -117,11 +135,21 @@ export class DocWorker {
   }
 
   send(message: ToWorker, transfer: Transferable[] = []): void {
+    if (this.closed) return;
+    if (message.type === "call" && (message.method === "insert" || message.method === "remove" ||
+        message.method === "undo" || message.method === "redo")) {
+      this.changes++;
+      this.pendingChange = message.seq;
+    } else if ((message.type==="paperTransfer" || message.type==="pageMarks") && message.command.action==="accept") {
+      // Avoid committing a file while an accepted atomic edit is still in flight.
+      this.changes++;
+    }
     this.worker.postMessage(message, transfer);
   }
 
   /** 答えのある問い */
   ask<T>(make: (id: number) => ToWorker, transfer: Transferable[] = []): Promise<T> {
+    if (this.closed) return Promise.reject(new Error("文書が変わりました。"));
     const id = ++this.next;
     return new Promise<T>((resolve, reject) => {
       this.replies.set(id, { resolve: resolve as (v: unknown) => void, reject });
@@ -130,9 +158,11 @@ export class DocWorker {
   }
 
   terminate(): void {
+    this.closed = true;
     this.worker.terminate();
-    for(const r of this.replies.values())r.reject(new Error("文書を閉じました。"));
+    for (const { reject } of this.replies.values()) reject(new Error("文書が変わりました。"));
     this.replies.clear();
+    this.onSession = null;
   }
 
   blank(): Promise<Uint8Array> {
@@ -153,17 +183,19 @@ export class DocWorker {
     return this.ask((id) => ({ type: "render", id }));
   }
 
-  write():Promise<{data:Uint8Array;revision:number}> {
-    return this.ask(id=>({type:"write",id}));
+  prepareSave(accept?: number): Promise<PreparedSave> {
+    return this.ask(id=>({type:"save",id,accept}));
   }
 
   /** 編集を始める */
-  async start(similar: boolean): Promise<SessionClient> {
-    const first = await this.ask<Snapshot>((id) => ({ type: "start", id, similar }));
-    return new SessionClient(this, first);
+  start(similar: boolean): Promise<SessionClient> {
+    // StrictMode の再接続などで同じ worker の履歴を作り直さない。
+    return this.started ??= this.ask<Snapshot>((id) => ({ type: "start", id, similar })).then(first => new SessionClient(this, first));
   }
 
   private receive(m: FromWorker): void {
+    if (m.type === "snapshot") this.dirty = m.snapshot.dirty;
+    if ((m.type === "snapshot" || m.type === "ack") && m.seq >= this.pendingChange) this.pendingChange = 0;
     switch (m.type) {
       case "reply": {
         const r = this.replies.get(m.id);
@@ -467,7 +499,7 @@ export class SessionClient {
    */
   insert(text: string): void {
     // A known refusal must not briefly show a speculative character.
-    if(this.real.signatureLocked)return this.call({method:"insert",args:[text]});
+    if(this.real.readOnly)return this.call({method:"insert",args:[text]});
     const seq = this.sent + 1;
     const single = [...text].length === 1 && text !== "\n";
     if (single && this.done >= this.unpredictable && (this.typed.length > 0 ? this.prediction !== null : this.done === this.sent)) {
@@ -517,8 +549,8 @@ export class SessionClient {
     this.call({ method: "redo", args: [] });
   }
 
-  saved(revision: number): void {
-    this.call({ method: "saved", args: [revision] }, "neutral");
+  saved(revision: number,downloadStarted?:boolean): void {
+    this.call({ method: "saved", args: [revision,downloadStarted] }, "neutral");
   }
 
   rendered(page: number, revision: number): void {

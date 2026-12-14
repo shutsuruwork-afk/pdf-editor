@@ -123,3 +123,9 @@
   .desk .toolbar .notice { left:8px;right:8px }
 }
 @media(prefers-reduced-motion:reduce){ .desk * { scroll-behavior:auto!important } }
+
+.desk .save-check { position:fixed; z-index:5; top:calc(var(--bar) + 8px); right:12px; width:min(46em,calc(100vw - 24px));
+  box-sizing:border-box; padding:12px; background:#fff8dc; border:1px solid #d0b974; border-radius:6px;
+  box-shadow:0 4px 20px #18202d29; overflow:auto; max-height:calc(80dvh - var(--bar)); }
+.desk .save-check button { margin:6px 5px 0 0; }
+.desk .save-reason { overflow-wrap:anywhere; }
