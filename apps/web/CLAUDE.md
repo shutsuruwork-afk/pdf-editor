@@ -108,3 +108,10 @@
 - 画面の検査は `test/*.gate.test.ts`（gate だけ。表示は `view`、編集は `edit`。共通の道具は `test/helpers/app.ts`）。本番と同じ `/pdf-editor/` 配下にビルドし、Chromium（Playwright）で開いて
   画素まで確かめる。配信元以外への通信・GET 以外の通信・読み込みの失敗・エラーは、それだけで失敗にする。
 - `playwright` の版は、CI と手元のブラウザに合わせて固定している。上げるときは、監査リポジトリの gate.yml の導入と合わせて確かめる（版の上げは監査役と相談）。
+
+## 作成画面・そのほかの置き場
+- `src/studio/`：白紙からの作成画面（core の `src/authoring/`）。文書は作成用の worker（`studio/worker.ts`）が持つ。
+  AI の提案を許すかは core の `proposalRefusal` で決める（`studio/grant.ts`。画面だけの規則を足さない）。
+  ページの画像（`studio/PageImages.tsx`）も、pdf.js のワーカーは `src/view/pdfjs.ts` の `Reader` を版をまたいで使う。
+- 作成の印のあるPDFは作成画面で開く。作成画面が断ったら、通常の編集画面で理由を知らせて開く（`App.tsx`、`src/reroute.ts`）。
+- `src/math/`：数式のコピー（選んだ範囲を読むだけ）。`src/shell/`：ページの一覧など、二つの画面に共通の枠。
