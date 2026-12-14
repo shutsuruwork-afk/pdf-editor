@@ -57,6 +57,16 @@ export interface PdfViewProps {
   overlay?: (page: number, geometry: PageGeometry) => React.ReactNode;
   /** 直しているページ（0 から）。新しい版では、このページを先に描く */
   focus?: number | null;
+  /** 画面に出している版の文書（ページ一覧の縮小図に使う）。出していないあいだは null */
+  onDocument?: (doc: ShownDocument | null) => void;
+}
+
+/** 画面に出している版の文書。pdf は次の版に差し替わると片づけられる（使うときは失敗を受け止める） */
+export interface ShownDocument {
+  readonly pdf: PDFDocumentProxy;
+  readonly revision: number;
+  /** ページ（0 から）ごとの、pdf.js でのページ番号（0 から。描けないなら null）と、回転後の大きさ（pt） */
+  readonly pages: readonly { readonly index: number | null; readonly width: number; readonly height: number }[];
 }
 
 /** 版ごとの、直しているページを描き終えた（描かないと決まった）ことの知らせ */
@@ -85,7 +95,7 @@ class FirstDrawn {
 /** 直しているページを待つ長さの上限（ms）：描けないまま止まっても、ほかのページは描く */
 const FOCUS_WAIT = 1500;
 
-export function PdfView({ data, password, pages, source, revision = 0, overlay, focus = null }: PdfViewProps) {
+export function PdfView({ data, password, pages, source, revision = 0, overlay, focus = null, onDocument }: PdfViewProps) {
   const [state, setState] = useState<State>({ status: "loading" });
   const first = useRef(new FirstDrawn());
   // 直しているページは、描き方を決めるときに読む（変わっただけでは、描き直さない）
@@ -140,6 +150,13 @@ export function PdfView({ data, password, pages, source, revision = 0, overlay, 
     if (!current) return;
     return () => void current.destroy();
   }, [current]);
+
+  const ready = state.status === "ready" && state.scope === scope ? state : null;
+  useEffect(() => {
+    if (!onDocument) return;
+    if (!ready) return onDocument(null);
+    onDocument({ pdf: ready.pdf, revision: ready.revision, pages: ready.slots.map(({ index, width, height }) => ({ index, width, height })) });
+  }, [onDocument, ready]);
 
   useLayoutEffect(() => {
     const el = box.current!;

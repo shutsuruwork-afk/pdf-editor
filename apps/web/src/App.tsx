@@ -7,7 +7,8 @@ import { PageOverlay } from "./edit/PageOverlay";
 import type { DocInfo } from "./edit/protocol";
 import type { Snapshot } from "./edit/session";
 import { canChooseDestination, canPickFile, pickFile, saveFile, type SaveHandle } from "./save";
-import { PdfView, type PageGeometry } from "./view/PdfView";
+import { PdfView, type PageGeometry, type ShownDocument } from "./view/PdfView";
+import { PageRail, useCurrentPage, useWide } from "./shell/PageRail";
 
 // 文書は、画面の流れでは持たない：読み込み・解析・編集・書き出しは worker（edit/worker.ts。画面を固まらせない）
 type Loaded = { name: string; size: number } & ({ info: DocInfo; worker: DocWorker } | { error: string });
@@ -111,73 +112,80 @@ export function App() {
   }} choose={() => void choose()} drop={f => void load(f,null)}
     picker={<input ref={input} type="file" accept="application/pdf" onChange={onChange} hidden />} />;
 
+  /** 最初の画面へ戻る（保存していない変更があれば確かめる） */
+  function back() {
+    if (dirty.current && !window.confirm("保存していない変更があります。変更を捨てて、最初の画面へ戻りますか？")) return;
+    dirty.current = false;
+    request.current++;
+    current.current?.terminate();
+    current.current = null;
+    source.current = null;
+    setOpened(null);
+    setFile(null);
+  }
+
+  const picker = <input ref={input} type="file" accept="application/pdf" onChange={onChange} hidden />;
+  if (opened && file) {
+    return (
+      <Workspace key={opened.id} worker={opened.worker} info={opened.info} password={opened.password} name={file.name} source={opened.source}
+        onDirty={setDirty} onBack={back} onChoose={() => void choose()} picker={picker} />
+    );
+  }
+
+  // 開く前（パスワードを聞く・開けなかった）も、同じ枠に載せる
   return (
     <div className="app">
-      <header>
-        <h1>pdf-editor</h1>
-        <button type="button" onClick={() => void choose()}>
-          ファイルを選ぶ
-        </button>
-        <input ref={input} type="file" accept="application/pdf" onChange={onChange} hidden />
-        {file && (
-          <dl>
-            <dt>ファイル</dt>
-            <dd>
-              {file.name}（{file.size.toLocaleString()} バイト）
-            </dd>
-            {"error" in file ? (
-              <>
-                <dt>読み込み</dt>
-                <dd>失敗：{file.error}</dd>
-              </>
-            ) : (
-              <>
-                <dt>PDF のバージョン</dt>
-                <dd>{file.info.version ?? "（ヘッダーなし）"}</dd>
-                <dt>ページ数</dt>
-                <dd>{file.info.pages?.length ?? "（読めません）"}</dd>
-                {file.info.recovered && <dd>※ 目次（xref）が壊れていたため、ファイル全体から組み立て直しました</dd>}
-                {file.info.isEncrypted && (
-                  <>
-                    <dt>暗号化</dt>
-                    <dd>
-                      {file.info.securityError
-                        ? `対応していない方式です（${file.info.securityError}）`
-                        : file.info.needsPassword
-                          ? "パスワードが必要です"
-                          : `解除済み（R${file.info.security?.revisionNumber}${file.info.security?.isOwner ? "・所有者" : ""}）`}
-                    </dd>
-                    {file.info.needsPassword && (
-                      <dd>
-                        <form onSubmit={(e) => void onUnlock(e)}>
-                          <input
-                            type="password"
-                            aria-label="パスワード"
-                            value={password}
-                            onChange={(e) => setPassword(e.target.value)}
-                          />
-                          <button type="submit">開く</button>
-                          {wrongPassword && <span role="alert">　パスワードが違います</span>}
-                        </form>
-                      </dd>
-                    )}
-                  </>
-                )}
-              </>
-            )}
-          </dl>
-        )}
+      <header className="topbar toolbar">
+        <div className="topbar-file">
+          <button type="button" className="quiet" onClick={back} title="最初の画面へ戻る" aria-label="最初の画面へ戻る">←</button>
+          <span className="file-name">{file.name}</span>
+        </div>
+        <div className="topbar-end">
+          <button type="button" onClick={() => void choose()}>別の PDF</button>
+          {picker}
+        </div>
       </header>
-      {opened && file ? (
-        <Workspace key={opened.id} worker={opened.worker} info={opened.info} password={opened.password} name={file.name} source={opened.source} onDirty={setDirty} />
-      ) : (
-        <main />
-      )}
-      <footer>
-        ページの描画に pdf.js（
-        <a href={`${import.meta.env.BASE_URL}pdfjs/LICENSE`}>Apache License 2.0</a>）を使っています。
-      </footer>
+      <div className="workspace">
+        <main className="gate-card">
+          {"error" in file ? (
+            <section className="card">
+              <h2>この PDF を読めませんでした</h2>
+              <p>読み込みに失敗：{file.error}</p>
+              <p className="hint">別の PDF を選ぶか、元のファイルが壊れていないか確かめてください。</p>
+            </section>
+          ) : file.info.securityError ? (
+            <section className="card">
+              <h2>この PDF は開けません</h2>
+              <p>対応していない暗号の方式です（{file.info.securityError}）。</p>
+            </section>
+          ) : file.info.needsPassword ? (
+            <section className="card">
+              <h2>パスワードが必要です</h2>
+              <p className="hint">パスワードはこの端末の中だけで使い、どこにも送りません。</p>
+              <form onSubmit={(e) => void onUnlock(e)}>
+                <input type="password" aria-label="パスワード" value={password} autoFocus onChange={(e) => setPassword(e.target.value)} />
+                <button type="submit" className="primary">開く</button>
+              </form>
+              {wrongPassword && <p role="alert" className="error">パスワードが違います</p>}
+            </section>
+          ) : null}
+        </main>
+      </div>
+      <StatusLine />
     </div>
+  );
+}
+
+/** 下の状態の行：今の状態と、この端末の中だけで処理していること */
+function StatusLine({ children }: { children?: React.ReactNode }) {
+  return (
+    <footer className="statusline">
+      {children}
+      <span className="local" title="ファイルはこの端末の中だけで読み書きし、どこにも送りません">この端末の中だけで処理</span>
+      <span className="credit">
+        描画：pdf.js（<a href={`${import.meta.env.BASE_URL}pdfjs/LICENSE`}>Apache License 2.0</a>）
+      </span>
+    </footer>
   );
 }
 
@@ -203,7 +211,11 @@ async function render(worker: DocWorker): Promise<View> {
 }
 
 /** 開いた文書の表示と編集 */
-function Workspace({ worker, info, password, name, source, onDirty }: { worker: DocWorker; info: DocInfo; password: string; name: string; source: Source; onDirty: (dirty: boolean) => void }) {
+function Workspace({ worker, info, password, name, source, onDirty, onBack, onChoose, picker }: {
+  worker: DocWorker; info: DocInfo; password: string; name: string; source: Source; onDirty: (dirty: boolean) => void;
+  /** 最初の画面へ戻る・別の PDF を選ぶ（どちらも、保存していない変更があれば確かめる） */
+  onBack: () => void; onChoose: () => void; picker: React.ReactNode;
+}) {
   // 編集は、字を読むための表（CJK の CMap など）を読み込んでから始める。表示は待たない
   const [session, setSession] = useState<SessionClient | null>(null);
   // 書体にない字を似た書体で補うか（既定は補う。ブラウザに覚える）
@@ -349,56 +361,86 @@ function Workspace({ worker, info, password, name, source, onDirty }: { worker: 
   // 道具を押しても、入力のフォーカス（キャレット）を奪わない
   const keepFocus = (e: React.MouseEvent) => e.preventDefault();
 
+  // 左のページ一覧と、今読んでいるページ
+  const wide = useWide();
+  const [onScreen, setOnScreen] = useState<ShownDocument | null>(null);
+  const page = useCurrentPage(pages.length, onScreen);
+  const go = useCallback((n: number) => {
+    document.querySelector(`main [data-page="${n + 1}"]`)?.scrollIntoView({ block: "start" });
+  }, []);
+
+  const state = unavailable
+    ? `文字を読む準備ができなかったため、編集できません（${unavailable}）`
+    : !session
+      ? "編集の準備をしています…"
+      : snap.dirty
+        ? "保存していない変更があります"
+        : "文字をクリックすると、その行を書き換えられます";
+
   return (
-    <main
-      data-revision={snap.revision}
-      onPointerDown={(e) => {
-        // ページの外を押したら、選択をやめる
-        if (!(e.target as Element).closest("[data-overlay], .toolbar")) session?.clear();
-      }}
-    >
-      {!view ? null : "error" in view ? (
-        <p role="alert">この文書は書き出せないため、表示できません：{view.error}</p>
-      ) : (
-        <>
-          <div className="toolbar" role="toolbar" aria-label="編集">
-            <button type="button" onMouseDown={keepFocus} onClick={() => session?.undo()} disabled={!snap.canUndo}>
-              元に戻す
+    <div className="app">
+      <header className="topbar toolbar" role="toolbar" aria-label="編集">
+        <div className="topbar-file">
+          <button type="button" className="quiet" onMouseDown={keepFocus} onClick={onBack} title="最初の画面へ戻る" aria-label="最初の画面へ戻る">←</button>
+          <span className="file-name">{name}</span>
+          {snap.dirty && <span className="unsaved" title="保存していない変更があります" aria-hidden="true" />}
+        </div>
+        <div className="topbar-tools">
+          <button type="button" onMouseDown={keepFocus} onClick={() => session?.undo()} disabled={!snap.canUndo} title="元に戻す（Ctrl+Z）">
+            元に戻す
+          </button>
+          <button type="button" onMouseDown={keepFocus} onClick={() => session?.redo()} disabled={!snap.canRedo} title="やり直す（Ctrl+Y）">
+            やり直す
+          </button>
+          {tools}
+        </div>
+        <div className="topbar-end">
+          <button type="button" className="quiet" onMouseDown={keepFocus} onClick={onChoose}>
+            別の PDF
+          </button>
+          {picker}
+          {canChooseDestination() && (
+            <button type="button" onMouseDown={keepFocus} onClick={() => void save(true)} disabled={!session || saving}>
+              別名で保存
             </button>
-            <button type="button" onMouseDown={keepFocus} onClick={() => session?.redo()} disabled={!snap.canRedo}>
-              やり直す
-            </button>
-            <button type="button" onMouseDown={keepFocus} onClick={() => void save()} disabled={!session || saving}>
-              保存
-            </button>
-            {canChooseDestination() && (
-              <button type="button" onMouseDown={keepFocus} onClick={() => void save(true)} disabled={!session || saving}>
-                別名で保存
-              </button>
-            )}
-            <span className={snap.dirty ? "state dirty" : "state"}>
-              {unavailable
-                ? `文字を読む準備ができなかったため、編集できません（${unavailable}）`
-                : !session
-                  ? "編集の準備をしています…"
-                  : snap.dirty
-                    ? "保存していない変更があります"
-                    : "文字をクリックすると、その行を書き換えられます"}
-            </span>
-            {tools}
-            <label className="option" onMouseDown={keepFocus}>
-              <input type="checkbox" checked={similar} onChange={(e) => setSimilar(e.target.checked)} />
-              書体にない字を似た書体で補う
-            </label>
-            {notice && (
-              <p className={notice.tone === "info" ? "notice info" : "notice"} role="status">
-                {notice.text}
-              </p>
-            )}
-          </div>
-          <PdfView data={view.data} password={password} pages={pages} source={worker} revision={view.revision} overlay={session ? overlay : undefined} focus={snap.selection?.page ?? null} />
-        </>
-      )}
-    </main>
+          )}
+          <button type="button" className="primary" onMouseDown={keepFocus} onClick={() => void save()} disabled={!session || saving} title="保存（Ctrl+S）">
+            保存
+          </button>
+        </div>
+        {notice && (
+          <p className={notice.tone === "info" ? "notice info" : "notice"} role="status">
+            {notice.text}
+          </p>
+        )}
+      </header>
+      <div className="workspace">
+        {wide && pages.length > 0 && <PageRail doc={onScreen} current={page} onGo={go} />}
+        <main
+          data-revision={snap.revision}
+          onPointerDown={(e) => {
+            // ページの外を押したら、選択をやめる
+            if (!(e.target as Element).closest("[data-overlay], .toolbar")) session?.clear();
+          }}
+        >
+          {!view ? null : "error" in view ? (
+            <p role="alert">この文書は書き出せないため、表示できません：{view.error}</p>
+          ) : (
+            <PdfView data={view.data} password={password} pages={pages} source={worker} revision={view.revision} overlay={session ? overlay : undefined}
+              focus={snap.selection?.page ?? null} onDocument={setOnScreen} />
+          )}
+        </main>
+      </div>
+      <StatusLine>
+        <span className={snap.dirty ? "state dirty" : "state"}>{state}</span>
+        {info.recovered && <span className="note">壊れていた目次を組み立て直して開きました</span>}
+        {info.isEncrypted && <span className="note">暗号を解いて開いています</span>}
+        {pages.length > 0 && <span className="page-count">{page + 1} / {pages.length} ページ</span>}
+        <label className="option" onMouseDown={keepFocus}>
+          <input type="checkbox" checked={similar} onChange={(e) => setSimilar(e.target.checked)} />
+          書体にない字を似た書体で補う
+        </label>
+      </StatusLine>
+    </div>
   );
 }
