@@ -1,6 +1,8 @@
 // 左のページ一覧：紙面と同じページを小さく並べ、今読んでいるページを示す。押すとそのページへ移る。
 // 縮小図は、打っているあいだは描き直さない（打つ手と画面の描き直しを邪魔しない）。手が止まってから、
 // 一覧に見えている分だけを、なるべく紙面に描いてある画を縮めて作る。紙面にまだ描いていないページだけを pdf.js で描く。
+// 描き直す前の縮小図は薄く見せ（data-thumb-state="stale"）、描けなかったページは灰色にする（"failed"）。前の版の画を
+// 今の版のように見せない。
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ShownDocument } from "../view/PdfView";
 
@@ -12,7 +14,11 @@ const SETTLE = 1500;
 interface Thumb {
   /** 描いた版（まだなら -1） */
   revision: number;
+  /** その版を描けなかった */
+  failed?: boolean;
 }
+
+type ThumbState = "current" | "stale" | "failed";
 
 export function PageRail({ doc, current, onGo }: { doc: ShownDocument | null; current: number; onGo: (page: number) => void }) {
   const rail = useRef<HTMLElement>(null);
@@ -64,6 +70,19 @@ export function PageRail({ doc, current, onGo }: { doc: ShownDocument | null; cu
     if (!doc) return;
     let stopped = false;
     let cancel = () => {};
+    const item = (n: number) => rail.current?.querySelector<HTMLElement>(`[data-thumb="${n + 1}"]`) ?? null;
+    const mark = (n: number, thumb: Thumb) => {
+      drawn.current.set(n, thumb);
+      const el = item(n);
+      if (el) el.dataset.thumbState = thumb.failed ? "failed" : "current";
+    };
+    // 今の版をまだ描いていない縮小図は、古い画だと分かるようにする
+    for (const el of rail.current?.querySelectorAll<HTMLElement>("[data-thumb]") ?? []) {
+      const n = Number(el.dataset.thumb) - 1;
+      const thumb = drawn.current.get(n);
+      const state: ThumbState = !thumb || thumb.revision < doc.revision ? "stale" : thumb.failed ? "failed" : "current";
+      el.dataset.thumbState = state;
+    }
     const pass = async () => {
       for (const n of [...visible.current].sort((a, b) => a - b)) {
         if (stopped) return;
@@ -77,12 +96,13 @@ export function PageRail({ doc, current, onGo }: { doc: ShownDocument | null; cu
         // 紙面に今の版が描いてあれば、それを縮める
         if (slot && shown && slot.dataset.renderedRevision === String(doc.revision)) {
           copy(shown, target);
-          drawn.current.set(n, { revision: doc.revision });
+          mark(n, { revision: doc.revision });
           continue;
         }
-        // 紙面に描いてあるはずのページ（近くにある）は、紙面が描き終えるのを待つ
+        // pdf.js では描けないページ：前の版の画を残さず、灰色にする（紙面も描けないと示している）
         if (info.index === null) {
-          drawn.current.set(n, { revision: doc.revision });
+          blank(target);
+          mark(n, { revision: doc.revision, failed: true });
           continue;
         }
         // 紙面の近くにあるページ（描いている・描き終えた）は、紙面の画を待つ。同じページを二度描かない
@@ -100,11 +120,13 @@ export function PageRail({ doc, current, onGo }: { doc: ShownDocument | null; cu
           await task.promise;
           if (stopped) return;
           copy(canvas, target);
-          drawn.current.set(n, { revision: doc.revision });
+          mark(n, { revision: doc.revision });
         } catch {
-          // 次の版に差し替わって片づけられた（次の版で描く）・描けないページ（白いままにする）
+          // 次の版に差し替わって片づけられた（次の版で描く）
           if (stopped) return;
-          drawn.current.set(n, { revision: doc.revision });
+          // 描けなかった：前の版の画を残さず、灰色にする。次の版でまた描いてみる
+          blank(target);
+          mark(n, { revision: doc.revision, failed: true });
         }
         // 1枚ごとに主の流れを空ける
         await new Promise((r) => setTimeout(r, 0));
@@ -167,6 +189,14 @@ function copy(from: HTMLCanvasElement, to: HTMLCanvasElement) {
   g.fillStyle = "#fff";
   g.fillRect(0, 0, width, height);
   g.drawImage(from, 0, 0, width, height);
+}
+
+/** 描けなかったページの縮小図：前の画を消して灰色にする */
+function blank(to: HTMLCanvasElement) {
+  const g = to.getContext("2d");
+  if (!g) return;
+  g.fillStyle = "#e4e2dd";
+  g.fillRect(0, 0, to.width, to.height);
 }
 
 /** 今読んでいるページ（0 から）：画面の上から 3 分の 1 の高さにあるページ */
