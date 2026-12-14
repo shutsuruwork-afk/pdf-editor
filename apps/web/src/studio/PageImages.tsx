@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { Opened, PDFDocumentProxy } from "../view/pdfjs";
+import type { Opened, PDFDocumentProxy, Reader } from "../view/pdfjs";
 import type { Visible } from "./protocol";
 
 type Job = {
@@ -11,6 +11,11 @@ type Job = {
   cancel?: () => void;
 };
 
+/** pdf.js のワーカーを、作成画面の文書が開いているあいだ版をまたいで一つ使い回す（apps/web/CLAUDE.md の
+ * 「版をまたいで使うのはワーカーだけ」。src/view/pdfjs.ts の Reader）。版ごとに起こすと、直すたびにワーカーが増える。
+ * 壊れたときは Reader が自分を閉じるので、次の版から新しいものを起こす。 */
+type Readers = { current?: Reader; closed?: boolean };
+
 /** One pdf.js document for the visualised bytes, not a worker for each small
  * page. The editing surface never waits for the thumbnail queue. A revision
  * owns its jobs and never reuses a previous revision's pixels. */
@@ -21,12 +26,17 @@ class PageImages {
   private running=new Set<Job>();
   private queue=new Set<Job>();
   private frame?: number;
-  constructor(private pdf: Uint8Array,private count: number){}
+  constructor(private pdf: Uint8Array,private count: number,private readers: Readers){}
 
   private async open(version:number):Promise<PDFDocumentProxy>{
     const pdfjs=await import("../view/pdfjs");
     if(version!==this.version)throw Error();
-    const handle=this.handle=pdfjs.open(this.pdf,"");
+    const readers=this.readers;
+    if(!readers.closed&&!readers.current){
+      const reader:Reader=new pdfjs.Reader(()=>{if(readers.current===reader)readers.current=undefined;});
+      readers.current=reader;
+    }
+    const handle=this.handle=(readers.closed?pdfjs:readers.current!).open(this.pdf,"");
     try {
       const file=await handle.promise;
       if (file.numPages!==this.count || version!==this.version)throw Error();
@@ -128,7 +138,13 @@ const Context=createContext<PageImages|null>(null);
 /** A committed preview with the same revision is the same PDF. Keep the
  * document open when confirming; page navigation must not reopen it either. */
 export function VisualPages({doc,children}:{doc:Visible;children:ReactNode}){
-  const images=useMemo(()=>new PageImages(doc.pdf,doc.layout.pages),[doc.revision]);
+  const readers=useRef<Readers>({});
+  useEffect(()=>{
+    const box=readers.current;
+    box.closed=false;
+    return ()=>{box.closed=true;box.current?.close();box.current=undefined;};
+  },[]);
+  const images=useMemo(()=>new PageImages(doc.pdf,doc.layout.pages,readers.current),[doc.revision]);
   useEffect(()=>()=>images.dispose(),[images]);
   return <Context.Provider value={images}>{children}</Context.Provider>;
 }
