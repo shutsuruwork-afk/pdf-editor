@@ -72,7 +72,7 @@ function rangeEdit(ops,span,id) {
     ok(boundary(original,start) && boundary(original,end) && end>=start && original.slice(start,end)===a.expect,"scope");
   }
   ok(typeof write==="string");
-  const text=typedText(write).normalize("NFC");
+  const text=typedText(write);
   return {ops:[{op:"splice",id,from:span.start+start,to:span.start+end,expect:original.slice(start,end),text}],
     text:original.slice(0,start)+text+original.slice(end)};
 }
@@ -190,7 +190,12 @@ export async function ordinary(o) {
         if(a.box) ok(!range && a.from===undefined && a.to===undefined,"scope");
         else ok(a.from!==undefined && a.to>a.from && (!part || a.to<=part.text.length),"scope");
         const start=part?part.start:0;
-        return {id:a.id,trust,...s.math(a.id,a.box?{box:a.box}:{from:start+a.from,to:start+a.to},target)};
+        const result=s.math(a.id,a.box?{box:a.box}:{from:start+a.from,to:start+a.to},target);
+        if (range && result.status!=="unavailable") {
+          // Do not reveal absolute formula coordinates with a text-only grant.
+          return {id:a.id,trust,status:result.status,latex:result.latex,cautions:result.cautions};
+        }
+        return {id:a.id,trust,...result};
       }
       case "pdf_check": {
         const revision=target??s.revision;

@@ -230,3 +230,64 @@ it("authored images require a picked alias; never access previous embedded objec
   if(!result.ok) throw Error(result.issue.code);
   expect(result.value.model().blocks).toMatchObject([block]);
 }));
+
+it("uses the Studio controls, including shared-style isolation, scoped copy and field search",gate,()=>temp(async f=>{
+  const create=AuthorSession.create({title:"Private name",paper:{header:"運行便 {page}"},
+    styles:{shared:{color:"#015585",size:12}},blocks:[
+      {kind:"paragraph",id:"other",style:"shared",text:"隠れた01"},
+      {kind:"paragraph",id:"lead",style:"shared",text:"乗り場は八番乗り場"},
+      {kind:"shape",id:"box",shape:"line",height:2,at:{page:1,x:60,y:600,width:430},label:"非表示の説明"},
+  ]},{fonts:{body:readFileSync(face)}});
+  if(!create.ok)throw Error(create.issue.code);
+  writeFileSync(f("notes.pdf"),create.value.save());
+  const args=["--document",f("notes.pdf"),...fonts,"--apply"];
+  const format={op:"format",id:"lead",fields:{size:15,align:"center"}};
+  const duplicate={op:"duplicate",id:"lead"};
+  const change={op:"replace",find:"乗り場",with:"到着口",all:true};
+  await client([...args,"--only","lead","--editable",f("edited.pdf")],async({call,wire})=>{
+    expect((await call("find",{query:"乗り場",details:true})).items).toMatchObject([{id:"lead",count:2,offset:0}]);
+    expect((await call("find",{query:"隠れた",details:true})).total).toBe(0);
+    await call("format",{},"scope");
+    await call("format",{id:"box"},"scope");
+    await call("preview",{ops:[change]},"scope");
+    await call("preview",{ops:[{...duplicate,id:"other"}]},"scope");
+    await call("preview",{ops:[{...format,id:"other"}]},"scope");
+    await call("preview",{ops:[{op:"style",name:"shared",fields:{size:60}},format]},"scope");
+    await call("preview",{ops:[duplicate,{op:"remove",id:"lead"}]},"scope");
+    const p=await call("preview",{ops:[format]});
+    expect(p.needsReview).toBe(false);
+    expect((await call("format",{id:"lead"})).style.size).toBe(12);
+    expect((await call("format",{id:"lead",proposal:p.proposal})).style).toMatchObject({size:15,color:"#015585",align:"center"});
+    await call("commit",{proposal:p.proposal});
+    const q=await call("preview",{ops:[duplicate]});
+    expect(q.diff.inserted.length).toBe(1);
+    expect((await call("read",{id:q.diff.inserted[0],proposal:q.proposal})).block.text).toBe("乗り場は八番乗り場");
+    expect(wire()).not.toMatch(/Private name|非表示の説明|隠れた01|shared|local-[a-f0-9]{16}/);
+    await call("discard",{proposal:q.proposal});
+    await call("save");
+  });
+  const read=AuthorSession.open(readFileSync(f("edited.pdf")),{fonts:{body:readFileSync(face)}});
+  if(!read.ok)throw Error(read.issue.code);
+  const model=read.value.model();
+  expect(model.styles?.shared?.size).toBe(12);
+  expect(model.blocks.map(b=>b.style)).toEqual(["shared",expect.stringMatching(/^local-/),undefined]);
+  await client([...args,"--whole"],async({call,wire})=>{
+    await call("preview",{ops:[change]},"scope");
+    await call("preview",{ops:[{op:"paper",fields:{header:"{title}"}}]},"scope");
+    expect((await call("format")).paper.header).toBe("運行便 {page}");
+    expect((await call("format",{id:"box"})).shape).toBe("line");
+    expect((await call("find",{query:"非表示",details:true})).total).toBe(0);
+    expect(wire()).not.toMatch(/非表示の説明|Private name/);
+  });
+  await client([...args,"--whole","--descriptions","--review",f("review")],async({call})=>{
+    expect((await call("format")).title).toBe("Private name");
+    expect((await call("find",{query:"非表示",details:true})).items).toMatchObject([{id:"box",field:"hidden"}]);
+    const p=await call("preview",{ops:[change,{op:"replace",id:"box",find:"非表示",with:"補助"}]});
+    expect(p).toMatchObject({descriptionChanged:true,needsReview:true});
+    expect((await call("read",{id:"lead",proposal:p.proposal})).block.text).toBe("到着口は八番到着口");
+    await call("commit",{proposal:p.proposal},"warning");
+    await call("review",{proposal:p.proposal});
+    const info=JSON.parse(readFileSync(join(f("review"),p.proposal,"review.json"),"utf8"));
+    expect(info.summary.descriptions).toEqual([{id:"box",text:"補助の説明"}]);
+  });
+}));

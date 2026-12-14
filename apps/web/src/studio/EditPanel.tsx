@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { authorDuplicate, authorLocalStyle } from "@pdf-editor/core";
 import type { AuthorBlock, AuthorOperation, TypeStyle } from "@pdf-editor/core";
 import { Icon, Tool } from "./Icon";
 import { Field, FormBar, Scalar, shortcut, Tick, useHit, type Props } from "./Fields";
@@ -120,10 +121,9 @@ export function EditPanel({studio,s}:Props) {
     const ops:AuthorOperation[]=[];
     let block={...b};
     if (Object.keys(style).length){
-      const name=b.style && /^local-[a-f0-9]{16}$/.test(b.style) &&
-        model.blocks.filter(item=>item.style===b.style).length===1 ? b.style : "local-"+nonce().slice(0,16);
-      ops.push({op:"style",name,fields:{...own,...style}});
-      block={...block,style:name};
+      const command=authorLocalStyle(model,b,style,()=>"local-"+nonce().slice(0,16));
+      ops.push(command);
+      block={...block,style:command.name};
     }
     if(a){
       const fields=changed(a,block);
@@ -230,7 +230,7 @@ export function EditPanel({studio,s}:Props) {
         <Tool icon="down" label="下へ移動" disabled={at===model.blocks.length-1}
           onClick={()=>act({op:"move",id:a.id,after:model.blocks[at+1]!.id},false)}/>
         <Tool icon="copy" label="この項目を複製" disabled={a.kind==="contents"}
-          onClick={()=>{const {id,at:_at,...block}=a;act({op:"insert",block,after:id});}}>複製</Tool>
+          onClick={()=>act(authorDuplicate(a))}>複製</Tool>
         <Tool icon="trash" className="danger" label="この項目を削除" onClick={()=>act({op:"remove",id:a.id})}>削除</Tool>
       </div>}
     </fieldset>

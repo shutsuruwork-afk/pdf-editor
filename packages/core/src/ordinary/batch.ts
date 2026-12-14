@@ -13,7 +13,7 @@ function keys(o:object,allowed:string,required=allowed) {
 }
 function content(s:string) {
   ok(typeof s==="string" && s.length<=32_768 && !/[\u0000-\u0008\u000e-\u001f\u007f-\u009f\ufffc\p{Cs}]/u.test(s));
-  return typedText(s).normalize("NFC");
+  return typedText(s);
 }
 function data(table:OrdinaryOptions["images"],alias:string) {
   ok(typeof alias==="string" && !!table && Object.hasOwn(table,alias) && table[alias] instanceof Uint8Array,"asset");

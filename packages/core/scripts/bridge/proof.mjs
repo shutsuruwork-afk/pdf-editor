@@ -11,7 +11,7 @@ export async function prove(bytes,b) {
   const task=getDocument({
     data:new Uint8Array(bytes),verbosity:VerbosityLevel.ERRORS,stopAtErrors:true,
     cMapUrl:join(root,"cmaps")+"/",cMapPacked:true,standardFontDataUrl:join(root,"standard_fonts")+"/",
-    wasmUrl:join(root,"wasm")+"/",useSystemFonts:false,isEvalSupported:false,
+    iccUrl:join(root,"iccs")+"/",wasmUrl:join(root,"wasm")+"/",disableFontFace:true,useSystemFonts:false,isEvalSupported:false,
   });
   try {
     const doc=await task.promise;
@@ -47,7 +47,7 @@ async function onPaper(bytes,password,use) {
   const task=getDocument({
     data:new Uint8Array(bytes),password,verbosity:VerbosityLevel.ERRORS,stopAtErrors:true,
     cMapUrl:join(root,"cmaps")+"/",cMapPacked:true,standardFontDataUrl:join(root,"standard_fonts")+"/",
-    wasmUrl:join(root,"wasm")+"/",useSystemFonts:false,isEvalSupported:false,
+    iccUrl:join(root,"iccs")+"/",wasmUrl:join(root,"wasm")+"/",disableFontFace:true,useSystemFonts:false,isEvalSupported:false,
     enableXfa:false,useWorkerFetch:false,disableAutoFetch:true,disableStream:true,disableRange:true,
   });
   try { return await use(await task.promise); }

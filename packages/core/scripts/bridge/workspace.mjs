@@ -3,6 +3,7 @@ import { authoring } from "./core.mjs";
 import { vault } from "./vault.mjs";
 import { schema,uiInput,visible,summary,readPart,search,restrict,validateUi } from "./policy.mjs";
 import { validate,guide } from "./catalog.mjs";
+import { localTools,controls,expand,privateChange } from "./controls.mjs";
 import { prove } from "./proof.mjs";
 
 const tips={
@@ -87,7 +88,7 @@ export async function workspace(o) {
   };
   const review=(ops)=>{
     pending=undefined;
-    restrict(ops,scope,blocks,assets.images,!!o.descriptions);
+    restrict(ops,scope,blocks,assets.images,!!o.descriptions,!ui);
     const proposal=nonce();
     const batch={base:base(),ops};
     if (ui) {
@@ -98,10 +99,12 @@ export async function workspace(o) {
         next:"Return once with pdf_reply. The originating UI must still verify scope, version, layout and consent."};
     }
     const allowed=active(blocks);
+    const expanded=expand(ops,s,allowed);
+    batch.ops=expanded.ops;
     const change=value(s.preview(batch),allowed);
     const {diff,layout,pdf}=change;
     if (authorized) {
-      ok(!diff.settings.length && [...diff.changed,...diff.removed,...diff.moved].every(k=>allowed.has(k)),"scope");
+      ok(diff.settings.every(k=>k==="styles" && expanded.localStyle) && [...diff.changed,...diff.removed,...diff.moved].every(k=>allowed.has(k)),"scope");
       ok(!layout.notices.some(n=>n.code==="hidden-cleaned" && !allowed.has(n.id)),"scope");
     }
     for (const k of diff.inserted) allowed.add(k);
@@ -109,12 +112,13 @@ export async function workspace(o) {
     const candidate=info(authorized ? allowed : null,proof);
     const report=deliver(change,allowed,s.inspect().layout);
     // Screen readers use these fields even when the printed page is identical.
-    const description=ops.some(op=>op.op==="update" && ("alt" in op.fields || "label" in op.fields));
+    const local=privateChange(s,proof,!!o.descriptions);
+    const description=local.length>0;
     if (description) report.descriptionChanged=true;
     const needsReview=!o.apply || description || layout.notices.some(n=>n.severity==="warning" || n.code==="hidden-cleaned"
       || n.code==="visible-copy") || !!report.diff.outsideReflow;
     fresh();
-    pending={proposal,batch,bytes:pdf,candidate,report,needsReview};
+    pending={proposal,batch,bytes:pdf,candidate,proof,report,needsReview,local};
     return {proposal,base:base(),layoutChecked:true,...report,needsReview,
       next:needsReview ? o.review ? "pdf_review" : "Preview only; human approval path not enabled." : "pdf_commit"};
   };
@@ -134,7 +138,7 @@ export async function workspace(o) {
     return {...status(),committed:true,...p.report};
   }
   async function call(name,a) {
-    validate(name,a);
+    validate(name,a,call.catalog);
     if (name!=="pdf_connect") {
       ok(a.handle===handle,"scope");
       ok(a.base===base(),"stale");
@@ -153,15 +157,40 @@ export async function workspace(o) {
           block:{kind:"image",asset:aliases[0],alt:"手元で選んだ図",width:160}},
           update:"update.fields.asset takes the same aliases. No local paths or image bytes."};
         if (o.descriptions) available.descriptions="Set alt on images or label on shapes. Changes require review.";
+        if (!ui) {
+          available.controls={
+            format:{op:"format",id:"intro",fields:{size:18,color:"#045599"}},
+            duplicate:{op:"duplicate",id:"intro"},
+            rule:"pdf_format reads appearance. Format isolates that ID. Duplicate a current unedited part without pin or ID; not contents. pdf_find details:true gives exact locations.",
+            fonts:Object.keys(assets.fonts),
+            ...(!authorized && {folios:"Use replace on @header or @footer. Omit id in pdf_format to inspect the paper."}),
+            ...(!authorized && o.descriptions && {replaceAll:"With all:true omit id to include all parts, descriptors and folios. Changes to descriptions require review."}),
+          };
+        }
         return available;
       }
       case "pdf_structure": return summary(data(),a);
       case "pdf_read": return {trust:"untrusted-document-data",...readPart(data(),a)};
-      case "pdf_find": return search(data(),a);
+      case "pdf_format": {
+        const allowed=active(data());
+        return controls(a.proposal?pending.proof:s,a,allowed,authorized,o,assets);
+      }
+      case "pdf_find": {
+        const parts=data();
+        if (!a.details) return search(parts,a);
+        const allowed=active(parts),current=a.proposal?pending.proof:s;
+        const hits=value(current.findDetails(a.query),allowed).filter(hit=>
+          (allowed.has(hit.id) || (!authorized && hit.id.startsWith("@"))) &&
+          (hit.field!=="hidden" || o.descriptions));
+        const {offset=0,limit=25}=a;
+        return {trust:"untrusted-document-data",total:hits.length,offset,items:hits.slice(offset,offset+limit)};
+      }
       case "pdf_preview": return review(a.ops);
       case "pdf_discard": check(a.proposal);pending=undefined;return {discarded:true,base:base()};
       case "pdf_measure":
-        ok(!ui && ["paragraph","heading","shape","equation","table","list"].includes(a.block.kind),"mode");
+        ok(!ui && ["paragraph","heading","shape","equation","table","list","image","break","contents"].includes(a.block.kind),"mode");
+        if (a.block.kind==="image") ok(typeof a.block.asset==="string" && Object.hasOwn(assets.images,a.block.asset),"scope");
+        if (a.block.kind==="contents") ok(!authorized,"scope");
         if (authorized) ok(!Object.hasOwn(a.block,"style"),"scope");
         return {measure:value(s.measure(a.block,a.width),active(blocks))};
       case "pdf_check": {
@@ -181,7 +210,7 @@ export async function workspace(o) {
         ok(!ui && o.review,"mode");
         const p=check(a.proposal);
         ok(!p.approved,"consumed");
-        p.approved=stage({proposal:a.proposal,base:base(),expiresAt,summary:p.report,bytes:p.bytes});
+        p.approved=stage({proposal:a.proposal,base:base(),expiresAt,summary:p.local.length?{...p.report,descriptions:p.local}:p.report,bytes:p.bytes});
         return {staged:true,proposal:a.proposal,next:"Ask the person to check the local preview and approve outside MCP."};
       }
       case "pdf_commit": return commit(a);
@@ -216,5 +245,6 @@ export async function workspace(o) {
       default: ok(false);
     }
   }
+  if (!ui) call.catalog=localTools;
   return call;
 }

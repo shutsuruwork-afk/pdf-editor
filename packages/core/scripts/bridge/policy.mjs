@@ -76,7 +76,7 @@ export function visible(model,layout,selected) {
   });
 }
 
-export function restrict(ops,scope,blocks,images={},descriptions=false) {
+export function restrict(ops,scope,blocks,images={},descriptions=false,local=false) {
   ok(Array.isArray(ops) && ops.length>=1 && ops.length<=100 && Buffer.byteLength(JSON.stringify(ops))<=1024*1024,"limit");
   const parts=new Map(blocks.map(b=>[b.id,b]));
   const selected=scope.kind==="selection";
@@ -99,14 +99,19 @@ export function restrict(ops,scope,blocks,images={},descriptions=false) {
         width>0 && x+width<=b.x+b.width+1e-7 && y<b.y+b.height &&
         (a.block.height===undefined || (Number.isFinite(a.block.height) && y+a.block.height<=b.y+b.height+1e-7)));
     }
-    if (a.op==="replace") permitted(parts.has(a.id) && !["shape","image"].includes(parts.get(a.id)?.kind));
+    if (a.op==="replace") {
+      const field=scope.kind==="document" && local && (["@header","@footer"].includes(a.id) ||
+        (descriptions && (a.id==="@title" || (a.id===undefined && a.all===true))));
+      permitted(field || (parts.has(a.id) && (descriptions || !["shape","image"].includes(parts.get(a.id).kind))));
+    }
     if (scope.kind!=="document") {
       permitted(a.block?.kind!=="contents");
       if (a.op==="update") permitted(!own(a.fields??{},"style") && !own(a.fields??{},"depth"));
       if (a.op==="insert") permitted(!own(a.block??{},"style"));
     }
     if (selected) {
-      permitted(["update","remove","cell","rows","replace","move","insert"].includes(a.op));
+      permitted(["update","remove","cell","rows","replace","move","insert"].includes(a.op) ||
+        (local && ["format","duplicate"].includes(a.op)));
       if (a.op!=="insert") permitted(parts.has(a.id));
       if (a.op==="move" || a.op==="insert") permitted(parts.has(a.after));
       permitted(!record(a.fields) || !own(a.fields,"at"));

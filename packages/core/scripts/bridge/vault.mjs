@@ -186,6 +186,7 @@ export function vault(o) {
     const loc=fresh(room,proposal);
     const report={format:"pdf-editor.review/1",proposal,base,expiresAt,sha256:sha(bytes),summary};
     const manifest=JSON.stringify(report,null,2)+"\n";
+    ok(Buffer.byteLength(manifest)<=1024*1024,"limit");
     store(loc,"preview.pdf",bytes);
     store(loc,"review.json",manifest);
     return ()=>{
