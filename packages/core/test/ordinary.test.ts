@@ -197,3 +197,17 @@ describe("one exact selection in a live editor",()=>{
     await expect(OrdinarySession.selected(new DocumentEditor(PdfDocument.load(sample())),0,{line:2,index:0},{line:2,index:4})).rejects.toMatchObject({code:"scope"});
   });
 });
+
+it("uses the actual Backspace and Delete commands and refuses a stronger command than the caret allows",async()=>{
+  const s=await OrdinarySession.open(fixture(),opts);
+  for (const direction of ["forward","backward"] as const) {
+    const at=direction==="backward"?2:1;
+    const keyboard=new DocumentEditor(PdfDocument.load(fixture()));
+    expect(keyboard.page(0).erase({line:0,index:at},at===2?-1:1).changed).toBe(true);
+    const preview=await s.preview(s.revision,[{op:"erase",id:"p1",direction,at,expect:"e"}]);
+    expect(s.read("p1",preview.target).text).toBe(keyboard.page(0).fullText().text);
+    expect(s.read("p1").text).toContain("Hello");
+  }
+  await expect(s.preview(s.revision,[{op:"erase",id:"p1",direction:"forward",at:0,expect:"He"}]))
+    .rejects.toMatchObject({code:"mismatch"});
+});

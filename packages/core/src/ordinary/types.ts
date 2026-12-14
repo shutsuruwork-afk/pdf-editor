@@ -10,6 +10,7 @@ export type OrdinaryMark =
 /** 1-based page numbers. All UTF-16 ranges refer to one pre-edit reading. */
 export type OrdinaryOperation =
   | { op:"replace"; id:string; find:string; with:string; occurrence?:number; all?:boolean }
+  | { op:"erase"; id:string; at:number; direction:"backward"|"forward"; expect:string }
   | { op:"splice"; id:string; from:number; to:number; expect:string; text:string }
   | { op:"add"; id:string; item:OrdinaryMark };
 

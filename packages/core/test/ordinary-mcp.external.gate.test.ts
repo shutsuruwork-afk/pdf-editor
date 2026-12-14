@@ -107,6 +107,10 @@ it("binds a repeated phrase to the exact grant, not to the first match; person a
     await call("preview",{ops:[{...replace,occurrence:2}]},"input");
     await call("preview",{ops:[{op:"splice",id:"p1",from:0,to:6,expect:"07:40 ",text:"X"}]},"scope");
     await call("preview",{ops:[{op:"add",id:"p1",item:{kind:"square",rect:[0,0,40,40]}}]},"scope");
+    const erase={op:"erase",id:"p1",direction:"backward",at:4,expect:"4"};
+    await call("preview",{ops:[{...erase,at:0,expect:" "}]},"scope");
+    const cut=await call("preview",{ops:[erase]});
+    expect((await call("read",{id:"p1",proposal:cut.proposal})).text).toBe("07:0");
     const p=await call("preview",{ops:[replace]});
     expect(p).toMatchObject({visibleChange:true,needsReview:true});expect(p.rendering).toBeUndefined();
     const key={proposal:p.proposal};

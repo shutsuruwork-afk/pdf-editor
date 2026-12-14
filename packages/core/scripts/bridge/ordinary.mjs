@@ -65,6 +65,13 @@ function rangeEdit(ops,span,id) {
     exact(a,"op id find with","op id find with");
     ok(a.find===original && a.find.length,"scope");
     write=a.with;
+  } else if(a.op==="erase") {
+    exact(a,"op id at direction expect","op id at direction expect");
+    ok(Number.isSafeInteger(a.at) && (a.direction==="backward" || a.direction==="forward") &&
+      typeof a.expect==="string" && a.expect.length>0,"scope");
+    start=a.at-(a.direction==="backward"?a.expect.length:0);end=start+a.expect.length;
+    ok(boundary(original,start) && boundary(original,end) && original.slice(start,end)===a.expect,"scope");
+    return {ops:[{...a,at:a.at+span.start}],text:original.slice(0,start)+original.slice(end)};
   } else {
     ok(a.op==="splice","scope");
     exact(a,"op id from to expect text","op id from to expect text");

@@ -43,7 +43,7 @@ function mark(item:OrdinaryMark,o:OrdinaryOptions): PageAddition {
   return item;
 }
 
-type Splice={from:number;to:number;expect:string;text:string;operation:number};
+type Splice={from:number;to:number;expect:string;text:string;erase?:-1|1;operation:number};
 type Plan={page:number;edits:Splice[];items:PageAddition[];original:string};
 
 export function prepareActions(editor:DocumentEditor, allowed:ReadonlyMap<string,number>,
@@ -59,11 +59,11 @@ export function prepareActions(editor:DocumentEditor, allowed:ReadonlyMap<string
       plan={page:p,edits:[],items:[],original:readPage(editor,p).text};
       plans.set(p,plan);
     }
-    function push(start:number,expect:string,text:string) {
+    function push(start:number,expect:string,text:string,erase?:-1|1) {
       budget-=expect.length+text.length;
       ok(++edits<=100 && budget>=0,"limit");
       ok(expect!==text,"unchanged");
-      plan!.edits.push({from:start,to:start+expect.length,expect,text,operation});
+      plan!.edits.push({from:start,to:start+expect.length,expect,text,...(erase && {erase}),operation});
     }
     const v=plan.original;
     switch(op.op) {
@@ -80,6 +80,15 @@ export function prepareActions(editor:DocumentEditor, allowed:ReadonlyMap<string
           if (op.occurrence===found) break;
         }
         ok(found >= (op.occurrence??1),"missing");
+        break;
+      }
+      case "erase": {
+        keys(op,"op id at direction expect");
+        ok(Number.isSafeInteger(op.at) && (op.direction==="backward" || op.direction==="forward"));
+        ok(typeof op.expect==="string" && op.expect.length>0 && !op.expect.includes(marker));
+        const from=op.at-(op.direction==="backward"?op.expect.length:0);
+        ok(from>=0 && v.slice(from,from+op.expect.length)===op.expect,"mismatch");
+        push(from,op.expect,"",op.direction==="backward"?-1:1);
         break;
       }
       case "splice": {
@@ -124,18 +133,19 @@ export async function execute(editor:DocumentEditor,plan:ReturnType<typeof prepa
   };
   for (const {page,edits,original} of plan.plans.values()) {
     let v=original;
-    for (const {operation,from,to,expect,text} of edits) try {
+    for (const {operation,from,to,expect,text,erase} of edits) try {
       const current=editor.page(page-1);
       const view=readPage(editor,page);
       ok(view.text.slice(0,to)===v.slice(0,to),"mismatch");
       const targets=selection(current,view.text,from,to);
+      const input=erase ? {at:erase===-1?targets.to:targets.from,erase} : {...targets,text};
       let allowSimilar=similar;
-      let r=changePdfSelection(current,{...targets,text},allowSimilar);
+      let r=changePdfSelection(current,input,allowSimilar);
       for(let i=0;fonts && !r.changed && r.rejected.length && i<12;i++) {
         const retry=await fonts(editor,r,allowSimilar);
         if(retry===null)break;
         allowSimilar=retry;
-        r=changePdfSelection(editor.page(page-1),{...targets,text},allowSimilar);
+        r=changePdfSelection(editor.page(page-1),input,allowSimilar);
       }
       ok(!r.refused,r.refused==="room"?"room":"line");
       ok(r.rejected.length===0,"glyph");
@@ -148,6 +158,9 @@ export async function execute(editor:DocumentEditor,plan:ReturnType<typeof prepa
         removed.push({page:page-1,text:expect});
       }
       v=v.slice(0,from)+text+v.slice(to);
+      // Backspace/Delete may join a line or erase a whole glyph cluster. The host
+      // authorizes only the exact exposed unit, never an inferred neighbour.
+      if (erase) ok(readPage(editor,page).text===v,"mismatch");
     } catch(e) {
       throw new OrdinaryError(e instanceof OrdinaryError?e.code:e instanceof EditError?"line":"evidence",operation);
     }

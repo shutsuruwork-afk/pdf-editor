@@ -22,7 +22,7 @@ const list=[
     page),
   tool("pdf_preview","Prepare one atomic independent rewrite. See pdf_guide. Every offset names the same input version. Reopen and compare each requested page's rendering. Does not commit.",
     {ops:{type:"array",minItems:1,maxItems:100,items:{type:"object",required:["op","id"],
-      properties:{op:{type:"string",enum:["splice","replace","add"]},id:pageId}}}},"ops",true),
+      properties:{op:{type:"string",enum:["splice","replace","erase","add"]},id:pageId}}}},"ops",true),
 ];
 export const ordinaryTools=new Map(["connect","guide","discard","review","commit","history","save"].map(
   k=>["pdf_"+k,catalog.get("pdf_"+k)]));
@@ -31,9 +31,9 @@ for(const item of list) ordinaryTools.set(item.name,item);
 export function guide(id,range,assets) {
   return {
     text:"Use pdf_find or pdf_read first. Offsets are UTF-16 [from,to), relative to granted text. Never split a grapheme, ligature or hidden row. U+FFFC is not editable.",
-    batch:"One immutable input base. Give non-overlapping ranges. At most 100 operations and 100 text replacements. Newline = paragraph; deletion = empty text. Inspect proposal via pdf_read. Each preview invalidates the previous one.",
+    batch:"One immutable input base. Give non-overlapping ranges. At most 100 operations and 100 text replacements. Newline = paragraph; deletion = empty text. Backspace or Delete = erase backward or forward at the caret with the exact unit expected. Inspect proposal via pdf_read. Each preview invalidates the previous one.",
     ...(range ? {
-      scope:"Only this exact selection. No page geometry, overlays, nearby text or file data. Give one replace for the whole selected phrase or one exact splice within it.",
+      scope:"Only this exact selection. No page geometry, overlays, nearby text or file data. Give one replace for the whole selected phrase or one exact splice/erase within it.",
     } : {
       coordinates:"PDF user space BEFORE page rotation. x right, y up. Rect [left,bottom,right,top]. Colors [red,green,blue] in [0,1]. No paths, remote sources or bytes.",
       fonts:Object.keys(assets.fonts),images:Object.keys(assets.images),
@@ -48,6 +48,7 @@ export function guide(id,range,assets) {
       {op:"replace",id,find:"09:00",with:"09:15",...(!range && {occurrence:2})},
       {op:"splice",id,from:0,to:0,expect:"",text:"Note: "},
       {op:"splice",id,from:0,to:4,expect:"Note",text:""},
+      {op:"erase",id,at:1,direction:"backward",expect:"N"},
       ...(!range?[{op:"add",id,item:{kind:"square",rect:[60,400,160,416]}}]:[]),
     ],
     rule:range?"Offsets start at zero within this grant; read again after commit. No 'all' option.":
