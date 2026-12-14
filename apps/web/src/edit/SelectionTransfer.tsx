@@ -29,7 +29,7 @@ export function SelectionTransfer({worker,password,session,snapshot}:Props) {
   useEffect(()=>{if (source && !here)setSource(undefined);},[source,here]);
   return <>
     <button type="button" className="desk-ai" aria-haspopup="dialog" onMouseDown={e=>e.preventDefault()} onClick={open}
-      disabled={!session || !selection || samePosition(selection.anchor,selection.focus)}>選択をAIへ</button>
+      disabled={!session || !!snapshot.readOnly || !selection || samePosition(selection.anchor,selection.focus)}>選択をAIへ</button>
     {source && here && createPortal(<Review worker={worker} password={password} anchor={source}
       close={()=>setSource(undefined)}/>,document.body)}
   </>;

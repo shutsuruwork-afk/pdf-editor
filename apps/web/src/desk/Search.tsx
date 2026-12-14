@@ -38,8 +38,8 @@ export function PaperSearch({pageCount,jump,ready,worker,revision,wide,open,clos
   const correct=found?.revision===revision && found.query===query ? found : undefined;
   const item=selected?.revision===revision&&selected?.query===query?selected:undefined;
   const hits=correct?.hits??[];
-  const live=useRef({revision,query});
-  live.current={revision,query};
+  const live=useRef({revision,query,open});
+  live.current={revision,query,open};
 
   useEffect(()=>{
     if(!query||!ready||!open||editing)return;
@@ -84,7 +84,7 @@ export function PaperSearch({pageCount,jump,ready,worker,revision,wide,open,clos
     inform("");
     try{
       const r=await worker.ask<{boxes:PageBox[];writable:boolean}>(id=>({type:"findLocation",id,hit,query,revision,select:false}));
-      if(key!==ticket.current||live.current.revision!==revision||live.current.query!==query)return;
+      if(!live.current.open||key!==ticket.current||live.current.revision!==revision||live.current.query!==query)return;
       pick({hit,writable:r.writable,query,revision});
       onLight({page:hit.page,revision,boxes:r.boxes});
       jump(hit.page,r.boxes[0]??hit.box);
