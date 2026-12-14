@@ -38,6 +38,9 @@ export class PageView {
     return this.cells.get(line)?.[element] ?? null;
   }
 
+  /** 文書の中だけで輪郭番号は共通。途中の映しにも、別文書の輪郭は再利用しない。 */
+  get outlineScope(): object { return this.outlines; }
+
   /** 字の字形の輪郭（文字空間）。分からなければ null */
   outline(char: ViewChar): PathSegment[] | null {
     return this.outlines.get(char.outline);

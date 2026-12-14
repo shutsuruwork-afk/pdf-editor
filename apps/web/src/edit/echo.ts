@@ -77,12 +77,38 @@ export interface EchoRect {
  * 表示の座標の path（消す前の字形・描く字形）。打つたびに作り直さない（行の数だけ手間が増える）。編集の状態は
  * worker から届くたびに新しいオブジェクトなので、中身で覚える（表示への写し方 view が変われば忘れる）
  */
-let madePaths: { view: string; paths: Map<string, string> } = { view: "", paths: new Map() };
-function madePath(view: string, key: string, make: () => string): string {
-  if (madePaths.view !== view || madePaths.paths.size > 50_000) madePaths = { view, paths: new Map() };
-  let d = madePaths.paths.get(key);
-  if (d === undefined) madePaths.paths.set(key, (d = make()));
+type Paths = {view:string; paths:Map<string,string>;chars:number};
+const madePaths = new WeakMap<object,Paths>();
+function madePath(scope:object, view:string, key:string, make:()=>string):string {
+  let keep = madePaths.get(scope);
+  if (keep?.view !== view) {
+    keep = {view,paths:new Map(),chars:0};
+    madePaths.set(scope,keep);
+  }
+  const cached = keep.paths.get(key);
+  if (cached !== undefined) return cached;
+  const d = make();
+  if (d.length > 300_000) return d;
+  while (keep.paths.size >= 8192 || keep.chars + d.length > 1_600_000) {
+    const k = keep.paths.keys().next().value!;
+    keep.chars -= keep.paths.get(k)!.length;
+    keep.paths.delete(k);
+  }
+  keep.paths.set(key,d);
+  keep.chars += d.length;
   return d;
+}
+
+/** 同じ高さ・字の縦線などの座標は繰り返す。丸めを変えず文字列だけを再利用する。 */
+function coordinates() {
+  const local=new Map<number,string>();
+  return (v:number) => {
+    const known=local.get(v);
+    if(known!==undefined)return known;
+    const value=v.toFixed(2);
+    if(local.size<2048)local.set(v,value);
+    return value;
+  };
 }
 
 export function drawEcho(editor: PageView, echo: Echo, geometry: PageGeometry): EchoDrawing | null {
@@ -99,10 +125,9 @@ export function drawEcho(editor: PageView, echo: Echo, geometry: PageGeometry): 
   if (pending.length === 0 && moving.length === 0 && changed.length === 0 && marking.length === 0) return null;
   const [a, b, c, d, e, f] = geometry.toView;
   const toView = (p: Vector): Vector => [a * p[0] + c * p[1] + e, b * p[0] + d * p[1] + f];
-  const at = (x: number, y: number) => {
-    const v = toView([x, y]);
-    return `${v[0].toFixed(2)} ${v[1].toFixed(2)}`;
-  };
+  const fx=coordinates(), fy=coordinates();
+  const at = (x:number,y:number) => fx(a*x+c*y+e)+" "+fy(b*x+d*y+f);
+  const scope = editor.outlineScope;
   const covers = pending.map((cover) => cover.quad.map(toView));
   /** 表示への写し方（同じなら、前に作った path を使い回す。geometry.toView は描き直すたびに新しい配列） */
   const view = geometry.toView.join(" ");
@@ -208,7 +233,7 @@ export function drawEcho(editor: PageView, echo: Echo, geometry: PageGeometry): 
       return;
     }
     const glyphs = cover.glyphs;
-    const made = madePath(view, `e${cover.born}|${cover.revision}|${cover.quad.join(" ")}`, () => {
+    const made = madePath(scope, view, `e${editor.index}|${cover.born}|${cover.revision}|${cover.quad.join(" ")}`, () => {
       let path = "";
       for (const contour of glyphs) {
         path += `M${at(contour[0]!, contour[1]!)}`;
@@ -307,17 +332,14 @@ export function drawEcho(editor: PageView, echo: Echo, geometry: PageGeometry): 
         return null;
       }
       // 同じ字形を同じ所に置く字（続けて打つあいだ、段落の多くの字）は、前に作った path を使う
-      const d = madePath(view, `g${ch.outline}|${ch.matrix.join(" ")}`, () => {
+      const d = madePath(scope, view, `g${ch.outline}|${ch.matrix.join(" ")}`, () => {
         const [ma, mb, mc, md, me, mf] = ch.matrix;
-        const at = (x: number, y: number) => {
-          const v = toView([ma * x + mc * y + me, mb * x + md * y + mf]);
-          return `${v[0].toFixed(2)} ${v[1].toFixed(2)}`;
-        };
+        const point = (x:number,y:number) => at(ma*x+mc*y+me,mb*x+md*y+mf);
         let made = "";
         for (const s of path) {
-          if (s.op === "move") made += `M${at(s.x, s.y)}`;
-          else if (s.op === "line") made += `L${at(s.x, s.y)}`;
-          else made += `C${at(s.x1, s.y1)} ${at(s.x2, s.y2)} ${at(s.x, s.y)}`;
+          if (s.op === "move") made += `M${point(s.x, s.y)}`;
+          else if (s.op === "line") made += `L${point(s.x, s.y)}`;
+          else made += `C${point(s.x1, s.y1)} ${point(s.x2, s.y2)} ${point(s.x, s.y)}`;
         }
         return made;
       });
@@ -356,6 +378,23 @@ function inside(quad: readonly Vector[], p: Vector): boolean {
   return true;
 }
 
+/** 同じ紙の画で使う消去の輪郭。データは正確なpath文字列、記憶は紙が消えれば解放できる。 */
+const erasePaths = new WeakMap<HTMLCanvasElement,{paths:Map<string,Path2D>;chars:number}>();
+function erasePath(source:HTMLCanvasElement,d:string):Path2D {
+  if(d.length>240_000)return new Path2D(d);
+  let keep=erasePaths.get(source);
+  if(!keep){keep={paths:new Map(),chars:0};erasePaths.set(source,keep);}
+  const known=keep.paths.get(d);
+  if(known)return known;
+  while(keep.paths.size>=12||keep.chars+d.length>480_000){
+    const key=keep.paths.keys().next().value!;
+    keep.paths.delete(key);keep.chars-=key.length;
+  }
+  const path=new Path2D(d);
+  keep.paths.set(d,path);keep.chars+=d.length;
+  return path;
+}
+
 /**
  * ページの画の写し（target。area の所だけを、ページの画と同じ画素の細かさで持つ）に、操作を当てる。
  * source はページの画、width は、ページの枠の幅（CSS px）
@@ -379,10 +418,10 @@ export function paintEcho(target: HTMLCanvasElement, source: HTMLCanvasElement, 
     context.lineJoin = "round";
     for (const c of step.cover) {
       context.fillStyle = c.fill;
-      context.fill(new Path2D(c.d));
+      context.fill(erasePath(source,c.d));
     }
     for (const e of step.erase) {
-      const path = new Path2D(e.d);
+      const path = erasePath(source,e.d);
       context.fillStyle = e.fill;
       context.strokeStyle = e.fill;
       context.fill(path);
