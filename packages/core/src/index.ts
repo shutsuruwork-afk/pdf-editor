@@ -9,6 +9,7 @@ export * from "./xref";
 export * from "./document";
 export * from "./privacy";
 export * from "./security";
+export { sha256 } from "./crypto";
 export * from "./writer";
 export * from "./content";
 export * from "./font";

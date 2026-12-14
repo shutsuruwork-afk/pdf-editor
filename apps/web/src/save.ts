@@ -2,6 +2,8 @@
 // File System Access API のあるブラウザでは、開いたファイルそのものに上書きする（保存）か、保存先を選んでもらう
 // （別名で保存）。次からは、同じファイルに聞かずに上書きする。ないブラウザでは、ダウンロードとして渡す。
 
+import { sha256 } from "@pdf-editor/core";
+
 /** 保存先（File System Access API のファイル）。ダウンロードで渡したときは null */
 export type SaveHandle = FileSystemFileHandle;
 
@@ -47,7 +49,12 @@ export function requireCurrent(current: () => boolean): void {
   if (!current()) throw new SaveChanged("文書または編集内容が変わりました。もう一度保存してください。");
 }
 
-const digest = async (bytes: BufferSource) => new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+// 保存先の窓を提供するホストに WebCrypto があるとは限らない。
+// どちらでも同じ SHA-256 を使い、照合を飛ばして書き込まない。
+const digest = async (bytes: Uint8Array<ArrayBuffer>) => {
+  const subtle = globalThis.crypto?.subtle;
+  return subtle ? new Uint8Array(await subtle.digest("SHA-256", bytes)) : sha256(bytes);
+};
 
 /**
  * この文書を開いた時点か、ここから最後に保存した時点のファイルの内容。別タブからの変更を
@@ -59,7 +66,7 @@ export class SaveTargets {
 
   static async open(handle: SaveHandle | null, data: ArrayBuffer): Promise<SaveTargets> {
     const files = new SaveTargets(handle);
-    if (handle) files.known.push({ handle, hash: await digest(data) });
+    if (handle) files.known.push({ handle, hash: await digest(new Uint8Array(data)) });
     return files;
   }
 
@@ -73,7 +80,7 @@ export class SaveTargets {
   async write(handle: SaveHandle, data: Uint8Array, current: () => boolean): Promise<SaveResult> {
     const entry = await this.find(handle);
     // 明示して選んだ別の保存先の初回も、順番待ちのあいだに変わったら書かない。
-    const read = async () => digest(await (await handle.getFile()).arrayBuffer());
+    const read = async () => digest(new Uint8Array(await (await handle.getFile()).arrayBuffer()));
     const expected = entry ? entry.hash : typeof handle.getFile === "function" ? await read() : null;
     const hash = await digest(data as Uint8Array<ArrayBuffer>);
     const check = async () => {
