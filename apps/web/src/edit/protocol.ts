@@ -48,6 +48,7 @@ export type SessionCall =
 
 /** 画面 → worker。id のあるものには、同じ id で答える */
 export type ToWorker =
+  | { readonly type:"paperTransfer"; readonly id:number; readonly command:import("./paper-transfer").Command }
   | { readonly type: "load"; readonly id: number; readonly data: Uint8Array; readonly localFonts: boolean }
   | { readonly type: "unlock"; readonly id: number; readonly password: string }
   /** 編集を始める（字を読む表を読み込み、EditSession を作る） */

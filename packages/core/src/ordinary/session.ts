@@ -1,9 +1,13 @@
-import { DocumentEditor } from "../edit/editor";
+import { DocumentEditor, type Change } from "../edit/editor";
+import type { ChangeMark } from "../document";
+import { PdfRef } from "../objects";
+import { offsetOf,type Position } from "../edit/paragraph";
+import { typedText } from "./selection";
 import { copyMath, type MathCopy } from "../math";
 import { rewriteAfterRemoval } from "../privacy";
 import type { Box } from "../text/extract";
 import { execute, prepareActions } from "./batch";
-import { checkShared, openDocument, start, supply } from "./integrity";
+import { assertSource,checkShared, openDocument, start, supply } from "./integrity";
 import { pageId, readPage, selection } from "./page";
 import { OrdinaryError, requirePdf as ok, type OrdinaryOperation, type OrdinaryOptions,
   type OrdinaryPreview } from "./types";
@@ -11,7 +15,7 @@ import { OrdinaryError, requirePdf as ok, type OrdinaryOperation, type OrdinaryO
 interface Version { bytes:Uint8Array; base:string }
 interface Reading extends Version { editor:DocumentEditor }
 type Report=Omit<OrdinaryPreview,"bytes">;
-type Proposal={report:Report;reading:Reading};
+type Proposal={report:Report;reading:Reading;objects?:ChangeMark};
 const maxBytes=64*1024*1024;
 
 async function digest(bytes:Uint8Array):Promise<string> {
@@ -53,6 +57,7 @@ export class OrdinarySession {
   private pending?:Proposal;
   private options:OrdinaryOptions;
   private sequence=0;
+  private capture?:{source:Uint8Array;mark:ChangeMark};
   private constructor(initial:Reading,options:OrdinaryOptions) {
     this.current=initial;
     this.options=options;
@@ -72,6 +77,90 @@ export class OrdinarySession {
       const editor=await start(openDocument(bytes,cfg));
       return new OrdinarySession({bytes,editor,base:await digest(bytes)},cfg);
     } catch(e) { throw e instanceof OrdinaryError?e:new OrdinaryError("source"); }
+  }
+  /**
+   * One host-owned selection in an already open browser editor, 0-based page.
+   * The client gets no offsets or PDF. Prove the detached edit first and
+   * install the proven object changes as one ordinary Undo step, never a
+   * second text search against a potentially different live selection.
+   */
+  static async selected(editor:DocumentEditor,index:number,from:Position,to:Position,password?:string) {
+    const {doc,revision}=editor;
+    const initial=doc.changeMark();
+    const same=()=>{
+      const now=doc.changeMark();
+      ok(editor.revision===revision && now.next===initial.next && now.changes.size===initial.changes.size &&
+        [...now.changes].every(([k,v])=>v===initial.changes.get(k)),"stale");
+      ok(!doc.recovered,"damaged");
+    };
+    assertSource(doc);
+    ok(doc.mayModify,"permission");
+    const page=editor.page(index),n=index+1,id=pageId(n);
+    const {starts}=page.fullText();
+    const a=offsetOf(page,starts,from),b=offsetOf(page,starts,to);
+    const original=readPage(editor,n).text,selected=original.slice(a,b);
+    ok(selected.trim().length>0 && selected.length<=8192 && !selected.includes("\ufffc"),"scope");
+    const positions=selection(page,original,a,b);
+    ok(positions.from.line===from.line && positions.from.index===from.index &&
+      positions.to.line===to.line && positions.to.index===to.index && page.textBetween(from,to)===selected,"boundary");
+    const draft=await this.open(doc.rewrite(),{pages:[n],password});
+    same();
+    // A held gap or a different paragraph reading must not shift the region.
+    const reopened=draft.read(id);
+    ok(original===reopened.text && reopened.rows.length===page.lines.length,"mismatch");
+    const used=selection(draft.current.editor.page(index),original,a,b);
+    ok(used.from.line===from.line && used.from.index===from.index && used.to.line===to.line && used.to.index===to.index,"boundary");
+    draft.capture={source:doc.data,mark:initial};
+    let attempted=false;
+    let prepared:{report:Report;objects:ChangeMark}|undefined;
+    return {
+      base:draft.revision,text:selected,
+      async prepare(input:string) {
+        same();
+        ok(!attempted,"proposal");
+        attempted=true;
+        ok(typeof input==="string" && input.length<=8192,"limit");
+        const text=typedText(input);
+        const proposal=await draft.preview(draft.revision,[{op:"splice",id,from:a,to:b,expect:selected,text}]);
+        same();
+        ok(draft.read(id,proposal.target).text===original.slice(0,a)+text+original.slice(b),"scope");
+        const pending=draft.pending;
+        ok(pending?.objects && pending.objects.changes.size>0,"evidence");
+        prepared={objects:pending.objects,report:pending.report};
+        return {proposal,before:draft.bytes(),text};
+      },
+      accept(target:string,reviewed=false) {
+        same();
+        ok(prepared && prepared.report.target===target,"proposal");
+        ok(reviewed===true || !prepared.report.notices.some(n=>n.severity==="warning"),"warning");
+        const changes:Change[]=[],fresh=[];
+        // New objects must be absent from the list replayed by setObject on
+        // Redo. The editor's normal before/after marks own their lifetimes.
+        for (const [num,entry] of prepared.objects.changes) {
+          if (initial.changes.get(num)===entry) continue;
+          if (!initial.changes.has(num) && !doc.entries.has(num)) {
+            ok(entry.gen===0,"evidence");
+            fresh.push({num,value:entry.value});
+            continue;
+          }
+          const before=doc.getObject(num,entry.gen);
+          ok(before!=null,"shared");
+          changes.push({ref:new PdfRef(num,entry.gen),before,after:entry.value,font:true});
+        }
+        same();
+        ok(changes.length,"evidence");
+        try {
+          for (const {num,value} of fresh.sort((a,b)=>a.num-b.num)) ok(doc.createObject(value).num===num,"shared");
+          ok(doc.changeMark().next===prepared.objects.next,"shared");
+          editor.apply(changes);
+        } catch (e) {
+          doc.restoreChanges(initial);
+          throw e;
+        }
+        prepared=undefined;
+        editor.commit(changes,{page:index,pins:[],composed:[]});
+      },
+    };
   }
   get revision() { return this.current.base; }
   get ids():string[] { return [...this.allowed.keys()]; }
@@ -122,13 +211,17 @@ export class OrdinarySession {
     // Isolate every mutation, including glyph supplementation and delayed
     // line fitting. Throwing away an unsuccessful draft is the rollback.
     try {
-      const doc=openDocument(this.current.bytes,cfg);
+      // For a live paper use the original object namespace and the exact
+      // caller-owned mark. A rewrite can drop unreachable objects and thus
+      // would not be a safe source of new object numbers for Undo/Redo.
+      const doc=openDocument(this.capture?.source??this.current.bytes,cfg);
+      if (this.capture) doc.restoreChanges(this.capture.mark);
       const editor=await start(doc);
       const plan=prepareActions(editor,this.allowed,ops,cfg);
       if(plan.edits) {ok(doc.mayModify,"permission");supply(editor,cfg);}
       const {notices,removed,expected}=execute(editor,plan,!!cfg.similar);
       const pages=[...plan.plans.keys()].sort((a,b)=>a-b);
-      checkShared(doc,new Set(pages));
+      checkShared(doc,new Set(pages),this.capture?.mark);
       let bytes:Uint8Array, audit:OrdinaryPreview["audit"];
       if (removed.length) {
         let r;
@@ -170,7 +263,7 @@ export class OrdinarySession {
       ok(ticket===this.sequence && base===this.revision,"stale");
       ok(target!==base,"unchanged");
       const report={base,target,pages,notices,edits:plan.edits,additions:plan.additions,audit};
-      this.pending={report,reading:{bytes,base:target,editor:reopened}};
+      this.pending={report,reading:{bytes,base:target,editor:reopened},...(this.capture && {objects:doc.changeMark()})};
       return {...structuredClone(report),bytes:bytes.slice()};
     } catch(e) { throw e instanceof OrdinaryError?e:new OrdinaryError("evidence"); }
   }

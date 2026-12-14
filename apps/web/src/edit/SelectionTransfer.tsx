@@ -1,0 +1,223 @@
+import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import type { DocWorker, SessionClient } from "./client";
+import type { Snapshot, Selection } from "./session";
+import type { Packet, Candidate, Command } from "./paper-transfer";
+import { nonce } from "../studio/grant";
+import { samePosition } from "./lines";
+import "./selection-transfer.css";
+
+type Props={worker:DocWorker;password:string;session:SessionClient|null;snapshot:Snapshot};
+type Anchor={revision:number;selection:Selection;text:string};
+
+export function SelectionTransfer({worker,password,session,snapshot}:Props) {
+  const [source,setSource]=useState<Anchor>();
+  const {selection,revision}=snapshot;
+  function open() {
+    if(!session || !selection)return;
+    const text=session.selectedText();
+    if(!text.trim())return session.notify("依頼したい文字を選んでください。");
+    if(text.length>8192)return session.notify("依頼する文は8,192文字以内で選んでください。");
+    setSource({revision,selection,text});
+  }
+  // Keep the control in the toolbar when inactive: drawing a selection must
+  // not move the paper, especially in a narrow, wrapped toolbar.
+  const anchor=source?.selection;
+  const here=selection && anchor && revision===source.revision && selection.page===anchor.page &&
+    samePosition(selection.anchor,anchor.anchor) && samePosition(selection.focus,anchor.focus);
+  useEffect(()=>{if (source && !here)setSource(undefined);},[source,here]);
+  return <>
+    <button type="button" aria-haspopup="dialog" onMouseDown={e=>e.preventDefault()} onClick={open}
+      disabled={!session || !selection || samePosition(selection.anchor,selection.focus)}>選択をAIへ</button>
+    {source && here && createPortal(<Review worker={worker} password={password} anchor={source}
+      close={()=>setSource(undefined)}/>,document.body)}
+  </>;
+}
+
+function download(text:string) {
+  const a=document.createElement("a");
+  a.href=URL.createObjectURL(new Blob([text],{type:"application/json"}));
+  a.download="selection-request.json";
+  a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href),10000);
+}
+
+// Use the same PDF renderer as the main paper. Only local pixels cross from
+// here to the two preview canvases. They never enter a proposal or response.
+async function draw(bytes:Uint8Array,n:number,password:string) {
+  const pdf=await import("../view/pdfjs");
+  const handle=pdf.open(bytes,password);
+  try {
+    const page=await (await handle.promise).getPage(n);
+    const {width,height}=page.getViewport({scale:1});
+    const viewport=page.getViewport({scale:Math.min(2,1850/Math.max(width,height))});
+    const canvas=document.createElement("canvas");
+    canvas.width=Math.ceil(viewport.width);
+    canvas.height=Math.ceil(viewport.height);
+    if (!canvas.width || !canvas.height || canvas.width*canvas.height>1851**2)throw Error("範囲を描けません。");
+    await page.render({canvas,viewport}).promise;
+    page.cleanup();
+    return canvas;
+  } finally {await handle.destroy();}
+}
+async function proof(p:Candidate,password:string) {
+  const a=await draw(p.before,p.page,password);
+  const b=await draw(p.after,p.page,password);
+  const {width:w,height:h}=a;
+  if(w!==b.width || h!==b.height)throw Error("用紙の大きさが変わるため、反映しません。");
+  const pixels=(c:HTMLCanvasElement)=>new Uint32Array(c.getContext("2d")!.getImageData(0,0,w,h).data.buffer);
+  const left=pixels(a),right=pixels(b);
+  let x=w,y=h,r=-1,t=-1;
+  for(let n=0;n<left.length;n++){
+    if(left[n]===right[n])continue;
+    const i=n%w,j=Math.floor(n/w);
+    x=Math.min(i,x);y=Math.min(j,y);r=Math.max(r,i);t=Math.max(t,j);
+  }
+  if(r<0)throw Error("画面に変化がないので、変更を見送ります。");
+  x=Math.max(x-40,0);y=Math.max(y-24,0);r=Math.min(w,r+41);t=Math.min(h,t+25);
+  function crop(c:HTMLCanvasElement) {
+    const out=document.createElement("canvas");
+    out.width=r-x;out.height=t-y;
+    out.getContext("2d")!.drawImage(c,x,y,r-x,t-y,0,0,r-x,t-y);
+    return out;
+  }
+  return {before:crop(a),after:crop(b)};
+}
+
+type Proof=Awaited<ReturnType<typeof proof>>;
+function Comparison({preview}:{preview:Proof}) {
+  const before=useRef<HTMLDivElement>(null),after=useRef<HTMLDivElement>(null);
+  useEffect(()=>{
+    before.current?.replaceChildren(preview.before);
+    after.current?.replaceChildren(preview.after);
+  },[preview]);
+  return <div className="paper-compare" aria-label="PDFの変更箇所">
+    <figure><figcaption>変更前</figcaption><div ref={before}/></figure>
+    <figure><figcaption>変更後</figcaption><div ref={after}/></figure>
+  </div>;
+}
+const warnings:Record<string,string>={
+  "review-removal":"同じ文がほかにもあるか、消した文字の残りを確認しきれません。墨消しには使えません。",
+  reflow:"行の組み直しで、周りの位置も変わります。",
+  similar:"似た書体を使った箇所があります。",
+  invisible:"向きを変える記号を含みます。見た目と文字の順を確認してください。",
+};
+
+type ReviewProps={worker:DocWorker;password:string;anchor:Anchor;close:()=>void};
+function Review({worker,password,anchor,close}:ReviewProps) {
+  const dialog=useRef<HTMLDialogElement>(null);
+  const current=useRef("");
+  const reading=useRef(0);
+  const [direct,allow]=useState(false);
+  const [packet,show]=useState<Packet>();
+  const [review,showReview]=useState<{preview:Proof;text:string;target:string;warnings:string[]}>();
+  const [raw,setRaw]=useState("");
+  const [error,problem]=useState("");
+  const [notice,say]=useState("");
+  const [busy,wait]=useState(false);
+  const [failed,stop]=useState(false);
+  const send=<T,>(command:Command)=>worker.ask<T>(id=>({type:"paperTransfer",id,command}));
+  useEffect(()=>{
+    const node=dialog.current!;
+    node.showModal();
+    return ()=>{
+      node.close();
+      if(current.current)void send({action:"cancel",request:current.current}).catch(()=>{});
+      current.current="";
+    };
+  },[worker]);
+  useEffect(()=>{
+    if(!packet)return;
+    const timer=setTimeout(()=>{
+      problem("5分経ったため、この依頼は失効しました。");
+      stop(true);
+    },Math.max(0,packet.expiresAt-Date.now()));
+    return ()=>clearTimeout(timer);
+  },[packet]);
+  const wire=packet && JSON.stringify(packet);
+  async function attempt(action:()=>Promise<void>) {
+    if(busy || failed)return;
+    wait(true);problem("");say("");
+    try {await action();}
+    catch(e){stop(true);problem(e instanceof Error ? e.message : "変更できませんでした。");}
+    finally {wait(false);}
+  }
+  function issue() {
+    const request=nonce();
+    current.current=request;
+    const {selection,revision,text}=anchor;
+    void attempt(async()=>{
+      const packet=await send<Packet>({action:"issue",revision,selection,request,password,mode:direct?"apply":"preview"});
+      if(packet.blocks[0].text!==text)throw Error("選択した文字を確認できません。選び直してください。");
+      show(packet);
+    });
+  }
+  async function apply(target:string,manual:boolean) {
+    if(!current.current)return;
+    await send({action:"accept",request:current.current,target,manual});
+    close();
+  }
+  function check() {
+    void attempt(async()=>{
+      const change=await send<Candidate>({action:"prepare",request:current.current,raw});
+      if(!current.current)return;
+      const preview=await proof(change,password);
+      if(!current.current)return;
+      if(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/u.test(change.text))change.warnings.push("invisible");
+      if(!change.manual && !change.warnings.length)return apply(change.target,false);
+      showReview({preview,text:change.text,target:change.target,warnings:change.warnings});
+      setRaw("");
+    });
+  }
+  const active=packet && !review && !failed;
+  return <dialog ref={dialog} className="selection-transfer" aria-labelledby="transfer-title" data-overlay=""
+    onCancel={e=>{e.preventDefault();close();}} onKeyDown={e=>{
+      if((e.ctrlKey||e.metaKey) && e.key.toLowerCase()==="s")e.preventDefault();
+      e.stopPropagation();
+    }}>
+    <div className="paper-top"><h2 id="transfer-title">{review?"提案の確認":"選択した文字をAIへ"}</h2>
+      <button type="button" onClick={close} aria-label="依頼を閉じる">閉じる</button></div>
+    <p>{anchor.selection.page+1}ページ · 選んだ1か所のみ</p>
+    <blockquote><bdi>{anchor.text}</bdi></blockquote>
+    {review && <>
+      <p>置き換える文</p><blockquote><bdi>{review.text||"（削除）"}</bdi></blockquote>
+      <Comparison preview={review.preview}/>
+      {review.warnings.map(w=><p className="paper-warning" key={w}>{warnings[w]??"変更箇所を確認してください。"}</p>)}
+      <p>反映したあとは「元に戻す」で取り消せます。保存は別です。</p>
+      <button type="button" className="paper-main" disabled={busy||failed} onClick={()=>void attempt(()=>apply(review.target,true))}>確認して反映</button>
+    </>}
+    {!packet && !failed && <>
+      <p>依頼用のJSONに入れるのは、この文字と受け渡し用の番号だけです。PDFや前後の文は渡しません。自動送信はありません。</p>
+      <label className="paper-direct"><input type="checkbox" checked={direct} disabled={busy} onChange={e=>allow(e.target.checked)}/>
+        警告がなければ、読み込んだ提案を確認なしで反映</label>
+      <p>この文書の今回だけ。5分間有効です。保存は別です。</p>
+      <button type="button" className="paper-main" disabled={busy} onClick={issue}>依頼を用意</button>
+    </>}
+    {active && wire && <>
+      <p>手元のAIに依頼を渡して、返ってきたJSONを読み込みます。5分以内に1回だけ使えます。</p>
+      <div className="paper-actions">
+        <button type="button" onClick={()=>download(wire)}>依頼をダウンロード</button>
+        <button type="button" onClick={async()=>{
+          try{await navigator.clipboard.writeText(wire);say("依頼をコピーしました。");}
+          catch{say("コピーできない場合はダウンロードを使ってください。");}
+        }}>依頼をコピー</button>
+      </div>
+      <label>提案のファイル<input type="file" accept=".json,application/json" disabled={busy} onChange={async e=>{
+        const seq=++reading.current;
+        const file=e.currentTarget.files?.[0];
+        if(!file)return;
+        setRaw("");say("");
+        if(file.size>180000)return say("180 KB までの提案を選んでください。");
+        try {
+          const json=new TextDecoder("utf-8",{fatal:true}).decode(await file.arrayBuffer());
+          if(seq===reading.current)setRaw(json);
+        } catch {if(seq===reading.current)say("ファイルの中身を読めません。");}
+      }}/></label>
+      <label>または提案のJSONを貼り付け<textarea value={raw} readOnly={busy} maxLength={180000} rows={3}
+        autoCapitalize="off" spellCheck={false} autoComplete="off" onChange={e=>{++reading.current;setRaw(e.target.value);}}/></label>
+      <button type="button" className="paper-main" disabled={busy || !raw.trim()} onClick={check}>{direct?"検査して反映":"提案を下見"}</button>
+    </>}
+    {(busy||notice) && <p role="status">{busy?"確認しています…":notice}</p>}
+    {error && <p role="alert" className="paper-warning">{error}</p>}
+  </dialog>;
+}

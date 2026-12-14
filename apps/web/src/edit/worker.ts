@@ -6,6 +6,7 @@ import { DocumentEditor, OutlineTable, PdfDocument, PdfError, caretPalette, load
 import { setOnMeasure, timed } from "../perf";
 import { lineKey, samePosition } from "./lines";
 import type { DocInfo, FromWorker, LocalFontInfo, SentView, ToWorker } from "./protocol";
+import { PaperTransfer } from "./paper-transfer";
 import { EditSession } from "./session";
 import { copyMath } from "@pdf-editor/core";
 
@@ -24,6 +25,7 @@ setOnMeasure((name, start, end) => {
 let doc: PdfDocument | null = null;
 let session: EditSession | null = null;
 let similar = true;
+const transfer=new PaperTransfer();
 /** 行った操作の番号（画面が送った順）と、いま行っている操作で、編集の状態を送ったか */
 let seq = 0;
 let published = false;
@@ -153,6 +155,7 @@ function displayOf(revision: number): Uint8Array | undefined {
  * 一緒に送り、ほかは古いと知らせる（画面が要るときに取り直す）
  */
 function publish(): void {
+  transfer.changed();
   const snapshot = session!.getSnapshot();
   const interest = new Set([snapshot.selection?.page, snapshot.ghost?.page, snapshot.echo?.page].filter((p): p is number => p !== undefined));
   const out: SentView[] = [];
@@ -283,7 +286,16 @@ scope.onmessage = (event: MessageEvent<ToWorker>) => {
   // 編集・取り消しで覚えたコードが捨てられたら、また手の空いたときに読む
   if (session) prepareWhenIdle();
   switch (m.type) {
+    case "paperTransfer": {
+      if (!session) return fail(m.id,new Error("文書を開き直してください。"));
+      transfer.run(session,m.command).then(
+        v=>reply(m.id,v,v && "before" in v ? [v.before.buffer,v.after.buffer]:[]),
+        e=>fail(m.id,e),
+      );
+      return;
+    }
     case "load": {
+      transfer.close();
       if (m.localFonts) installLocalFonts();
       try {
         doc = PdfDocument.load(m.data);
@@ -300,6 +312,7 @@ scope.onmessage = (event: MessageEvent<ToWorker>) => {
       return;
     }
     case "start": {
+      transfer.close();
       similar = m.similar;
       const d = doc!;
       loadPredefined(predefinedResources(d)).then(

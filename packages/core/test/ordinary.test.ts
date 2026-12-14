@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { OrdinarySession, PdfDocument, typedText, type OrdinaryOperation } from "../src";
+import { DocumentEditor, OrdinarySession, PdfDocument, typedText, type OrdinaryOperation } from "../src";
 import { PdfBuilder, enc } from "./helpers/build";
 
 const fixture=(file="plain")=>new Uint8Array(readFileSync(new URL("./fixtures/"+file+".pdf",import.meta.url)));
@@ -130,5 +130,55 @@ describe("existing paper, not inferred source",()=>{
     await expect(restricted.preview(restricted.revision,[put])).resolves.toMatchObject({additions:1});
     const readonly=await OrdinarySession.open(fixture("aes-256-no-modify"),opts);
     await expect(readonly.preview(readonly.revision,[put])).rejects.toMatchObject({code:"permission"});
+  });
+});
+
+describe("one exact selection in a live editor",()=>{
+  const a={line:0,index:5},b={line:0,index:9};
+  it("previews separately, reuses the proven objects and preserves manual undo/redo",async()=>{
+    const editor=new DocumentEditor(PdfDocument.load(sample()));
+    expect(editor.page(0).edit({line:0,index:0},{line:0,index:1},"Z").changed).toBe(true);
+    const grant=await OrdinarySession.selected(editor,0,a,b);
+    expect(grant.text).toBe("CODE");
+    const {proposal}=await grant.prepare("TEST");
+    expect(editor.page(0).fullText().text).toContain("ZODE CODE");
+    expect(()=>grant.accept("invalid")).toThrow("proposal");
+    grant.accept(proposal.target);
+    expect(editor.page(0).fullText().text).toContain("ZODE TEST");
+    const final=await OrdinarySession.open(editor.doc.rewrite(),opts);
+    expect(final.read("p1").text).toContain("ZODE TEST");
+    expect(()=>grant.accept(proposal.target)).toThrow("stale");
+    expect(editor.undo()).toBe(true);
+    expect(editor.page(0).fullText().text).toContain("ZODE CODE");
+    expect(editor.undo()).toBe(true);
+    expect(editor.page(0).fullText().text).toContain("CODE CODE");
+    expect(editor.redo() && editor.redo()).toBe(true);
+    expect(editor.page(0).fullText().text).toContain("ZODE TEST");
+  });
+  it("retains review requirements, does not reselect a repeated word, refuses stale objects",async()=>{
+    const editor=new DocumentEditor(PdfDocument.load(sample()));
+    const grant=await OrdinarySession.selected(editor,0,a,b);
+    const {proposal}=await grant.prepare("TEST");
+    await expect(grant.prepare("HACK")).rejects.toMatchObject({code:"proposal"});
+    expect(()=>grant.accept(proposal.target)).toThrow("warning");
+    grant.accept(proposal.target,true);
+    expect(editor.page(0).fullText().text).toContain("CODE TEST");
+    const stale=await OrdinarySession.selected(editor,0,a,b);
+    const p=await stale.prepare("NEW");
+    editor.undo();
+    expect(()=>stale.accept(p.proposal.target,true)).toThrow("stale");
+    expect(editor.canRedo).toBe(true);
+    expect(editor.page(0).fullText().text).toContain("CODE CODE");
+  });
+  it("preserves a password and refuses signed or masked material before granting",async()=>{
+    const bytes=fixture("aes-128-user");
+    const locked=new DocumentEditor(PdfDocument.load(bytes,{password:"secret"}));
+    const grant=await OrdinarySession.selected(locked,0,{line:0,index:0},{line:0,index:5},"secret");
+    const {proposal}=await grant.prepare("Hi");
+    grant.accept(proposal.target,true);
+    expect(PdfDocument.load(locked.doc.rewrite()).needsPassword).toBe(true);
+    expect(locked.page(0).fullText().text).toContain("Hi");
+    await expect(OrdinarySession.selected(new DocumentEditor(PdfDocument.load(sample("/Perms << /DocMDP << >> >>"))),0,a,b)).rejects.toMatchObject({code:"signed"});
+    await expect(OrdinarySession.selected(new DocumentEditor(PdfDocument.load(sample())),0,{line:2,index:0},{line:2,index:4})).rejects.toMatchObject({code:"scope"});
   });
 });

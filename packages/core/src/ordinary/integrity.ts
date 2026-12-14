@@ -1,6 +1,6 @@
 import { checkDocument } from "../add/permissions";
 import { CannotAdd } from "../add/primitives";
-import { PdfDocument } from "../document";
+import { PdfDocument, type ChangeMark } from "../document";
 import { DocumentEditor } from "../edit/editor";
 import { embeddingPermission, forbidsEditing } from "../font/license";
 import { loadPredefined, predefinedResources } from "../font/predefined";
@@ -12,6 +12,11 @@ import { OrdinaryError, requirePdf as ok, type OrdinaryOptions } from "./types";
 
 export function openDocument(bytes:Uint8Array,opts:OrdinaryOptions):PdfDocument {
   const doc=PdfDocument.load(bytes,{password:opts.password,maxOutput:64*1024*1024});
+  assertSource(doc);
+  return doc;
+}
+
+export function assertSource(doc:PdfDocument):void {
   ok(!doc.securityError && !doc.needsPassword,"locked");
   // §7.6.4.2: reading text through a tool requires copy permission, independently
   // of authority to edit the page (bit 4) or an annotation (bit 6).
@@ -28,7 +33,6 @@ export function openDocument(bytes:Uint8Array,opts:OrdinaryOptions):PdfDocument 
   try { checkDocument(doc); }
   catch (e) { throw new OrdinaryError(e instanceof CannotAdd && e.reason==="signed"?"signed":"source"); }
   ok(!doc.recovered,"damaged");
-  return doc;
 }
 
 export async function start(doc:PdfDocument):Promise<DocumentEditor> {
@@ -60,8 +64,8 @@ export function supply(editor:DocumentEditor,o:OrdinaryOptions) {
 // change to one of those objects would not show up as an edit of its parent.
 // Follow references from unrequested pages, stopping at page-tree boundaries.
 // Never disclose the outside page number or the shared object in an error.
-export function checkShared(doc:PdfDocument,requested:ReadonlySet<number>):void {
-  const changes=doc.changeMark().changes;
+export function checkShared(doc:PdfDocument,requested:ReadonlySet<number>,prior?:ChangeMark):void {
+  const changes=new Set([...doc.changeMark().changes].filter(([num,v])=>prior?.changes.get(num)!==v).map(([num])=>num));
   const stack:PdfObject[]=[];
   const seen=new Set<PdfObject>();
   for(const [i,{dict,ref}] of doc.getPages().entries()) {

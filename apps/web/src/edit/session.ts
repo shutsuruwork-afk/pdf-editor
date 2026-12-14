@@ -716,6 +716,18 @@ export class EditSession {
     this.set({ selection: next ? null : selection, ghost, notice: this.told(result), dirty: true });
   }
 
+  /** A selection already composed and reopened on a separate sheet.
+   * The normal application undo stack must own exactly one matching step. */
+  acceptPaperSelection(before:Selection,install:()=>void):void {
+    if (this.snapshot.selection!==before || this.pending) throw new Error("選択が変わりました。");
+    install();
+    this.run=null;
+    this.done.push({before,after:null,ghost:null,pending:null});
+    this.undone.length=0;
+    this.set({selection:null,ghost:null,dirty:true,echo:null,
+      notice:this.say("選んだ1か所に反映しました。まだ保存していません。","info")});
+  }
+
   undo(): void {
     this.run = null;
     if (!this.editor.undo()) return;

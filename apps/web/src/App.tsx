@@ -1,3 +1,4 @@
+import { SelectionTransfer } from "./edit/SelectionTransfer";
 import { useMathCopy } from "./math/useMathCopy";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Entrance, StudioDoor } from "./studio/Door";
@@ -386,6 +387,7 @@ function Workspace({ worker, info, password, name, source, onDirty }: { worker: 
                     : "文字をクリックすると、その行を書き換えられます"}
             </span>
             {tools}
+            <SelectionTransfer worker={worker} session={session} password={password} snapshot={snap}/>
             <label className="option" onMouseDown={keepFocus}>
               <input type="checkbox" checked={similar} onChange={(e) => setSimilar(e.target.checked)} />
               書体にない字を似た書体で補う
