@@ -36,6 +36,7 @@ interface Ticket {
   mode:Packet["mode"];
   local:boolean;
   binding?:Binding;
+  preparedText?:string;
   state:"opening"|"issued"|"waiting"|"review";
 }
 
@@ -132,7 +133,7 @@ export class PaperTransfer {
         const input=command.action==="prepareLocal"?command.text:reply(command.raw,t);
         const {text,proposal:p,before}=await t.binding.prepare(input);
         this.check(t);
-        t.state="review";
+        t.state="review";t.preparedText=text;
         const warnings=p.notices.filter(n=>n.severity==="warning").map(n=>n.code);
         return {text,page:t.selection.page+1,target:p.target,before,after:p.bytes,
           warnings,manual:t.mode!=="apply" || warnings.length>0};
@@ -140,7 +141,7 @@ export class PaperTransfer {
       valid(t.state==="review" && (command.manual || !t.local && t.mode==="apply"));
       const binding=t.binding;
       this.close();
-      session.acceptPaperSelection(t.selection,()=>binding.accept(command.target,command.manual));
+      session.acceptPaperSelection(t.selection,t.preparedText!,()=>binding.accept(command.target,command.manual));
       return null;
     } catch(e) {
       if(this.live?.request===request)this.close();

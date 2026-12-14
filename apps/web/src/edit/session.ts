@@ -1,7 +1,8 @@
 // 編集の状態：どの行のどこにキャレット（選択）があるか、取り消しの履歴、利用者への知らせ。
 // 文字の書き換えそのもの（どの命令をどう書き直すか・段落をどう組み直すか）は core の DocumentEditor が行う。
 // ここは操作を編集に結ぶだけ。
-import { changePdfSelection, typedText, DocumentEditor, EditError, isSigned, PLAIN_MARGIN, PageEditor, PdfError, textSpacePath, type EditResult, type SelectionFonts, type EditableLine, type LineLock, type PageText, type PdfDocument, type Position, type ReflowProblem, type SimilarSignature, type Vector } from "@pdf-editor/core";
+import { changePdfSelection, typedText, DocumentEditor, EditError, prepareTextSave, textEditRestriction, PLAIN_MARGIN, PageEditor, PdfError, textSpacePath, type EditResult, type SelectionFonts, type EditableLine, type LineLock, type PageText, type PdfDocument, type Position, type ReflowProblem, type SimilarSignature, type Vector } from "@pdf-editor/core";
+import { recordAddition, recordInput, removals, RemovalMismatch, type InputChange, type InputTrace } from "./removals";
 import { exactColor } from "./color";
 import { lineKey, lineQuad, lineString, ordered, samePosition } from "./lines";
 import { navDrag, navLine, navMove, navParagraph, navPress, navToEdge, wordEdge, type Nav } from "./navigate";
@@ -112,7 +113,9 @@ export interface EchoMove {
 const MAX_COVERS = 256;
 
 export interface Snapshot {
-  readonly signatureLocked?: boolean;
+  /** A browser download started for this revision; a file write was not confirmed. */
+  readonly downloadedRevision?:number;
+  readonly readOnly?: { reason: "signature" | "permission" | "unreadable"; message: string };
 
   /** 文書の版（変わるたびに増える） */
   readonly revision: number;
@@ -140,6 +143,7 @@ type Pending =
   | { readonly kind: "emptied"; readonly page: number; readonly from: Position; readonly to: Position };
 
 interface Step {
+  readonly trace?: InputTrace;
   readonly before: Selection | null;
   readonly after: Selection | null;
   readonly ghost: Ghost | null;
@@ -251,7 +255,7 @@ const same = samePosition;
 const caretAt = (page: number, at: Position): Selection => ({ page, anchor: at, focus: at });
 
 export class EditSession {
-  readonly signed: boolean;
+  private readonly pageIds: readonly (string | null)[];
 
   readonly editor: DocumentEditor;
   private snapshot: Snapshot;
@@ -278,23 +282,25 @@ export class EditSession {
 
   constructor(readonly doc: PdfDocument) {
     this.editor = new DocumentEditor(doc);
+    this.pageIds = this.pageRefs();
     // 目録の JSON は、書体ごとに持つ字が違う（和文の書体だけがかなを持つ）：字ごとの値の表として渡す
     this.editor.setSimilarIndex(similarFonts.fonts as readonly SimilarSignature[]);
     // 変更を禁じた文書・編集を禁じた書体を含む文書は、開いたときに知らせる（字を押してから知るのでなく）。書体の
     // ときは、その書体の字の行だけを直せない（ユーザーの判断。docs/decisions.md 2026-12-08）
     const font = this.editor.license;
-    this.signed = isSigned(doc);
-    // 署名・時刻印のある文書は、直して保存すると署名を検証できなくなる。編集は止めず、開いたときに知らせる
-    // （決め方は core の isSigned。書き足し・個人情報の消去と同じ規則）
-    const signed = this.signed ? "この文書には電子署名か時刻印があります。署名を保つため、書き換えや書き直して保存はできません。" : "";
-    const notice = !doc.mayModify
-      ? this.say(LOCKED.restricted)
+    const restriction = textEditRestriction(doc);
+    const readOnly = restriction ? {
+      reason: restriction,
+      message: restriction === "signature" ? "署名を無効にしないため、表示のみです。"
+        : restriction === "permission" ? LOCKED.restricted
+        : "文書の構造を確認できなかったため、表示のみです。",
+    } : undefined;
+    const notice = readOnly
+      ? this.say(readOnly.message)
       : font
-        ? this.say(`${signed}この文書には、ライセンスで編集を禁じた書体（${font.name || "名前のない書体"}）があります。その書体の字の行は直せません。`, "info")
-        : signed
-          ? this.say(signed, "info")
-          : null;
-    this.snapshot = { revision: 0, selection: null, ghost: null, notice, canUndo: false, canRedo: false, dirty: false, echo: null, ...(this.signed && {signatureLocked:true}) };
+        ? this.say(`この文書には、ライセンスで編集を禁じた書体（${font.name || "名前のない書体"}）があります。その書体の字の行は直せません。`, "info")
+        : null;
+    this.snapshot = { readOnly, revision: 0, selection: null, ghost: null, notice, canUndo: false, canRedo: false, dirty: false, echo: null };
   }
 
   readonly subscribe = (listener: () => void): (() => void) => {
@@ -371,7 +377,7 @@ export class EditSession {
       const names = (result.wantedFonts ?? []).filter((n) => !this.asked.has(n));
       if (names.length > 0 && hasLocalFonts()) {
         for (const n of names) this.asked.add(n);
-        void this.addLocalFonts(names).then(
+        void this.waitForFont(this.addLocalFonts(names)).then(
           (added) => (added > 0 ? again(false) : this.similar ? again(true) : give()),
           () => (this.similar ? again(true) : give()),
         );
@@ -384,7 +390,7 @@ export class EditSession {
     // 似た書体：候補の書体をまだ読んでいなければ、読んでからもう一度
     const ids = (result.wantedSimilar ?? []).filter((id) => !this.loaded.has(id));
     if (ids.length > 0) {
-      void this.loadSimilar(ids).then(
+      void this.waitForFont(this.loadSimilar(ids)).then(
         (ok) => (ok ? again(true) : give()),
         () => give(),
       );
@@ -479,6 +485,7 @@ export class EditSession {
 
   /** 文字列を入れる（選択があれば置き換える）。改行は、段落の切れ目 */
   insert(text: string): void {
+    if (this.snapshot.readOnly) return this.set({notice:this.say(this.snapshot.readOnly.message)});
     const clean = typedText(text);
     if (clean === "") return;
     const pending = this.pending;
@@ -497,6 +504,7 @@ export class EditSession {
    * 行の切れ目を、段落の端では段落の切れ目を消す（隣の段落とつながる）
    */
   remove(step: 1 | -1, unit: "element" | "word" = "element"): void {
+    if (this.snapshot.readOnly) return this.set({notice:this.say(this.snapshot.readOnly.message)});
     const pending = this.pending;
     if (pending) {
       // 空の段落で後退：空の段落を1つ減らす。なくなれば、キャレットは最後の字の終わりへ戻る
@@ -522,7 +530,8 @@ export class EditSession {
    * 続きを取り消しの1つの単位にまとめる。similar：書体にない字を、似た書体から補ってよいか（同じ書体を探した
    * あとに、もう一度呼ぶ）
    */
-  private apply(pageIndex: number, change: { from: Position; to: Position; text: string } | { at: Position; erase: 1 | -1 }, kind: "type" | "erase" | null, similar = false): void {
+  private apply(pageIndex: number, change: InputChange, kind: "type" | "erase" | null, similar = false): void {
+    if (this.snapshot.readOnly) return this.set({notice:this.say(this.snapshot.readOnly.message)});
     const page = this.page(pageIndex);
     const [from, to] = "at" in change ? [change.at, change.at] : [change.from, change.to];
     const origin = page?.lines[from.line];
@@ -574,10 +583,12 @@ export class EditSession {
     const run = this.run;
     // 字をすべて消した編集は、まとめない（打ち直すときに、この編集だけを取り消す）
     const joins = kind !== null && !emptied && run !== null && run.kind === kind && run.at === sel && !(kind === "type" && run.space && !space) && this.editor.joinLast();
+    const prior = this.done.at(-1)?.trace;
+    const trace = recordInput(prior, page, change, {join:joins&&!!prior&&!this.written.has(prior)});
     const previous = joins ? this.done.pop() : undefined;
     // 取り消したときのキャレット：編集の前の選択。空の段落に打ったのなら、その手前の字の終わり
     const before = previous ? previous.before : (sel ?? (pending?.kind === "open" ? caretAt(pending.page, pending.anchor) : null));
-    this.done.push({ before, after: selection, ghost, pending: next });
+    this.done.push({ trace,before,after:selection,ghost,pending:next });
     this.undone.length = 0;
     this.run = kind !== null && selection ? { kind, at: selection, space } : null;
     this.pending = next;
@@ -717,9 +728,10 @@ export class EditSession {
     const at = result.position && after?.lines[result.position.line] && !after.lines[result.position.line]!.locked ? result.position : null;
     const selection = at ? caretAt(pending.page, at) : null;
     if (!result.changed) {
-      // 消す前と同じ文字列：消したことを取り消しただけ
+      // 同じ文に戻したケースも、直前の消した版が保存されていたら新しい未保存の変更。
       this.undone.push(step);
-      return this.show(selection);
+      this.pending=null;
+      return this.set({selection,ghost:null,notice:null,dirty:true});
     }
     let ghost: Ghost | null = null;
     let next: Pending | null = null;
@@ -727,7 +739,8 @@ export class EditSession {
       next = { kind: "open", page: pending.page, anchor: result.anchor, open: result.open };
       ghost = ghostAt(pending.page, after.lines[result.anchor.line]!, result.caret);
     }
-    this.done.push({ before: step.before, after: next ? null : selection, ghost, pending: next });
+    const trace=recordInput(this.done.at(-1)?.trace,page!,{from:pending.from,to:pending.to,text},{refill:step.trace});
+    this.done.push({trace,before:step.before,after:next?null:selection,ghost,pending:next});
     this.undone.length = 0;
     this.pending = next;
     this.set({ selection: next ? null : selection, ghost, notice: this.told(result), dirty: true });
@@ -766,18 +779,23 @@ export class EditSession {
 
   /** A selection already composed and reopened on a separate sheet.
    * The normal application undo stack must own exactly one matching step. */
-  acceptPaperSelection(before:Selection,install:()=>void):void {
-    if (this.snapshot.selection!==before || this.pending) throw new Error("選択が変わりました。");
-    this.acceptPaperChange(before,install,"選んだ1か所に反映しました。まだ保存していません。");
+  acceptPaperSelection(before:Selection,text:string,install:()=>void):void {
+    const page=this.page(before.page);
+    if (!page || this.snapshot.selection!==before || this.pending) throw new Error("選択が変わりました。");
+    const [from,to]=ordered(before);
+    const trace=recordInput(this.done.at(-1)?.trace,page,{from,to,text});
+    this.acceptPaperChange(before,trace,install,"選んだ1か所に反映しました。まだ保存していません。");
   }
-  acceptMarks(install:()=>void):void {
-    this.acceptPaperChange(this.snapshot.selection,install,"選んだ枠に書き足しました。まだ保存していません。");
+  acceptMarks(input:{page:number;before:string;after:string},install:()=>void):void {
+    const trace=recordAddition(this.done.at(-1)?.trace,input.page,input.before,input.after);
+    this.acceptPaperChange(this.snapshot.selection,trace,install,"選んだ枠に書き足しました。まだ保存していません。");
   }
-  private acceptPaperChange(before:Selection|null,install:()=>void,text:string) {
+  private acceptPaperChange(before:Selection|null,trace:InputTrace|undefined,install:()=>void,text:string) {
+    if(this.snapshot.readOnly)throw new Error(this.snapshot.readOnly.message);
     install();
     this.run=null;
     this.pending=null;
-    this.done.push({before,after:null,ghost:null,pending:null});
+    this.done.push({trace,before,after:null,ghost:null,pending:null});
     this.undone.length=0;
     this.set({selection:null,ghost:null,dirty:true,echo:null,notice:this.say(text,"info")});
   }
@@ -800,9 +818,51 @@ export class EditSession {
     this.set({ selection: this.valid(step?.after ?? null), ghost: step?.ghost ?? null, notice: null, dirty: true });
   }
 
+  private pageRefs() {
+    return this.doc.getPages().map(({ ref }) => ref ? ref.num + ":" + ref.gen : null);
+  }
+
+  private readonly written = new WeakSet<InputTrace>();
+  private fontsInFlight = 0;
+  private async waitForFont<T>(request: Promise<T>): Promise<T> {
+    this.fontsInFlight++;
+    try {
+      return await request;
+    } finally {
+      this.fontsInFlight--;
+    }
+  }
+
+  /** 保存しても編集中の文書には古い付属情報がある。2回目以降の保存も Undo と同じ履歴から検査する。 */
+  prepareSave(password = "") {
+    if (this.snapshot.readOnly) throw new Error(this.snapshot.readOnly.message);
+    if (this.fontsInFlight) throw new Error("文字を準備中です。入力を確認してからもう一度保存してください。");
+    // 本文編集用の履歴は、ページの移動・差し替え・追加を表さない。
+    try {
+      const pages = this.pageRefs();
+      if (pages.length !== this.pageIds.length || pages.some((ref, i) => ref === null || ref !== this.pageIds[i])) {
+        throw new RemovalMismatch();
+      }
+      const deleted = removals(this.done.at(-1)?.trace, index => this.page(index), this.written);
+      return prepareTextSave(this.doc, deleted, { password });
+    } catch (error) {
+      if (error instanceof RemovalMismatch) throw error;
+      // 不明な辞書キーや文字列を、解析エラー経由でも画面へ送らない。
+      throw new Error("書き直した文書を確認できません。元のファイルは変更していません。");
+    }
+  }
+
   /** 版 revision を保存した（そのあとに編集していれば、まだ保存していない変更がある） */
-  saved(revision: number): void {
-    if (this.editor.revision === revision) this.set({ dirty: false });
+  saved(revision: number, downloadStarted=false): void {
+    if (this.editor.revision !== revision) return;
+    // 保存境界を覚えても、打鍵や消去をまとめる取り消し単位（run）は切らない。
+    const seen = new Set<number>();
+    for (let t = this.done.at(-1)?.trace; t; t = t.previous) if (!seen.has(t.page)) {
+      seen.add(t.page);
+      this.written.add(t);
+    }
+    if(downloadStarted)this.set({downloadedRevision:revision});
+    else this.set({dirty:false,downloadedRevision:undefined});
   }
 
   /**

@@ -117,7 +117,7 @@ export class PageMarks {
       expect(t?.key===c.request&&t.ready&&t.ready.proposal.target===c.target);
       this.check(t);
       this.close();
-      session.acceptMarks(()=>t.ready!.accept(c.target));
+      session.acceptMarks(t.ready.addition,()=>t.ready!.accept(c.target));
       return null;
     }catch(e) {
       if(this.live?.key===c.request)this.close();
