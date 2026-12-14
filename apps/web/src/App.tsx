@@ -315,6 +315,12 @@ function Workspace({ worker, info, password, name, source, onDirty }: { worker: 
     const onKey = (e: KeyboardEvent) => {
       if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
       const key = e.key.toLowerCase();
+      // Turning a form into a preview removes its focused button. The key
+      // target can be <body> for a frame even while the modal is still open.
+      if (document.querySelector("dialog.selection-transfer[open]")) {
+        if (key === "s") e.preventDefault();
+        return;
+      }
       const target = e.target as HTMLElement | null;
       const elsewhere = !!target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable) && !target.classList.contains("edit-input");
       if (key === "s") {

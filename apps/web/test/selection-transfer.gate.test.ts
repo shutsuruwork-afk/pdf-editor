@@ -234,3 +234,35 @@ it("uses the person's face setting only in an isolated preview; either one Undo 
     } finally {await context.close();}
   }
 },105000);
+
+it("keeps manual typing and the reviewed batch in the same live Undo history",async()=>{
+  const pdf=original("FIRST"),{page:p,context,problems}=await start(pdf);
+  try {
+    const first=slot(p,1);await first.scrollIntoViewIfNeeded();
+    const b=(await first.boundingBox())!;
+    await p.mouse.dblclick(b.x+b.width*40/300,b.y+b.height*45/200);
+    await p.locator("[data-selection]").first().waitFor();
+    await p.keyboard.insertText("OTHER");await settled(p,1);
+    const {req}=await issue(p,"mixed");
+    await p.locator("dialog input[type=file]").setInputFiles(await exchange(req));
+    await button(p,"提案を下見").click();await button(p,"確認して反映").waitFor();
+    let downloads=0;
+    const receive=()=>{downloads++};
+    p.on("download",receive);
+    // Also exercise the focus gap when a dialog switches from form to preview.
+    await p.evaluate(()=>{if(document.activeElement instanceof HTMLElement)document.activeElement.blur();});
+    await p.keyboard.press("Control+s");
+    await p.keyboard.press("Control+z");await p.keyboard.press("Control+y");
+    expect(await p.locator("main").getAttribute("data-revision")).toBe("1");
+    await button(p,"確認して反映").click();await settled(p,2);
+    p.off("download",receive);expect(downloads).toBe(0);
+    const both=await saved(p,"both");expect(both.text).toContain("OTHER BRAVO");
+    await button(p,"元に戻す").click();await settled(p,3);
+    const manual=await saved(p,"manual");expect(manual.text).toContain("OTHER ALPHA");
+    await button(p,"元に戻す").click();await settled(p,4);
+    const undo=await saved(p,"original");
+    expect(pagePixels(pdf,1).equals(pagePixels(undo.bytes,1))).toBe(true);
+    expect(pagePixels(pdf,2).equals(pagePixels(both.bytes,2))).toBe(true);
+    expect(problems).toEqual([]);
+  }finally{await context.close();}
+},60000);

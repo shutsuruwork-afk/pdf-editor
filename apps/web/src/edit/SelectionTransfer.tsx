@@ -141,6 +141,9 @@ function Review({worker,password,anchor,close}:ReviewProps) {
     },Math.max(0,packet.expiresAt-Date.now()));
     return ()=>clearTimeout(timer);
   },[packet]);
+  useEffect(()=>{
+    if (packet || failed) dialog.current?.querySelector<HTMLElement>("#transfer-title")?.focus();
+  },[packet,review,failed]);
   const wire=packet && JSON.stringify(packet);
   async function attempt(action:()=>Promise<void>) {
     if(busy || failed)return;
@@ -181,7 +184,7 @@ function Review({worker,password,anchor,close}:ReviewProps) {
       if((e.ctrlKey||e.metaKey) && e.key.toLowerCase()==="s")e.preventDefault();
       e.stopPropagation();
     }}>
-    <div className="paper-top"><h2 id="transfer-title">{review?"提案の確認":"選択した文字をAIへ"}</h2>
+    <div className="paper-top"><h2 id="transfer-title" tabIndex={-1}>{review?"提案の確認":"選択した文字をAIへ"}</h2>
       <button type="button" onClick={close} aria-label="依頼を閉じる">閉じる</button></div>
     <p>{anchor.selection.page+1}ページ · 選んだ1か所のみ</p>
     <blockquote><bdi>{anchor.text}</bdi></blockquote>
