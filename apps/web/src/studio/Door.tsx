@@ -3,12 +3,14 @@ import { Icon, Mark } from "./Icon";
 import { examples, type Example } from "./templates";
 import { flowerImage, garden } from "./art";
 import type { StudioInput } from "./protocol";
+import type { AuthorIssue } from "@pdf-editor/core";
 import "./entry.css";
 
 const Studio = lazy(()=>import("./Workspace"));
-export function StudioDoor({input,onClose}:{input:StudioInput;onClose:()=>void}) {
+/** refused: the studio could not reopen this PDF; open it in the ordinary editor. */
+export function StudioDoor({input,onClose,refused}:{input:StudioInput;onClose:()=>void;refused?:(issue:AuthorIssue)=>void}) {
   return <Suspense fallback={<div className="folio-loading" role="status"><Mark />作成画面を開いています…</div>}>
-    <Studio initial={input} leave={onClose} />
+    <Studio initial={input} leave={onClose} refused={refused} />
   </Suspense>;
 }
 function Painting() {

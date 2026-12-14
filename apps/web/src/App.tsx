@@ -24,6 +24,9 @@ export function App() {
   // Reading a File may finish after a different file or blank sheet is chosen.
   const request = useRef(0);
   const [file, setFile] = useState<Loaded | null>(null);
+  /** 作成画面が開き直せなかった文書（の worker）。通常の編集画面で開き、理由を知らせる */
+  const plain = useRef(new WeakSet<DocWorker>());
+  const [rerouted, setRerouted] = useState<string | null>(null);
   const [opened, setOpened] = useState<Opened | null>(null);
   const [password, setPassword] = useState("");
   const [wrongPassword, setWrongPassword] = useState(false);
@@ -38,7 +41,8 @@ export function App() {
   /** 今の文書の worker（別のファイルを開いたら止める） */
   const current = useRef<DocWorker | null>(null);
 
-  async function load(f: File, handle: Source) {
+  /** reroute: 作成画面が開き直せなかった理由。あれば、印があっても通常の編集画面で開く */
+  async function load(f: File, handle: Source, reroute?: string) {
     if (dirty.current && !window.confirm("保存していない変更があります。変更を捨てて、別のファイルを開きますか？")) return;
     // ファイルはブラウザ内だけで読む。外部には送らない。
     const ticket = ++request.current;
@@ -57,6 +61,8 @@ export function App() {
     current.current?.terminate();
     const worker = new DocWorker();
     inputs.current.set(worker, f);
+    if (reroute !== undefined) plain.current.add(worker);
+    setRerouted(reroute ?? null);
     current.current = worker;
     try {
       const info = await worker.load(data);
@@ -98,11 +104,18 @@ export function App() {
     setOpened({ worker: file.worker, info, password, id: ++opens, source: source.current });
   }
 
-  const fromFile = file && "info" in file && file.info.authorSource ? inputs.current.get(file.worker) : undefined;
+  const fromFile = file && "info" in file && file.info.authorSource && !plain.current.has(file.worker)
+    ? inputs.current.get(file.worker) : undefined;
   useEffect(() => {
     if (fromFile && file && "worker" in file) file.worker.terminate();
   }, [fromFile, file]);
+  // 作成画面が断ったPDF（原稿とページが一致しない・原稿の版が古い…）も、通常の編集画面でなら開ける。
+  // 行き止まりにせず、理由を知らせて開く（作成画面は、合わない原稿でPDFを上書きしない）
+  const refused = (issue: { message: string }) => {
+    if (fromFile) void load(fromFile, source.current, issue.message);
+  };
   if (studio || fromFile) return <StudioDoor input={studio ?? { kind:"pdf", file:fromFile! }}
+    refused={studio ? undefined : refused}
     onClose={() => { request.current++; current.current?.terminate(); current.current=null; setStudio(null); setOpened(null); setFile(null); }} />;
   if (!file) return <Entrance start={next => {
     request.current++;
@@ -120,6 +133,7 @@ export function App() {
     current.current?.terminate();
     current.current = null;
     source.current = null;
+    setRerouted(null);
     setOpened(null);
     setFile(null);
   }
@@ -128,6 +142,7 @@ export function App() {
   if (opened && file) {
     return (
       <Workspace key={opened.id} worker={opened.worker} info={opened.info} password={opened.password} name={file.name} source={opened.source}
+        rerouted={rerouted}
         onDirty={setDirty} onBack={back} onChoose={() => void choose()} picker={picker} />
     );
   }
@@ -211,8 +226,10 @@ async function render(worker: DocWorker): Promise<View> {
 }
 
 /** 開いた文書の表示と編集 */
-function Workspace({ worker, info, password, name, source, onDirty, onBack, onChoose, picker }: {
+function Workspace({ worker, info, password, name, source, rerouted, onDirty, onBack, onChoose, picker }: {
   worker: DocWorker; info: DocInfo; password: string; name: string; source: Source; onDirty: (dirty: boolean) => void;
+  /** 作成画面で開けなかったので、ここで開いた。その理由（閉じるまで見せる） */
+  rerouted?: string | null;
   /** 最初の画面へ戻る・別の PDF を選ぶ（どちらも、保存していない変更があれば確かめる） */
   onBack: () => void; onChoose: () => void; picker: React.ReactNode;
 }) {
@@ -353,6 +370,7 @@ function Workspace({ worker, info, password, name, source, onDirty, onBack, onCh
     return () => clearTimeout(timer);
   }, [snap.notice]);
   const notice = snap.notice && snap.notice.id !== dismissed ? snap.notice : null;
+  const [rerouteSeen, setRerouteSeen] = useState(false);
 
   const { tools, overlay: math } = useMathCopy(worker, session, snap);
   const overlay = useCallback((page: number, geometry: PageGeometry) => (session ? (
@@ -408,6 +426,12 @@ function Workspace({ worker, info, password, name, source, onDirty, onBack, onCh
             保存
           </button>
         </div>
+        {rerouted && !rerouteSeen && (
+          <p className="notice rerouted" role="status">
+            作成画面では開けなかったため、通常の編集画面で開きました。理由：{rerouted}
+            <button type="button" className="quiet" onMouseDown={keepFocus} onClick={() => setRerouteSeen(true)}>閉じる</button>
+          </p>
+        )}
         {notice && (
           <p className={notice.tone === "info" ? "notice info" : "notice"} role="status">
             {notice.text}

@@ -3,6 +3,7 @@ import { flushSync } from "react-dom";
 import { Icon, Mark, Tool, type SymbolName } from "./Icon";
 import { Studio, shown, title, type Kind, type Panel, type View } from "./studio";
 import type { StudioInput } from "./protocol";
+import type { AuthorIssue } from "@pdf-editor/core";
 import { Paper } from "./Paper";
 import { VisualPages } from "./PageImages";
 import { Outline } from "./Outline";
@@ -130,9 +131,9 @@ function useDrawer(studio:Studio,s:View) {
 }
 type Dialog="save"|"history"|null;
 
-export default function Workspace({initial,leave}:{initial:StudioInput;leave:()=>void}) {
+export default function Workspace({initial,leave,refused}:{initial:StudioInput;leave:()=>void;refused?:(issue:AuthorIssue)=>void}) {
   const [studio]=useState(()=>new Studio());
-  const input=useRef(initial);
+  const input=useRef(initial), fallback=useRef(refused);
   const s=useSyncExternalStore(studio.subscribe,studio.get);
   const [modal,open]=useState<Dialog>(null);
   const drawer=useDrawer(studio,s);
@@ -148,7 +149,7 @@ export default function Workspace({initial,leave}:{initial:StudioInput;leave:()=
     const box=document.querySelector<HTMLInputElement>("#studio-find");
     box?.focus();box?.select();
   };
-  useEffect(()=>studio.bind(input.current),[studio]);
+  useEffect(()=>studio.bind(input.current,fallback.current),[studio]);
   useEffect(()=>{
     const guard=(e:BeforeUnloadEvent)=>{if(studio.leaving){e.preventDefault();e.returnValue=true;}};
     const key=(e:KeyboardEvent)=>{

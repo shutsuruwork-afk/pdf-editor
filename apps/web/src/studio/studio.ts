@@ -105,7 +105,10 @@ export class Studio {
     for (const listener of this.listeners) listener();
   }
 
-  bind(input: StudioInput) {
+  /** refused: a PDF the studio cannot reopen (its source no longer matches the
+   * pages, an unknown source version, a broken file…). The caller opens it in
+   * the ordinary editor instead, so a person never loses access to their PDF. */
+  bind(input: StudioInput, refused?: (issue: AuthorIssue) => void) {
     this.disposed = false;
     const generation = ++this.generation;
     const c = this.client = new StudioClient();
@@ -120,7 +123,14 @@ export class Studio {
         changed:input.kind !== "pdf" && !!current.model.blocks.length,
         status: input.kind === "pdf" ? "元の原稿と保存内容の一致を確認しました。" : undefined,
       });
-    }).catch(e => { if (generation === this.generation) this.set({busy:undefined,issue:toIssue(e)}); });
+    }).catch(e => {
+      if (generation !== this.generation) return;
+      const issue = toIssue(e);
+      if (input.kind === "pdf" && refused) {
+        this.set({busy:"通常の編集画面で開いています"});
+        refused(issue);
+      } else this.set({busy:undefined,issue});
+    });
     return () => {
       this.generation++;
       this.disposed = true;

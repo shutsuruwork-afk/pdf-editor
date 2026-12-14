@@ -292,6 +292,20 @@ main [data-page] {
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.1);
 }
 
+/* 作成画面で開けなかったので、ここで開いた：閉じるまで残す。ほかの知らせは、その下に出す */
+.toolbar .notice.rerouted {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.toolbar .notice.rerouted button {
+  margin-left: auto;
+  flex: none;
+}
+.toolbar .notice.rerouted ~ .notice {
+  top: calc(100% + 3.2em);
+}
+
 /* ページの上の編集の層 */
 .line-hover {
   fill: rgba(26, 102, 217, 0.06);
