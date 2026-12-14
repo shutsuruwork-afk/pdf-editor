@@ -79,6 +79,17 @@ export function writeByteUnicode(doc: PdfDocument, original: PdfStream | null, e
   return writeCMap(doc, original, space, blocks("bfchar", pairs));
 }
 
+/** 書き足しで ToUnicode に対応を足すときの、ただ一つの書き方。コードは length バイトの値で書く。元があれば前の命令・
+ * /UseCMap・/WMode を保ち、終わり（endcmap）は字句を読んで探す（コメントや文字列の中の語と間違えない）。対応は100件ずつ。
+ * 元がなければ、足す対応だけの CMap を作る。 */
+export function writeUnicode(doc: PdfDocument, original: PdfStream | null, length: 1 | 2, entries: Iterable<readonly [number, string]>): PdfRef {
+  const code = (v: number) => hex(Uint8Array.from({ length }, (_, i) => (v >> (8 * (length - 1 - i))) & 255));
+  const space = original ? "" : blocks("codespacerange", [length === 1 ? "<00> <FF>" : "<0000> <FFFF>"]);
+  // これまでの書き出しと同じ大文字の16進で書く（バイト列を変えない）
+  const pairs = [...entries].map(([c, text]) => (code(c) + " " + hex(utf16(text))).toUpperCase());
+  return writeCMap(doc, original, space, blocks("bfchar", pairs));
+}
+
 interface Code {
   readonly bytes: Uint8Array;
   readonly cid: number;
