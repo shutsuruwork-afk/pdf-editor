@@ -64,6 +64,7 @@ it("normally edits, checks, undoes and reopens a newly created one-page PDF",asy
     const saved=PdfDocument.load(new Uint8Array(blank));
     expect(saved.catalog?.get("PieceInfo")).toBeUndefined();
     expect(saved.getPages()).toHaveLength(1);
+    expect(saved.getPages()[0]!.dict.get("MediaBox")).toEqual([0,0,595.28,841.89]);
     expect(text(blank).trim()).toBe("");
     await small(p,1,0).waitFor();
     expect(await p.locator("[data-studio]").count()).toBe(0);
