@@ -97,3 +97,44 @@ export function checkShared(doc:PdfDocument,requested:ReadonlySet<number>,prior?
   }
   ok(!doc.recovered,"damaged");
 }
+
+// Reject impossible mesh records before a preview asks a graphics library
+// to read them (§8.7.4.5–8). With zero bits a record would not advance.
+// Traverse only the page's resources and appearance streams, including those
+// inherited through the page tree. A refusal cannot opt into a weaker proof.
+export function checkDrawing(editor:DocumentEditor,n:number):void {
+  const {doc}=editor;
+  const page=doc.getPages()[n-1]!;
+  const [l,b,r,t]=editor.page(n-1).bounds;
+  const raw=doc.resolve(page.dict.get("UserUnit"));
+  const unit=raw===undefined || raw===null ? 1 : raw;
+  ok(typeof unit==="number" && unit>0 && (r-l)*(t-b)*unit*unit<=96_000_000,"limit");
+  const stack=[inherited(doc,page.dict,"Resources"),page.dict.get("Annots")];
+  const seen=new Set<PdfObject>();
+  let budget=1_000_000;
+  while(stack.length) {
+    ok(--budget>=0,"limit");
+    const obj=doc.resolve(stack.pop());
+    if(!obj || typeof obj!=="object" || seen.has(obj)) continue;
+    seen.add(obj);
+    const d=obj instanceof PdfStream ? obj.dict : obj;
+    if(Array.isArray(d)) {
+      for(const x of d)stack.push(x);
+    } else if(d instanceof PdfDict) {
+      const ty=doc.resolve(d.get("Type"));
+      if(ty instanceof PdfName && ["Page","Pages","Catalog"].includes(ty.name)) continue;
+      const mesh=doc.resolve(d.get("ShadingType"));
+      if(typeof mesh==="number" && mesh>=4 && mesh<=7) {
+        const value=(key:string)=>doc.resolve(d.get(key));
+        const allowed=(key:string,nums:number[])=>nums.some(v=>v===value(key));
+        ok(allowed("BitsPerCoordinate",[1,2,4,8,12,16,24,32]) &&
+          allowed("BitsPerComponent",[1,2,4,8,12,16]) &&
+          (mesh===5 ? Number.isInteger(value("VerticesPerRow")) && Number(value("VerticesPerRow"))>=2 :
+            allowed("BitsPerFlag",[2,4,8])),"damaged");
+      }
+      for (const value of d.map.values()) stack.push(value);
+    }
+    ok(stack.length<=1_000_000,"limit");
+  }
+  ok(!doc.recovered,"damaged");
+}

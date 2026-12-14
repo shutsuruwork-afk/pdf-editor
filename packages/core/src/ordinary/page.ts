@@ -1,3 +1,4 @@
+import { checkDrawing } from "./integrity";
 import { DocumentEditor, type PageEditor } from "../edit/editor";
 import { elementText, invisibleForEditing, type EditableLine } from "../edit/line";
 import { offsetOf, positionAt, type Position } from "../edit/paragraph";
@@ -81,6 +82,7 @@ function coverTest(page:PageEditor) {
 }
 
 export function readPage(editor:DocumentEditor,n:number):OrdinaryPage {
+  checkDrawing(editor,n);
   const page=editor.page(n-1);
   const {text,starts}=page.fullText();
   ok(text.length<=2_000_000 && page.lines.length<=100_000,"limit");

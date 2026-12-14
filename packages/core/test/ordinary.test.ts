@@ -21,6 +21,21 @@ function sample(extra="",text="CODE CODE",shared=false) {
 }
 
 describe("existing paper, not inferred source",()=>{
+  it("refuses oversized paper and invalid drawing resources before starting a renderer",async()=>{
+    const paper=(units:string,shade:string)=>{
+      const b=new PdfBuilder();
+      b.obj(1,"<< /Type /Catalog /Pages 2 0 R >>");
+      b.obj(2,"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 420 550] /Resources << "+shade+" >> >>");
+      b.obj(3,"<< /Type /Page /Parent 2 0 R "+units+" >>");
+      b.xrefTable("<< /Root 1 0 R /Size 4 >>");
+      return b.bytes();
+    };
+    const large=await OrdinarySession.open(paper("/UserUnit 240",""),opts);
+    expect(()=>large.read("p1")).toThrow("limit");
+    const missing=await OrdinarySession.open(paper("","/Shading << /Tint << /ShadingType 4 >> >>"),opts);
+    expect(()=>missing.read("p1")).toThrow("damaged");
+  });
+
   it("opens only authorized pages; keeps non-printing text out of read, find and math",async()=>{
     const s=await OrdinarySession.open(sample(),opts);
     expect(s.ids).toEqual(["p1"]);
