@@ -133,6 +133,15 @@ body {
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
 }
 
+.page-rail button[data-thumb-state="stale"] canvas {
+  opacity: 0.6;
+  transition: opacity 0.2s 0.3s;
+}
+
+.page-rail button[data-thumb-state="failed"] canvas {
+  background: #e4e2dd;
+}
+
 .page-rail button:hover {
   border-color: #c4cfe0;
 }
