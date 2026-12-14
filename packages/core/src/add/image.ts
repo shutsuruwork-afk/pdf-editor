@@ -1,6 +1,6 @@
 // §8.9、§11.6.5。画像はページの描画命令、半透明の署名に白い地を焼き込まない。
 import type { PdfDocument } from "../document";
-import type { PdfObject, PdfRef } from "../objects";
+import { PdfStream,type PdfObject,type PdfRef } from "../objects";
 import { check, dict, name, numbers, point, positive, stream, type Mark } from "./primitives";
 import { jpeg } from "./jpeg";
 import { png } from "./png";
@@ -39,12 +39,24 @@ const matrices = [
 export type ImageCache = Map<Uint8Array, { ref: PdfRef; orientation: number }>;
 
 export function imageMark(doc: PdfDocument, item: AddedImage, cache: ImageCache): Mark {
-  const { bytes, x, y, width: w, height: h } = item;
+  const { bytes }=item;
+  let {x,y,width:w,height:h}=item;
   point([x, y]);
   positive(w);
   positive(h);
   if (!cache.has(bytes)) cache.set(bytes, embed(doc, bytes));
   const { ref, orientation } = cache.get(bytes)!;
+  check(item.fit===undefined||item.fit==="contain","画像の収め方を指定し直してください。");
+  if(item.fit==="contain") {
+    const object=doc.resolve(ref);
+    check(object instanceof PdfStream,"画像を読み直せません。","image");
+    const width=doc.resolve(object.dict.get("Width")),height=doc.resolve(object.dict.get("Height"));
+    check(typeof width==="number"&&width>0&&typeof height==="number"&&height>0,"画像の寸法を確かめられません。","image");
+    const [a,b]=orientation>=5?[height,width]:[width,height];
+    const scale=Math.min(w/a,h/b);
+    x+=(w-a*scale)/2;y+=(h-b*scale)/2;
+    w=a*scale;h=b*scale;
+  }
   const [a, b, c, d, e, f] = matrices[orientation - 1]!;
   return {
     bounds: [x, y, x + w, y + h],
