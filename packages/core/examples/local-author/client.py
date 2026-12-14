@@ -34,7 +34,7 @@ async def local(*args):
             assert hello.capabilities.tools is not None
         tools = await client.list_tools()
         names = {t.name for t in tools.tools}
-        assert {"pdf_connect", "pdf_preview", "pdf_commit", "pdf_reply"} <= names
+        assert {"pdf_connect", "pdf_preview", "pdf_commit", "pdf_math" if "--pdf" in args else "pdf_reply"} <= names
 
         context = {}
 

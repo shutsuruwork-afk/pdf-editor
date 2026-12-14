@@ -39,6 +39,7 @@ const active=blocks=>new Set(blocks.map(b=>b.id));
 const info=(blocks,v)=>visible(v.model(),v.inspect().layout,blocks);
 
 export async function workspace(o) {
+  if (o.pdf) return (await import("./ordinary.mjs")).ordinary(o);
   const {assets,source,stable,stage,write}=vault(o);
   const ui=o.ui ? uiInput(source) : null;
   const mode=ui ? "handoff" : o.blank ? "blank" : "authored";
@@ -86,7 +87,7 @@ export async function workspace(o) {
   };
   const review=(ops)=>{
     pending=undefined;
-    restrict(ops,scope,blocks);
+    restrict(ops,scope,blocks,assets.images,!!o.descriptions);
     const proposal=nonce();
     const batch={base:base(),ops};
     if (ui) {
@@ -104,10 +105,13 @@ export async function workspace(o) {
       ok(!layout.notices.some(n=>n.code==="hidden-cleaned" && !allowed.has(n.id)),"scope");
     }
     for (const k of diff.inserted) allowed.add(k);
-    const proof=value(AuthorSession.open(pdf,assets),allowed);
+    const proof=value(AuthorSession.open(pdf,{fonts:assets.fonts}),allowed);
     const candidate=info(authorized ? allowed : null,proof);
     const report=deliver(change,allowed,s.inspect().layout);
-    const needsReview=!o.apply || layout.notices.some(n=>n.severity==="warning" || n.code==="hidden-cleaned"
+    // Screen readers use these fields even when the printed page is identical.
+    const description=ops.some(op=>op.op==="update" && ("alt" in op.fields || "label" in op.fields));
+    if (description) report.descriptionChanged=true;
+    const needsReview=!o.apply || description || layout.notices.some(n=>n.severity==="warning" || n.code==="hidden-cleaned"
       || n.code==="visible-copy") || !!report.diff.outsideReflow;
     fresh();
     pending={proposal,batch,bytes:pdf,candidate,report,needsReview};
@@ -142,7 +146,15 @@ export async function workspace(o) {
     };
     switch (name) {
       case "pdf_connect": return status();
-      case "pdf_guide": return guide(scope,mode,assets.fonts);
+      case "pdf_guide": {
+        const available=guide(scope,mode,assets.fonts);
+        const aliases=Object.keys(assets.images);
+        if (aliases.length) available.image={aliases,example:{op:"insert",...(authorized && {after:blocks[0]?.id}),
+          block:{kind:"image",asset:aliases[0],alt:"手元で選んだ図",width:160}},
+          update:"update.fields.asset takes the same aliases. No local paths or image bytes."};
+        if (o.descriptions) available.descriptions="Set alt on images or label on shapes. Changes require review.";
+        return available;
+      }
       case "pdf_structure": return summary(data(),a);
       case "pdf_read": return {trust:"untrusted-document-data",...readPart(data(),a)};
       case "pdf_find": return search(data(),a);

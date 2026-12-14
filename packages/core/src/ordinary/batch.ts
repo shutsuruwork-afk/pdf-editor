@@ -141,6 +141,7 @@ export function execute(editor:DocumentEditor,plan:ReturnType<typeof prepareActi
   // an earlier command has just inserted or a shifted page's inferred offset.
   for (const {page,items} of plan.plans.values()) {
     if (!items.length) continue;
+    const prior=readPage(editor,page);
     const result=addToPage(editor.doc,page-1,items);
     if (!result.ok) throw new OrdinaryError(result.reason==="permission" ? "permission"
       : result.reason==="license" ? "license" : result.reason==="glyph" ? "glyph" : "addition");
@@ -149,7 +150,7 @@ export function execute(editor:DocumentEditor,plan:ReturnType<typeof prepareActi
       // An overlay may cover existing content but is never redaction.
       if (["image","stroke","text","ink"].includes(a.kind)) {
         const [x,y,r,t]=a.bounds;
-        if (readPage(editor,page).rows.some(({bounds:[l,b,u,v]})=>r>l && t>b && x<u && y<v)) warn(page,"coverage");
+        if (prior.rows.some(({bounds:[l,b,u,v]})=>r>l && t>b && x<u && y<v)) warn(page,"coverage");
       }
     }
   }

@@ -79,13 +79,18 @@ export const usage=[
   "  --fonts FONT_DIR | --font body=FONT.ttf [--font alias=FONT.ttf ...]",
   "  [--expect INPUT_SHA256] [--review NEW_DIR [--history]] [--apply]",
   "  [--editable NEW.pdf | --publish NEW.pdf] [--minutes 30]",
+  "  or: --pdf ORDINARY.pdf (--page N [--page N] | --whole | --range N:START:END --expect SHA256)",
+  "  [--password-file FILE] [--font alias=FONT.ttf ...] [--similar] [--output NEW.pdf]",
+  "  [--expect INPUT_SHA256] [--review NEW_DIR [--history]] [--apply] [--minutes 30]",
+  "  [--image alias=IMAGE.png ...] applies only to --blank / --document / --pdf",
+  "  [--descriptions] applies only to --blank / --document",
   "  or: --ui REQUEST.json [--reply NEW.json]",
   "既定では下見のみ。信頼するローカルのクライアントで使います。docs/author-mcp.md",
 ].join("\n");
 
 export function options(args) {
-  const flags=new Set(["blank","whole","apply","history"]), many=new Set(["only","font"]);
-  const rest=new Set(["document","review","editable","publish","minutes","fonts","ui","reply","expect"]);
+  const flags=new Set(["blank","whole","apply","history","similar","descriptions"]), many=new Set(["only","font","image","page"]);
+  const rest=new Set(["document","review","editable","publish","minutes","fonts","ui","reply","expect","pdf","output","range","password-file"]);
   const o=Object.create(null);
   for (let i=0;i<args.length;i++) {
     ok(args[i].startsWith("--"));
@@ -95,14 +100,25 @@ export function options(args) {
     ok(v && (v===true || (!v.startsWith("--") && !v.includes("\0"))));
     if (many.has(k)) (o[k]??=[]).push(v); else o[k]=v;
   }
-  ok([o.blank,o.document,o.ui].filter(Boolean).length===1);
+  ok([o.blank,o.document,o.ui,o.pdf].filter(Boolean).length===1);
   if (o.ui) {
     ok(Object.keys(o).every(k=>["ui","reply"].includes(k)));
     if (o.reply) ok(extname(o.reply).toLowerCase()===".json");
     return o;
   }
-  ok(!o.reply && (o.blank ? !o.whole && !o.only : !!o.whole!==!!o.only));
-  ok(!o.expect || (o.document && hex(o.expect,64)));
+  ok(!o.reply && (!o.expect || ((o.document || o.pdf) && hex(o.expect,64))));
+  if (o.pdf) {
+    ok(!o.only && !o.publish && !o.editable && !o.descriptions);
+    ok([o.whole,o.page,o.range].filter(Boolean).length===1);
+    if (o.page) ok(o.page.length<=1000 && o.page.every(p=>/^[1-9]\d{0,4}$/.test(p)) && new Set(o.page).size===o.page.length);
+    if (o.range) ok(o.expect && /^[1-9]\d{0,4}:(0|[1-9]\d{0,6}):[1-9]\d{0,6}$/.test(o.range));
+    if (o.output) ok((o.apply || o.review) && extname(o.output).toLowerCase()===".pdf");
+    if (o.similar) ok(o.font || o.fonts);
+  } else {
+    ok(!o["password-file"] && !o.similar && !o.output && !o.page && !o.range);
+    ok(o.blank ? !o.whole && !o.only : !!o.whole!==!!o.only);
+  }
+  ok((o.font?.length??0)<=64 && (o.image?.length??0)<=128);
   ok(!o.history || o.review);
   if (o.only) ok(o.only.length<=1000 && o.only.every(id) && new Set(o.only).size===o.only.length);
   ok(!(o.publish && o.editable));
@@ -141,10 +157,21 @@ export function vault(o) {
     ok(cut>0 && cut+1<alias.length);
     add(alias.slice(0,cut),alias.slice(cut+1));
   }
-  ok(o.ui || fonts.body);
-  const source=o.ui ? parse(take(o.ui,4*1024*1024)) : o.document ? take(o.document,64*1024*1024) : null;
+  ok(o.ui || o.pdf || fonts.body);
+  const images=Object.create(null);
+  for (const alias of o.image??[]) {
+    const cut=alias.indexOf("="), key=alias.slice(0,cut);
+    ok(cut>0 && cut+1<alias.length && id(key) && !images[key]);
+    images[key]=take(alias.slice(cut+1),32*1024*1024);
+  }
+  // A password is a launcher credential, not a protocol argument. One line
+  // only. Keep the credential file under the same change guard as all assets.
+  const password=o["password-file"] ? new TextDecoder("utf-8",{fatal:true})
+    .decode(take(o["password-file"],4096)).replace(/\r?\n$/,"") : undefined;
+  ok(password===undefined || !/[\r\n\x00]/.test(password));
+  const source=o.ui ? parse(take(o.ui,4*1024*1024)) : o.document || o.pdf ? take(o.document || o.pdf,64*1024*1024) : null;
   if (o.expect) ok(sha(source)===o.expect,"source");
-  const path=o.publish || o.editable || o.reply;
+  const path=o.publish || o.editable || o.reply || o.output;
   const dest=path && output(path), root=o.review && output(o.review);
   let room, saved=false, copies=0, remaining=128*1024*1024;
   const write=bytes=>{
@@ -172,7 +199,7 @@ export function vault(o) {
     };
   };
   stable();
-  return {source,assets:{fonts},stable,write,stage};
+  return {source,assets:{fonts,images},stable,write,stage,password};
 }
 
 // A separate human-side action, not an MCP method. Bind approval to the exact

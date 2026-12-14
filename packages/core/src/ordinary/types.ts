@@ -53,6 +53,8 @@ export function requirePdf(condition:unknown,code:OrdinaryIssue="input"): assert
 export interface OrdinaryPreview {
   base:string; target:string; pages:number[];
   notices:OrdinaryNotice[]; edits:number; additions:number;
+  /** Local-only counts: no text, keys, names or references outside the grant. */
+  audit?:{status:"text-checked"|"review";removed:number;visible:number;hidden:number;unverified:number;reasons:string[]};
   /** Local output for review, not a declaration that every renderer agrees. */
   bytes:Uint8Array;
 }

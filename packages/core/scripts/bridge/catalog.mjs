@@ -14,7 +14,7 @@ const operation={type:"object",properties:{op:{type:"string",enum:[
 const ops={type:"array",minItems:1,maxItems:100,items:operation,
   description:"One atomic batch of AuthorOperation objects. Use pdf_guide for the exact fields and examples."};
 const draft={type:"object",properties:{kind:word(24)},required:["kind"]};
-function tool(name,description,props,needs="",mutates=false) {
+export function tool(name,description,props,needs="",mutates=false) {
   const common=name==="pdf_connect" ? {} : {handle,base};
   return {name,description,inputSchema:{type:"object",additionalProperties:false,properties:{...common,...props},
     required:[...Object.keys(common),...needs.split(" ").filter(Boolean)]},
@@ -62,8 +62,8 @@ function matches(s,v) {
     default: return false;
   }
 }
-export function validate(name,args) {
-  ok(catalog.has(name) && matches(catalog.get(name).inputSchema,args));
+export function validate(name,args,available=catalog) {
+  ok(available.has(name) && matches(available.get(name).inputSchema,args));
 }
 
 export function guide(scope,source,fonts) {

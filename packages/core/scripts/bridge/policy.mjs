@@ -76,7 +76,7 @@ export function visible(model,layout,selected) {
   });
 }
 
-export function restrict(ops,scope,blocks) {
+export function restrict(ops,scope,blocks,images={},descriptions=false) {
   ok(Array.isArray(ops) && ops.length>=1 && ops.length<=100 && Buffer.byteLength(JSON.stringify(ops))<=1024*1024,"limit");
   const parts=new Map(blocks.map(b=>[b.id,b]));
   const selected=scope.kind==="selection";
@@ -112,10 +112,19 @@ export function restrict(ops,scope,blocks) {
       permitted(!record(a.fields) || !own(a.fields,"at"));
       permitted(!record(a.block) || !own(a.block,"at"));
     }
-    if (a.op==="insert") permitted(record(a.block) && a.block.kind!=="image" && !own(a.block,"asset"));
-    if (a.op==="update") permitted(record(a.fields) && !own(a.fields,"asset"));
-    // A local client cannot silently change hidden accessibility text.
-    if (a.op==="update") permitted(!own(a.fields,"alt") && !own(a.fields,"label"));
+    // Only images explicitly picked at launch can be (re)used. Never guess
+    // a name that might refer to an embedded picture in an unselected part.
+    if (a.op==="insert") {
+      permitted(record(a.block));
+      if (a.block.kind==="image") permitted(typeof a.block.asset==="string" && own(images,a.block.asset));
+      else permitted(!own(a.block,"asset"));
+    }
+    if (a.op==="update") {
+      permitted(record(a.fields));
+      if (own(a.fields,"asset")) permitted(parts.get(a.id)?.kind==="image" &&
+        typeof a.fields.asset==="string" && own(images,a.fields.asset));
+      if (!descriptions) permitted(!own(a.fields,"alt") && !own(a.fields,"label"));
+    }
   }
 }
 

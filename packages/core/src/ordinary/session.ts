@@ -129,7 +129,7 @@ export class OrdinarySession {
       const {notices,removed,expected}=execute(editor,plan,!!cfg.similar);
       const pages=[...plan.plans.keys()].sort((a,b)=>a-b);
       checkShared(doc,new Set(pages));
-      let bytes:Uint8Array;
+      let bytes:Uint8Array, audit:OrdinaryPreview["audit"];
       if (removed.length) {
         let r;
         try {r=rewriteAfterRemoval(doc,removed,{password:cfg.password,includeReviewCopy:true});}
@@ -137,10 +137,11 @@ export class OrdinarySession {
         // Even metadata and shared title edits are edits. A page scope never
         // authorizes removing a string elsewhere behind the user's back.
         if(r.removed.length) {
-          ok(cfg.pages==="all" || r.removed.every(item=>item.page!==undefined &&
-            expected.has(item.page+1) && item.area==="text"),"scope");
+          ok(cfg.pages==="all","scope");
           notices.push({code:"hidden-cleaned",severity:"warning"});
         }
+        audit={status:r.status,removed:r.removed.length,visible:r.audit.visible.length,hidden:r.audit.hidden.length,
+          unverified:r.audit.unverified.length,reasons:[...new Set(r.audit.unverified.map(x=>x.reason))]};
         if (r.status==="review") {
           notices.push({code:"review-removal",severity:"warning"});
           ok(r.reviewCopy,"audit");
@@ -168,7 +169,7 @@ export class OrdinarySession {
       const target=await digest(bytes);
       ok(ticket===this.sequence && base===this.revision,"stale");
       ok(target!==base,"unchanged");
-      const report={base,target,pages,notices,edits:plan.edits,additions:plan.additions};
+      const report={base,target,pages,notices,edits:plan.edits,additions:plan.additions,audit};
       this.pending={report,reading:{bytes,base:target,editor:reopened}};
       return {...structuredClone(report),bytes:bytes.slice()};
     } catch(e) { throw e instanceof OrdinaryError?e:new OrdinaryError("evidence"); }

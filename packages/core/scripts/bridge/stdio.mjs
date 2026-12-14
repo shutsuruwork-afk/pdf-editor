@@ -1,7 +1,7 @@
 // MCP 2026-07-28 stdio + 2025-11-25 initialization-based clients.
 // https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio
 import { once } from "node:events";
-import { catalog,tools,instructions } from "./catalog.mjs";
+import { catalog as authorTools,instructions } from "./catalog.mjs";
 import { parse,record,own,failure,inputLimit } from "./guard.mjs";
 
 const modern="2026-07-28", legacy="2025-11-25";
@@ -20,6 +20,8 @@ const exact=(obj,names)=>Object.keys(obj).every(k=>names.includes(k));
 const implementation=x=>record(x) && typeof x.name==="string" && typeof x.version==="string";
 
 function dispatch(call) {
+  const catalog=call.catalog??authorTools;
+  const tools=[...catalog.values()];
   let phase="new"; // applies only to legacy requests
   return async function request({id,method,params:p={}}) {
     const ok=result=>({jsonrpc,id,result});
