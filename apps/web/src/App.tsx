@@ -529,7 +529,7 @@ function Workspace({ worker, info, password, name, source, onDirty, onBack, onCh
             <p role="alert">この文書は書き出せないため、表示できません：{view.error}</p>
           ) : (
             <PdfView data={view.data} password={password} pages={pages} source={worker} revision={view.revision} overlay={session ? overlay : undefined}
-              focus={snap.selection?.page ?? null} onDocument={setOnScreen} zoom={zoom} />
+              focus={snap.selection?.page ?? snap.ghost?.page ?? null} onDocument={setOnScreen} zoom={zoom} />
           )}
         </main>
       </div>

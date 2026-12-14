@@ -4,7 +4,7 @@ import {readFileSync} from "node:fs";
 import {PdfDocument} from "@pdf-editor/core";
 import type {Page} from "playwright";
 import {afterAll,beforeAll,expect,it} from "vitest";
-import {makePdf,openApp,slot,startApp,upload,waitRendered,type App} from "./helpers/app";
+import {makePdf,openApp,slot,startApp,upload,waitRendered,type App,type Obj} from "./helpers/app";
 
 let app:App;
 beforeAll(async()=>{app=await startApp();},180_000);
@@ -167,6 +167,36 @@ it("keeps search reachable on a narrow screen, while a signed source stays read-
     const downloads:string[]=[];p.on("download",f=>downloads.push(f.suggestedFilename()));
     await p.keyboard.press("Control+s");
     expect(downloads).toEqual([]);
+    expect(problems).toEqual([]);
+  }finally{await context.close();}
+},60_000);
+
+it("only keeps nearby or active editing layers, without dismissing a remote caret",async()=>{
+  const pages=24,objects:Obj[]=[
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Count "+pages+" /Kids ["+Array.from({length:pages},(_,i)=>(4+2*i)+" 0 R").join(" ")+"] >>",
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+  ];
+  for(let i=0;i<pages;i++){
+    objects.push("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 420 595] /Contents "+(5+2*i)+" 0 R /Resources << /Font << /T 3 0 R >> >> >>");
+    objects.push({dict:"",stream:"BT /T 18 Tf 36 500 Td (Sheet "+(i+1)+") Tj ET"});
+  }
+  const {page:p,context,problems}=await openApp(app,{width:1280,height:900,...downloadOnly});
+  try{
+    await upload(p,"long.pdf",makePdf(objects));await ready(p,0);
+    const last=slot(p,pages);
+    expect(await last.locator("[data-overlay]").count()).toBe(0);
+    expect(await p.locator("main [data-overlay]").count()).toBeLessThan(10);
+    await action(p,"24 ページへ移る").click();await waitRendered(p,pages);
+    const dims=(await last.boundingBox())!;
+    await p.mouse.click(dims.x+dims.width*46/420,dims.y+dims.height*89/595);
+    await last.locator(".edit-input").waitFor();
+    await p.evaluate(()=>window.scrollTo(0,0));
+    await last.locator('div[role="img"] canvas').waitFor({state:"detached"});
+    expect(await last.locator(".edit-input").evaluate(n=>n===document.activeElement)).toBe(true);
+    const side=(await p.getByRole("navigation",{name:"ページ一覧"}).boundingBox())!;
+    await p.mouse.click(side.x+3,side.y+350);
+    await last.locator("[data-overlay]").waitFor({state:"detached"});
     expect(problems).toEqual([]);
   }finally{await context.close();}
 },60_000);

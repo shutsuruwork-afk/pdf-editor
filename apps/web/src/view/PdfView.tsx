@@ -324,7 +324,8 @@ function PageSlot({ pdfjs, pdf, slot, number, scale, revision, overlay, focus, f
           {state === "missing" ? "このページは表示できません" : "このページを描けませんでした"}
         </p>
       )}
-      {index !== null &&
+      {/* Only visible/near paper or the active input needs the editing subscription. */}
+      {index !== null && (near || focus.current === number - 1) &&
         overlay?.(number - 1, {
           toView: [t[0]! * scale, t[1]! * scale, t[2]! * scale, t[3]! * scale, t[4]! * scale, t[5]! * scale],
           rendered,
