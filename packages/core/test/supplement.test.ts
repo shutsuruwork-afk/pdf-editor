@@ -195,6 +195,20 @@ describe("extending a simple TrueType font", () => {
     expect(read(doc, Uint8Array.of(0xc7, 65))).toMatchObject([{ unicode: "Ç" }, { unicode: "A" }]);
   });
 
+  it("keeps the /ToUnicode's own keys and does not take a word in a comment for its end", () => {
+    // 以前は終わりを文字列の最後の endcmap で探し、ストリームの辞書も作り直していた（/UseCMap・/WMode が落ちる）
+    const cmap = enc("/CIDInit /ProcSet findresource begin 12 dict begin begincmap 1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <41> <0041> endbfchar endcmap end end\n% endcmap\n");
+    const doc = pdf(winAnsi.replace(">>", "/ToUnicode 13 0 R >>"), program([[3, 1, { 65: 1, 66: 2 }]]), "/Flags 32", { 13: ["/WMode 0 /UseCMap /Identity-H", cmap] });
+    const r = extendFont(doc, ref, [{ text: "Ç", glyph: { format: "TrueType", sfnt: source, gid: 1 } }], new Set([65, 66]));
+    apply(doc, r.changes);
+    const stream = doc.resolve((doc.resolve(ref) as PdfDict).get("ToUnicode")) as PdfStream;
+    expect(stream.dict.get("UseCMap")).toEqual(new PdfName("Identity-H"));
+    expect(stream.dict.get("WMode")).toBe(0);
+    const text = latin1(doc.decodeStream(stream));
+    expect(text).toContain("endbfchar \n1 beginbfchar\n<C7> <00C7>\nendbfchar\nendcmap end end\n% endcmap\n");
+    expect(read(doc, Uint8Array.of(0xc7, 65))).toMatchObject([{ unicode: "Ç" }, { unicode: "A" }]);
+  });
+
   it("does not widen /Widths over a code that has a glyph but no width", () => {
     // 0xA9（WinAnsi の copyright）は字形があるが、/Widths（65〜66）の外。0xC7 まで広げると、0xA9 に MissingWidth を書くことになる
     const doc = pdf(winAnsi, program([[3, 1, { 65: 1, 66: 2, 0xa9: 2 }]]));

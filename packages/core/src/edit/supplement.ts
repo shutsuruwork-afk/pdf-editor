@@ -38,7 +38,7 @@ import { runType2 } from "../font/type2";
 import { PdfDict, PdfName, PdfRef, PdfStream, PdfString, type PdfObject } from "../objects";
 import type { Change } from "./editor";
 import { EditError } from "./patch";
-import { CompositeCodes, withWidths, writeByteUnicode } from "./composite-codes";
+import { CompositeCodes, withWidths, writeByteUnicode, writeUnicode } from "./composite-codes";
 import { codeBytes } from "./encode";
 
 /**
@@ -477,37 +477,21 @@ function appendGlyphs(prog: Program, additions: readonly { readonly glyph: Sourc
   }
 }
 
-/** ToUnicode に対応を足した、新しいストリーム。元がなければ、足す対応だけのもの */
+/** ToUnicode に対応を足した、新しいストリーム。元がなければ、足す対応だけのもの。書き方は composite-codes.ts の
+ * writeUnicode と同じ（前の命令・/UseCMap・/WMode を保ち、終わりを字句で探し、100件ずつ書く）。足せないときは null */
 function toUnicodeWith(doc: PdfDocument, value: PdfObject | undefined, length: 1 | 2, entries: readonly (readonly [number, string])[]): PdfRef | null {
-  const hex = (code: number) => code.toString(16).toUpperCase().padStart(length * 2, "0");
-  const utf16 = (s: string) => [...s].map((ch) => {
-    const p = ch.codePointAt(0)!;
-    if (p <= 0xffff) return p.toString(16).toUpperCase().padStart(4, "0");
-    const v = p - 0x10000;
-    return ((0xd800 + (v >> 10)).toString(16) + (0xdc00 + (v & 0x3ff)).toString(16)).toUpperCase();
-  }).join("");
-  const block = `\n${entries.length} beginbfchar\n${entries.map(([c, s]) => `<${hex(c)}> <${utf16(s)}>`).join("\n")}\nendbfchar\n`;
   const resolved = doc.resolve(value);
-  let text: string;
-  if (resolved instanceof PdfStream) {
-    let data: Uint8Array;
-    try {
-      data = doc.decodeStream(resolved);
-    } catch {
-      return null;
-    }
+  if (resolved === undefined || resolved === null) return writeUnicode(doc, null, length, entries);
+  if (!(resolved instanceof PdfStream)) return null;
+  try {
     // codespace は見ない：ToUnicode はコードの値で引かれる（単純フォントに 2 バイトの codespace を宣言して、1 バイトの
     // コードで対応を書く ToUnicode が多い。読むソフトはコードの値で引く）。足す対応は、フォントのコードの長さで書く
-    parseCMap(data);
-    text = latin1(data);
-    const end = text.lastIndexOf("endcmap");
-    text = end < 0 ? text + block : text.slice(0, end) + block.slice(text[end - 1] === "\n" ? 1 : 0) + text.slice(end);
-  } else if (resolved === undefined || resolved === null) {
-    const space = length === 1 ? "<00> <FF>" : "<0000> <FFFF>";
-    text = `/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n1 begincodespacerange\n${space}\nendcodespacerange${block}endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n`;
-  } else return null;
-  const bytes = Uint8Array.from(text, (c) => c.charCodeAt(0) & 0xff);
-  return doc.createObject(new PdfStream(new PdfDict(new Map<string, PdfObject>([["Filter", new PdfName("FlateDecode")]])), deflate(bytes), 0));
+    parseCMap(doc.decodeStream(resolved));
+    return writeUnicode(doc, resolved, length, entries);
+  } catch (e) {
+    if (e instanceof PdfError) return null;
+    throw e;
+  }
 }
 
 // ---- 単純フォント（§9.6.5.4） ------------------------------------------------------
