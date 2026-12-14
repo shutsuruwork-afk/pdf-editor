@@ -516,6 +516,11 @@ export class DocumentEditor {
     return e;
   }
 
+  /** Local identity of the committed object mark. The core owns its lifetime
+   * through undo/redo; the caller can attach non-document serialization data
+   * with a WeakMap, without keeping another copy of the edit history. */
+  get historyPoint():object { return this.mark; }
+
   get canUndo(): boolean {
     return this.done.length > 0;
   }
