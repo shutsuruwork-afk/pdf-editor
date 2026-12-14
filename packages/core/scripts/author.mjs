@@ -99,11 +99,7 @@ function argumentsFor(args) {
 function assets(font,image) {
   const here = dirname(fileURLToPath(import.meta.url));
   const base = process.env.PDF_CORPUS_DIR || join(here,"../../../.corpus");
-  for (const [name,path] of [
-    ["body","bizudgothic/BIZUDGothic-Regular.ttf"],
-    ["bold","bizudgothic/BIZUDGothic-Bold.ttf"],
-    ["serif","bizudpmincho/BIZUDPMincho-Regular.ttf"],
-  ]) {
+  for (const [name,path] of core.authorFonts) {
     const file=join(base,"fonts",path);
     if (!font.has(name) && existsSync(file)) font.set(name,file);
   }

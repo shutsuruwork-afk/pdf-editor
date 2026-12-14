@@ -26,15 +26,12 @@ async function bundle(entry,classic=false) {
   return chunks[0].code;
 }
 
+const {authorFonts,authorFontLicenses}=await import(pathToFileURL(join(project,"packages/core/src/authoring/fonts.ts")).href);
 const embedded = data => Buffer.from(data).toString("base64");
 const asset = name => readFileSync(join(corpus,"fonts",name));
 const assets = {
-  fonts:{
-    body:embedded(asset("bizudgothic/BIZUDGothic-Regular.ttf")),
-    bold:embedded(asset("bizudgothic/BIZUDGothic-Bold.ttf")),
-    serif:embedded(asset("bizudpmincho/BIZUDPMincho-Regular.ttf")),
-  },
-  licenses:["bizudgothic/OFL.txt","bizudpmincho/OFL.txt"].map(file=>asset(file).toString("utf8")),
+  fonts:Object.fromEntries(authorFonts.map(([name,path])=>[name,embedded(asset(path))])),
+  licenses:authorFontLicenses.map(file=>asset(file).toString("utf8")),
   engine:embedded(await bundle("engine.js",true)),
   viewer:embedded(await bundle(core.resolve("pdfjs-dist/build/pdf.worker.min.mjs"),true)),
 };

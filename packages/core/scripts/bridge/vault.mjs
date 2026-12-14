@@ -7,6 +7,7 @@ import {
 } from "node:fs";
 import { resolve, basename, dirname, join, extname } from "node:path";
 import { requireThat as ok, Problem, sha, nonce, id, hex, parse } from "./guard.mjs";
+import { authorFonts } from "../../src/authoring/fonts.ts";
 
 function info(path) { return lstatSync(path,{bigint:true}); }
 function location(dir) {
@@ -132,9 +133,7 @@ export function vault(o) {
   const fonts=Object.create(null);
   const add=(name,path)=>{ok(id(name) && !fonts[name]);fonts[name]=take(path,32*1024*1024);};
   if (o.fonts) {
-    add("body",join(o.fonts,"bizudgothic/BIZUDGothic-Regular.ttf"));
-    add("bold",join(o.fonts,"bizudgothic/BIZUDGothic-Bold.ttf"));
-    add("serif",join(o.fonts,"bizudpmincho/BIZUDPMincho-Regular.ttf"));
+    for (const [name,path] of authorFonts) add(name,join(o.fonts,path));
   }
   for (const alias of o.font??[]) {
     const cut=alias.indexOf("=");

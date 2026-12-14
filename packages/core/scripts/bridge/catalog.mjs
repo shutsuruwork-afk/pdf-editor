@@ -1,4 +1,5 @@
 import { requireThat as ok, record, own } from "./guard.mjs";
+import { authorFonts } from "../../src/authoring/fonts.ts";
 
 // The same JSON Schema 2020-12 subset drives discovery and boundary checks.
 // Authoring constraints and grant-specific rules are checked separately.
@@ -90,7 +91,7 @@ export function guide(scope,source,fonts) {
         ...(scope.kind==="document" && {
           paper:"width, height, margin (points or [top,right,bottom,left]), header, footer, maxPages, minScale. at:{page,x,y,width} pins a part in points from top left, first page 1.",
           style:"Use style on the block. Define names with style operation: font, size, leading, color, align (start/center/end), before, after, padding, fill, accent.",
-          ...(source!=="handoff" && {standardFonts:["body","bold","serif"].filter(k=>own(fonts,k))}),
+          ...(source!=="handoff" && {standardFonts:authorFonts.map(([k])=>k).filter(k=>own(fonts,k))}),
         }),
       },
       ...(source==="blank" && {start:[start,table,{op:"insert",block:{kind:"paragraph",text:"最終便です。"}}]}),
