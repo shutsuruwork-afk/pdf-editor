@@ -1,7 +1,7 @@
 // 編集の状態：どの行のどこにキャレット（選択）があるか、取り消しの履歴、利用者への知らせ。
 // 文字の書き換えそのもの（どの命令をどう書き直すか・段落をどう組み直すか）は core の DocumentEditor が行う。
 // ここは操作を編集に結ぶだけ。
-import { DocumentEditor, EditError, PLAIN_MARGIN, PageEditor, PdfError, textSpacePath, type EditResult, type EditableLine, type LineLock, type PageText, type PdfDocument, type Position, type ReflowProblem, type SimilarSignature, type Vector } from "@pdf-editor/core";
+import { DocumentEditor, EditError, isSigned, PLAIN_MARGIN, PageEditor, PdfError, textSpacePath, type EditResult, type EditableLine, type LineLock, type PageText, type PdfDocument, type Position, type ReflowProblem, type SimilarSignature, type Vector } from "@pdf-editor/core";
 import { exactColor } from "./color";
 import { lineKey, lineQuad, lineString, ordered, samePosition } from "./lines";
 import { navDrag, navLine, navMove, navParagraph, navPress, navToEdge, wordEdge, type Nav } from "./navigate";
@@ -279,11 +279,16 @@ export class EditSession {
     // 変更を禁じた文書・編集を禁じた書体を含む文書は、開いたときに知らせる（字を押してから知るのでなく）。書体の
     // ときは、その書体の字の行だけを直せない（ユーザーの判断。docs/decisions.md 2026-12-08）
     const font = this.editor.license;
+    // 署名・時刻印のある文書は、直して保存すると署名を検証できなくなる。編集は止めず、開いたときに知らせる
+    // （決め方は core の isSigned。書き足し・個人情報の消去と同じ規則）
+    const signed = isSigned(doc) ? "この文書には電子署名か時刻印があります。編集して保存すると、署名は検証できなくなります。" : "";
     const notice = !doc.mayModify
       ? this.say(LOCKED.restricted)
       : font
-        ? this.say(`この文書には、ライセンスで編集を禁じた書体（${font.name || "名前のない書体"}）があります。その書体の字の行は直せません。`, "info")
-        : null;
+        ? this.say(`${signed}この文書には、ライセンスで編集を禁じた書体（${font.name || "名前のない書体"}）があります。その書体の字の行は直せません。`, "info")
+        : signed
+          ? this.say(signed, "info")
+          : null;
     this.snapshot = { revision: 0, selection: null, ghost: null, notice, canUndo: false, canRedo: false, dirty: false, echo: null };
   }
 
