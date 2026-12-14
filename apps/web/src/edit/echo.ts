@@ -16,6 +16,7 @@ import type { PageGeometry } from "../view/PdfView";
 import { cssColor, exactColor } from "./color";
 import { lineKey, lineQuad } from "./lines";
 import { isStandIn } from "./predict";
+import { pixelColors, type PixelColors as Colors } from "./pixel-colors";
 import type { Echo } from "./session";
 
 /** ページの画の写しに当てる操作：1つの編集のぶん。消して、飾りの前の範囲を埋めてから、移す */
@@ -71,11 +72,6 @@ export interface EchoRect {
   readonly height: number;
   readonly fill: string;
 }
-
-/** 背景とみなす色が、隠す枠の画素のうちこれだけを占めていなければ、背景が一色でないとして描かない */
-const UNIFORM = 0.5;
-/** インクとみなす、背景からの色の隔たり（RGB の差の和） */
-const INK_DISTANCE = 120;
 
 /**
  * 表示の座標の path（消す前の字形・描く字形）。打つたびに作り直さない（行の数だけ手間が増える）。編集の状態は
@@ -494,8 +490,6 @@ const PAPER_SAME = 2;
  */
 const PAPER_INSET = 1;
 
-type Colors = { background: string; ink: string };
-
 /** 拾った色：同じページの画（同じ版）の同じ範囲なら、拾い直さない（画素を読むのは、打つたびにするには重い） */
 let sampledBefore: { canvas: HTMLCanvasElement; rendered: number; colors: Map<string, Colors | null> } | null = null;
 
@@ -507,104 +501,78 @@ let sampledBefore: { canvas: HTMLCanvasElement; rendered: number; colors: Map<st
  * 行（ユーザー空間の行の枠。lineQuad）の背景とインクの色を、ページの画から先に読んでおく：キャレットを置いた段落の
  * 行は、打つと消す行になる。最初の1字の映しで画素を読まずに済む（読んだ色は、映しが使うのと同じ範囲で覚える）
  */
-export function warmColors(lines: readonly EditableLine[], geometry: PageGeometry): void {
-  const [a, b, c, d, e, f] = geometry.toView;
-  const toView = (p: Vector): Vector => [a * p[0] + c * p[1] + e, b * p[0] + d * p[1] + f];
-  if (geometry.rendered !== null) sampleColors(geometry.canvas(), lines.map((l) => lineQuad(l).map(toView)), geometry.rendered);
+export function planColorWarmup(lines: readonly EditableLine[], geometry: PageGeometry): () => boolean {
+  const rendered = geometry.rendered, canvas = geometry.canvas();
+  if (rendered === null || !canvas || !lines.length) return () => false;
+  const colors = colorCache(canvas, rendered);
+  const [a,b,c,d,e,f] = geometry.toView;
+  const toView = (p:Vector):Vector => [a*p[0]+c*p[1]+e,b*p[0]+d*p[1]+f];
+  const boxes = lines.map(line => colorBox(lineQuad(line).map(toView)));
+  const missing = new Map<string, ColorBox>();
+  for (const box of boxes) {
+    const key = colorKey(box);
+    if (!colors.colors.has(key)) missing.set(key,box);
+  }
+  const work = [...missing];
+  if (!work.length) return () => false;
+  // 一度だけ画素を写し、行ごとの色分けを別々に進める。同じ紙・版の役に立つ結果だけを残す。
+  const read = colorReader(canvas, work.map(([,box]) => box));
+  if (!read) return () => false;
+  let i = 0;
+  return () => {
+    if (sampledBefore !== colors || geometry.canvas() !== canvas || i >= work.length) return false;
+    const [key] = work[i]!;
+    if (!colors.colors.has(key)) colors.colors.set(key,read(i));
+    return ++i < work.length;
+  };
+}
+
+type ColorBox = readonly [number,number,number,number];
+const colorBox = (r:readonly Vector[]):ColorBox => [
+  Math.min(...r.map(p=>p[0])),Math.min(...r.map(p=>p[1])),
+  Math.max(...r.map(p=>p[0])),Math.max(...r.map(p=>p[1])),
+];
+const colorKey = (b:ColorBox) => b.map(v=>Math.round(v)).join(",");
+function colorCache(canvas:HTMLCanvasElement, rendered:number) {
+  if (!sampledBefore || sampledBefore.canvas !== canvas || sampledBefore.rendered !== rendered) {
+    sampledBefore = {canvas,rendered,colors:new Map()};
+  }
+  return sampledBefore;
 }
 
 function sampleColors(canvas: HTMLCanvasElement | null, regions: readonly Vector[][], rendered: number): (Colors | null)[] | null {
   if (!canvas) return null;
   if (regions.length === 0) return [];
-  if (!sampledBefore || sampledBefore.canvas !== canvas || sampledBefore.rendered !== rendered) sampledBefore = { canvas, rendered, colors: new Map() };
-  const boxes = regions.map((r) => [Math.min(...r.map((p) => p[0])), Math.min(...r.map((p) => p[1])), Math.max(...r.map((p) => p[0])), Math.max(...r.map((p) => p[1]))] as const);
-  // 範囲ごとに覚える（続けて打つあいだ、消す行は1つずつ増える：前の範囲を読み直さない）
-  const keys = boxes.map((b) => b.map((v) => Math.round(v)).join(","));
-  const missing = boxes.filter((_, i) => !sampledBefore!.colors.has(keys[i]!));
-  if (missing.length > 0) {
-    const read = readColors(canvas, missing);
+  const { colors } = colorCache(canvas,rendered);
+  const boxes = regions.map(colorBox);
+  const keys = boxes.map(colorKey);
+  // 同じ範囲が一度に複数来ても、同じ画素は一度だけ読む。
+  const missing = new Map<string,ColorBox>();
+  for (let i=0; i<keys.length; i++) if (!colors.has(keys[i]!)) missing.set(keys[i]!,boxes[i]!);
+  if (missing.size > 0) {
+    const read = colorReader(canvas, [...missing.values()]);
     if (!read) return null;
-    let k = 0;
-    boxes.forEach((_, i) => {
-      if (!sampledBefore!.colors.has(keys[i]!)) sampledBefore!.colors.set(keys[i]!, read[k++]!);
-    });
+    let at=0;
+    for (const key of missing.keys()) colors.set(key,read(at++));
   }
-  return keys.map((k) => sampledBefore!.colors.get(k)!);
+  return keys.map(key=>colors.get(key)!);
 }
 
-function readColors(canvas: HTMLCanvasElement, boxes: readonly (readonly [number, number, number, number])[]): (Colors | null)[] | null {
+function colorReader(canvas: HTMLCanvasElement, boxes: readonly ColorBox[]): ((index:number)=>Colors|null)|null {
   const css = canvas.getBoundingClientRect();
   if (!(css.width > 0 && css.height > 0)) return null;
-  const [sx, sy] = [canvas.width / css.width, canvas.height / css.height];
-  const clamp = (b: readonly [number, number, number, number]) =>
-    [Math.max(0, Math.floor(b[0] * sx)), Math.max(0, Math.floor(b[1] * sy)), Math.min(canvas.width, Math.ceil(b[2] * sx)), Math.min(canvas.height, Math.ceil(b[3] * sy))] as const;
-  const rects = boxes.map(clamp);
-  const x0 = Math.min(...rects.map((r) => r[0]));
-  const y0 = Math.min(...rects.map((r) => r[1]));
-  const x1 = Math.max(...rects.map((r) => r[2]));
-  const y1 = Math.max(...rects.map((r) => r[3]));
-  if (x1 <= x0 || y1 <= y0) return null;
-  const context = canvas.getContext("2d");
+  const [sx,sy] = [canvas.width/css.width,canvas.height/css.height];
+  const clamp = (b:ColorBox) =>
+    [Math.max(0,Math.floor(b[0]*sx)),Math.max(0,Math.floor(b[1]*sy)),Math.min(canvas.width,Math.ceil(b[2]*sx)),Math.min(canvas.height,Math.ceil(b[3]*sy))] as const;
+  const rects=boxes.map(clamp);
+  const x0=Math.min(...rects.map(r=>r[0])),y0=Math.min(...rects.map(r=>r[1]));
+  const x1=Math.max(...rects.map(r=>r[2])),y1=Math.max(...rects.map(r=>r[3]));
+  if (x1<=x0||y1<=y0) return null;
+  const context=canvas.getContext("2d");
   if (!context) return null;
-  const all = context.getImageData(x0, y0, x1 - x0, y1 - y0).data;
-  const width = x1 - x0;
-  return rects.map((r) => (r[2] > r[0] && r[3] > r[1] ? colorsIn(all, width, r[0] - x0, r[1] - y0, r[2] - x0, r[3] - y0) : null));
-}
-
-/**
- * 読んだ画素（all。1行が width 画素）の、矩形 [x0, x1) × [y0, y1) の中の、背景の色とインクの色。色は 16 段に丸めて
- * 数え（段の番号は12ビット）、最も多い段が背景（同じ数なら先に出てきた段）。インクは、背景から十分に離れた画素の
- * うち、最も多い段。どちらも、その段の画素の平均（打つたびに読むので、型付きの表で数え、画素を2度だけ回る）
- */
-const allCounts = new Int32Array(4096);
-const allFirst = new Int32Array(4096);
-const allSums = new Float64Array(4096 * 3);
-const farCounts = new Int32Array(4096);
-const farFirst = new Int32Array(4096);
-function colorsIn(all: Uint8ClampedArray, width: number, x0: number, y0: number, x1: number, y1: number): Colors | null {
-  const total = (x1 - x0) * (y1 - y0);
-  /** 最も多い段（同じ数なら先に出てきた段）。なければ -1 */
-  const most = (counts: Int32Array, first: Int32Array) => {
-    let best = -1;
-    for (let k = 0; k < 4096; k++) {
-      const n = counts[k]!;
-      if (n > 0 && (best < 0 || n > counts[best]! || (n === counts[best]! && first[k]! < first[best]!))) best = k;
-    }
-    return best;
+  const all=context.getImageData(x0,y0,x1-x0,y1-y0).data,width=x1-x0;
+  return index=>{
+    const r=rects[index]!;
+    return r[2]>r[0]&&r[3]>r[1]?pixelColors(all,width,r[0]-x0,r[1]-y0,r[2]-x0,r[3]-y0):null;
   };
-  const meanOf = (k: number): [number, number, number] => [allSums[k * 3]! / allCounts[k]!, allSums[k * 3 + 1]! / allCounts[k]!, allSums[k * 3 + 2]! / allCounts[k]!];
-  // 1度目：すべての画素を段ごとに数え、段ごとの和をとる
-  allCounts.fill(0);
-  allSums.fill(0);
-  let seen = 0;
-  for (let y = y0; y < y1; y++) {
-    for (let i = (y * width + x0) * 4, end = (y * width + x1) * 4; i < end; i += 4) {
-      const [r, g, b] = [all[i]!, all[i + 1]!, all[i + 2]!];
-      const k = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4);
-      if (allCounts[k] === 0) allFirst[k] = seen++;
-      allCounts[k] = allCounts[k]! + 1;
-      allSums[k * 3] = allSums[k * 3]! + r;
-      allSums[k * 3 + 1] = allSums[k * 3 + 1]! + g;
-      allSums[k * 3 + 2] = allSums[k * 3 + 2]! + b;
-    }
-  }
-  const bgKey = most(allCounts, allFirst);
-  if (bgKey < 0 || allCounts[bgKey]! / total < UNIFORM) return null;
-  const background = meanOf(bgKey);
-  // 2度目：背景から十分に離れた画素を、段ごとに数える。インクは、その最も多い段の（すべての画素の）平均
-  farCounts.fill(0);
-  seen = 0;
-  for (let y = y0; y < y1; y++) {
-    for (let i = (y * width + x0) * 4, end = (y * width + x1) * 4; i < end; i += 4) {
-      const [r, g, b] = [all[i]!, all[i + 1]!, all[i + 2]!];
-      if (!(Math.abs(r - background[0]) + Math.abs(g - background[1]) + Math.abs(b - background[2]) > INK_DISTANCE)) continue;
-      const k = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4);
-      if (farCounts[k] === 0) farFirst[k] = seen++;
-      farCounts[k] = farCounts[k]! + 1;
-    }
-  }
-  const inkKey = most(farCounts, farFirst);
-  const ink = inkKey >= 0 ? meanOf(inkKey) : ([0, 0, 0] as [number, number, number]);
-  const css3 = (v: readonly number[]) => `rgb(${v.map((x) => Math.round(x)).join(",")})`;
-  return { background: css3(background), ink: css3(ink) };
 }

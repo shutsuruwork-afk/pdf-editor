@@ -5,7 +5,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { EditableLine, Vector } from "@pdf-editor/core";
 import type { PageGeometry } from "../view/PdfView";
-import { drawEcho, paintEcho, warmColors } from "./echo";
+import { drawEcho, paintEcho, planColorWarmup } from "./echo";
 import { timed } from "../perf";
 import { PageView, type SessionClient } from "./client";
 import { ordered } from "./lines";
@@ -113,18 +113,29 @@ export function PageOverlay({ session, page, geometry }: Props) {
     if (visible) session.page(page);
   }, [session, page, visible, snap.revision]);
 
-  // キャレットを置いた段落の行の色を、手が空いたときに先に読んでおく（最初の1字の映しを待たせない：echo.ts の warmColors）
+  // キャレットを置いた段落の行の色を、手が空いたときに先に読んでおく（最初の1字の映しを待たせない：echo.ts の planColorWarmup）
   const paragraph = selection && editor ? editor.paragraphOf(selection.focus.line) : -1;
   useEffect(() => {
     if (!editor || paragraph < 0 || geometry.rendered === null) return;
-    const rows = (editor.paragraphs[paragraph] ?? []).map((i) => editor.lines[i]!).filter(Boolean);
-    const run = () => warmColors(rows, geometry);
-    if (typeof requestIdleCallback === "function") {
-      const id = requestIdleCallback(run, { timeout: 500 });
-      return () => cancelIdleCallback(id);
-    }
-    const id = setTimeout(run, 50);
-    return () => clearTimeout(id);
+    const front = selection?.focus.line;
+    const rows = [...(editor.paragraphs[paragraph] ?? [])].sort((a,b)=>Number(b===front)-Number(a===front))
+      .map(i=>editor.lines[i]!).filter(Boolean);
+    let step:(()=>boolean)|undefined,id=0;
+    const idle = typeof requestIdleCallback === "function";
+    const schedule = (first=false) => {
+      id = idle ? requestIdleCallback(run,{timeout:500}) : window.setTimeout(run,first?50:16);
+    };
+    const run = (deadline?:IdleDeadline) => {
+      const start = performance.now();
+      step ??= planColorWarmup(rows,geometry);
+      // 段落の全行を一度に走査すると、新しいクリックや打鍵を待たせる。
+      // 残り時間が少ないときも1行で止まり、次の入力と描画を先に通す。
+      let more:boolean;
+      do {more=step();} while (more&&performance.now()-start<6&&(!deadline||deadline.timeRemaining()>2));
+      if (more) schedule();
+    };
+    schedule(true);
+    return ()=>{if(idle)cancelIdleCallback(id);else clearTimeout(id);};
     // geometry は描き直すたびに新しい：中身（a〜f と rendered）で比べる
   }, [editor, paragraph, geometry.rendered, a, b, c, d, e, f]);
 
