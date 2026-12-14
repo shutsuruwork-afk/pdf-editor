@@ -1,3 +1,10 @@
+import { flushSync } from "react-dom";
+import { PaperSearch, SearchLight, searchId, type Light, type PageFind } from "./desk/Search";
+import { usePaperMarks } from "./desk/Markup";
+import { SelectionTransfer, LocalPaperReview } from "./edit/SelectionTransfer";
+import { samePosition } from "./edit/lines";
+import { Icon } from "./studio/Icon";
+import "./desk/desk.css";
 import { useMathCopy } from "./math/useMathCopy";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Entrance, StudioDoor } from "./studio/Door";
@@ -5,9 +12,9 @@ import type { StudioInput } from "./studio/protocol";
 import { DocWorker, type SessionClient } from "./edit/client";
 import { PageOverlay } from "./edit/PageOverlay";
 import type { DocInfo } from "./edit/protocol";
-import type { Snapshot } from "./edit/session";
+import type { Selection, Snapshot } from "./edit/session";
 import { canChooseDestination, canPickFile, pickFile, saveFile, type SaveHandle } from "./save";
-import { PdfView, type PageGeometry, type ShownDocument } from "./view/PdfView";
+import { PdfView, type PageBox, type PageGeometry, type PaperZoom, type ShownDocument } from "./view/PdfView";
 import { PageRail, useCurrentPage, useWide } from "./shell/PageRail";
 
 // 文書は、画面の流れでは持たない：読み込み・解析・編集・書き出しは worker（edit/worker.ts。画面を固まらせない）
@@ -38,12 +45,12 @@ export function App() {
   /** 今の文書の worker（別のファイルを開いたら止める） */
   const current = useRef<DocWorker | null>(null);
 
-  async function load(f: File, handle: Source) {
+  async function load(f: File, handle: Source, prepared?: { worker: DocWorker; data: Uint8Array }) {
     if (dirty.current && !window.confirm("保存していない変更があります。変更を捨てて、別のファイルを開きますか？")) return;
     // ファイルはブラウザ内だけで読む。外部には送らない。
     const ticket = ++request.current;
     let data: Uint8Array;
-    try { data = new Uint8Array(await f.arrayBuffer()); }
+    try { data = prepared?.data ?? new Uint8Array(await f.arrayBuffer()); }
     catch {
       if (ticket===request.current) window.alert("ファイルを読めませんでした。もう一度選んでください。");
       return;
@@ -55,7 +62,7 @@ export function App() {
     setWrongPassword(false);
     setOpened(null);
     current.current?.terminate();
-    const worker = new DocWorker();
+    const worker = prepared?.worker ?? new DocWorker();
     inputs.current.set(worker, f);
     current.current = worker;
     try {
@@ -67,6 +74,18 @@ export function App() {
       if (ticket!==request.current) return;
       // 読めない文書（core の PdfError。worker が答えた理由）
       setFile({ name: f.name, size: f.size, error: err instanceof Error ? err.message : String(err) });
+    }
+  }
+
+  async function blank() {
+    const ticket=++request.current;
+    const worker=new DocWorker();
+    try {
+      const data=await worker.blank();
+      if(ticket!==request.current)return;
+      await load(new File([data as Uint8Array<ArrayBuffer>],"無題.pdf",{type:"application/pdf"}),null,{worker,data});
+    } finally {
+      if(current.current!==worker)worker.terminate();
     }
   }
 
@@ -91,7 +110,9 @@ export function App() {
   async function onUnlock(e: React.FormEvent) {
     e.preventDefault();
     if (!file || !("info" in file)) return;
+    const ticket=request.current;
     const { ok, info } = await file.worker.unlock(password);
+    if(ticket!==request.current)return;
     setWrongPassword(!ok);
     if (!ok) return;
     setFile({ ...file, info });
@@ -109,7 +130,7 @@ export function App() {
     current.current?.terminate();
     current.current=null;
     setStudio(next);
-  }} choose={() => void choose()} drop={f => void load(f,null)}
+  }} blank={blank} choose={() => void choose()} drop={f => void load(f,null)}
     picker={<input ref={input} type="file" accept="application/pdf" onChange={onChange} hidden />} />;
 
   /** 最初の画面へ戻る（保存していない変更があれば確かめる） */
@@ -141,7 +162,7 @@ export function App() {
           <span className="file-name">{file.name}</span>
         </div>
         <div className="topbar-end">
-          <button type="button" onClick={() => void choose()}>別の PDF</button>
+          <button type="button" aria-label="ファイルを選ぶ" onClick={() => void choose()}>別の PDF</button>
           {picker}
         </div>
       </header>
@@ -300,32 +321,85 @@ function Workspace({ worker, info, password, name, source, onDirty, onBack, onCh
   // 保存先：開いたファイル（上書き）。別名で保存したら、そのファイル
   const handle = useRef<Source>(source);
   const [saving, setSaving] = useState(false);
+  const savePending=useRef(false);
   const save = useCallback(
     async (choose = false) => {
-      if (!session) return;
+      if (!session || savePending.current || session.getSnapshot().signatureLocked) return;
+      savePending.current=true;
       setSaving(true);
       try {
-        const written = await worker.render();
+        const written = await worker.write();
+        if(session.getSnapshot().revision!==written.revision){
+          session.notify("文書の版が変わりました。もう一度保存してください。");
+          return;
+        }
         const result = await saveFile(written.data, name, handle.current, choose);
         if (result.status === "cancelled") return;
         handle.current = result.handle;
-        session.saved(written.revision);
-        session.notify(result.status === "downloaded" ? `「${name}」としてダウンロードしました。` : `「${result.name}」に保存しました。`);
+        if(result.status==="saved")session.saved(written.revision);
+        session.notify(result.status==="downloaded" ?"ダウンロードを始めました。保存先をご確認ください。" : "「"+result.name+"」に保存しました。");
       } catch (err) {
         session.notify(`保存できませんでした：${err instanceof Error ? err.message : String(err)}`);
       } finally {
+        savePending.current=false;
         setSaving(false);
       }
     },
     [worker, name, session],
   );
 
+  const [panel,setPanel] = useState<"search"|"pages"|null>(null);
+  const [light,setLight] = useState<Light|null>(null);
+  const [zoom,setZoom] = useState<PaperZoom>("auto");
+  const workspace = useRef<HTMLDivElement>(null);
+  const searchButton=useRef<HTMLButtonElement>(null);
+  const pagesButton=useRef<HTMLButtonElement>(null);
+  const zoomPanel=useRef<HTMLDetailsElement>(null);
+  const search=useCallback(()=>{
+    flushSync(()=>setPanel("search"));
+    const field=document.getElementById(searchId) as HTMLInputElement|null;
+    field?.focus({preventScroll:true});field?.select();
+  },[]);
+  const closeSearch=useCallback(()=>{
+    setPanel(null);
+    searchButton.current?.focus({preventScroll:true});
+  },[]);
+  const closePages=useCallback(()=>{
+    setPanel(null);
+    pagesButton.current?.focus({preventScroll:true});
+  },[]);
+  const [replacement,setReplacement]=useState<{anchor:{revision:number;selection:Selection;text:string};text:string}>();
+  const selectFound=useCallback(async(match:PageFind)=>{
+    const {revision,hit,query}=match;
+    const r=await worker.ask<{selection?:Selection;boxes:PageBox[];writable:boolean}>(id=>({type:"findLocation",id,hit,query,revision,select:true}));
+    const current=session?.getSnapshot();
+    if(!r.selection||!r.writable||current?.revision!==revision)throw new Error("選んだ文字を確かめられません。検索し直してください。");
+    return {revision,selection:r.selection,text:query};
+  },[worker,session]);
+  const doReplace=useCallback(async(match:PageFind,text:string)=>{
+    const anchor=await selectFound(match);
+    setReplacement({anchor,text});
+  },[selectFound]);
+  const localAnchor=replacement?.anchor;
+  const localHere=!!localAnchor && snap.revision===localAnchor.revision && !!snap.selection &&
+    localAnchor.selection.page===snap.selection.page && samePosition(localAnchor.selection.anchor,snap.selection.anchor) &&
+    samePosition(localAnchor.selection.focus,snap.selection.focus);
+  useEffect(()=>{if(replacement&&!localHere)setReplacement(undefined);},[replacement,localHere]);
+
   // 文書全体のキー：保存、取り消し、やり直し（ほかの入力欄にフォーカスがあるときの取り消しは、その欄のもの）
   useEffect(() => {
     if (!session) return;
     const onKey = (e: KeyboardEvent) => {
-      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
-      const key = e.key.toLowerCase();
+      if (e.defaultPrevented || e.isComposing || e.keyCode===229) return;
+      const command=(e.ctrlKey||e.metaKey)&&!e.altKey;
+      const key=e.key.toLowerCase();
+      if (document.querySelector("dialog.selection-transfer[open]")) {
+        if(command&&key==="s")e.preventDefault();
+        return;
+      }
+      if(key==="escape"&&panel){e.preventDefault();(panel==="pages"?closePages:closeSearch)();return;}
+      if(!command)return;
+      if(key==="f"){e.preventDefault();search();return;}
       const target = e.target as HTMLElement | null;
       const elsewhere = !!target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable) && !target.classList.contains("edit-input");
       if (key === "s") {
@@ -342,7 +416,7 @@ function Workspace({ worker, info, password, name, source, onDirty, onBack, onCh
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [session, save]);
+  }, [session,save,search,panel,closePages,closeSearch]);
 
   // 知らせは、しばらくしたら消す
   const [dismissed, setDismissed] = useState(0);
@@ -355,9 +429,14 @@ function Workspace({ worker, info, password, name, source, onDirty, onBack, onCh
   const notice = snap.notice && snap.notice.id !== dismissed ? snap.notice : null;
 
   const { tools, overlay: math } = useMathCopy(worker, session, snap);
+  const marks=usePaperMarks({worker,password,revision:snap.revision,disabled:!session||!!math||!!replacement||!!snap.signatureLocked});
+  const stamp=marks.layer;
   const overlay = useCallback((page: number, geometry: PageGeometry) => (session ? (
-    <><PageOverlay session={session} page={page} geometry={geometry} />{math?.(page, geometry)}</>
-  ) : null), [session, math]);
+    <><PageOverlay session={session} page={page} geometry={geometry} />
+      {light?.page===page && light.revision===snap.revision && geometry.rendered===light.revision &&
+        <SearchLight boxes={light.boxes} geometry={geometry}/>}
+      {marks.active?stamp(page,geometry):math?.(page, geometry)}</>
+  ) : null), [session,math,light,snap.revision,marks.active,stamp]);
   // 道具を押しても、入力のフォーカス（キャレット）を奪わない
   const keepFocus = (e: React.MouseEvent) => e.preventDefault();
 
@@ -365,9 +444,27 @@ function Workspace({ worker, info, password, name, source, onDirty, onBack, onCh
   const wide = useWide();
   const [onScreen, setOnScreen] = useState<ShownDocument | null>(null);
   const page = useCurrentPage(pages.length, onScreen);
-  const go = useCallback((n: number) => {
-    document.querySelector(`main [data-page="${n + 1}"]`)?.scrollIntoView({ block: "start" });
-  }, []);
+  const jump=useCallback((n:number,target?:PageBox)=>onScreen?.jump(n,target),[onScreen]);
+  const go=useCallback((n:number)=>{
+    jump(n);
+    if(!wide)closePages();
+  },[jump,wide,closePages]);
+  useEffect(()=>{
+    if(wide||!panel)return;
+    const el=workspace.current?.querySelector<HTMLElement>(panel==="pages"?".page-rail":".desk-search-pane");
+    if(!el)return;
+    const usable=()=>[...el.querySelectorAll<HTMLElement>("button:not(:disabled),input:not(:disabled),summary")].filter(node=>node.tabIndex>=0&&node.getClientRects().length);
+    if(!el.contains(document.activeElement))usable()[0]?.focus({preventScroll:true});
+    const trap=(e:KeyboardEvent)=>{
+      if(e.key!=="Tab"||document.querySelector("dialog[open]"))return;
+      const nodes=usable(),pos=nodes.indexOf(document.activeElement as HTMLElement);
+      if(nodes.length&&(pos<0||e.shiftKey&&pos===0||!e.shiftKey&&pos===nodes.length-1)){
+        e.preventDefault();nodes[e.shiftKey?nodes.length-1:0]!.focus();
+      }
+    };
+    document.addEventListener("keydown",trap,true);
+    return ()=>document.removeEventListener("keydown",trap,true);
+  },[panel,wide,onScreen?.pages.length]);
 
   const state = unavailable
     ? `文字を読む準備ができなかったため、編集できません（${unavailable}）`
@@ -375,10 +472,10 @@ function Workspace({ worker, info, password, name, source, onDirty, onBack, onCh
       ? "編集の準備をしています…"
       : snap.dirty
         ? "保存していない変更があります"
-        : "文字をクリックすると、その行を書き換えられます";
+        : snap.signatureLocked ? "電子署名を保護しています" : name==="無題.pdf"&&snap.revision===0 ? "書き足しから文字や図を入れられます" : "文字をクリックすると、その行を書き換えられます";
 
   return (
-    <div className="app">
+    <div className="app desk">
       <header className="topbar toolbar" role="toolbar" aria-label="編集">
         <div className="topbar-file">
           <button type="button" className="quiet" onMouseDown={keepFocus} onClick={onBack} title="最初の画面へ戻る" aria-label="最初の画面へ戻る">←</button>
@@ -386,51 +483,75 @@ function Workspace({ worker, info, password, name, source, onDirty, onBack, onCh
           {snap.dirty && <span className="unsaved" title="保存していない変更があります" aria-hidden="true" />}
         </div>
         <div className="topbar-tools">
-          <button type="button" onMouseDown={keepFocus} onClick={() => session?.undo()} disabled={!snap.canUndo} title="元に戻す（Ctrl+Z）">
-            元に戻す
+          {!wide&&<button ref={pagesButton} type="button" onMouseDown={keepFocus} aria-expanded={panel==="pages"}
+            onClick={()=>panel==="pages"?closePages():setPanel("pages")} aria-label="ページ"><Icon name="pages"/></button>}
+          <button ref={searchButton} type="button" className="desk-find-open" aria-controls="desk-search-panel" aria-expanded={panel==="search"}
+            aria-label="検索" onClick={search} disabled={!session}><Icon name="search"/><span className="desk-caption">検索</span></button>
+          <button type="button" onMouseDown={keepFocus} onClick={() => session?.undo()} disabled={!snap.canUndo} aria-label="元に戻す" title="元に戻す（Ctrl+Z）">
+            <Icon name="undo"/><span className="desk-caption">元に戻す</span>
           </button>
-          <button type="button" onMouseDown={keepFocus} onClick={() => session?.redo()} disabled={!snap.canRedo} title="やり直す（Ctrl+Y）">
-            やり直す
+          <button type="button" onMouseDown={keepFocus} onClick={() => session?.redo()} disabled={!snap.canRedo} aria-label="やり直す" title="やり直す（Ctrl+Y）">
+            <Icon name="redo"/><span className="desk-caption">やり直す</span>
           </button>
+          <details className="desk-zoom" ref={zoomPanel}>
+            <summary aria-label="表示倍率" title="表示倍率"><Icon name="focus"/><span className="desk-caption">{zoom==="auto"?"表示":zoom==="width"?"幅":Math.round(zoom*100)+"%"}</span></summary>
+            <div className="desk-zoom-choices">
+              {([["auto","標準"],["width","ページ幅に合わせる"],[1,"実寸 100%"],[1.25,"125%"],[1.5,"150%"],[2,"200%"]] as const).map(([value,label])=>
+                <button key={value} type="button" aria-pressed={zoom===value} onClick={()=>{
+                  setZoom(value);
+                  if(zoomPanel.current)zoomPanel.current.open=false;
+                  zoomPanel.current?.querySelector("summary")?.focus();
+                }}>{label}</button>)}
+            </div>
+          </details>
           {tools}
+          {marks.controls}
+          <SelectionTransfer worker={worker} session={session} password={password} snapshot={snap}/>
         </div>
         <div className="topbar-end">
-          <button type="button" className="quiet" onMouseDown={keepFocus} onClick={onChoose}>
+          <button type="button" className="quiet desk-other" onMouseDown={keepFocus} onClick={onChoose} aria-label="ファイルを選ぶ">
             別の PDF
           </button>
           {picker}
           {canChooseDestination() && (
-            <button type="button" onMouseDown={keepFocus} onClick={() => void save(true)} disabled={!session || saving}>
-              別名で保存
+            <button type="button" onMouseDown={keepFocus} onClick={() => void save(true)} aria-label="別名で保存" disabled={!session || saving || snap.signatureLocked}>
+              <span className="desk-caption">別名で保存</span><Icon name="export"/>
             </button>
           )}
-          <button type="button" className="primary" onMouseDown={keepFocus} onClick={() => void save()} disabled={!session || saving} title="保存（Ctrl+S）">
+          <button type="button" className="primary" onMouseDown={keepFocus} onClick={() => void save()} disabled={!session || saving || snap.signatureLocked} title="保存（Ctrl+S）">
             保存
           </button>
         </div>
+        {marks.guidance}
         {notice && (
           <p className={notice.tone === "info" ? "notice info" : "notice"} role="status">
             {notice.text}
           </p>
         )}
       </header>
-      <div className="workspace">
-        {wide && pages.length > 0 && <PageRail doc={onScreen} current={page} onGo={go} />}
-        <main
-          data-revision={snap.revision}
-          onPointerDown={(e) => {
-            // ページの外を押したら、選択をやめる
-            if (!(e.target as Element).closest("[data-overlay], .toolbar")) session?.clear();
-          }}
-        >
+      <div ref={workspace} className="workspace" onPointerDown={e=>{
+        // Blank margins and empty rail space are paper surroundings, not controls.
+        if(!(e.target as Element).closest("[data-overlay],button,a,input,textarea,summary,label"))session?.clear();
+      }}>
+        {(!wide&&panel)&&<button type="button" className="desk-scrim" tabIndex={-1} aria-label="パネルを閉じる"
+          onClick={panel==="pages"?closePages:closeSearch}/>}
+        {(wide||panel==="pages")&&pages.length>0&&<PageRail doc={onScreen} current={page} onGo={go}
+          busy={echoing||!!snap.selection||onScreen?.revision!==snap.revision}/>}
+        <PaperSearch pageCount={pages.length} jump={jump} ready={!!session&&!!onScreen}
+          worker={worker} revision={snap.revision} wide={wide} open={panel==="search"} close={closeSearch}
+          onLight={setLight} replace={doReplace} select={selectFound}/>
+        <main data-revision={snap.revision}>
           {!view ? null : "error" in view ? (
             <p role="alert">この文書は書き出せないため、表示できません：{view.error}</p>
           ) : (
             <PdfView data={view.data} password={password} pages={pages} source={worker} revision={view.revision} overlay={session ? overlay : undefined}
-              focus={snap.selection?.page ?? null} onDocument={setOnScreen} />
+              focus={snap.selection?.page ?? null} onDocument={setOnScreen} zoom={zoom} />
           )}
         </main>
       </div>
+      {marks.review}
+      {replacement&&localHere&&<LocalPaperReview worker={worker} password={password} anchor={replacement.anchor}
+        text={replacement.text} close={()=>setReplacement(undefined)}/>}
       <StatusLine>
         <span className={snap.dirty ? "state dirty" : "state"}>{state}</span>
         {info.recovered && <span className="note">壊れていた目次を組み立て直して開きました</span>}

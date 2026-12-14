@@ -1,0 +1,62 @@
+.selection-transfer {
+  --border: #ccd3d8;
+  display: revert;
+  box-sizing: border-box;
+  width: min(35rem, calc(100vw - 28px));
+  max-height: calc(100dvh - 32px);
+  margin: auto;
+  padding: 18px clamp(14px, 3.5vw, 24px) 24px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: white; color: #222;
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.65;
+  overflow: auto; overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+}
+.selection-transfer:not([open]) { display: none; }
+.selection-transfer::backdrop { background: rgba(20,30,40,.32); }
+.selection-transfer h2 { font-size: 18px; margin: 0; }
+.selection-transfer p { margin: 12px 0; }
+.selection-transfer blockquote {
+  margin: 0 0 14px;
+  max-height: 8.5em;
+  padding: 10px 12px;
+  background: #f5f6f7;
+  border-left: 3px solid #8593a0;
+  white-space: pre-wrap;
+  overflow: auto;
+}
+.selection-transfer .paper-top, .selection-transfer .paper-actions {
+  display: flex; flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.selection-transfer .paper-top { justify-content: space-between; }
+.selection-transfer button, .selection-transfer textarea, .selection-transfer input[type=file] {
+  font: inherit;
+  box-sizing: border-box;
+  max-width: 100%;
+  border-radius: 6px;
+  border: 1px solid #adb7c0;
+  padding: 8px 12px;
+  min-height: 42px;
+  background: #fff;
+  color: #24303c;
+}
+.selection-transfer button { cursor: pointer; }
+.selection-transfer button.paper-main { background: var(--desk-accent); color: #fff; border-color: var(--desk-accent); }
+.selection-transfer button:disabled { opacity: .55; cursor: default; }
+.selection-transfer button:hover:not(:disabled) { border-color: var(--desk-accent-strong); }
+.selection-transfer label { display: block; margin: 14px 0; }
+.selection-transfer .paper-direct { display: flex; gap: 6px; align-items: start; cursor: pointer; }
+.selection-transfer input[type=checkbox] { width: 18px; height: 18px; flex: none; }
+.selection-transfer input[type=file],.selection-transfer textarea { margin-top: 6px; width: 100%; display: block; }
+.selection-transfer textarea { resize: vertical; font-size:16px; }
+.selection-transfer .paper-warning { background: #fff5d8; color: #603e05; padding: 9px 12px; }
+.selection-transfer .paper-compare { display: grid; gap: 8px; }
+.selection-transfer figure { min-width: 0; margin: 0; }
+.selection-transfer figure div { border: 1px solid var(--border); max-height: 45vh; overflow: auto; }
+.selection-transfer canvas { max-width: 100%; height: auto; display: block; }
+.selection-transfer figcaption { color: #545f69; font-size: 12px; }

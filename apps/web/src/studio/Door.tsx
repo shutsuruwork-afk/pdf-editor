@@ -28,6 +28,7 @@ function Cover({id}:{id:Example}) {
 
 interface DoorProps {
   start: (input: StudioInput) => void;
+  blank: () => Promise<void>;
   choose: () => void;
   drop: (file: File) => void;
   picker: ReactNode;
@@ -38,7 +39,7 @@ const cards: [Example,string,string][] = [
   ["study","観測レポート","数式とデータをまとめる"],
 ];
 
-export function Entrance({start,choose,drop,picker}:DoorProps) {
+export function Entrance({start,blank,choose,drop,picker}:DoorProps) {
   const [working,setWorking]=useState(false), [err,setErr]=useState("");
   const [over,setOver]=useState(false);
   async function useExample(id: Example) {
@@ -47,6 +48,12 @@ export function Entrance({start,choose,drop,picker}:DoorProps) {
       const art = id === "garden" ? await flowerImage() : undefined;
       start({kind:"paper",draft:examples[id],art});
     } catch { setErr("図版を用意できませんでした。");setWorking(false); }
+  }
+  async function startBlank() {
+    setWorking(true);setErr("");
+    try { await blank(); }
+    catch { setErr("白紙のPDFを作れませんでした。もう一度お試しください。"); }
+    finally { setWorking(false); }
   }
   function openDraft() {
     const input = document.createElement("input");
@@ -64,8 +71,8 @@ export function Entrance({start,choose,drop,picker}:DoorProps) {
     <main>
       <h1>文書を始める</h1>
       <section aria-label="作成と読み込み" className="folio-choices">
-        <button type="button" disabled={working} onClick={()=>start({kind:"paper",draft:{blocks:[]}})}>
-          <Icon name="new" size={26}/><span><b>白紙から作る</b><small>A4・縦で開始。用紙は後から変更できます</small></span><Icon name="go" size={20}/>
+        <button type="button" disabled={working} onClick={()=>void startBlank()}>
+          <Icon name="new" size={26}/><span><b>白紙から作る</b><small>A4の白紙を、PDFと同じ画面で編集</small></span><Icon name="go" size={20}/>
         </button>
         <button type="button" disabled={working} aria-label="ファイルを選ぶ" onClick={choose}>
           <Icon name="open" size={26}/><span><b>PDF を開く</b><small>ファイルを選ぶか、ここにドロップ</small></span><Icon name="go" size={20}/>

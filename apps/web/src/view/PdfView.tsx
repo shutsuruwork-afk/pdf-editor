@@ -4,7 +4,7 @@
 // 同じ文書の新しい版（編集のあと）は、裏で読み込んで描き終えてから、ページごとに差し替える（画面を消さない）。
 // 新しい版は、直しているページ（focus）を先に描き、見えているほかのページは、その後に描く（pdf.js は1ページずつ描く：
 // 大きな文書で、直したページが、隣のページの描き直しを待っていた）。
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Opened, PDFDocumentProxy, Reader } from "./pdfjs";
 import { timedAsync } from "../perf";
 
@@ -45,6 +45,9 @@ type State =
   | { status: "error"; message: string }
   | { status: "ready"; pdfjs: PdfJs; opened: Opened; pdf: PDFDocumentProxy; slots: Slot[]; revision: number; scope: object };
 
+export type PageBox=readonly [left:number,bottom:number,right:number,top:number];
+export type PaperZoom="auto"|"width"|number;
+
 export interface PdfViewProps {
   data: Uint8Array;
   password: string;
@@ -59,11 +62,15 @@ export interface PdfViewProps {
   focus?: number | null;
   /** 画面に出している版の文書（ページ一覧の縮小図に使う）。出していないあいだは null */
   onDocument?: (doc: ShownDocument | null) => void;
+  zoom?: PaperZoom;
 }
 
 /** 画面に出している版の文書。pdf は次の版に差し替わると片づけられる（使うときは失敗を受け止める） */
 export interface ShownDocument {
   readonly pdf: PDFDocumentProxy;
+  /** The viewer supplies coordinates and the currently rendered paper, not a second reader. */
+  readonly jump:(page:number,target?:PageBox)=>void;
+  readonly paper:(page:number)=>HTMLElement|undefined;
   readonly revision: number;
   /** ページ（0 から）ごとの、pdf.js でのページ番号（0 から。描けないなら null）と、回転後の大きさ（pt） */
   readonly pages: readonly { readonly index: number | null; readonly width: number; readonly height: number }[];
@@ -95,7 +102,7 @@ class FirstDrawn {
 /** 直しているページを待つ長さの上限（ms）：描けないまま止まっても、ほかのページは描く */
 const FOCUS_WAIT = 1500;
 
-export function PdfView({ data, password, pages, source, revision = 0, overlay, focus = null, onDocument }: PdfViewProps) {
+export function PdfView({ data, password, pages, source, revision = 0, overlay, focus = null, onDocument, zoom="auto" }: PdfViewProps) {
   const [state, setState] = useState<State>({ status: "loading" });
   const first = useRef(new FirstDrawn());
   // 直しているページは、描き方を決めるときに読む（変わっただけでは、描き直さない）
@@ -152,11 +159,24 @@ export function PdfView({ data, password, pages, source, revision = 0, overlay, 
   }, [current]);
 
   const ready = state.status === "ready" && state.scope === scope ? state : null;
+  const widest=ready?.slots.reduce((max,s)=>Math.max(max,s.width),0)??0;
+  const scale=typeof zoom==="number"?MAX_SCALE*zoom:widest?Math.min(zoom==="width"?MAX_SCALE*2.5:MAX_SCALE,width/widest):0;
+  const shownLayout=useRef({ready,scale});
+  shownLayout.current={ready,scale};
+  const paper=useCallback((page:number)=>box.current?.children[page] as HTMLElement|undefined,[]);
+  const jump=useCallback((page:number,target?:PageBox)=>{
+    const el=paper(page),{ready,scale}=shownLayout.current,slot=ready?.slots[page];
+    if(!el||!slot)return;
+    if(!target){el.scrollIntoView({block:"start",behavior:"instant"});return;}
+    const m=slot.transform;
+    const offset=Math.min(...[target[0],target[2]].flatMap(x=>[target[1],target[3]].map(y=>m[1]!*x+m[3]!*y+m[5]!)));
+    window.scrollBy({top:el.getBoundingClientRect().top+offset*scale-window.innerHeight*.33,behavior:"instant"});
+  },[paper]);
   useEffect(() => {
     if (!onDocument) return;
     if (!ready) return onDocument(null);
-    onDocument({ pdf: ready.pdf, revision: ready.revision, pages: ready.slots.map(({ index, width, height }) => ({ index, width, height })) });
-  }, [onDocument, ready]);
+    onDocument({ pdf: ready.pdf, jump,paper,revision: ready.revision, pages: ready.slots.map(({ index, width, height }) => ({ index, width, height })) });
+  }, [onDocument, ready,jump,paper]);
 
   useLayoutEffect(() => {
     const el = box.current!;
@@ -170,15 +190,13 @@ export function PdfView({ data, password, pages, source, revision = 0, overlay, 
   if (state.status === "loading" || (state.status === "ready" && state.scope !== scope)) body = <p>表示を準備しています…</p>;
   else if (state.status === "error") body = <p role="alert">ページを表示できませんでした：{state.message}</p>;
   else if (width > 0 && state.slots.length > 0) {
-    // すべてのページに同じ倍率をかける（ページどうしの大きさの比を保つ）。いちばん幅の広いページを幅に合わせる。
-    const widest = Math.max(...state.slots.map((s) => s.width));
-    const scale = Math.min(MAX_SCALE, width / widest);
+    // All pages use one physical scale; page ratios survive zoom and rotation.
     body = state.slots.map((slot, i) => (
       <PageSlot key={i} pdfjs={state.pdfjs} pdf={state.pdf} slot={slot} number={i + 1} scale={scale} revision={state.revision} overlay={overlay} focus={focused} first={first.current} />
     ));
   }
   return (
-    <div ref={box} style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: GAP }}>
+    <div ref={box} style={{ display: "flex", flexDirection: "column", alignItems: "safe center", gap: GAP }}>
       {body}
     </div>
   );

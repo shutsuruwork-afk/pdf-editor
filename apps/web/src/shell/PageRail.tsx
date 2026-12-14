@@ -1,171 +1,130 @@
-// 左のページ一覧：紙面と同じページを小さく並べ、今読んでいるページを示す。押すとそのページへ移る。
-// 縮小図は、打っているあいだは描き直さない（打つ手と画面の描き直しを邪魔しない）。手が止まってから、
-// 一覧に見えている分だけを、なるべく紙面に描いてある画を縮めて作る。紙面にまだ描いていないページだけを pdf.js で描く。
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+// The paper and the rail share one reader and the same displayed revision.
+// Reuse the paper canvas when possible; only offscreen thumbnails need rendering.
+import { useEffect,useLayoutEffect,useRef,useState } from "react";
 import type { ShownDocument } from "../view/PdfView";
 
-/** 縮小図の幅（CSS px） */
-const THUMB = 104;
-/** 最後の変更から、縮小図を描き直すまで待つ時間（ms） */
-const SETTLE = 1500;
+const WIDTH=104;
+const IDLE_DELAY=850;
+const EMPTY:ShownDocument["pages"]=[];
 
-interface Thumb {
-  /** 描いた版（まだなら -1） */
-  revision: number;
-}
+export function PageRail({doc,current,onGo,busy=false}:{
+  doc:ShownDocument|null;current:number;onGo:(page:number)=>void;busy?:boolean;
+}){
+  const rail=useRef<HTMLElement>(null);
+  const pages=doc?.pages??EMPTY;
+  const [near,setNear]=useState(new Set<number>());
+  const [focus,setFocus]=useState<number|null>(null);
+  useEffect(()=>{
+    const el=rail.current!;
+    const visible=new Set<number>();
+    const io=new IntersectionObserver(entries=>{
+      for(const e of entries){
+        const n=Number((e.target as HTMLElement).dataset.paperNumber);
+        if(e.isIntersecting&&e.intersectionRect.height>0&&e.intersectionRect.width>0)visible.add(n);
+        else visible.delete(n);
+      }
+      setNear(new Set(visible));
+    },{root:el,rootMargin:"150px 0px"});
+    for(const item of el.children)io.observe(item);
+    return ()=>io.disconnect();
+  },[pages.length]);
+  useLayoutEffect(()=>{
+    if(focus!==null)return;
+    const el=rail.current!,item=el.children[current];
+    if(!item)return;
+    const a=el.getBoundingClientRect(),b=item.getBoundingClientRect();
+    el.scrollTop+=Math.min(0,b.top-a.top-6)+Math.max(0,b.bottom-a.bottom+6);
+  },[current,focus]);
 
-export function PageRail({ doc, current, onGo }: { doc: ShownDocument | null; current: number; onGo: (page: number) => void }) {
-  const rail = useRef<HTMLElement>(null);
-  const [pages, setPages] = useState<ShownDocument["pages"]>([]);
-  useEffect(() => {
-    if (doc) setPages(doc.pages);
-  }, [doc]);
-
-  // 今のページが一覧の外に出たら、一覧の方を動かす（画面全体は動かさない）
-  useLayoutEffect(() => {
-    const el = rail.current;
-    const item = el?.querySelector<HTMLElement>(`[data-thumb="${current + 1}"]`);
-    if (!el || !item) return;
-    const top = item.offsetTop - el.offsetTop;
-    if (top < el.scrollTop) el.scrollTop = top - 8;
-    else if (top + item.offsetHeight > el.scrollTop + el.clientHeight) el.scrollTop = top + item.offsetHeight - el.clientHeight + 8;
-  }, [current]);
-
-  // 縮小図を描く：版が変わって手が止まったら、一覧に見えている分を描き直す
-  const drawn = useRef(new Map<number, Thumb>());
-  const visible = useRef(new Set<number>());
-  const [tick, setTick] = useState(0);
-  useEffect(() => {
-    const el = rail.current;
-    if (!el) return;
-    const io = new IntersectionObserver(
-      (entries) => {
-        for (const e of entries) {
-          const n = Number((e.target as HTMLElement).dataset.thumb) - 1;
-          if (e.isIntersecting) visible.current.add(n);
-          else visible.current.delete(n);
-        }
-        setTick((t) => t + 1);
-      },
-      { root: el, rootMargin: "50% 0px" },
-    );
-    for (const item of el.querySelectorAll("[data-thumb]")) io.observe(item);
-    return () => io.disconnect();
-  }, [pages]);
-
-  // 最後に版が変わった時刻（最初の版は待たずに描く）
-  const changedAt = useRef(0);
-  const lastRevision = useRef<number | null>(null);
-  if (doc && lastRevision.current !== doc.revision) {
-    if (lastRevision.current !== null) changedAt.current = performance.now();
-    lastRevision.current = doc.revision;
-  }
-  useEffect(() => {
-    if (!doc) return;
-    let stopped = false;
-    let cancel = () => {};
-    const pass = async () => {
-      for (const n of [...visible.current].sort((a, b) => a - b)) {
-        if (stopped) return;
-        if ((drawn.current.get(n)?.revision ?? -1) >= doc.revision) continue;
-        const target = rail.current?.querySelector<HTMLCanvasElement>(`[data-thumb="${n + 1}"] canvas`);
-        const info = doc.pages[n];
-        if (!target || !info) continue;
-        const slot = document.querySelector<HTMLElement>(`[data-page="${n + 1}"]`);
-        const shown = slot?.querySelector<HTMLCanvasElement>("canvas");
-        // 紙面に今の版が描いてあれば、それを縮める
-        if (slot && shown && slot.dataset.renderedRevision === String(doc.revision)) {
-          copy(shown, target);
-          drawn.current.set(n, { revision: doc.revision });
+  useEffect(()=>{
+    const el=rail.current;
+    if(!el||!doc||busy||near.size===0)return;
+    const revision=String(doc.revision);
+    let stopped=false,cancel=()=>{},timer=0,idle=0;
+    const draw=async()=>{
+      let waitingForPaper=false;
+      for(const n of near){
+        if(stopped)return;
+        const target=el.children[n]?.querySelector("canvas");
+        const info=doc.pages[n];
+        if(!target||!info||target.dataset.thumbRevision===revision)continue;
+        const paper=doc.paper(n);
+        const canvas=paper?.querySelector("canvas");
+        if(canvas&&canvas.width>0&&paper?.dataset.renderedRevision===revision){
+          if(copy(canvas,target)){target.dataset.thumbRevision=revision;delete target.dataset.thumbError;}
           continue;
         }
-        // 紙面に描いてあるはずのページ（近くにある）は、紙面が描き終えるのを待つ
-        if (info.index === null) {
-          drawn.current.set(n, { revision: doc.revision });
+        if(info.index===null){target.dataset.thumbError="true";delete target.dataset.thumbRevision;continue;}
+        const r=paper?.getBoundingClientRect();
+        // Don't compete with a visible page that is still being painted.
+        if(r&&r.top<2*window.innerHeight&&r.bottom> -window.innerHeight&&paper?.dataset.state!=="error"){
+          waitingForPaper=true;
           continue;
         }
-        // 紙面の近くにあるページ（描いている・描き終えた）は、紙面の画を待つ。同じページを二度描かない
-        if (slot && (slot.dataset.state === "rendered" || near(slot))) continue;
-        try {
-          const page = await doc.pdf.getPage(info.index + 1);
-          if (stopped) return;
-          const scale = (THUMB * Math.min(window.devicePixelRatio || 1, 2)) / info.width;
-          const viewport = page.getViewport({ scale });
-          const canvas = document.createElement("canvas");
-          canvas.width = Math.round(viewport.width);
-          canvas.height = Math.round(viewport.height);
-          const task = page.render({ canvas, viewport });
-          cancel = () => task.cancel();
-          await task.promise;
-          if (stopped) return;
-          copy(canvas, target);
-          drawn.current.set(n, { revision: doc.revision });
-        } catch {
-          // 次の版に差し替わって片づけられた（次の版で描く）・描けないページ（白いままにする）
-          if (stopped) return;
-          drawn.current.set(n, { revision: doc.revision });
+        const spare=document.createElement("canvas");
+        try{
+          const p=await doc.pdf.getPage(info.index+1);
+          if(stopped)return;
+          const view=p.getViewport({scale:Math.min(WIDTH*ratio()/info.width,248/info.height,1)});
+          spare.width=Math.max(1,Math.round(view.width));
+          spare.height=Math.max(1,Math.round(view.height));
+          const job=p.render({canvas:spare,viewport:view});
+          cancel=()=>job.cancel();
+          await job.promise;
+          if(stopped)return;
+          if(copy(spare,target)){target.dataset.thumbRevision=revision;delete target.dataset.thumbError;}
+        }catch{
+          if(!stopped){target.dataset.thumbError="true";delete target.dataset.thumbRevision;}
+        }finally{
+          cancel=()=>{};
+          spare.width=spare.height=0;
         }
-        // 1枚ごとに主の流れを空ける
-        await new Promise((r) => setTimeout(r, 0));
+        await new Promise<void>(r=>setTimeout(r,0));
       }
-      // 紙面が描き終えるのを待ったページは、少ししてから描く
-      if (!stopped && [...visible.current].some((n) => (drawn.current.get(n)?.revision ?? -1) < doc.revision)) {
-        retry = setTimeout(() => setTick((t) => t + 1), 1000);
-      }
+      if(waitingForPaper&&!stopped)timer=window.setTimeout(start,400);
     };
-    let retry: ReturnType<typeof setTimeout> | undefined;
-    const timer = setTimeout(() => void pass(), Math.max(200, changedAt.current + SETTLE - performance.now()));
-    return () => {
-      stopped = true;
-      clearTimeout(timer);
-      clearTimeout(retry);
+    const start=()=>{
+      if(stopped)return;
+      if(typeof requestIdleCallback==="function")idle=requestIdleCallback(()=>void draw(),{timeout:600});
+      else void draw();
+    };
+    timer=window.setTimeout(start,IDLE_DELAY);
+    return ()=>{
+      stopped=true;clearTimeout(timer);
+      if(idle&&typeof cancelIdleCallback==="function")cancelIdleCallback(idle);
       cancel();
     };
-  }, [doc, tick]);
+  },[doc,near,busy]);
 
-  return (
-    <nav className="page-rail" ref={rail} aria-label="ページ一覧">
-      {pages.map((p, i) => {
-        const height = Math.round((THUMB * p.height) / p.width);
-        return (
-          <button
-            type="button"
-            key={i}
-            data-thumb={i + 1}
-            aria-current={i === current ? "page" : undefined}
-            aria-label={`${i + 1} ページへ移る`}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => onGo(i)}
-          >
-            <canvas width={THUMB} height={height} style={{ width: THUMB, height }} aria-hidden="true" />
-            <span aria-hidden="true">{i + 1}</span>
-          </button>
-        );
-      })}
-    </nav>
-  );
+  return <nav className="page-rail" ref={rail} aria-label="ページ一覧"
+    onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget))setFocus(null);}}>
+    {pages.map((p,i)=><button type="button" key={i} data-paper-number={i} data-thumb={i+1}
+      aria-current={i===current?"page":undefined} aria-label={`${i+1} ページへ移る`} tabIndex={i===(focus??current)?0:-1}
+      onMouseDown={e=>e.preventDefault()} onClick={()=>onGo(i)} onKeyDown={e=>{
+        if(e.altKey||e.metaKey||e.ctrlKey||e.nativeEvent.isComposing)return;
+        const next=e.key==="Home"?0:e.key==="End"?pages.length-1:e.key==="ArrowUp"?i-1:e.key==="ArrowDown"?i+1:null;
+        if(next===null)return;
+        e.preventDefault();
+        const n=Math.max(0,Math.min(pages.length-1,next));setFocus(n);
+        (rail.current?.children[n] as HTMLElement|undefined)?.focus();
+      }}>
+      <span className="page-rail-preview" style={{width:Math.min(WIDTH,130*p.width/p.height),aspectRatio:String(p.width/p.height)}}>
+        {near.has(i)&&<canvas key={doc?.revision} aria-hidden="true"/>}
+      </span>
+      <span aria-hidden="true">{i+1}</span>
+    </button>)}
+  </nav>;
 }
 
-/** 紙面がそのページを描く範囲（見えている所の上下1画面分）にあるか */
-function near(el: HTMLElement): boolean {
-  const r = el.getBoundingClientRect();
-  return r.bottom > -window.innerHeight && r.top < 2 * window.innerHeight;
-}
-
-function copy(from: HTMLCanvasElement, to: HTMLCanvasElement) {
-  const ratio = Math.min(window.devicePixelRatio || 1, 2);
-  const width = Math.round(THUMB * ratio);
-  const height = Math.round((width * from.height) / from.width);
-  if (to.width !== width || to.height !== height) {
-    to.width = width;
-    to.height = height;
-  }
-  const g = to.getContext("2d");
-  if (!g) return;
-  g.imageSmoothingQuality = "high";
-  g.fillStyle = "#fff";
-  g.fillRect(0, 0, width, height);
-  g.drawImage(from, 0, 0, width, height);
+const ratio=()=>Math.min(window.devicePixelRatio||1,2);
+function copy(from:HTMLCanvasElement,to:HTMLCanvasElement){
+  const k=Math.min(WIDTH*ratio()/from.width,248/from.height,1);
+  to.width=Math.max(1,Math.round(k*from.width));to.height=Math.max(1,Math.round(k*from.height));
+  const g=to.getContext("2d");
+  if(!g)return false;
+  g.imageSmoothingQuality="high";g.fillStyle="#fff";g.fillRect(0,0,to.width,to.height);
+  g.drawImage(from,0,0,to.width,to.height);
+  return true;
 }
 
 /** 今読んでいるページ（0 から）：画面の上から 3 分の 1 の高さにあるページ */
