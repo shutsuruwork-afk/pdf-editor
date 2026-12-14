@@ -1,0 +1,403 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PDF エディタ 画面の試作</title>
+<style>
+:root{
+  --ink:#1d2329; --muted:#56616b; --line:#d7dce1; --soft:#f4f6f8; --desk:#e9ecef;
+  --accent:#1f5fa8; --accent-soft:#e7f0fa; --add:#ffe58a; --del:#b3261e;
+  --warn:#9a4a00; --warn-soft:#fff2e0; --stop:#b3261e; --stop-soft:#fdecea; --info:#35617f; --info-soft:#e8f1f7;
+  --mark:#6a3fb5; --mark-soft:#f1ebfb;
+  --ui: system-ui, -apple-system, "Hiragino Sans", "Noto Sans JP", "Yu Gothic UI", "Meiryo", sans-serif;
+  --paper: "Hiragino Mincho ProN", "Yu Mincho", "Noto Serif JP", "MS Mincho", serif;
+}
+*{box-sizing:border-box}
+body{margin:0;font-family:var(--ui);color:var(--ink);background:#fafbfc;line-height:1.6}
+a{color:var(--accent)}
+.intro{max-width:1080px;margin:0 auto;padding:28px 20px 8px}
+.intro h1{font-size:24px;margin:0 0 6px}
+.intro p{margin:4px 0;color:var(--muted);font-size:14px}
+.switch{position:sticky;top:0;z-index:20;background:#fafbfcee;backdrop-filter:blur(6px);border-bottom:1px solid var(--line)}
+.switch div{max-width:1080px;margin:0 auto;padding:8px 20px;display:flex;gap:6px;overflow-x:auto}
+.switch button{flex:none;font:inherit;font-size:14px;border:1px solid var(--line);background:#fff;color:var(--ink);border-radius:999px;padding:8px 14px;min-height:40px;cursor:pointer}
+.switch button[aria-pressed="true"]{background:var(--ink);color:#fff;border-color:var(--ink)}
+.stage{max-width:1080px;margin:0 auto;padding:16px 20px 48px}
+.caption{margin:0 0 14px}
+.caption h2{font-size:19px;margin:0 0 4px}
+.caption p{margin:2px 0;font-size:14px;color:var(--muted)}
+.caption ul{margin:6px 0 0;padding-left:20px;font-size:14px}
+.fit{width:100%;overflow:hidden;border-radius:10px;box-shadow:0 1px 2px #0002,0 8px 28px #0001;border:1px solid var(--line)}
+.device{width:1280px;height:780px;transform-origin:0 0;background:#fff;position:relative;overflow:hidden}
+.phone-wrap{display:flex;justify-content:center}
+.phone{width:390px;height:780px;border-radius:28px;border:1px solid var(--line);box-shadow:0 8px 28px #0002;overflow:hidden;position:relative;background:#fff}
+
+/* app chrome */
+.app{display:grid;grid-template-rows:52px 1fr 32px;height:100%}
+.top{display:flex;align-items:center;gap:8px;padding:0 12px;border-bottom:1px solid var(--line);background:#fff}
+.top .name{display:flex;align-items:center;gap:6px;font-weight:600;font-size:15px;min-width:0}
+.top .dot{width:8px;height:8px;border-radius:50%;background:var(--accent)}
+.sep{width:1px;height:24px;background:var(--line);margin:0 4px}
+.btn{font:inherit;font-size:13px;border:1px solid transparent;background:transparent;color:var(--ink);border-radius:8px;padding:6px 10px;min-height:36px;display:inline-flex;align-items:center;gap:6px;cursor:pointer;white-space:nowrap}
+.btn:hover{background:var(--soft)}
+.btn.on{background:var(--accent-soft);color:var(--accent);border-color:#c9dcf1}
+.btn.primary{background:var(--accent);color:#fff}
+.btn.ghost{border-color:var(--line)}
+.btn svg{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:9px;padding:2px;gap:2px;background:var(--soft)}
+.seg span{font-size:13px;padding:5px 12px;border-radius:7px;color:var(--muted)}
+.seg span.on{background:#fff;color:var(--ink);box-shadow:0 1px 2px #0002;font-weight:600}
+.seg span.on.yellow{background:#fff6cc;color:#5a4500}
+.spacer{flex:1}
+.search{display:flex;align-items:center;gap:6px;border:1px solid var(--line);border-radius:9px;padding:4px 8px;font-size:13px;color:var(--muted);min-width:200px;height:36px}
+.search b{color:var(--ink);font-weight:500}
+.body{display:grid;grid-template-columns:132px 1fr auto;min-height:0}
+.rail{border-right:1px solid var(--line);background:var(--soft);padding:12px 0;overflow:hidden;display:flex;flex-direction:column;align-items:center;gap:14px}
+.thumb{width:76px;height:104px;background:#fff;border:1px solid var(--line);border-radius:3px;position:relative;padding:8px 7px}
+.thumb.cur{outline:2px solid var(--accent);outline-offset:3px}
+.thumb i{display:block;height:3px;background:#cfd5db;margin:0 0 4px;border-radius:2px}
+.thumb i.s{width:60%}.thumb i.m{width:80%}
+.thumb .badge{position:absolute;right:-6px;top:-6px;min-width:18px;height:18px;border-radius:9px;font-size:11px;line-height:18px;text-align:center;color:#fff;background:var(--accent);padding:0 5px;font-style:normal}
+.thumb .badge.y{background:#e0b400;color:#3b2d00}
+.thumb .badge.w{background:var(--warn)}
+.thumb .badge.m{background:var(--mark)}
+.pno{font-size:12px;color:var(--muted);margin-top:-10px}
+.addpage{width:76px;height:40px;border:1px dashed #b6bec6;border-radius:6px;display:flex;align-items:center;justify-content:center;color:var(--muted);font-size:20px}
+.desk{background:var(--desk);overflow:hidden;position:relative;display:flex;justify-content:center;padding:22px 0}
+.panel{width:320px;border-left:1px solid var(--line);background:#fff;display:flex;flex-direction:column;min-height:0}
+.tabs{display:flex;gap:4px;padding:10px 10px 0;border-bottom:1px solid var(--line)}
+.tabs span{font-size:13px;padding:8px 10px;border-bottom:2px solid transparent;color:var(--muted);display:flex;gap:6px;align-items:center}
+.tabs span.on{color:var(--ink);border-color:var(--ink);font-weight:600}
+.tabs em{font-style:normal;font-size:11px;background:var(--soft);border-radius:9px;padding:0 6px}
+.pbody{padding:12px;display:flex;flex-direction:column;gap:10px;overflow:hidden;font-size:13px}
+.card{border:1px solid var(--line);border-radius:10px;padding:10px 12px;display:flex;flex-direction:column;gap:6px}
+.card .who{font-size:12px;color:var(--muted);display:flex;gap:8px;align-items:center}
+.card .row{display:flex;gap:6px;flex-wrap:wrap}
+.pill{font-size:11px;border-radius:999px;padding:1px 8px;background:var(--soft);color:var(--muted)}
+.pill.ai{background:var(--mark-soft);color:var(--mark)}
+.pill.y{background:#fff3c4;color:#5a4500}
+ins{background:var(--add);text-decoration:none;border-radius:2px;padding:0 1px}
+del{color:var(--del);text-decoration:line-through;text-decoration-thickness:1.5px}
+.status{display:flex;align-items:center;gap:14px;padding:0 14px;border-top:1px solid var(--line);font-size:12px;color:var(--muted);background:#fff}
+.status .lock{display:flex;gap:5px;align-items:center}
+.status .warnc{color:var(--warn);font-weight:600}
+.status .ai{color:var(--mark);font-weight:600}
+
+/* paper */
+.paper{width:560px;height:792px;background:#fff;box-shadow:0 1px 3px #0003,0 6px 18px #0001;padding:58px 56px;font-family:var(--paper);font-size:12px;line-height:1.75;position:relative;flex:none}
+.paper h3{font-size:20px;text-align:center;letter-spacing:.4em;margin:0 0 22px;font-weight:600}
+.paper .to{font-size:14px;border-bottom:1px solid #333;display:inline-block;padding-right:40px;margin-bottom:10px}
+.paper .from{position:absolute;right:56px;top:112px;text-align:right;font-size:11px;line-height:1.7}
+.paper p{margin:0 0 10px}
+.paper table{width:100%;border-collapse:collapse;margin:14px 0;font-size:11.5px}
+.paper th,.paper td{border:1px solid #444;padding:4px 7px}
+.paper th{background:#f1f1f1;font-weight:600}
+.paper td.n{text-align:right}
+.paper .total{font-size:15px;margin:6px 0 14px}
+.paper .total b{font-size:18px;letter-spacing:.05em}
+.caret{display:inline-block;width:1.5px;height:1.2em;background:var(--accent);vertical-align:-0.2em;margin:0 -1px;animation:blink 1s steps(1) infinite}
+@keyframes blink{50%{opacity:0}}
+.sel{background:#cfe1f7}
+.float{position:absolute;background:#fff;border:1px solid var(--line);border-radius:10px;box-shadow:0 6px 20px #0002;font-family:var(--ui);font-size:12px;padding:6px;display:flex;gap:4px;align-items:center;z-index:3}
+.float .btn{min-height:30px;padding:4px 8px;font-size:12px}
+.tip{position:absolute;font-family:var(--ui);font-size:12px;border-radius:10px;padding:8px 10px;z-index:3;box-shadow:0 6px 20px #0002;max-width:270px;line-height:1.5}
+.tip.warn{background:var(--warn-soft);border:1px solid #f0c48f;color:#5b2c00}
+.tip.mark{background:#fff;border:1px solid #d6c7f0}
+.markbox{position:absolute;border:2px solid var(--mark);border-radius:6px;background:#6a3fb50d;z-index:2}
+.markpin{position:absolute;width:22px;height:22px;border-radius:50%;background:var(--mark);color:#fff;font-family:var(--ui);font-size:12px;display:flex;align-items:center;justify-content:center;z-index:3}
+.hit{outline:2px solid #e08a00;background:#ffe2b3;border-radius:2px}
+.hit.cur{background:#ffbf66}
+.menu{position:absolute;background:#fff;border:1px solid var(--line);border-radius:12px;box-shadow:0 12px 30px #0002;font-family:var(--ui);font-size:13px;padding:6px;z-index:5;min-width:240px}
+.menu div{display:flex;gap:10px;align-items:center;padding:8px 10px;border-radius:8px}
+.menu div.on{background:var(--accent-soft)}
+.menu small{color:var(--muted);margin-left:auto;font-size:11px}
+.menu svg{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.menu hr{border:0;border-top:1px solid var(--line);margin:4px 6px}
+.ghostsig{position:absolute;border:1.5px dashed var(--accent);border-radius:6px;background:#1f5fa80a;z-index:2}
+.clash{position:absolute;background:#b3261e22;border:1.5px solid var(--stop);border-radius:3px;z-index:2}
+
+/* start */
+.start{height:100%;display:flex;flex-direction:column}
+.start header{display:flex;justify-content:space-between;align-items:center;padding:18px 28px;border-bottom:1px solid var(--line)}
+.start header b{font-size:16px}
+.start header span{font-size:13px;color:var(--muted);display:flex;align-items:center;gap:6px}
+.start main{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:28px;background:var(--soft)}
+.start h2{font-size:28px;margin:0}
+.big{display:flex;gap:20px}
+.big div{width:340px;height:200px;background:#fff;border:1px solid var(--line);border-radius:16px;padding:26px;display:flex;flex-direction:column;gap:10px;justify-content:flex-end}
+.big div.drop{border:2px dashed #9fb3c8;background:#fbfdff}
+.big b{font-size:20px}
+.big span{font-size:13px;color:var(--muted)}
+.big svg{width:34px;height:34px;stroke:var(--accent);fill:none;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;margin-bottom:auto}
+.samples{display:flex;gap:12px;align-items:center;font-size:13px;color:var(--muted)}
+.samples span{border:1px solid var(--line);background:#fff;border-radius:999px;padding:6px 12px;color:var(--ink)}
+
+/* blank authoring */
+.paper.blank h4{font-family:var(--ui);font-size:22px;margin:0 0 14px;font-weight:700}
+.slash{position:absolute;left:64px;top:208px}
+
+/* mobile */
+.m-app{display:grid;grid-template-rows:52px 1fr 64px;height:100%}
+.m-top{display:flex;align-items:center;gap:6px;padding:0 10px;border-bottom:1px solid var(--line)}
+.m-desk{background:var(--desk);overflow:hidden;display:flex;justify-content:center;padding:14px 0;position:relative}
+.m-paper{width:340px;height:470px;background:#fff;box-shadow:0 1px 3px #0003;padding:28px 26px;font-family:var(--paper);font-size:9.5px;line-height:1.7;position:relative}
+.m-paper h3{font-size:14px;text-align:center;letter-spacing:.3em;margin:0 0 12px}
+.m-paper table{width:100%;border-collapse:collapse;font-size:9px;margin:8px 0}
+.m-paper th,.m-paper td{border:1px solid #444;padding:2px 4px}
+.m-nav{display:grid;grid-template-columns:repeat(4,1fr);border-top:1px solid var(--line);background:#fff}
+.m-nav span{display:flex;flex-direction:column;align-items:center;justify-content:center;font-size:11px;gap:2px;color:var(--muted);position:relative}
+.m-nav span.on{color:var(--accent);font-weight:600}
+.m-nav svg{width:22px;height:22px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.m-nav em{position:absolute;top:6px;right:24px;background:#e0b400;color:#3b2d00;font-style:normal;font-size:10px;border-radius:8px;padding:0 5px}
+.sheet{position:absolute;left:0;right:0;bottom:64px;background:#fff;border-radius:18px 18px 0 0;box-shadow:0 -8px 24px #0002;padding:8px 14px 14px;font-size:13px;display:flex;flex-direction:column;gap:8px;z-index:4}
+.sheet .grab{width:40px;height:4px;border-radius:2px;background:#c8ced4;margin:2px auto 4px}
+
+.legend{display:flex;gap:16px;flex-wrap:wrap;font-size:13px;color:var(--muted);margin-top:10px}
+.legend span{display:flex;align-items:center;gap:6px}
+.sw{width:14px;height:14px;border-radius:3px;display:inline-block}
+footer.note{max-width:1080px;margin:0 auto;padding:0 20px 40px;font-size:13px;color:var(--muted)}
+</style>
+</head>
+<body>
+<div class="intro">
+  <h1>PDF エディタ　画面の試作</h1>
+  <p>製品全体のデザイン案（docs/design/README.md）を、画面で見るための試作です。動くのは画面の切り替えだけで、文書は架空です。</p>
+  <p>芯は三つ：紙面で直接打つ／人も AI も変更を一冊の帳面に書く（提案モードはその保留）／安全の仕組みは裏に置く。</p>
+</div>
+<nav class="switch" aria-label="画面"><div id="tabs"></div></nav>
+<section class="stage">
+  <div class="caption" id="caption"></div>
+  <div id="screen"></div>
+  <div class="legend" id="legend" hidden>
+    <span><i class="sw" style="background:var(--add)"></i>提案で足した字</span>
+    <span><del>提案で消した字</del></span>
+    <span><i class="sw" style="background:var(--mark)"></i>マーク</span>
+    <span><i class="sw" style="background:var(--warn)"></i>注意</span>
+  </div>
+</section>
+<footer class="note">この試作は手元だけで動き、外と通信しません。色や形は仮で、決めたいのは画面の構成と操作の流れです。</footer>
+
+<script>
+const I = {
+  back:'<path d="M15 18l-6-6 6-6"/>',
+  undo:'<path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 010 12h-3"/>',
+  redo:'<path d="M15 14l5-5-5-5"/><path d="M20 9H10a6 6 0 000 12h3"/>',
+  cursor:'<path d="M5 3l14 8-6 2-2 6z"/>',
+  plus:'<path d="M12 5v14M5 12h14"/>',
+  pen:'<path d="M4 20c4-1 6-6 9-9l3-3 3 3-3 3c-3 3-8 5-9 9"/>',
+  note:'<path d="M5 4h14v12l-4 4H5z"/><path d="M15 20v-4h4"/>',
+  mark:'<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13 7l4 4"/>',
+  search:'<circle cx="11" cy="11" r="6"/><path d="M20 20l-4-4"/>',
+  save:'<path d="M12 4v11M7 10l5 5 5-5"/><path d="M5 20h14"/>',
+  lock:'<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 018 0v3"/>',
+  text:'<path d="M5 6V4h14v2M12 4v16M9 20h6"/>',
+  image:'<rect x="4" y="5" width="16" height="14" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M20 16l-5-5-9 8"/>',
+  sign:'<path d="M3 17c3 0 4-8 6-8s0 8 3 8 3-5 5-5 2 3 4 3"/><path d="M3 21h18"/>',
+  hl:'<path d="M9 15l-4 4h6l1-1"/><path d="M9 15l8-8 3 3-8 8z"/>',
+  file:'<path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5"/>',
+  page:'<rect x="6" y="3" width="12" height="18" rx="1.5"/>',
+  list:'<path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/>',
+  table:'<rect x="4" y="5" width="16" height="14" rx="1"/><path d="M4 10h16M10 5v14"/>',
+  head:'<path d="M6 4v16M18 4v16M6 12h12"/>',
+  math:'<path d="M5 6h8M9 6l-4 12M13 18h6M16 12v6"/>',
+  toc:'<path d="M5 6h10M5 12h10M5 18h10M18 6h1M18 12h1M18 18h1"/>',
+  brk:'<path d="M4 12h3M10 12h4M17 12h3M7 4v5h10V4M7 20v-5h10v5"/>',
+  shape:'<rect x="4" y="4" width="9" height="9" rx="1"/><circle cx="16" cy="16" r="4"/>',
+  tools:'<path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/>',
+  change:'<path d="M4 7h11l-3-3M20 17H9l3 3"/>',
+};
+const ic = n => `<svg viewBox="0 0 24 24" aria-hidden="true">${I[n]}</svg>`;
+
+function top({name='見積書.pdf', mode='直接', tool='選ぶ', search='', ai=false, saveMenu=false}={}){
+  const t = (n,l)=>`<button class="btn ${tool===l?'on':''}" type="button">${ic(n)}${l}</button>`;
+  return `<div class="top">
+    <button class="btn" type="button" aria-label="開始画面へ">${ic('back')}</button>
+    <div class="name">${name}<span class="dot" title="保存していない変更"></span></div>
+    <span class="sep"></span>
+    <button class="btn" type="button" aria-label="元に戻す">${ic('undo')}</button>
+    <button class="btn" type="button" aria-label="やり直す">${ic('redo')}</button>
+    <span class="sep"></span>
+    ${t('cursor','選ぶ')}${t('plus','足す')}${t('pen','ペン')}${t('note','注釈')}${t('mark','マーク')}
+    <span class="spacer"></span>
+    <span class="seg" aria-label="変更の入れ方"><span class="${mode==='直接'?'on':''}">直接</span><span class="${mode==='提案'?'on yellow':''}">提案</span></span>
+    ${search || `<div class="search">${ic('search')}検索　Ctrl+F</div>`}
+    <button class="btn primary" type="button">${ic('save')}保存</button>
+  </div>`;
+}
+function rail(badges={}, cur=1, n=3){
+  let s='<div class="rail" aria-label="ページ">';
+  for(let p=1;p<=n;p++){
+    const b=badges[p]?`<em class="badge ${badges[p][0]}">${badges[p][1]}</em>`:'';
+    s+=`<div class="thumb ${p===cur?'cur':''}"><i></i><i class="m"></i><i class="s"></i><i></i><i class="m"></i><i></i><i class="s"></i><i class="m"></i>${b}</div><div class="pno">${p}</div>`;
+  }
+  return s+'<div class="addpage" title="ページを足す">＋</div></div>';
+}
+function status({warn=0, ai=false, page='1 / 3'}={}){
+  return `<div class="status"><span class="lock">${ic('lock').replace('<svg','<svg width="13" height="13" style="stroke:currentColor;fill:none;stroke-width:2"')}この端末で処理</span>
+  <span>${page} ページ</span><span>100%</span>
+  ${warn?`<span class="warnc">注意 ${warn}</span>`:'<span>注意なし</span>'}
+  ${ai?'<span class="ai">● AI とつないでいます（変更は提案で届きます）</span>':''}
+  <span class="spacer"></span><span>Ctrl+S で元のファイルに保存</span></div>`;
+}
+function panel(tab, inner, counts={変更:0,マーク:0,検査:0}){
+  const tabs=['変更','マーク','検査'].map(t=>`<span class="${t===tab?'on':''}">${t}${counts[t]?`<em>${counts[t]}</em>`:''}</span>`).join('');
+  return `<aside class="panel" aria-label="変更の帳面"><div class="tabs">${tabs}</div><div class="pbody">${inner}</div></aside>`;
+}
+
+/* the estimate document. parts can be overridden */
+function estimate(o={}){
+  const note = o.note ?? `お支払いは、納品月の翌月末までに、下記の口座へお振り込みください。振込手数料は貴社のご負担でお願いいたします。`;
+  const due = o.due ?? `2027年1月31日`;
+  const r2 = o.r2 ?? `現地調査（2回）`;
+  return `<div class="paper">
+    <h3>御見積書</h3>
+    <div class="to">株式会社みなと設計　御中</div>
+    <div class="from">見積番号　Q-2412-07<br>発行日　2026年12月14日<br>北原デザイン事務所<br>担当　北原</div>
+    <p style="margin-top:6px">下記のとおり、お見積り申し上げます。</p>
+    <div class="total">お見積金額　<b>${o.total ?? '¥ 418,000'}</b>（税込）</div>
+    <table>
+      <tr><th style="width:52%">品目</th><th>数量</th><th>単価</th><th>金額</th></tr>
+      <tr><td>${o.r1 ?? '店舗サインの基本設計'}</td><td class="n">1</td><td class="n">180,000</td><td class="n">180,000</td></tr>
+      <tr><td>${r2}</td><td class="n">${o.q2 ?? '2'}</td><td class="n">25,000</td><td class="n">${o.a2 ?? '50,000'}</td></tr>
+      <tr><td>${o.r3 ?? '施工図の作成'}</td><td class="n">1</td><td class="n">150,000</td><td class="n">150,000</td></tr>
+      <tr><td colspan="3">小計</td><td class="n">${o.sub ?? '380,000'}</td></tr>
+      <tr><td colspan="3">消費税（10%）</td><td class="n">${o.tax ?? '38,000'}</td></tr>
+    </table>
+    <p><b style="font-family:var(--ui)">有効期限</b>　${due}</p>
+    <p><b style="font-family:var(--ui)">お支払い</b>　${note}</p>
+    <p><b style="font-family:var(--ui)">備考</b>　${o.memo ?? '現地調査の日程は、ご都合を伺ってから決めます。設計の変更が3回を超える場合は、別にお見積りします。'}</p>
+    ${o.extra ?? ''}
+  </div>`;
+}
+function desktop(inner){ return `<div class="fit"><div class="device">${inner}</div></div>`; }
+function shell({topOpts={}, badges={}, paper, panelHtml='', statusOpts={}}){
+  return desktop(`<div class="app">${top(topOpts)}<div class="body" style="${panelHtml?'':'grid-template-columns:132px 1fr'}">${rail(badges)}<div class="desk">${paper}</div>${panelHtml}</div>${status(statusOpts)}</div>`);
+}
+
+const screens = [
+{ id:'start', label:'開始', title:'開始画面：二つだけ選ぶ',
+  text:['入口は「PDF を開く」と「白紙から作る」の二つ。どちらを選んでも、この後は同じ画面になります。','見本は下に小さく置き、「原稿 JSON を開く」は人の入口から外して、AI・プログラムの入口へ移します。'],
+  html:()=>desktop(`<div class="start"><header><b>PDF エディタ</b><span>${ic('lock').replace('<svg','<svg width="14" height="14" style="stroke:currentColor;fill:none;stroke-width:2"')}ファイルはこの端末から出ません</span></header>
+    <main><h2>何をしますか</h2>
+      <div class="big">
+        <div class="drop">${ic('file')}<b>PDF を開く</b><span>ファイルを選ぶか、ここにドロップ。受け取った PDF をそのまま直せます</span></div>
+        <div>${ic('page')}<b>白紙から作る</b><span>A4・縦で始めます。用紙は後から変えられます</span></div>
+      </div>
+      <div class="samples">見本から始める：<span>議事録</span><span>案内状</span><span>レポート</span></div>
+    </main></div>`)},
+{ id:'edit', label:'直す', title:'直す：紙面の字をクリックして、そのまま打つ',
+  text:['受け取った PDF の「有効期限」をクリックして打ち直しているところ。今のエンジンの強み（その場で打てる・組みが崩れない）が、そのまま主役です。','横の入力欄はありません。選んだ所の近くに小さな帯が出て、元の書体と大きさを見せます。開発用の表示（PDF のバージョン・目次の修復など）は出しません。'],
+  html:()=>shell({paper: estimate({due:`2027年2月28日<span class="caret"></span>`, extra:`<div class="float" style="left:120px;top:448px">元の書体のまま：ヒラギノ明朝 W3・10.5pt<span class="sep"></span><button class="btn" type="button">書体にない字は似た書体で補う</button></div>`}), statusOpts:{}})},
+{ id:'suggest', label:'提案モード', title:'提案モード：変更を「保留」にして、まとめて反映',
+  text:['上の切り替えを「提案」にすると、打った字は黄色、消した字は取り消し線で紙面に残ります。右の帳面に、人の入力・置換・AI の提案が同じ形で並びます。','「すべて反映」で一度に入り、一度で戻せます。置換の下見も AI の提案も、この一つの仕組みです。'],
+  html:()=>shell({topOpts:{mode:'提案'}, badges:{1:['y','4']},
+    paper: estimate({due:`<del>2027年1月31日</del><ins>2027年2月28日</ins>`, r2:`現地調査（<del>2</del><ins>3</ins>回）`, q2:`<del>2</del><ins>3</ins>`, a2:`<del>50,000</del><ins>75,000</ins>`,
+      note:`お支払いは、納品月の翌月末までに、下記の口座へお振り込みください。<del>振込手数料は貴社のご負担でお願いいたします。</del>`}),
+    panelHtml: panel('変更', `
+      <div class="card"><div class="who">あなた<span class="pill y">保留</span></div><div>有効期限 <del>2027年1月31日</del> → <ins>2027年2月28日</ins></div><div class="row"><button class="btn ghost" type="button">反映</button><button class="btn" type="button">捨てる</button></div></div>
+      <div class="card"><div class="who">あなた・置換<span class="pill y">保留</span></div><div>「2回」→「3回」と、その行の数量・金額</div><div style="color:var(--muted);font-size:12px">金額が変わるので、小計と合計は「検査」で確かめます</div></div>
+      <div class="card"><div class="who"><span class="pill ai">AI</span>マーク 1 への答え<span class="pill y">保留</span></div><div>お支払いの段落から、手数料の一文を消す</div><div class="row"><button class="btn ghost" type="button">反映</button><button class="btn" type="button">捨てる</button></div></div>
+      <div class="row" style="margin-top:4px"><button class="btn primary" type="button">すべて反映（3）</button><button class="btn ghost" type="button">すべて捨てる</button></div>`, {変更:3,マーク:1,検査:1}),
+    statusOpts:{warn:1, ai:true}})},
+{ id:'find', label:'検索と置換', title:'検索と置換：置換は、そのまま提案になる',
+  text:['Ctrl+F で上の欄が広がり、一致は紙面で強調、縮小図にも数が付きます。','「置き換えを提案」を押すと、帳面に保留の変更として入ります。下見の画面を別に持たず、提案モードと同じ仕組みで確かめて反映します。'],
+  html:()=>shell({topOpts:{search:`<div class="search" style="min-width:420px">${ic('search')}<b>現地調査</b><span class="sep"></span>→ <b>現地確認</b><span class="spacer"></span><span>2 件</span><button class="btn on" type="button" style="min-height:28px">置き換えを提案</button></div>`}, badges:{1:['','2'],3:['','1']},
+    paper: estimate({r2:`<span class="hit cur">現地調査</span>（2回）`, memo:`<span class="hit">現地調査</span>の日程は、ご都合を伺ってから決めます。設計の変更が3回を超える場合は、別にお見積りします。`}),
+    statusOpts:{}})},
+{ id:'mark', label:'マークとコメント', title:'マークとコメント：AI に頼むときの入口',
+  text:['「マーク」で紙面を囲み、一言を添えると、頼みごととして AI に届きます。一言がなければ「新しいマークがある」とだけ知らせ、中身は AI が必要なときに読みに来ます。','AI の答えは提案（黄色）で戻り、マークは「片付いた」に変わります。AI とつないでいることは、下の行にいつも出ます。'],
+  html:()=>shell({topOpts:{tool:'マーク'}, badges:{1:['m','1']},
+    paper: estimate({extra:`<div class="markbox" style="left:48px;top:446px;width:466px;height:74px"></div><div class="markpin" style="left:500px;top:434px">1</div>
+      <div class="tip mark" style="left:240px;top:590px;width:270px"><b style="color:var(--mark)">マーク 1</b>　この段落、相手が個人事業なので手数料の一文はいらないかも。直す案をください。<div style="color:var(--muted);margin-top:4px">AI に届けました</div></div>`}),
+    panelHtml: panel('マーク', `
+      <div class="card"><div class="who"><span class="markpin" style="position:static;width:20px;height:20px">1</span>あなた・コメント付き</div><div>この段落、相手が個人事業なので手数料の一文はいらないかも。直す案をください。</div><div class="who"><span class="pill ai">AI</span>読みました → 提案 1 件を「変更」に入れました</div></div>
+      <div class="card"><div class="who"><span class="markpin" style="position:static;width:20px;height:20px;background:#8a96a3">2</span>あなた・マークだけ<span class="pill">片付いた</span></div><div style="color:var(--muted)">2 ページの表の見出し</div></div>
+      <div style="color:var(--muted);font-size:12px">AI に渡るのは、つないでいる間の、この文書だけです。保存は、あなたしかできません。</div>`, {変更:1,マーク:2,検査:0}),
+    statusOpts:{ai:true}})},
+{ id:'add', label:'書き足す', title:'書き足す：置く前に、重なりを見せる',
+  text:['「足す」から字・画像・手書き・手書き署名・付箋・蛍光ペン。core にある書き足しに、画面を付けます。','置こうとしている署名が「担当 北原」の字に重なるので、置く前に赤で見せています。足したものは後から動かせ、消せるようにします（エンジンに覚える仕組みが要ります）。'],
+  html:()=>shell({topOpts:{tool:'足す'},
+    paper: estimate({extra:`<div class="ghostsig" style="left:400px;top:150px;width:120px;height:46px;display:flex;align-items:center;justify-content:center;font-family:var(--ui);color:var(--accent);font-size:20px;font-style:italic">Kitahara</div>
+      <div class="clash" style="left:449px;top:169px;width:55px;height:19px"></div>
+      <div class="tip warn" style="left:316px;top:204px;width:196px">「担当　北原」の字に重なります。少し左か下に置くと重なりません。</div>`})
+      + `<div class="menu" style="left:200px;top:4px">
+        <div>${ic('text')}字<small>T</small></div><div>${ic('image')}画像<small>I</small></div><div>${ic('pen')}手書き<small>P</small></div>
+        <div class="on">${ic('sign')}手書き署名<small>線か画像。電子署名ではありません</small></div><hr>
+        <div>${ic('note')}付箋</div><div>${ic('hl')}蛍光ペン</div><div>${ic('shape')}四角・線</div></div>`,
+    statusOpts:{}})},
+{ id:'blank', label:'白紙から作る', title:'白紙から作る：同じ紙面で、打って組む',
+  text:['白紙でもキャレットが立ち、打てば段落になります。行の頭で「/」を打つと、見出し・表・数式などの一覧が出ます。','今の作る画面の「紙面で選ぶ → 横で打つ → 反映 → 下見 → 確定」をやめ、直す画面と同じ手つきにします。そのために、打った段落だけを組んですぐ映す仕組みを作ります。'],
+  html:()=>desktop(`<div class="app">${top({name:'無題の文書'})}<div class="body" style="grid-template-columns:132px 1fr 300px">${rail({},1,1)}<div class="desk"><div class="paper blank">
+      <h4>札幌店 サイン計画のご提案</h4>
+      <p>店舗の入口から売り場までの案内を、文字の大きさと色で三段に分けて整理します。遠くから読む看板、近くで読む案内板、手元の小さな表示です。</p>
+      <p>/<span class="caret"></span></p>
+      <div class="menu slash">
+        <div class="on">${ic('head')}見出し<small>## </small></div><div>${ic('list')}箇条書き<small>- </small></div><div>${ic('table')}表</div><div>${ic('image')}画像</div><div>${ic('shape')}図形</div><div>${ic('math')}数式</div><div>${ic('toc')}目次</div><div>${ic('brk')}改ページ</div>
+      </div></div></div>
+      <aside class="panel" style="width:300px"><div class="tabs"><span class="on">書式</span><span>用紙</span><span>変更</span></div><div class="pbody">
+        <div style="color:var(--muted);font-size:12px">名前の付いた書式。一か所直せば、同じ書式の所がすべて変わります。</div>
+        <div class="card"><b style="font-size:20px">大見出し</b><div class="who">ゴシック太・20pt・前 0 後 14</div></div>
+        <div class="card" style="border-color:var(--accent)"><span>本文</span><div class="who">明朝・10.5pt・行の高さ 1.75 倍　<span class="pill">今の段落</span></div></div>
+        <div class="card"><span style="font-size:11px;color:var(--muted)">注記</span><div class="who">ゴシック・8pt・灰色</div></div>
+        <button class="btn ghost" type="button">${ic('plus')}書式を足す</button>
+      </div></aside></div>${status({page:'1 / 1'})}</div>`)},
+{ id:'check', label:'検査', title:'検査：注意は三つの重さで、言葉で返す',
+  text:['編集のたびに走る「注意」と、頼んで文書全体に走らせる「検査」は同じ仕組み。重さは、できない・認めれば通る・止めない、の三つ。','はみ出し・重なり・字の欠けを言葉で返すので、人も AI も、画像を見に行く回数が減ります。'],
+  html:()=>shell({badges:{1:['w','2']},
+    paper: estimate({r2:`現地調査（3回）`, q2:'3', a2:'75,000'}),
+    panelHtml: panel('検査', `
+      <div class="card" style="border-color:#f0c48f;background:var(--warn-soft)"><div class="who" style="color:var(--warn)">● 認めれば通る</div><b>小計が品目の合計と合いません</b><div>品目の合計は 405,000、小計は 380,000 です。</div><div class="row"><button class="btn ghost" type="button">その場所へ</button><button class="btn" type="button">このままでよい</button></div></div>
+      <div class="card" style="border-color:#c9dcef;background:var(--info-soft)"><div class="who" style="color:var(--info)">● お知らせ</div><b>似た書体で 1 字を補いました</b><div>「髙」が元の書体になかったため、同梱の明朝から補いました。</div></div>
+      <div class="card" style="border-color:#f3b8b2;background:var(--stop-soft)"><div class="who" style="color:var(--stop)">● できない（直前の入力）</div><b>行を足す場所がありません</b><div>備考が 1 行増えると、ページの下の枠に重なります。文を短くするか、ページを足して後ろを送ります。</div></div>
+      <button class="btn ghost" type="button">文書全体を検査する</button>`, {変更:0,マーク:0,検査:3}),
+    statusOpts:{warn:2}})},
+{ id:'save', label:'保存', title:'保存：保存は一つ、配布用は「書き出す」へ',
+  text:['Ctrl+S は一つ。受け取った PDF は元のファイルに上書き、作った文書は再編集の情報を入れて保存します。','今の「編集用・配布用」の二択と「保存先を確認した」ボタンをやめ、配布用は書き出しの中で、消した文の残りの確認と一緒に選びます。'],
+  html:()=>shell({paper: estimate({})
+    + `<div class="menu" style="right:12px;top:4px;width:340px;left:auto;position:absolute">
+      <div class="on">${ic('save')}保存<small>Ctrl+S・元のファイルに</small></div>
+      <div>${ic('file')}別の名前で保存</div><hr>
+      <div>${ic('change')}配布用に書き出す<small>再編集の情報を外す</small></div>
+      <div style="padding-left:38px;font-size:12px;color:var(--muted)">書き出す前に、消した文が文書情報やしおりに残っていないか確かめます</div>
+      <div>${ic('page')}ページを選んで書き出す</div></div>`, statusOpts:{}})},
+{ id:'phone', label:'スマホ', title:'スマホ：紙面が全面、下に四つ',
+  text:['下に「ページ・検索・道具・変更」。字をタップすればキャレットとキーボード、長押しで選びます。','帳面は下から出るシートで、提案を一つずつ、またはまとめて反映できます。'],
+  html:()=>`<div class="phone-wrap"><div class="phone"><div class="m-app">
+    <div class="m-top"><button class="btn" type="button" aria-label="戻る">${ic('back')}</button><b style="font-size:14px">見積書.pdf</b><span class="dot" style="width:7px;height:7px;border-radius:50%;background:var(--accent);display:inline-block"></span><span class="spacer"></span><span class="seg"><span>直接</span><span class="on yellow">提案</span></span><button class="btn primary" type="button" aria-label="保存">${ic('save')}</button></div>
+    <div class="m-desk"><div class="m-paper"><h3>御見積書</h3><div style="border-bottom:1px solid #333;display:inline-block;padding-right:20px;font-size:11px">株式会社みなと設計　御中</div>
+      <p style="margin:10px 0 4px">お見積金額　<b style="font-size:13px">¥ 418,000</b>（税込）</p>
+      <table><tr><th>品目</th><th>数量</th><th>金額</th></tr><tr><td>店舗サインの基本設計</td><td>1</td><td>180,000</td></tr><tr><td>現地調査（<del>2</del><ins>3</ins>回）</td><td><del>2</del><ins>3</ins></td><td><ins>75,000</ins></td></tr><tr><td>施工図の作成</td><td>1</td><td>150,000</td></tr></table>
+      <p style="margin:4px 0">有効期限　<del>2027年1月31日</del><ins>2027年2月28日</ins></p></div></div>
+    <div class="sheet"><div class="grab"></div><div style="display:flex;justify-content:space-between;align-items:center"><b>変更　保留 3</b><button class="btn primary" type="button">すべて反映</button></div>
+      <div class="card"><div class="who">あなた<span class="pill y">保留</span></div><div>有効期限 → 2027年2月28日</div></div>
+      <div class="card"><div class="who"><span class="pill ai">AI</span><span class="pill y">保留</span></div><div>手数料の一文を消す</div></div></div>
+    <nav class="m-nav"><span>${ic('page')}ページ</span><span>${ic('search')}検索</span><span>${ic('tools')}道具</span><span class="on">${ic('change')}変更<em>3</em></span></nav>
+  </div></div></div>`},
+];
+
+const tabs=document.getElementById('tabs'), screen=document.getElementById('screen'), caption=document.getElementById('caption'), legend=document.getElementById('legend');
+function fit(){
+  for(const f of document.querySelectorAll('.fit')){
+    const d=f.querySelector('.device'); const s=f.clientWidth/1280;
+    d.style.transform=`scale(${s})`; f.style.height=(780*s)+'px';
+  }
+}
+function show(id){
+  const s=screens.find(x=>x.id===id)||screens[0];
+  for(const b of tabs.children) b.setAttribute('aria-pressed', String(b.dataset.id===s.id));
+  caption.innerHTML=`<h2>${s.title}</h2>${s.text.map(t=>`<p>${t}</p>`).join('')}`;
+  screen.innerHTML=s.html();
+  legend.hidden=!['suggest','mark','check','phone'].includes(s.id);
+  fit();
+  if(location.hash!=='#'+s.id) history.replaceState(null,'','#'+s.id);
+}
+for(const s of screens){
+  const b=document.createElement('button'); b.type='button'; b.textContent=s.label; b.dataset.id=s.id;
+  b.addEventListener('click',()=>show(s.id)); tabs.appendChild(b);
+}
+window.addEventListener('resize',fit);
+show(location.hash.slice(1)||'edit');
+</script>
+</body>
+</html>
