@@ -12,6 +12,8 @@
 - 入力は壊れている・悪意があるものとして扱う。寛容に読み、無限ループ・スタック溢れ・巨大な確保を起こさない。
 - 振る舞いは必ずテストで固定する（`test/`、vitest）。重い検査は `*.gate.test.ts`。
 - 独立した実装（qpdf など）で作ったテスト用PDFは `test/fixtures/`（作り方は `make.mjs`）。自作の組み立ては `test/helpers/build.ts`。
+- 作成PDFの固定作例（`test/fixtures/authored/`）は、前のビルドで作ったもの。作り直さない。出力が変わる変更は、旧版の作り方を
+  残して `authored-reopen` を通す。新しいビルドの作例は足す（`test/fixtures/authored/README.md`）。
 - 編集は `setObject`・`createObject` を通す。読んだオブジェクト（辞書の map・配列）を直接書き換えない（保存されず、表示と食い違う）。
 - `*.external.gate.test.ts` は独立した実装（qpdf・poppler の pdftoppm）で結果を確かめる。手元で gate を回すにはこの2つ（と poppler-data）と、
   コーパスの命令列の比較に使う pikepdf（`test/tools/requirements.txt`。Python は `PDF_EDITOR_PYTHON`、既定は python3）が要る。

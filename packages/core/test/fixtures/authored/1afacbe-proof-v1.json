@@ -1,0 +1,101 @@
+{
+ "blocks": [
+  {
+   "id": "title",
+   "kind": "heading",
+   "text": "運行計画"
+  },
+  {
+   "id": "index",
+   "kind": "contents"
+  },
+  {
+   "id": "lead",
+   "kind": "paragraph",
+   "text": "港から灯台までの船は、朝と夕方に出ます。「時刻表」は、天候で変わることがあります。Ferries run twice a day."
+  },
+  {
+   "id": "notes",
+   "items": [
+    "切符は乗り場で買います。",
+    "犬は、かごに入れれば乗れます。"
+   ],
+   "kind": "list",
+   "ordered": true
+  },
+  {
+   "id": "time",
+   "kind": "equation",
+   "latex": "t=\\frac{60d}{v}+t_0"
+  },
+  {
+   "alt": "灯台の写真",
+   "asset": "photo",
+   "id": "photo",
+   "kind": "image",
+   "width": 80
+  },
+  {
+   "fill": "#e0eef8",
+   "height": 12,
+   "id": "band",
+   "kind": "shape",
+   "label": "帯",
+   "shape": "rectangle",
+   "width": 200
+  },
+  {
+   "id": "next",
+   "kind": "break"
+  },
+  {
+   "id": "section",
+   "kind": "heading",
+   "level": 2,
+   "text": "時刻表"
+  },
+  {
+   "columns": [
+    {
+     "id": "a",
+     "label": "駅名"
+    },
+    {
+     "id": "b",
+     "label": "時刻"
+    }
+   ],
+   "id": "grid",
+   "kind": "table",
+   "rows": [
+    {
+     "cells": {
+      "a": "港",
+      "b": "06:00"
+     },
+     "id": "p1"
+    },
+    {
+     "cells": {
+      "a": "灯台",
+      "b": "06:36"
+     },
+     "id": "p2"
+    }
+   ]
+  },
+  {
+   "id": "memo",
+   "kind": "paragraph",
+   "text": "旧時刻のメモ"
+  }
+ ],
+ "language": "ja",
+ "paper": {
+  "footer": "{page} / {pages}",
+  "height": 595,
+  "margin": 36,
+  "width": 420
+ },
+ "title": "固定作例"
+}
