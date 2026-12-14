@@ -1,9 +1,5 @@
 // Read pixels and glyphs from the bytes to be saved. No browser or server is required.
-import { createRequire } from "node:module";
-import { dirname, join } from "node:path";
-import { pathToFileURL } from "node:url";
-
-const root = dirname(createRequire(import.meta.url).resolve("pdfjs-dist/package.json"));
+import { openPdf } from "./pdfjs-node.mjs";
 
 /** Render a whole page or just the selected fragment(s), not a screenshot of a layout model. */
 export async function render(bytes, layout, { part, pages }, emit) {
@@ -11,13 +7,7 @@ export async function render(bytes, layout, { part, pages }, emit) {
   if (part !== undefined && (!selected || selected.kind === "break" || !selected.fragments.length)) {
     throw new Error("指定した絵のある部品が見つかりません。inspect で名前を確認してください。");
   }
-  const { getDocument, VerbosityLevel, OPS } = await import(pathToFileURL(join(root, "legacy/build/pdf.mjs")).href);
-  const task = getDocument({
-    data: new Uint8Array(bytes), verbosity: VerbosityLevel.ERRORS,
-    cMapUrl: join(root, "cmaps") + "/", cMapPacked: true,
-    standardFontDataUrl: join(root, "standard_fonts") + "/", wasmUrl: join(root, "wasm") + "/",
-    useSystemFonts: false, isEvalSupported: false, stopAtErrors: true,
-  });
+  const { task, OPS } = await openPdf(bytes);
   try {
     const doc = await task.promise;
     if (doc.numPages !== layout.pages) throw new Error("再読込したページ数が違います。");
