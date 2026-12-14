@@ -4,7 +4,7 @@
 // 同じ文書の新しい版（編集のあと）は、裏で読み込んで描き終えてから、ページごとに差し替える（画面を消さない）。
 // 新しい版は、直しているページ（focus）を先に描き、見えているほかのページは、その後に描く（pdf.js は1ページずつ描く：
 // 大きな文書で、直したページが、隣のページの描き直しを待っていた）。
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Opened, PDFDocumentProxy, Reader } from "./pdfjs";
 import { timedAsync } from "../perf";
 
@@ -102,7 +102,8 @@ class FirstDrawn {
 /** 直しているページを待つ長さの上限（ms）：描けないまま止まっても、ほかのページは描く */
 const FOCUS_WAIT = 1500;
 
-export function PdfView({ data, password, pages, source, revision = 0, overlay, focus = null, onDocument, zoom="auto" }: PdfViewProps) {
+// Independent editor overlays subscribe to caret changes without rebuilding the paper.
+export const PdfView = memo(function PdfView({ data, password, pages, source, revision = 0, overlay, focus = null, onDocument, zoom="auto" }: PdfViewProps) {
   const [state, setState] = useState<State>({ status: "loading" });
   const first = useRef(new FirstDrawn());
   // 直しているページは、描き方を決めるときに読む（変わっただけでは、描き直さない）
@@ -200,7 +201,7 @@ export function PdfView({ data, password, pages, source, revision = 0, overlay, 
       {body}
     </div>
   );
-}
+});
 
 /** 文書のページを pdf.js のページと、ページのオブジェクトで突き合わせる（ページの数え方が食い違っても取り違えない）。 */
 async function layout(pdf: PDFDocumentProxy, pages: readonly ViewPage[]): Promise<Slot[]> {

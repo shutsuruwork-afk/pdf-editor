@@ -411,13 +411,14 @@ function Workspace({ worker, info, password, name, source, onDirty, onBack, onCh
 
   const { tools, overlay: math } = useMathCopy(worker, session, snap);
   const marks=usePaperMarks({worker,password,revision:snap.revision,disabled:!session||!!math||!!replacement||!!snap.readOnly});
-  const stamp=marks.layer;
-  const overlay = useCallback((page: number, geometry: PageGeometry) => (session ? (
-    <><PageOverlay session={session} page={page} geometry={geometry} />
-      {light?.page===page && light.revision===snap.revision && geometry.rendered===light.revision &&
-        <SearchLight boxes={light.boxes} geometry={geometry}/>}
-      {marks.active?stamp(page,geometry):math?.(page, geometry)}</>
-  ) : null), [session,math,light,snap.revision,marks.active,stamp]);
+  const stamp=marks.active?marks.layer:null;
+  const highlighted=light?.revision===snap.revision?light:null;
+  const overlay=useCallback((page:number,geometry:PageGeometry)=>session?(
+    <><PageOverlay session={session} page={page} geometry={geometry}/>
+      {highlighted?.page===page&&geometry.rendered===highlighted.revision&&
+        <SearchLight boxes={highlighted.boxes} geometry={geometry}/>}
+      {stamp?stamp(page,geometry):math?.(page,geometry)}</>
+  ):null,[session,math,stamp,highlighted]);
   // 道具を押しても、入力のフォーカス（キャレット）を奪わない
   const keepFocus = (e: React.MouseEvent) => e.preventDefault();
 
