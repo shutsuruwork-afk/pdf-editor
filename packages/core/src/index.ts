@@ -20,3 +20,5 @@ export * from "./authoring";
 export { docMdpLevel, isSigned } from "./signature";
 export { checkSignature, checkSignatures, type SignatureCheck, type SignatureState } from "./signature-check";
 export * from "./ordinary";
+
+export { createBlankPdf, type PaperSize } from "./paper/blank";
