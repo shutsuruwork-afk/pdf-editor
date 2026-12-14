@@ -6,6 +6,7 @@ import { DocWorker, type SessionClient } from "./edit/client";
 import { PageOverlay } from "./edit/PageOverlay";
 import type { DocInfo } from "./edit/protocol";
 import type { Snapshot } from "./edit/session";
+import { rerouteFor, saveTarget, type Reroute } from "./reroute";
 import { canChooseDestination, canPickFile, pickFile, saveFile, type SaveHandle } from "./save";
 import { PdfView, type PageGeometry, type ShownDocument } from "./view/PdfView";
 import { PageRail, useCurrentPage, useWide } from "./shell/PageRail";
@@ -26,7 +27,7 @@ export function App() {
   const [file, setFile] = useState<Loaded | null>(null);
   /** 作成画面が開き直せなかった文書（の worker）。通常の編集画面で開き、理由を知らせる */
   const plain = useRef(new WeakSet<DocWorker>());
-  const [rerouted, setRerouted] = useState<string | null>(null);
+  const [rerouted, setRerouted] = useState<Reroute | null>(null);
   const [opened, setOpened] = useState<Opened | null>(null);
   const [password, setPassword] = useState("");
   const [wrongPassword, setWrongPassword] = useState(false);
@@ -42,7 +43,7 @@ export function App() {
   const current = useRef<DocWorker | null>(null);
 
   /** reroute: 作成画面が開き直せなかった理由。あれば、印があっても通常の編集画面で開く */
-  async function load(f: File, handle: Source, reroute?: string) {
+  async function load(f: File, handle: Source, reroute?: Reroute) {
     if (dirty.current && !window.confirm("保存していない変更があります。変更を捨てて、別のファイルを開きますか？")) return;
     // ファイルはブラウザ内だけで読む。外部には送らない。
     const ticket = ++request.current;
@@ -111,8 +112,10 @@ export function App() {
   }, [fromFile, file]);
   // 作成画面が断ったPDF（原稿とページが一致しない・原稿の版が古い…）も、通常の編集画面でなら開ける。
   // 行き止まりにせず、理由を知らせて開く（作成画面は、合わない原稿でPDFを上書きしない）
-  const refused = (issue: { message: string }) => {
-    if (fromFile) void load(fromFile, source.current, issue.message);
+  // 元のファイルには上書きしない（保存先を持たずに開き、保存は別名で）。あとで作成画面が開けるようになっても、
+  // 元の作成PDFに戻れるように。新しい版のエディタが作ったPDFは、編集できる形で開かず、見るだけにして更新を勧める
+  const refused = (issue: { code: string; message: string }) => {
+    if (fromFile) void load(fromFile, null, rerouteFor(issue));
   };
   if (studio || fromFile) return <StudioDoor input={studio ?? { kind:"pdf", file:fromFile! }}
     refused={studio ? undefined : refused}
@@ -228,8 +231,8 @@ async function render(worker: DocWorker): Promise<View> {
 /** 開いた文書の表示と編集 */
 function Workspace({ worker, info, password, name, source, rerouted, onDirty, onBack, onChoose, picker }: {
   worker: DocWorker; info: DocInfo; password: string; name: string; source: Source; onDirty: (dirty: boolean) => void;
-  /** 作成画面で開けなかったので、ここで開いた。その理由（閉じるまで見せる） */
-  rerouted?: string | null;
+  /** 作成画面で開けなかったので、ここで開いた。その理由（閉じるまで見せる）と、見るだけか */
+  rerouted?: Reroute | null;
   /** 最初の画面へ戻る・別の PDF を選ぶ（どちらも、保存していない変更があれば確かめる） */
   onBack: () => void; onChoose: () => void; picker: React.ReactNode;
 }) {
@@ -243,7 +246,10 @@ function Workspace({ worker, info, password, name, source, rerouted, onDirty, on
   }, [session, similar]);
   const [unavailable, setUnavailable] = useState<string | null>(null);
   const initialSimilar = useRef(similar);
+  const readOnly = !!rerouted?.readOnly;
   useEffect(() => {
+    // 見るだけのときは、編集を始めない（保存も取り消しもない）
+    if (readOnly) return;
     let cancelled = false;
     worker.start(initialSimilar.current).then(
       (s) => {
@@ -256,7 +262,7 @@ function Workspace({ worker, info, password, name, source, rerouted, onDirty, on
     return () => {
       cancelled = true;
     };
-  }, [worker]);
+  }, [worker, readOnly]);
 
   const snap = useSyncExternalStore(session?.subscribe ?? noSubscription, session?.getSnapshot ?? idle);
   const pages = useMemo(() => info.pages ?? [], [info]);
@@ -314,8 +320,11 @@ function Workspace({ worker, info, password, name, source, rerouted, onDirty, on
     return () => window.removeEventListener("beforeunload", warn);
   }, [snap.dirty]);
 
-  // 保存先：開いたファイル（上書き）。別名で保存したら、そのファイル
-  const handle = useRef<Source>(source);
+  // 保存先：開いたファイル（上書き）。別名で保存したら、そのファイル。作成画面が断ったPDFは、保存先なしで開くので
+  // 最初の保存は別名で、元とは別の名前を勧める
+  const target = saveTarget(name, source, rerouted);
+  const handle = useRef<Source>(target.handle);
+  const saveName = target.name;
   const [saving, setSaving] = useState(false);
   const save = useCallback(
     async (choose = false) => {
@@ -323,18 +332,18 @@ function Workspace({ worker, info, password, name, source, rerouted, onDirty, on
       setSaving(true);
       try {
         const written = await worker.render();
-        const result = await saveFile(written.data, name, handle.current, choose);
+        const result = await saveFile(written.data, saveName, handle.current, choose);
         if (result.status === "cancelled") return;
         handle.current = result.handle;
         session.saved(written.revision);
-        session.notify(result.status === "downloaded" ? `「${name}」としてダウンロードしました。` : `「${result.name}」に保存しました。`);
+        session.notify(result.status === "downloaded" ? `「${saveName}」としてダウンロードしました。` : `「${result.name}」に保存しました。`);
       } catch (err) {
         session.notify(`保存できませんでした：${err instanceof Error ? err.message : String(err)}`);
       } finally {
         setSaving(false);
       }
     },
-    [worker, name, session],
+    [worker, saveName, session],
   );
 
   // 文書全体のキー：保存、取り消し、やり直し（ほかの入力欄にフォーカスがあるときの取り消しは、その欄のもの）
@@ -387,7 +396,9 @@ function Workspace({ worker, info, password, name, source, rerouted, onDirty, on
     document.querySelector(`main [data-page="${n + 1}"]`)?.scrollIntoView({ block: "start" });
   }, []);
 
-  const state = unavailable
+  const state = readOnly
+    ? "見るだけで開いています（新しい版のエディタで作られたPDF）"
+    : unavailable
     ? `文字を読む準備ができなかったため、編集できません（${unavailable}）`
     : !session
       ? "編集の準備をしています…"
@@ -428,7 +439,9 @@ function Workspace({ worker, info, password, name, source, rerouted, onDirty, on
         </div>
         {rerouted && !rerouteSeen && (
           <p className="notice rerouted" role="status">
-            作成画面では開けなかったため、通常の編集画面で開きました。理由：{rerouted}
+            {rerouted.readOnly
+              ? <>新しい版のエディタで作られたPDFのため、見るだけで開きました。直すには、エディタを新しくしてください。</>
+              : <>作成画面では開けなかったため、通常の編集画面で開きました。元のファイルには上書きせず、保存は別の名前で行います。理由：{rerouted.message}</>}
             <button type="button" className="quiet" onMouseDown={keepFocus} onClick={() => setRerouteSeen(true)}>閉じる</button>
           </p>
         )}
