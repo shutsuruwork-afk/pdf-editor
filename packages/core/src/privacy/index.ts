@@ -1,5 +1,5 @@
 // 通常の編集・保存と混同しない、削除後の再検査付きの書き直し。
-import { PdfDocument, type SaveOptions } from "../document";
+import { PdfDocument, type ChangeMark, type SaveOptions } from "../document";
 import { PdfError } from "../errors";
 import { findStartxref, readXrefSection } from "../xref";
 import { fields, remainder } from "./fields";
@@ -52,14 +52,22 @@ export type RemovalResult = {
  */
 export function rewriteAfterRemoval(doc: PdfDocument, removed: readonly TextRemoval[],
   options: RemovalSaveOptions = {}): RemovalResult {
+  return prepareRemovalRewrite(doc,removed,options).result;
+}
+
+/** Internal proof for a transaction which will install exactly this cleaned
+ * object mark in the editor's history. Never changes the passed document. */
+export function prepareRemovalRewrite(doc: PdfDocument, removed: readonly TextRemoval[],
+  options: RemovalSaveOptions = {}): { result:RemovalResult; mark:ChangeMark } {
   const scan = inspect(doc, removed);
   if (scan.signed || !doc.mayModify || doc.recovered || scan.invalidTree) {
     throw new PdfError("cannot rewrite a signed, protected, malformed or recovered document after removal");
   }
   const mark = doc.changeMark();
-  let bytes: Uint8Array;
+  let bytes: Uint8Array, reviewed:ChangeMark;
   try {
     scan.apply();
+    reviewed=doc.changeMark();
     bytes = doc.rewrite({ randomBytes: options.randomBytes });
   } finally {
     doc.restoreChanges(mark);
@@ -81,9 +89,10 @@ export function rewriteAfterRemoval(doc: PdfDocument, removed: readonly TextRemo
   const result = { removed: scan.report.hidden, audit };
   if (audit.hidden.length || audit.visible.length || audit.unverified.length) {
     // JavaScript からの呼び出しでも、文字列 "false" などを同意と解釈しない。
-    return options.includeReviewCopy === true
+    const pending:RemovalResult=options.includeReviewCopy === true
       ? { ...result, status: "review", reviewCopy: bytes }
       : { ...result, status: "review" };
+    return {result:pending,mark:reviewed};
   }
-  return { ...result, status: "text-checked", bytes };
+  return {result:{ ...result, status: "text-checked", bytes },mark:reviewed};
 }
