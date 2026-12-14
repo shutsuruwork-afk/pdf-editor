@@ -1,18 +1,10 @@
 // Check a bounded *real* PDF fragment locally. Unlike the human's full-page
 // preview, the client gets no surrounding pixels, text, image data or glyph counts.
 import { requireThat as ok, Problem } from "./guard.mjs";
-import { createRequire } from "node:module";
-import { dirname, join } from "node:path";
-import { pathToFileURL } from "node:url";
-const root=dirname(createRequire(import.meta.url).resolve("pdfjs-dist/package.json"));
+import { openPdf } from "../pdfjs-node.mjs";
 
 export async function prove(bytes,b) {
-  const {getDocument,VerbosityLevel}=await import(pathToFileURL(join(root,"legacy/build/pdf.mjs")).href);
-  const task=getDocument({
-    data:new Uint8Array(bytes),verbosity:VerbosityLevel.ERRORS,stopAtErrors:true,
-    cMapUrl:join(root,"cmaps")+"/",cMapPacked:true,standardFontDataUrl:join(root,"standard_fonts")+"/",
-    wasmUrl:join(root,"wasm")+"/",useSystemFonts:false,isEvalSupported:false,
-  });
+  const {task}=await openPdf(bytes);
   try {
     const doc=await task.promise;
     const page=await doc.getPage(b.page);
