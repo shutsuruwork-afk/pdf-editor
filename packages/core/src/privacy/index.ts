@@ -4,7 +4,8 @@ import { PdfError } from "../errors";
 import { findStartxref, readXrefSection } from "../xref";
 import { fields, remainder } from "./fields";
 import { content, checkPositions } from "./content";
-import { Scan } from "./graph";
+import { Scan, textEditRestriction } from "./graph";
+export { textEditRestriction } from "./graph";
 import { metadata } from "./metadata";
 import type { RemovalAudit, RemovalLocation, TextRemoval } from "./report";
 export type { RemovalArea, RemovalAudit, RemovalDoubt, RemovalLocation, TextRemoval } from "./report";
@@ -95,4 +96,27 @@ export function prepareRemovalRewrite(doc: PdfDocument, removed: readonly TextRe
     return {result:pending,mark:reviewed};
   }
   return {result:{ ...result, status: "text-checked", bytes },mark:reviewed};
+}
+
+/** File-save candidate, never used for live display. Unresolved evidence stays
+ * blocked; visible repetitions or genuinely unreadable media require consent. */
+export type TextSavePlan =
+  | { status:"ready"; bytes:Uint8Array; removed:readonly RemovalLocation[]; audit:RemovalAudit|null }
+  | { status:"blocked"; audit:RemovalAudit }
+  | { status:"confirm"; acceptNotices:()=>Uint8Array; removed:readonly RemovalLocation[]; audit:RemovalAudit };
+export function prepareTextSave(doc:PdfDocument,removed:readonly TextRemoval[],
+  options:SaveOptions & {password?:string}={}):TextSavePlan {
+  if (!removed.length) {
+    if (textEditRestriction(doc)) throw new PdfError("cannot rewrite this document");
+    return {status:"ready",bytes:doc.rewrite({randomBytes:options.randomBytes}),removed:[],audit:null};
+  }
+  const {result}=prepareRemovalRewrite(doc,removed,{...options,includeReviewCopy:true});
+  if(result.status==="text-checked")return {...result,status:"ready"};
+  const {audit}=result;
+  if (audit.hidden.length||audit.unverified.some(x=>x.target!==undefined||
+    (x.reason!=="uninspected"&&x.reason!=="uncertain-text"&&x.reason!=="unknown-encoding"))||!result.reviewCopy) {
+    return {status:"blocked",audit};
+  }
+  const bytes=result.reviewCopy;
+  return {status:"confirm",audit,removed:result.removed,acceptNotices:()=>bytes};
 }

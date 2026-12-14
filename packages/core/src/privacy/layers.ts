@@ -114,7 +114,14 @@ export function layers(scan: Scan, page: number, text: PageText, changes: Map<nu
           }
           for (const i of indices) change.omit.add(i);
           change.sites.push(at);
-        } else report.add(kind === "variant" ? "variant" : "partial", at);
+        } else {
+          // 同じ操作列で「文」と「文中の一部」をともに消した場合。全グリフを取り除く
+          // 完全一致に含まれる分は、ここにだけ残る部分一致ではない。別の一致や共有先、
+          // 実際に取り除けなかった値は、元のまま個々の検査と書き直し後の再検査にかける。
+          const covered = kind !== "exact" && terms.byText.has(joined) &&
+            wholeWords(chars, first, end, joined, joined)?.length === group.length;
+          if (!covered) report.add(kind === "variant" ? "variant" : "partial", at);
+        }
       }
     }
     first = end;

@@ -4,7 +4,7 @@ import type { PageEntry, PdfDocument } from "../document";
 import { PdfError } from "../errors";
 import { deflate } from "../filters";
 import { PdfDict, PdfName, PdfRef, PdfStream, PdfString, type PdfObject } from "../objects";
-import { marksSignature, signedPermissions } from "../signature";
+import { isSigned, marksSignature, signedPermissions } from "../signature";
 import { Findings, Terms, possibleText, suspectText, textString, type RemovalLocation, type TextRemoval } from "./report";
 
 export function dictionary(doc: PdfDocument, raw: PdfObject | undefined): PdfDict | undefined {
@@ -20,6 +20,17 @@ export function name(doc: PdfDocument, raw: PdfObject | undefined): string | und
 export function array(doc: PdfDocument, raw: PdfObject | undefined): PdfObject[] {
   const v = doc.resolve(raw);
   return Array.isArray(v) ? v : [];
+}
+
+/** Editing and final save use the same permission and page-tree checks. */
+export function textEditRestriction(doc: PdfDocument): "permission" | "signature" | "unreadable" | null {
+  if (!doc.mayModify || doc.needsPassword || doc.securityError || (doc.isEncrypted && !doc.security?.hasKey)) return "permission";
+  if (doc.recovered || !doc.catalog) return "unreadable";
+  if (isSigned(doc)) return "signature";
+  try {
+    const pages=doc.getPages();
+    return pages.length&&validTree(doc,pages)?null:"unreadable";
+  } catch { return "unreadable"; }
 }
 
 export class Scan {
