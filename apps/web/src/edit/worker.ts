@@ -2,12 +2,14 @@
 // 文書を持つ流れ（Web Worker）。文書の読み込み・字と行の解析・編集・書き出しを、すべてここで行う：どれも、大きな
 // 文書・字や図形の多いページでは 0.1〜0.5 秒かかり、画面の流れで行うと、そのあいだ画面が固まる（入力にも応えない）。
 // 編集の状態（EditSession）も、ここに置く。画面の流れ（client.ts）は、操作を送り、編集の状態とページの写しを受け取る。
-import { DocumentEditor, OutlineTable, PdfDocument, PdfError, caretPalette, loadPredefined, pageView, predefinedResources, sameViewLine, type CaretPalette, type EditableLine, type PageViewData } from "@pdf-editor/core";
+import { DocumentEditor, OutlineTable, PdfDocument, PdfError, createBlankPdf, caretPalette, loadPredefined, pageView, predefinedResources, sameViewLine, type CaretPalette, type EditableLine, type PageViewData } from "@pdf-editor/core";
 import { setOnMeasure, timed } from "../perf";
 import { lineKey, samePosition } from "./lines";
 import type { DocInfo, FromWorker, LocalFontInfo, SentView, ToWorker } from "./protocol";
+import { PageMarks } from "./page-marks";
+import { PaperTransfer } from "./paper-transfer";
 import { EditSession } from "./session";
-import { copyMath } from "@pdf-editor/core";
+import { copyMath,findPaperPage,locatePaperMatch } from "@pdf-editor/core";
 
 // 画面に見せる打鍵の見本だけ。正式な編集は EditSession がページ全体で行う。
 import { typingPalette } from "./typing-palette";
@@ -24,6 +26,8 @@ setOnMeasure((name, start, end) => {
 let doc: PdfDocument | null = null;
 let session: EditSession | null = null;
 let similar = true;
+const marks=new PageMarks();
+const transfer=new PaperTransfer();
 /** 行った操作の番号（画面が送った順）と、いま行っている操作で、編集の状態を送ったか */
 let seq = 0;
 let published = false;
@@ -61,7 +65,7 @@ function deliver(view: PageViewData, full = false): SentView {
   return { ...view, lines, version, base: before.version };
 }
 
-import { hasAuthorSource } from "@pdf-editor/core";
+import { hasAuthorSource, isSigned } from "@pdf-editor/core";
 
 function info(d: PdfDocument): DocInfo {
   let pages: DocInfo["pages"] = null;
@@ -153,6 +157,8 @@ function displayOf(revision: number): Uint8Array | undefined {
  * 一緒に送り、ほかは古いと知らせる（画面が要るときに取り直す）
  */
 function publish(): void {
+  transfer.changed();
+  marks.changed();
   const snapshot = session!.getSnapshot();
   const interest = new Set([snapshot.selection?.page, snapshot.ghost?.page, snapshot.echo?.page].filter((p): p is number => p !== undefined));
   const out: SentView[] = [];
@@ -283,7 +289,46 @@ scope.onmessage = (event: MessageEvent<ToWorker>) => {
   // 編集・取り消しで覚えたコードが捨てられたら、また手の空いたときに読む
   if (session) prepareWhenIdle();
   switch (m.type) {
+    case "findPaper":
+    case "findLocation": {
+      try {
+        if(!session||session.getSnapshot().revision!==m.revision)throw Error("文書の版が変わりました。");
+        if(m.type==="findPaper") {
+          reply(m.id,findPaperPage(session.editor,m.page,m.query,Math.min(600,Math.max(0,m.limit))));
+        } else {
+          const found=locatePaperMatch(session.editor,m.hit,m.query,m.select);
+          if(m.select && found.selection)session.pickMatch(m.hit.page,found.selection.from,found.selection.to);
+          reply(m.id,{boxes:found.boxes,writable:found.writable,selection:m.select&&found.selection?
+            {page:m.hit.page,anchor:found.selection.from,focus:found.selection.to}:undefined});
+        }
+      }catch(e){fail(m.id,e);}
+      return;
+    }
+    case "pageMarks": {
+      if(!session)return fail(m.id,new Error("PDFを開き直してください。"));
+      if(m.command.action==="prepare")transfer.close();
+      marks.run(session,m.command).then(
+        v=>reply(m.id,v,v?[v.before.buffer,v.after.buffer]:[]),
+        e=>fail(m.id,e),
+      );
+      return;
+    }
+    case "paperTransfer": {
+      if (!session) return fail(m.id,new Error("文書を開き直してください。"));
+      if(m.command.action==="issue")marks.close();
+      transfer.run(session,m.command).then(
+        v=>reply(m.id,v,v && "before" in v ? [v.before.buffer,v.after.buffer]:[]),
+        e=>fail(m.id,e),
+      );
+      return;
+    }
+    case "blank": {
+      const bytes = createBlankPdf();
+      reply(m.id, bytes, [bytes.buffer]);
+      return;
+    }
     case "load": {
+      transfer.close();marks.close();
       if (m.localFonts) installLocalFonts();
       try {
         doc = PdfDocument.load(m.data);
@@ -300,6 +345,7 @@ scope.onmessage = (event: MessageEvent<ToWorker>) => {
       return;
     }
     case "start": {
+      transfer.close();marks.close();
       similar = m.similar;
       const d = doc!;
       loadPredefined(predefinedResources(d)).then(
@@ -315,13 +361,18 @@ scope.onmessage = (event: MessageEvent<ToWorker>) => {
       );
       return;
     }
+    case "write":
     case "render": {
       try {
+        // A display can use rewritten bytes internally. Saving is different:
+        // refuse any signed source, including one without catalog /Perms.
+        if(m.type==="write"&&doc&&(session?.signed ?? isSigned(doc)))
+          return fail(m.id,new Error("電子署名または時刻印を保つため、このPDFは書き直して保存しません。"));
         const data = rewrite();
         reply(m.id, { data, revision: session?.getSnapshot().revision ?? 0 }, [data.buffer]);
       } catch (e) {
         // 書き出せない文書（カタログがないなど）は、描くものもない
-        if (!(e instanceof PdfError)) throw e;
+        if (m.type!=="write" && !(e instanceof PdfError)) throw e;
         fail(m.id, e);
       }
       return;
@@ -356,7 +407,9 @@ scope.onmessage = (event: MessageEvent<ToWorker>) => {
     case "call": {
       seq = m.seq;
       published = false;
-      if (session) (session[m.method] as (...args: unknown[]) => void).apply(session, m.args);
+      if(session&&doc&&(m.method==="insert"||m.method==="remove")&&session.signed)
+        session.notify("電子署名または時刻印を保つため、文字を書き換えません。");
+      else if (session) (session[m.method] as (...args: unknown[]) => void).apply(session, m.args);
       if (!published) post({ type: "ack", seq });
       return;
     }

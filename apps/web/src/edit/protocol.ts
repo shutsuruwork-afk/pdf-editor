@@ -48,12 +48,18 @@ export type SessionCall =
 
 /** 画面 → worker。id のあるものには、同じ id で答える */
 export type ToWorker =
+  | { readonly type:"findPaper"; readonly id:number; readonly page:number; readonly revision:number; readonly query:string; readonly limit:number }
+  | { readonly type:"findLocation"; readonly id:number; readonly hit:import("@pdf-editor/core").SearchMatch; readonly revision:number; readonly query:string; readonly select:boolean }
+  | { readonly type:"pageMarks"; readonly id:number; readonly command:import("./page-marks").MarkCommand }
+  | { readonly type:"paperTransfer"; readonly id:number; readonly command:import("./paper-transfer").Command }
+  | { readonly type: "blank"; readonly id: number }
   | { readonly type: "load"; readonly id: number; readonly data: Uint8Array; readonly localFonts: boolean }
   | { readonly type: "unlock"; readonly id: number; readonly password: string }
   /** 編集を始める（字を読む表を読み込み、EditSession を作る） */
   | { readonly type: "start"; readonly id: number; readonly similar: boolean }
   /** 描く・保存するバイト列（前の版を残さない書き直し） */
   | { readonly type: "render"; readonly id: number }
+  | { readonly type: "write"; readonly id: number }
   /** ページの写しを頼む（full：前の写しとの違いでなく、すべての行を） */
   | { readonly type: "page"; readonly index: number; readonly full?: boolean }
   | { readonly type: "mathCopy"; readonly id: number; readonly revision: number; readonly page: number; readonly range: import("@pdf-editor/core").MathSelection }

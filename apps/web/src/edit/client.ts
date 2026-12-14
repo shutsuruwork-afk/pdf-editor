@@ -131,6 +131,12 @@ export class DocWorker {
 
   terminate(): void {
     this.worker.terminate();
+    for(const r of this.replies.values())r.reject(new Error("文書を閉じました。"));
+    this.replies.clear();
+  }
+
+  blank(): Promise<Uint8Array> {
+    return this.ask(id => ({ type: "blank", id }));
   }
 
   load(data: Uint8Array): Promise<DocInfo> {
@@ -145,6 +151,10 @@ export class DocWorker {
   /** 描く・保存するバイト列（前の版を残さない書き直し）と、その版 */
   render(): Promise<{ data: Uint8Array; revision: number }> {
     return this.ask((id) => ({ type: "render", id }));
+  }
+
+  write():Promise<{data:Uint8Array;revision:number}> {
+    return this.ask(id=>({type:"write",id}));
   }
 
   /** 編集を始める */
@@ -456,6 +466,8 @@ export class SessionClient {
    * 後の字だけを映さない）
    */
   insert(text: string): void {
+    // A known refusal must not briefly show a speculative character.
+    if(this.real.signatureLocked)return this.call({method:"insert",args:[text]});
     const seq = this.sent + 1;
     const single = [...text].length === 1 && text !== "\n";
     if (single && this.done >= this.unpredictable && (this.typed.length > 0 ? this.prediction !== null : this.done === this.sent)) {

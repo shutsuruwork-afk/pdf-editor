@@ -1,7 +1,7 @@
 // 編集の状態：どの行のどこにキャレット（選択）があるか、取り消しの履歴、利用者への知らせ。
 // 文字の書き換えそのもの（どの命令をどう書き直すか・段落をどう組み直すか）は core の DocumentEditor が行う。
 // ここは操作を編集に結ぶだけ。
-import { DocumentEditor, EditError, isSigned, PLAIN_MARGIN, PageEditor, PdfError, textSpacePath, type EditResult, type EditableLine, type LineLock, type PageText, type PdfDocument, type Position, type ReflowProblem, type SimilarSignature, type Vector } from "@pdf-editor/core";
+import { changePdfSelection, typedText, DocumentEditor, EditError, isSigned, PLAIN_MARGIN, PageEditor, PdfError, textSpacePath, type EditResult, type SelectionFonts, type EditableLine, type LineLock, type PageText, type PdfDocument, type Position, type ReflowProblem, type SimilarSignature, type Vector } from "@pdf-editor/core";
 import { exactColor } from "./color";
 import { lineKey, lineQuad, lineString, ordered, samePosition } from "./lines";
 import { navDrag, navLine, navMove, navParagraph, navPress, navToEdge, wordEdge, type Nav } from "./navigate";
@@ -112,6 +112,8 @@ export interface EchoMove {
 const MAX_COVERS = 256;
 
 export interface Snapshot {
+  readonly signatureLocked?: boolean;
+
   /** 文書の版（変わるたびに増える） */
   readonly revision: number;
   readonly selection: Selection | null;
@@ -249,6 +251,8 @@ const same = samePosition;
 const caretAt = (page: number, at: Position): Selection => ({ page, anchor: at, focus: at });
 
 export class EditSession {
+  readonly signed: boolean;
+
   readonly editor: DocumentEditor;
   private snapshot: Snapshot;
   private readonly listeners = new Set<() => void>();
@@ -279,9 +283,10 @@ export class EditSession {
     // 変更を禁じた文書・編集を禁じた書体を含む文書は、開いたときに知らせる（字を押してから知るのでなく）。書体の
     // ときは、その書体の字の行だけを直せない（ユーザーの判断。docs/decisions.md 2026-12-08）
     const font = this.editor.license;
+    this.signed = isSigned(doc);
     // 署名・時刻印のある文書は、直して保存すると署名を検証できなくなる。編集は止めず、開いたときに知らせる
     // （決め方は core の isSigned。書き足し・個人情報の消去と同じ規則）
-    const signed = isSigned(doc) ? "この文書には電子署名か時刻印があります。編集して保存すると、署名は検証できなくなります。" : "";
+    const signed = this.signed ? "この文書には電子署名か時刻印があります。署名を保つため、書き換えや書き直して保存はできません。" : "";
     const notice = !doc.mayModify
       ? this.say(LOCKED.restricted)
       : font
@@ -289,7 +294,7 @@ export class EditSession {
         : signed
           ? this.say(signed, "info")
           : null;
-    this.snapshot = { revision: 0, selection: null, ghost: null, notice, canUndo: false, canRedo: false, dirty: false, echo: null };
+    this.snapshot = { revision: 0, selection: null, ghost: null, notice, canUndo: false, canRedo: false, dirty: false, echo: null, ...(this.signed && {signatureLocked:true}) };
   }
 
   readonly subscribe = (listener: () => void): (() => void) => {
@@ -423,6 +428,13 @@ export class EditSession {
     this.navigate(navDrag(this.snapshot.selection?.page === page ? this.page(page) : null, page, point, this.snapshot.selection));
   }
 
+  /** Confirmed exact caret boundaries from the local literal search. */
+  pickMatch(page:number,anchor:Position,focus:Position):void {
+    this.run=null;
+    this.pending=null;
+    this.show({page,anchor,focus});
+  }
+
   clear(): void {
     if (this.snapshot.selection || this.snapshot.ghost || this.snapshot.notice) this.show(null);
   }
@@ -467,7 +479,7 @@ export class EditSession {
 
   /** 文字列を入れる（選択があれば置き換える）。改行は、段落の切れ目 */
   insert(text: string): void {
-    const clean = text.replace(/\r\n?|[\u2028\u2029]/g, "\n").replace(/[\t\v\f]/g, " ");
+    const clean = typedText(text);
     if (clean === "") return;
     const pending = this.pending;
     if (pending?.kind === "emptied") return this.refill(pending, clean);
@@ -525,7 +537,7 @@ export class EditSession {
     const revisionBefore = this.editor.revision;
     let result: EditResult;
     try {
-      result = timed("edit", () => ("at" in change ? page.erase(change.at, change.erase) : page.edit(from, to, change.text, similar ? { similar: true } : {})));
+      result = timed("edit", () => changePdfSelection(page, change, similar));
     } catch (e) {
       if (!(e instanceof EditError)) throw e;
       const locked = origin.locked ?? page.lines[to.line]!.locked;
@@ -721,6 +733,55 @@ export class EditSession {
     this.set({ selection: next ? null : selection, ghost, notice: this.told(result), dirty: true });
   }
 
+  /**
+   * A live proposal uses the same face lookup and parts as direct typing,
+   * but the bytes are supplied only to the disposable draft. Never expose
+   * face names or any part of this lookup to the recipient of the request.
+   */
+  selectionFonts(permitLocal:boolean,here:()=>void):SelectionFonts {
+    const tried=new Set<string>(),loaded=new Set<string>();
+    const permitSimilar=this.similar;
+    return async (draft,result,similar)=>{
+      here();
+      if (!similar) {
+        const names=(result.wantedFonts??[]).filter(name=>!tried.has(name));
+        if (permitLocal && hasLocalFonts() && names.length) {
+          names.forEach(name=>tried.add(name));
+          const added=await this.addLocalFonts(names,draft).catch(()=>0);
+          here();
+          if (added>0) return false;
+        }
+        if (!permitSimilar || !this.similar) return null;
+        draft.setSimilarIndex(similarFonts.fonts as readonly SimilarSignature[]);
+        return true;
+      }
+      if (!permitSimilar || !this.similar) return null;
+      const ids=(result.wantedSimilar??[]).filter(id=>!loaded.has(id));
+      if (!ids.length) return null;
+      const ready=await this.loadSimilar(ids,draft,loaded).catch(()=>false);
+      here();
+      return ready?true:null;
+    };
+  }
+
+  /** A selection already composed and reopened on a separate sheet.
+   * The normal application undo stack must own exactly one matching step. */
+  acceptPaperSelection(before:Selection,install:()=>void):void {
+    if (this.snapshot.selection!==before || this.pending) throw new Error("選択が変わりました。");
+    this.acceptPaperChange(before,install,"選んだ1か所に反映しました。まだ保存していません。");
+  }
+  acceptMarks(install:()=>void):void {
+    this.acceptPaperChange(this.snapshot.selection,install,"選んだ枠に書き足しました。まだ保存していません。");
+  }
+  private acceptPaperChange(before:Selection|null,install:()=>void,text:string) {
+    install();
+    this.run=null;
+    this.pending=null;
+    this.done.push({before,after:null,ghost:null,pending:null});
+    this.undone.length=0;
+    this.set({selection:null,ghost:null,dirty:true,echo:null,notice:this.say(text,"info")});
+  }
+
   undo(): void {
     this.run = null;
     if (!this.editor.undo()) return;
@@ -748,7 +809,7 @@ export class EditSession {
    * パソコンに入っているフォント（Local Font Access。最初の1回はブラウザが許可を求める）のうち、名前が書体の名前と
    * 合うものを読み、字形の取り寄せ元に加える。使えるフォントの数を返す。同じ書体かどうか（版）は、core が確かめる。
    */
-  private async addLocalFonts(names: readonly string[]): Promise<number> {
+  private async addLocalFonts(names: readonly string[], target=this.editor): Promise<number> {
     const query = (globalThis as { queryLocalFonts?: (options?: { postscriptNames?: string[] }) => Promise<LocalFont[]> }).queryLocalFonts;
     if (!query) return 0;
     let fonts = await query.call(globalThis, { postscriptNames: [...names] });
@@ -758,12 +819,12 @@ export class EditSession {
       fonts = (await query.call(globalThis)).filter((f) => [f.postscriptName, f.fullName, f.family].some((n) => wanted.has(normalize(n))));
     }
     let added = 0;
-    for (const f of fonts.slice(0, 16)) added += this.editor.addFontSource(new Uint8Array(await (await f.blob()).arrayBuffer()));
+    for (const f of fonts.slice(0, 16)) added += target.addFontSource(new Uint8Array(await (await f.blob()).arrayBuffer()));
     return added;
   }
 
   /** 同梱の似た書体を読み、編集器に渡す（src/edit/similar-fonts.json の id。配信先の fonts/ 以下）。どれか読めれば true */
-  private async loadSimilar(ids: readonly string[]): Promise<boolean> {
+  private async loadSimilar(ids: readonly string[], target=this.editor, loaded=this.loaded): Promise<boolean> {
     // 書体は土台と部分に分けて配ってある（vite.config.ts）：id は土台、"<id>#<番号>" はその書体の部分（core が頼む）
     const manifest = await this.similarParts();
     let ok = false;
@@ -777,8 +838,8 @@ export class EditSession {
         const res = await fetch(`${import.meta.env.BASE_URL}fonts/${where.dir}/${part === null ? "base" : part}.ttf`);
         if (!res.ok) return;
         const data = new Uint8Array(await res.arrayBuffer());
-        if (part === null ? this.editor.addSimilarFont(id, entry.name, data, where.parts) : this.editor.addSimilarPart(id, part, data)) {
-          this.loaded.add(key);
+        if (part === null ? target.addSimilarFont(id, entry.name, data, where.parts) : target.addSimilarPart(id, part, data)) {
+          loaded.add(key);
           ok = true;
         }
       }),
