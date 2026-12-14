@@ -1,5 +1,5 @@
 import { addToPage, type PageAddition } from "../add";
-import { DocumentEditor } from "../edit/editor";
+import { DocumentEditor, type EditResult } from "../edit/editor";
 import { EditError } from "../edit/patch";
 import type { TextRemoval } from "../privacy/report";
 import { marker, readPage, selection } from "./page";
@@ -108,7 +108,15 @@ export function prepareActions(editor:DocumentEditor, allowed:ReadonlyMap<string
   return {plans,edits,additions};
 }
 
-export function execute(editor:DocumentEditor,plan:ReturnType<typeof prepareActions>,similar:boolean) {
+/**
+ * Private to a local host, not a command it can receive through JSON. A
+ * rejected edit writes nothing. Host fonts may be supplied to this detached
+ * editor only. null stops, false retries an exact face, true permits a match.
+ */
+export type SelectionFonts=(editor:DocumentEditor,missing:EditResult,similar:boolean)=>Promise<boolean|null>;
+
+export async function execute(editor:DocumentEditor,plan:ReturnType<typeof prepareActions>,similar:boolean,
+    fonts?:SelectionFonts) {
   const notices:OrdinaryNotice[]=[], removed:TextRemoval[]=[];
   const expected=new Map<number,string>();
   const warn=(page:number,code:OrdinaryNotice["code"],severity:OrdinaryNotice["severity"]="warning")=>{
@@ -121,13 +129,21 @@ export function execute(editor:DocumentEditor,plan:ReturnType<typeof prepareActi
       const view=readPage(editor,page);
       ok(view.text.slice(0,to)===v.slice(0,to),"mismatch");
       const targets=selection(current,view.text,from,to);
-      const r=changePdfSelection(current,{...targets,text},similar);
+      let allowSimilar=similar;
+      let r=changePdfSelection(current,{...targets,text},allowSimilar);
+      for(let i=0;fonts && !r.changed && r.rejected.length && i<12;i++) {
+        const retry=await fonts(editor,r,allowSimilar);
+        if(retry===null)break;
+        allowSimilar=retry;
+        r=changePdfSelection(editor.page(page-1),{...targets,text},allowSimilar);
+      }
       ok(!r.refused,r.refused==="room"?"room":"line");
       ok(r.rejected.length===0,"glyph");
       ok(r.changed,"unchanged");
       if (r.similar?.length) warn(page,"similar");
       else if (r.supplied?.length) warn(page,"supplement","info");
-      if (r.added || r.sent || r.scattered || r.held || r.open) warn(page,"reflow");
+      if (r.added || r.sent || r.scattered || r.held || r.open || r.overlap || r.outside) warn(page,"reflow");
+      if (/[\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/u.test(text)) warn(page,"invisible");
       if (expect.replace(/[\s\u0000-\u001f\u007f-\u009f\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/gu,"")) {
         removed.push({page:page-1,text:expect});
       }

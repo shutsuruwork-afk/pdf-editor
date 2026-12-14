@@ -6,7 +6,7 @@ import { typedText } from "./selection";
 import { copyMath, type MathCopy } from "../math";
 import { rewriteAfterRemoval } from "../privacy";
 import type { Box } from "../text/extract";
-import { execute, prepareActions } from "./batch";
+import { execute, prepareActions, type SelectionFonts } from "./batch";
 import { assertSource,checkShared, openDocument, start, supply } from "./integrity";
 import { pageId, readPage, selection } from "./page";
 import { OrdinaryError, requirePdf as ok, type OrdinaryOperation, type OrdinaryOptions,
@@ -57,7 +57,7 @@ export class OrdinarySession {
   private pending?:Proposal;
   private options:OrdinaryOptions;
   private sequence=0;
-  private capture?:{source:Uint8Array;mark:ChangeMark};
+  private capture?:{source:Uint8Array;mark:ChangeMark;fonts?:SelectionFonts};
   private constructor(initial:Reading,options:OrdinaryOptions) {
     this.current=initial;
     this.options=options;
@@ -84,7 +84,7 @@ export class OrdinarySession {
    * install the proven object changes as one ordinary Undo step, never a
    * second text search against a potentially different live selection.
    */
-  static async selected(editor:DocumentEditor,index:number,from:Position,to:Position,password?:string) {
+  static async selected(editor:DocumentEditor,index:number,from:Position,to:Position,password?:string,fonts?:SelectionFonts) {
     const {doc,revision}=editor;
     const initial=doc.changeMark();
     const same=()=>{
@@ -110,7 +110,7 @@ export class OrdinarySession {
     ok(original===reopened.text && reopened.rows.length===page.lines.length,"mismatch");
     const used=selection(draft.current.editor.page(index),original,a,b);
     ok(used.from.line===from.line && used.from.index===from.index && used.to.line===to.line && used.to.index===to.index,"boundary");
-    draft.capture={source:doc.data,mark:initial};
+    draft.capture={source:doc.data,mark:initial,fonts};
     let attempted=false;
     let prepared:{report:Report;objects:ChangeMark}|undefined;
     return {
@@ -219,7 +219,7 @@ export class OrdinarySession {
       const editor=await start(doc);
       const plan=prepareActions(editor,this.allowed,ops,cfg);
       if(plan.edits) {ok(doc.mayModify,"permission");supply(editor,cfg);}
-      const {notices,removed,expected}=execute(editor,plan,!!cfg.similar);
+      const {notices,removed,expected}=await execute(editor,plan,!!cfg.similar,this.capture?.fonts);
       const pages=[...plan.plans.keys()].sort((a,b)=>a-b);
       checkShared(doc,new Set(pages),this.capture?.mark);
       let bytes:Uint8Array, audit:OrdinaryPreview["audit"];

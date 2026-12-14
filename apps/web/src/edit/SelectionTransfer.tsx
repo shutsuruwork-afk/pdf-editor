@@ -74,7 +74,13 @@ async function proof(p:Candidate,password:string) {
     x=Math.min(i,x);y=Math.min(j,y);r=Math.max(r,i);t=Math.max(t,j);
   }
   if(r<0)throw Error("画面に変化がないので、変更を見送ります。");
-  x=Math.max(x-40,0);y=Math.max(y-24,0);r=Math.min(w,r+41);t=Math.min(h,t+25);
+  // Keep a short phrase readable in context. On a wider page only the area
+  // around the changed pixels needs to be shown; no neighbouring pixels
+  // are sent to a tool.
+  const pad=Math.max(36,Math.ceil((448-(r-x+1))/2));
+  x=Math.max(x-pad,0);y=Math.max(y-26,0);r=Math.min(w,r+pad+1);t=Math.min(h,t+27);
+  if(x<40)x=0;
+  if(w-r<40)r=w;
   function crop(c:HTMLCanvasElement) {
     const out=document.createElement("canvas");
     out.width=r-x;out.height=t-y;
@@ -100,7 +106,7 @@ const warnings:Record<string,string>={
   "review-removal":"同じ文がほかにもあるか、消した文字の残りを確認しきれません。墨消しには使えません。",
   reflow:"行の組み直しで、周りの位置も変わります。",
   similar:"似た書体を使った箇所があります。",
-  invisible:"向きを変える記号を含みます。見た目と文字の順を確認してください。",
+  invisible:"見えない記号を含みます。文字とその順を確認してください。",
 };
 
 type ReviewProps={worker:DocWorker;password:string;anchor:Anchor;close:()=>void};
@@ -109,6 +115,7 @@ function Review({worker,password,anchor,close}:ReviewProps) {
   const current=useRef("");
   const reading=useRef(0);
   const [direct,allow]=useState(false);
+  const [permitLocal,permit]=useState(false);
   const [packet,show]=useState<Packet>();
   const [review,showReview]=useState<{preview:Proof;text:string;target:string;warnings:string[]}>();
   const [raw,setRaw]=useState("");
@@ -147,7 +154,7 @@ function Review({worker,password,anchor,close}:ReviewProps) {
     current.current=request;
     const {selection,revision,text}=anchor;
     void attempt(async()=>{
-      const packet=await send<Packet>({action:"issue",revision,selection,request,password,mode:direct?"apply":"preview"});
+      const packet=await send<Packet>({action:"issue",revision,selection,request,password,permitLocal,mode:direct?"apply":"preview"});
       if(packet.blocks[0].text!==text)throw Error("選択した文字を確認できません。選び直してください。");
       show(packet);
     });
@@ -163,7 +170,6 @@ function Review({worker,password,anchor,close}:ReviewProps) {
       if(!current.current)return;
       const preview=await proof(change,password);
       if(!current.current)return;
-      if(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/u.test(change.text))change.warnings.push("invisible");
       if(!change.manual && !change.warnings.length)return apply(change.target,false);
       showReview({preview,text:change.text,target:change.target,warnings:change.warnings});
       setRaw("");
@@ -190,6 +196,9 @@ function Review({worker,password,anchor,close}:ReviewProps) {
       <p>依頼用のJSONに入れるのは、この文字と受け渡し用の番号だけです。PDFや前後の文は渡しません。自動送信はありません。</p>
       <label className="paper-direct"><input type="checkbox" checked={direct} disabled={busy} onChange={e=>allow(e.target.checked)}/>
         警告がなければ、読み込んだ提案を確認なしで反映</label>
+      {typeof (globalThis as {queryLocalFonts?:unknown}).queryLocalFonts==="function" &&
+        <label className="paper-direct"><input type="checkbox" checked={permitLocal} disabled={busy}
+          onChange={e=>permit(e.target.checked)}/>足りない字は、この端末にある同じ書体も探す</label>}
       <p>この文書の今回だけ。5分間有効です。保存は別です。</p>
       <button type="button" className="paper-main" disabled={busy} onClick={issue}>依頼を用意</button>
     </>}

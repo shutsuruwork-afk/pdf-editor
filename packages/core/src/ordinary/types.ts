@@ -30,7 +30,7 @@ export interface OrdinaryPage {
   id:string; page:number; bounds:Box; text:string; rows:OrdinaryRow[];
 }
 export interface OrdinaryNotice {
-  code:"supplement"|"similar"|"reflow"|"review-removal"|"hidden-cleaned"|"spacing"|"annotation-overlap"|"coverage";
+  code:"invisible"|"supplement"|"similar"|"reflow"|"review-removal"|"hidden-cleaned"|"spacing"|"annotation-overlap"|"coverage";
   severity:"info"|"warning"; page?:number;
 }
 

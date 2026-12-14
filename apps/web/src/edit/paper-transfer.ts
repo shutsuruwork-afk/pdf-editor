@@ -14,7 +14,7 @@ export interface Packet {
   blocks:[{id:"selection";kind:"paragraph";text:string;fragments:[]}];
 }
 export type Command=
-  | {action:"issue";request:string;revision:number;selection:Selection;password:string;mode:Packet["mode"]}
+  | {action:"issue";request:string;revision:number;selection:Selection;password:string;permitLocal:boolean;mode:Packet["mode"]}
   | {action:"prepare";request:string;raw:string}
   | {action:"accept";request:string;target:string;manual:boolean}
   | {action:"cancel";request:string};
@@ -111,7 +111,8 @@ export class PaperTransfer {
           until:performance.now()+300000};
         this.live=key;
         this.timer=setTimeout(()=>this.close(),300000);
-        const binding=await OrdinarySession.selected(session.editor,at.page,...ordered(selection),command.password);
+        const binding=await OrdinarySession.selected(session.editor,at.page,...ordered(selection),command.password,
+          session.selectionFonts(command.permitLocal===true,()=>this.check(key)));
         this.check(key);
         key.binding=binding;
         key.state="issued";

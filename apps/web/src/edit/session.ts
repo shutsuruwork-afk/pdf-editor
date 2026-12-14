@@ -1,7 +1,7 @@
 // 編集の状態：どの行のどこにキャレット（選択）があるか、取り消しの履歴、利用者への知らせ。
 // 文字の書き換えそのもの（どの命令をどう書き直すか・段落をどう組み直すか）は core の DocumentEditor が行う。
 // ここは操作を編集に結ぶだけ。
-import { changePdfSelection, typedText, DocumentEditor, EditError, PLAIN_MARGIN, PageEditor, PdfError, textSpacePath, type EditResult, type EditableLine, type LineLock, type PageText, type PdfDocument, type Position, type ReflowProblem, type SimilarSignature, type Vector } from "@pdf-editor/core";
+import { changePdfSelection, typedText, DocumentEditor, EditError, PLAIN_MARGIN, PageEditor, PdfError, textSpacePath, type EditResult, type SelectionFonts, type EditableLine, type LineLock, type PageText, type PdfDocument, type Position, type ReflowProblem, type SimilarSignature, type Vector } from "@pdf-editor/core";
 import { exactColor } from "./color";
 import { lineKey, lineQuad, lineString, ordered, samePosition } from "./lines";
 import { navDrag, navLine, navMove, navParagraph, navPress, navToEdge, wordEdge, type Nav } from "./navigate";
@@ -716,6 +716,37 @@ export class EditSession {
     this.set({ selection: next ? null : selection, ghost, notice: this.told(result), dirty: true });
   }
 
+  /**
+   * A live proposal uses the same face lookup and parts as direct typing,
+   * but the bytes are supplied only to the disposable draft. Never expose
+   * face names or any part of this lookup to the recipient of the request.
+   */
+  selectionFonts(permitLocal:boolean,here:()=>void):SelectionFonts {
+    const tried=new Set<string>(),loaded=new Set<string>();
+    const permitSimilar=this.similar;
+    return async (draft,result,similar)=>{
+      here();
+      if (!similar) {
+        const names=(result.wantedFonts??[]).filter(name=>!tried.has(name));
+        if (permitLocal && hasLocalFonts() && names.length) {
+          names.forEach(name=>tried.add(name));
+          const added=await this.addLocalFonts(names,draft).catch(()=>0);
+          here();
+          if (added>0) return false;
+        }
+        if (!permitSimilar || !this.similar) return null;
+        draft.setSimilarIndex(similarFonts.fonts as readonly SimilarSignature[]);
+        return true;
+      }
+      if (!permitSimilar || !this.similar) return null;
+      const ids=(result.wantedSimilar??[]).filter(id=>!loaded.has(id));
+      if (!ids.length) return null;
+      const ready=await this.loadSimilar(ids,draft,loaded).catch(()=>false);
+      here();
+      return ready?true:null;
+    };
+  }
+
   /** A selection already composed and reopened on a separate sheet.
    * The normal application undo stack must own exactly one matching step. */
   acceptPaperSelection(before:Selection,install:()=>void):void {
@@ -755,7 +786,7 @@ export class EditSession {
    * パソコンに入っているフォント（Local Font Access。最初の1回はブラウザが許可を求める）のうち、名前が書体の名前と
    * 合うものを読み、字形の取り寄せ元に加える。使えるフォントの数を返す。同じ書体かどうか（版）は、core が確かめる。
    */
-  private async addLocalFonts(names: readonly string[]): Promise<number> {
+  private async addLocalFonts(names: readonly string[], target=this.editor): Promise<number> {
     const query = (globalThis as { queryLocalFonts?: (options?: { postscriptNames?: string[] }) => Promise<LocalFont[]> }).queryLocalFonts;
     if (!query) return 0;
     let fonts = await query.call(globalThis, { postscriptNames: [...names] });
@@ -765,12 +796,12 @@ export class EditSession {
       fonts = (await query.call(globalThis)).filter((f) => [f.postscriptName, f.fullName, f.family].some((n) => wanted.has(normalize(n))));
     }
     let added = 0;
-    for (const f of fonts.slice(0, 16)) added += this.editor.addFontSource(new Uint8Array(await (await f.blob()).arrayBuffer()));
+    for (const f of fonts.slice(0, 16)) added += target.addFontSource(new Uint8Array(await (await f.blob()).arrayBuffer()));
     return added;
   }
 
   /** 同梱の似た書体を読み、編集器に渡す（src/edit/similar-fonts.json の id。配信先の fonts/ 以下）。どれか読めれば true */
-  private async loadSimilar(ids: readonly string[]): Promise<boolean> {
+  private async loadSimilar(ids: readonly string[], target=this.editor, loaded=this.loaded): Promise<boolean> {
     // 書体は土台と部分に分けて配ってある（vite.config.ts）：id は土台、"<id>#<番号>" はその書体の部分（core が頼む）
     const manifest = await this.similarParts();
     let ok = false;
@@ -784,8 +815,8 @@ export class EditSession {
         const res = await fetch(`${import.meta.env.BASE_URL}fonts/${where.dir}/${part === null ? "base" : part}.ttf`);
         if (!res.ok) return;
         const data = new Uint8Array(await res.arrayBuffer());
-        if (part === null ? this.editor.addSimilarFont(id, entry.name, data, where.parts) : this.editor.addSimilarPart(id, part, data)) {
-          this.loaded.add(key);
+        if (part === null ? target.addSimilarFont(id, entry.name, data, where.parts) : target.addSimilarPart(id, part, data)) {
+          loaded.add(key);
           ok = true;
         }
       }),
