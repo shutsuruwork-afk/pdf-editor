@@ -109,3 +109,5 @@ export function rewriteWithAdditions(doc: PdfDocument, requests: readonly PageAd
     doc.restoreChanges(before);
   }
 }
+
+export { createBlankPdf, type PaperSize } from "./blank";

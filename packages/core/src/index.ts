@@ -22,3 +22,4 @@ export { checkSignature, checkSignatures, type SignatureCheck, type SignatureSta
 export * from "./ordinary";
 
 export { createBlankPdf, type PaperSize } from "./paper/blank";
+export { isSigned } from "./signature";
