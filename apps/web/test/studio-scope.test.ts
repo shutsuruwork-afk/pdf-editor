@@ -1,5 +1,5 @@
 import {describe, expect, it} from "vitest";
-import type {AuthorDiff, AuthorLayout, AuthorModel} from "@pdf-editor/core";
+import {proposalRefusal, type AuthorDiff, type AuthorLayout, type AuthorModel} from "@pdf-editor/core";
 import { checkImpact, decodeProposal, envelope, grant, share, type Grant, type Scope } from "../src/studio/grant";
 import type { Candidate, Snapshot } from "../src/studio/protocol";
 
@@ -71,5 +71,33 @@ describe("an explicit, bounded, one-turn request",()=>{
     expect(()=>batch(g,{...op,after:"other"})).toThrow();
     expect(()=>impact(g,{inserted:["body"]})).not.toThrow();
     expect(()=>impact({...g,scope:{kind:"area",box:{...box,height:30}}},{inserted:["body"]})).toThrow();
+  });
+  it("applies no change the local bridge would refuse (one rule in core)",()=>{
+    // The tab is the side that writes to the document. It used to let these through.
+    const doc=lease({kind:"document"});
+    for (const op of [
+      {op:"update",id:"photo",fields:{alt:"別の説明"}},
+      {op:"update",id:"photo",fields:{label:"x"}},
+      {op:"replace",id:"photo",find:"a",with:"b"},
+      {op:"replace",find:"南口",with:"北口"},
+    ]) expect(()=>batch(doc,op),JSON.stringify(op)).toThrow();
+    const cases:[Scope,unknown][]=[];
+    const ops=[
+      {op:"update",id:"body",fields:{text:"x"}}, {op:"update",id:"body",fields:{style:"big"}},
+      {op:"update",id:"photo",fields:{alt:"x"}}, {op:"remove",id:"other"}, {op:"remove",id:"body"},
+      {op:"replace",id:"body",find:"南口",with:"北口"}, {op:"replace",find:"南口",with:"北口"},
+      {op:"insert",after:"body",block:{kind:"paragraph",text:"x"}},
+      {op:"insert",after:"body",block:{kind:"contents"}},
+      {op:"insert",block:{kind:"paragraph",text:"x",at:{page:1,x:36,y:80,width:200}}},
+      {op:"insert",block:{kind:"paragraph",text:"x",at:{page:1,x:36,y:139,width:200},height:5}},
+      {op:"move",id:"body",after:"other"}, {op:"style",name:"body",fields:{size:12}},
+    ];
+    for (const scope of [{kind:"document"},selection,{kind:"area",box}] as Scope[]) for (const op of ops) cases.push([scope,op]);
+    for (const [scope,op] of cases) {
+      const g=lease(scope);
+      const bridge=proposalRefusal([op],scope as never,share(s,scope).blocks);
+      if (bridge) expect(()=>batch(g,op),JSON.stringify([scope,op])).toThrow();
+      else expect(batch(g,op).ops,JSON.stringify([scope,op])).toEqual([op]);
+    }
   });
 });

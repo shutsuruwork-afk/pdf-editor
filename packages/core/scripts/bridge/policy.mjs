@@ -1,7 +1,7 @@
 // pdf-editor.proposal/1 is deliberately smaller than an AuthorModel. Never
 // forward an unfiltered model, fields, Alt text, labels, image keys or PDF data.
 import { requireThat as ok, exact, record, own, hex, id, Problem } from "./guard.mjs";
-import { initialize, edited } from "./core.mjs";
+import { initialize, edited, proposalRefusal } from "./core.mjs";
 
 export const schema="pdf-editor.proposal/1";
 const kinds=["heading","paragraph","list","table","equation","shape","image","break","contents"];
@@ -76,47 +76,12 @@ export function visible(model,layout,selected) {
   });
 }
 
+// The same rule the editing tab applies before it writes to the document
+// (src/authoring/proposal.ts). Do not add a check here alone: add it there.
 export function restrict(ops,scope,blocks) {
-  ok(Array.isArray(ops) && ops.length>=1 && ops.length<=100 && Buffer.byteLength(JSON.stringify(ops))<=1024*1024,"limit");
-  const parts=new Map(blocks.map(b=>[b.id,b]));
-  const selected=scope.kind==="selection";
-  if (scope.kind==="range") {
-    ok(ops.length===1,"scope");
-    const a=ops[0];
-    exact(a,"op id find with","op id find with");
-    ok(a.op==="replace" && a.id===scope.id && a.find===blocks[0].text && typeof a.with==="string"
-       && a.with.length<=8192 && !control.test(a.with),"scope");
-    return;
-  }
-  for (const [operation,a] of ops.entries()) {
-    const permitted=v=>ok(v,"scope",{operation});
-    permitted(record(a));
-    if (scope.kind==="area") {
-      const {box:b}=scope;
-      permitted(a.op==="insert" && !own(a,"after") && record(a.block?.at));
-      const {page,x,y,width}=a.block.at;
-      permitted(page===b.page && [x,y,width].every(Number.isFinite) && x>=b.x && y>=b.y &&
-        width>0 && x+width<=b.x+b.width+1e-7 && y<b.y+b.height &&
-        (a.block.height===undefined || (Number.isFinite(a.block.height) && y+a.block.height<=b.y+b.height+1e-7)));
-    }
-    if (a.op==="replace") permitted(parts.has(a.id) && !["shape","image"].includes(parts.get(a.id)?.kind));
-    if (scope.kind!=="document") {
-      permitted(a.block?.kind!=="contents");
-      if (a.op==="update") permitted(!own(a.fields??{},"style") && !own(a.fields??{},"depth"));
-      if (a.op==="insert") permitted(!own(a.block??{},"style"));
-    }
-    if (selected) {
-      permitted(["update","remove","cell","rows","replace","move","insert"].includes(a.op));
-      if (a.op!=="insert") permitted(parts.has(a.id));
-      if (a.op==="move" || a.op==="insert") permitted(parts.has(a.after));
-      permitted(!record(a.fields) || !own(a.fields,"at"));
-      permitted(!record(a.block) || !own(a.block,"at"));
-    }
-    if (a.op==="insert") permitted(record(a.block) && a.block.kind!=="image" && !own(a.block,"asset"));
-    if (a.op==="update") permitted(record(a.fields) && !own(a.fields,"asset"));
-    // A local client cannot silently change hidden accessibility text.
-    if (a.op==="update") permitted(!own(a.fields,"alt") && !own(a.fields,"label"));
-  }
+  const refused=proposalRefusal(ops,scope,blocks);
+  if (refused) throw new Problem(refused.code,
+    Number.isInteger(refused.operation) ? {operation:refused.operation} : {});
 }
 
 // For UI-only grants the server has no PDF, private model, font or offset.

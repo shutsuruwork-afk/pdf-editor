@@ -1,5 +1,6 @@
-import type {
-  AuthorBatch, AuthorBox, AuthorOperation, NamedBlock,
+import {
+  proposalLimits, proposalRefusal,
+  type AuthorBatch, type AuthorBox, type AuthorOperation, type NamedBlock,
 } from "@pdf-editor/core";
 import { problem, type Candidate, type Snapshot } from "./protocol";
 
@@ -86,51 +87,30 @@ function inside(frame: AuthorBox, box: AuthorBox) {
   return frame.page === box.page && frame.x >= box.x - 0.001 && frame.y >= box.y - 0.001 &&
     frame.x + frame.width <= box.x + box.width + 0.001 && frame.y + frame.height <= box.y + box.height + 0.001;
 }
-function allowedImageChange(op: AuthorOperation) {
-  // Even old, deleted assets retained only for undo must remain inaccessible.
-  if (op.op === "insert" && (!op.block || op.block.kind === "image")) return false;
-  if (op.op === "update" && (!isRecord(op.fields) || "asset" in op.fields)) return false;
-  return true;
-}
 export function decodeProposal(s: Snapshot, g: Grant, packet: unknown): AuthorBatch {
   valid(g,s);
   if (!isRecord(packet) || Object.keys(packet).some(k => !["schema","request","base","ops"].includes(k)) ||
       ("schema" in packet && packet.schema !== schema) || packet.request !== g.request || packet.base !== g.base) {
     throw problem("依頼番号か文書の版が合いません。", "stale", "この画面から渡した最新の依頼に対する提案を使ってください。");
   }
-  if (!Array.isArray(packet.ops) || !packet.ops.length || packet.ops.length > 100 || packet.ops.some(o => !isRecord(o))) {
+  if (!Array.isArray(packet.ops) || !packet.ops.length || packet.ops.length > proposalLimits.operations) {
     throw problem("提案には1〜100件の操作が必要です。", "operations");
   }
-  if (new TextEncoder().encode(JSON.stringify(packet)).length > 1_048_576) {
+  if (new TextEncoder().encode(JSON.stringify(packet)).length > proposalLimits.bytes) {
     throw problem("提案が大きすぎます。", "limit", "1 MiB 以内に分けてください。");
   }
+  // The same rule the local bridge applies (core authoring/proposal.ts).
+  // The tab is the side that writes to the document: never be looser here.
   const {scope} = g;
+  const parts = share(s, scope).blocks;
+  const refused = proposalRefusal(packet.ops, scope, parts);
+  if (refused?.code === "limit") throw problem("提案が大きすぎます。", "limit", "1 MiB 以内に分けてください。");
+  if (refused) return reject();
   const ops = structuredClone(packet.ops) as AuthorOperation[];
   if (scope.kind === "range") {
-    const { b, selected } = ranged(s,scope);
-    const op = ops[0];
-    if (ops.length !== 1 || !op || op.op !== "replace" || op.id !== b.id || op.find !== selected ||
-        typeof op.with !== "string" || Object.keys(op).some(k => !["op","id","find","with"].includes(k))) return reject();
+    const op = ops[0] as Extract<AuthorOperation,{op:"replace"}>;
+    const { b } = ranged(s,scope);
     return { base:g.base, ops:[{ op:"update", id:b.id, fields:{text:b.text.slice(0,scope.from)+op.with+b.text.slice(scope.to)} }] };
-  }
-  const allowed = new Set(scope.kind === "selection" ? scope.ids : []);
-  for (const op of ops) {
-    if (!allowedImageChange(op)) return reject();
-    if (scope.kind === "document") continue;
-    if (scope.kind === "area") {
-      if (op.op !== "insert" || op.after !== undefined || !op.block.at || !inside({...op.block.at,height:0},scope.box)) return reject();
-      continue;
-    }
-    if (op.op === "insert" || op.op === "move") {
-      if (!op.after || !allowed.has(op.after)) return reject();
-      if (op.op === "insert") {
-        if ("at" in op.block) return reject();
-        continue;
-      }
-    }
-    if (!["update","remove","move","replace","cell","rows"].includes(op.op) ||
-        !("id" in op) || !op.id || !allowed.has(op.id)) return reject();
-    if (op.op === "update" && "at" in op.fields) return reject();
   }
   return {base:g.base, ops};
 }
