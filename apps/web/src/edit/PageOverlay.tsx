@@ -380,10 +380,10 @@ export function PageOverlay({ session, page, geometry }: Props) {
           }}
           onCut={(ev) => {
             ev.preventDefault();
-            const text = session.selectedText();
-            if (!text) return;
-            ev.clipboardData.setData("text/plain", text);
-            session.remove(1);
+            const copied = session.selectedForCut();
+            if (!copied) return;
+            ev.clipboardData.setData("text/plain", copied.text);
+            session.cutCopied(copied);
           }}
           onPaste={(ev) => {
             ev.preventDefault();

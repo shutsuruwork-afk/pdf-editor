@@ -3,6 +3,7 @@
 // （画面を固まらせない：docs/decisions.md 2026-12-07）。
 import type { PaperFrame, CaretPalette, EditableLine, PageViewData, RemovalAudit } from "@pdf-editor/core";
 import type { SnapshotUpdate } from "./snapshot-update";
+import type { CutSource } from "./session";
 
 /** 保存と同じ書き直しで描く版。書き直す途中に xref の復旧が必要になれば
  * 開いた直後のページ木と同じとは限らず、寸法は全紙を測り直す。 */
@@ -48,7 +49,7 @@ export type SessionCall =
   | { readonly method: "moveLine"; readonly args: [step: 1 | -1, extend: boolean] }
   | { readonly method: "selectParagraph"; readonly args: [] }
   | { readonly method: "insert"; readonly args: [text: string] }
-  | { readonly method: "remove"; readonly args: [step: 1 | -1, unit: "element" | "word"] }
+  | { readonly method: "remove"; readonly args: [step: 1 | -1, unit: "element" | "word", copied?: CutSource] }
   | { readonly method: "undo"; readonly args: [] }
   | { readonly method: "redo"; readonly args: [] }
   | { readonly method: "saved"; readonly args: [revision: number, downloadStarted?: boolean] }

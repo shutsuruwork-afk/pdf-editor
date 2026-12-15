@@ -8,7 +8,7 @@ import { navDrag, navLine, navMove, navParagraph, navPress, navToEdge, type Nav 
 import { unpackSnapshot } from "./snapshot-update";
 import { predictTyping, standIn, type Prediction } from "./predict";
 import type { DisplayBytes, DocInfo, FromWorker, LocalFontInfo, PreparedSave, SentView, SessionCall, ToWorker } from "./protocol";
-import type { Snapshot } from "./session";
+import type { CutSource, Snapshot } from "./session";
 
 /**
  * ページの写し：行・段落と、映しで描く行の字（描くのに要るものだけ）。行は、ページの字の番号を持たない
@@ -559,6 +559,16 @@ export class SessionClient {
     this.prediction = null;
     this.snapshot = this.real;
     this.changed();
+  }
+
+  selectedForCut(): CutSource | null {
+    const { selection, revision } = this.snapshot;
+    const text = this.selectedText();
+    return selection && text ? { selection, revision, text } : null;
+  }
+
+  cutCopied(copied: CutSource): void {
+    this.call({ method: "remove", args: [1, "element", copied] });
   }
 
   remove(step: 1 | -1, unit: "element" | "word" = "element"): void {

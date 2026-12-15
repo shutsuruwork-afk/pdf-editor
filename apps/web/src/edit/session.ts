@@ -28,6 +28,13 @@ export interface Selection {
   readonly focus: Position;
 }
 
+/** 切り取りで既にコピーした位置と文字。違う版や別の選択を消さないために使う。 */
+export interface CutSource {
+  readonly revision: number;
+  readonly selection: Selection;
+  readonly text: string;
+}
+
 /** 字のない所のキャレット（字のない行は文書に書けないので、行のモデルにはない。点で描く） */
 export interface Ghost {
   readonly page: number;
@@ -499,8 +506,15 @@ export class EditSession {
    * 選択を消す。選択がなければ、キャレットの前（step が -1）・後ろ（1）の字（unit が word なら語）を消す。行の端では
    * 行の切れ目を、段落の端では段落の切れ目を消す（隣の段落とつながる）
    */
-  remove(step: 1 | -1, unit: "element" | "word" = "element"): void {
+  remove(step: 1 | -1, unit: "element" | "word" = "element", copied?: CutSource): void {
     if (this.snapshot.readOnly) return this.set({notice:this.say(this.snapshot.readOnly.message)});
+    const sel = this.snapshot.selection;
+    if (copied && (this.snapshot.revision !== copied.revision || !sel || sel.page !== copied.selection.page ||
+        !same(sel.anchor, copied.selection.anchor) || !same(sel.focus, copied.selection.focus) ||
+        !copied.text || this.selectedText() !== copied.text)) {
+      this.notify("選択が変わったため、コピーのみ行い、切り取りませんでした。");
+      return;
+    }
     const pending = this.pending;
     if (pending) {
       // 空の段落で後退：空の段落を1つ減らす。なくなれば、キャレットは最後の字の終わりへ戻る
@@ -508,7 +522,6 @@ export class EditSession {
       if (pending.open <= 1) return this.show(caretAt(pending.page, pending.anchor));
       return this.apply(pending.page, { from: pending.anchor, to: pending.anchor, text: "\n".repeat(pending.open - 1) }, null);
     }
-    const sel = this.snapshot.selection;
     const line = sel && this.page(sel.page)?.lines[sel.focus.line];
     if (!sel || !line) return;
     const [from, to] = ordered(sel);
