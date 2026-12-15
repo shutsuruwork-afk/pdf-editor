@@ -380,7 +380,10 @@ const PageSlot = memo(function PageSlot({ windowOfPages, slot, number, scale, ac
         overlay?.(number - 1, {
           toView: [t[0]! * scale, t[1]! * scale, t[2]! * scale, t[3]! * scale, t[4]! * scale, t[5]! * scale],
           rendered, withPaper, cssWidth,
-          canvas: () => (holder.current?.firstElementChild instanceof HTMLCanvasElement ? holder.current.firstElementChild : null),
+          canvas: () => {
+            const canvas = holder.current?.firstElementChild;
+            return canvas instanceof HTMLCanvasElement && !lost.has(canvas) ? canvas : null;
+          },
         })}
     </div>
   );
