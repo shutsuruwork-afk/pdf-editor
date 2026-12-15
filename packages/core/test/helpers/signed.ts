@@ -98,3 +98,42 @@ export function signedPdf(o: SignedOptions = {}): Uint8Array {
   all.set(enc(hex), contentsAt + 1);
   return all;
 }
+
+/**
+ * できている PDF（xref が表のもの。暗号化されていてもよい）に、増分更新で署名を1つ足す。範囲はファイルの全体。
+ * 足すオブジェクトには /Contents のほかに文字列を置かないので、暗号化された文書にもそのまま足せる
+ * （署名辞書の /Contents は暗号化されない：§7.6.2）。
+ */
+export function signAppended(base: Uint8Array, make: (covered: Uint8Array) => Uint8Array = (c) => cms(sha256(c))): Uint8Array {
+  const text = Array.from(base, (b) => String.fromCharCode(b)).join("");
+  const end = /trailer\s*<<(.*)>>\s*startxref\s+(\d+)\s*%%EOF\s*$/s.exec(text);
+  if (!end) throw new Error("signAppended: xref が表の PDF だけ");
+  const size = Number(/\/Size (\d+)/.exec(end[1]!)![1]), root = Number(/\/Root (\d+) 0 R/.exec(end[1]!)![1]);
+  const catalog = new RegExp(`(?:^|\\s)${root} 0 obj\\s*<<(.*?)>>\\s*endobj`, "s").exec(text)![1]!;
+  const field = size, sig = size + 1;
+  let out = text.endsWith("\n") ? text : text + "\n";
+  const offsets: number[] = [];
+  for (const [num, body] of [
+    [root, `<<${catalog} /AcroForm << /Fields [${field} 0 R] /SigFlags 3 >> >>`],
+    [field, `<< /FT /Sig /Subtype /Widget /Rect [0 0 0 0] /V ${sig} 0 R >>`],
+  ] as const) {
+    offsets.push(out.length);
+    out += `${num} 0 obj\n${body}\nendobj\n`;
+  }
+  offsets.push(out.length);
+  const blank = "[0000000000 0000000000 0000000000 0000000000]";
+  out += `${sig} 0 obj\n<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached /ByteRange ${blank} /Contents <`;
+  const contentsAt = out.length - 1; // "<" の位置
+  const from = contentsAt + 2 + SLOT * 2;
+  out += `${"0".repeat(SLOT * 2)}> >>\nendobj\n`;
+  const xrefAt = out.length;
+  const row = (v: number) => `${String(v).padStart(10, "0")} 00000 n \n`;
+  out += `xref\n${root} 1\n${row(offsets[0]!)}${field} 2\n${row(offsets[1]!)}${row(offsets[2]!)}` +
+    `trailer\n<<${end[1]!.replace(/\/Size \d+/, `/Size ${size + 2}`)} /Prev ${end[2]} >>\nstartxref\n${xrefAt}\n%%EOF\n`;
+  const filled = `[${[0, contentsAt, from, out.length - from].map((v) => String(v).padStart(10, "0")).join(" ")}]`;
+  const at = out.lastIndexOf(blank);
+  const all = enc(out.slice(0, at) + filled + out.slice(at + blank.length));
+  const hex = Array.from(make(concat([all.subarray(0, contentsAt), all.subarray(from)])), (b) => b.toString(16).padStart(2, "0")).join("");
+  all.set(enc(hex), contentsAt + 1);
+  return all;
+}

@@ -9,7 +9,7 @@ import { describe, expect, it } from "vitest";
 import { PdfDocument, checkSignatures } from "../src";
 import { sha1 } from "../src/crypto/sha1";
 import { enc } from "./helpers/build";
-import { cms, octet, sha256, signedPdf as build, timestamp } from "./helpers/signed";
+import { cms, octet, sha256, signAppended, signedPdf as build, timestamp } from "./helpers/signed";
 
 const signedPdf = (make: (c: Uint8Array) => Uint8Array, sigType?: string) => build({ make, ...(sigType ? { sigType } : {}) });
 const states = (pdf: Uint8Array) => checkSignatures(PdfDocument.load(pdf)).map((c) => c.state);
@@ -47,6 +47,26 @@ describe("checkSignatures", () => {
     expect(states(signedPdf((c) => cms(new Uint8Array(28), "2.16.840.1.101.3.4.2.4")))).toEqual(["unchecked"]);
     // 生の RSA 署名（要約値を見るには署名者の鍵の計算が要る）
     expect(states(signedPdf(() => octet(new Uint8Array(128)), "/Type /Sig /SubFilter /adbe.x509.rsa_sha1"))).toEqual(["unchecked"]);
+  });
+  it("reads the value from the bytes the range leaves out, as the hex string it is", () => {
+    // 16進文字列の中の空白は読み飛ばす（§7.3.4.3）：範囲の間を1つの16進文字列が埋めていれば、署名の値として読む
+    const pdf = signedPdf((c) => cms(sha256(c)));
+    const close = new TextDecoder("latin1").decode(pdf).indexOf("00> >>\nendobj") + 2;
+    pdf.set(enc("\n "), close - 2);
+    expect(states(pdf)).toEqual(["intact"]);
+    // 範囲の間が、1つの16進文字列でない
+    pdf.set(enc("><"), close - 2);
+    expect(states(pdf)).toEqual(["broken"]);
+  });
+  // 暗号化された文書でも、署名辞書の /Contents は暗号化されない（§7.6.2）。qpdf で暗号化した文書に署名を足して確かめる
+  // （前は、ほかの文字列と一緒に復号した値を見て、AES では書き換えられた（broken）、RC4 では確かめられないと答えた）
+  it.each(["rc4-128.pdf", "aes-128.pdf", "aes-256.pdf"])("checks a signature in an encrypted document: %s", (name) => {
+    const pdf = signAppended(new Uint8Array(readFileSync(new URL(`./fixtures/${name}`, import.meta.url))));
+    const doc = PdfDocument.load(pdf);
+    expect(doc.isEncrypted && !doc.needsPassword).toBe(true);
+    expect(checkSignatures(doc)).toEqual([{ state: "intact", timestamp: false }]);
+    pdf[20] = pdf[20]! ^ 1;
+    expect(states(pdf)).toEqual(["broken"]);
   });
   it("matches a known SHA-1", () => {
     expect(Buffer.from(sha1(enc("abc"))).toString("hex")).toBe("a9993e364706816aba3e25717850c26c9cd0d89d");

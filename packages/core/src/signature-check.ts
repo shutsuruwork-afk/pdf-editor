@@ -4,6 +4,7 @@
 // 確かめないこと：署名した人の証明書が信用できるか、署名そのもの（署名者の鍵による計算）が正しいか。なので、わざと
 // 要約値ごと作り替えた偽物は見抜けない。見抜くのは、署名を知らずに中身を変えたこと。
 import type { PdfDocument } from "./document";
+import { Lexer } from "./lexer";
 import { PdfDict, PdfName, PdfString, PdfStream, type PdfObject } from "./objects";
 import { sha1 } from "./crypto/sha1";
 import { sha256, sha384, sha512 } from "./crypto/sha2";
@@ -147,12 +148,17 @@ export function checkSignature(doc: PdfDocument, sig: PdfDict): SignatureCheck {
   const [start, len1, from, len2] = values as [number, number, number, number];
   // 範囲はファイルの頭から始まり、/Contents の値（<16進>）だけを除く
   if (start !== 0 || len1 >= from || from + len2 > data.length) return result("broken");
-  if (data[len1] !== 0x3c || data[from - 1] !== 0x3e || from - len1 - 2 !== contents.bytes.length * 2) return result("broken");
-  if (doc.isEncrypted) return result("unchecked");
+  // 署名の値は、範囲が除いた所のバイト列から読む（1つの16進文字列で、ちょうど範囲の間を埋める）。暗号化された文書でも
+  // 署名辞書の /Contents は暗号化されない（§7.6.2）ので、辞書から読んだ値（ほかの文字列と一緒に復号されている）は使わない
+  const gap = new Lexer(data, len1);
+  const value = data[len1] === 0x3c && data[len1 + 1] !== 0x3c ? gap.next() : null;
+  if (value?.type !== "string" || !value.hex || gap.pos !== from || data[from - 1] !== 0x3e) return result("broken");
+  // 除いた所は、この辞書の /Contents の値（暗号化された文書では、辞書の値が復号されているので比べられない）
+  if (!doc.isEncrypted && !equal(value.bytes, contents.bytes)) return result("broken");
   // 生の RSA 署名：要約値は署名者の鍵の計算の中にしかない
   if (subFilter === "adbe.x509.rsa_sha1") return result("unchecked");
   let want: ReturnType<typeof expected>;
-  try { want = expected(contents.bytes, subFilter); }
+  try { want = expected(value.bytes, subFilter); }
   catch { return result("broken"); }
   if (!want) return result("unchecked");
   const covered = new Uint8Array(len1 + len2);
