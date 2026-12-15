@@ -426,7 +426,8 @@ function Workspace({ worker, info, password, name, source, onDirty, onBack, onCh
   const wide = useWide();
   const [onScreen, setOnScreen] = useState<ShownDocument | null>(null);
   const page = useCurrentPage(pages.length, onScreen);
-  const jump=useCallback((n:number,target?:PageBox)=>onScreen?.jump(n,target),[onScreen]);
+  const jumpOnPaper=onScreen?.jump;
+  const jump=useCallback((n:number,target?:PageBox)=>jumpOnPaper?.(n,target),[jumpOnPaper]);
   const go=useCallback((n:number)=>{
     jump(n);
     if(!wide)closePages();
@@ -520,7 +521,7 @@ function Workspace({ worker, info, password, name, source, onDirty, onBack, onCh
         {(!wide&&panel)&&<button type="button" className="desk-scrim" tabIndex={-1} aria-label="パネルを閉じる"
           onClick={panel==="pages"?closePages:closeSearch}/>}
         {(wide||panel==="pages")&&pages.length>0&&<PageRail doc={onScreen} current={page} onGo={go}
-          busy={echoing||!!snap.selection||onScreen?.revision!==snap.revision}/>}
+          busy={onScreen?.revision!==snap.revision}/>}
         <PaperSearch pageCount={pages.length} jump={jump} ready={!!session&&!!onScreen}
           worker={worker} revision={snap.revision} wide={wide} open={panel==="search"} close={closeSearch}
           onLight={setLight} replace={doReplace} select={selectFound}/>

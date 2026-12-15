@@ -1,10 +1,12 @@
 // The paper and the rail share one reader and the same displayed revision.
 // Reuse the paper canvas when possible; only offscreen thumbnails need rendering.
-import { memo,useCallback,useEffect,useLayoutEffect,useRef,useState } from "react";
+import { memo,useCallback,useEffect,useLayoutEffect,useMemo,useRef,useState } from "react";
 import type { ShownDocument } from "../view/PdfView";
 
 const WIDTH=104;
-const IDLE_DELAY=850;
+// Drawing an off-screen extra copy must never compete with a burst of typing.
+// On-screen pages are already pixels: copy once the very same revision is ready.
+const IDLE_DELAY=350;
 const EMPTY:ShownDocument["pages"]=[];
 
 type RailProps={
@@ -45,7 +47,7 @@ export const PageRail=memo(function PageRail({doc,current,onGo,busy=false}:RailP
     if(!el||!doc||busy||near.size===0)return;
     const revision=String(doc.revision);
     let stopped=false,cancel=()=>{},timer=0,idle=0;
-    const draw=async()=>{
+    const draw=async(copyOnly=false)=>{
       let waitingForPaper=false;
       for(const n of near){
         if(stopped)return;
@@ -53,11 +55,12 @@ export const PageRail=memo(function PageRail({doc,current,onGo,busy=false}:RailP
         const info=doc.pages[n];
         if(!target||!info||target.dataset.thumbRevision===revision)continue;
         const paper=doc.paper(n);
-        const canvas=paper?.querySelector("canvas");
-        if(canvas&&canvas.width>0&&paper?.dataset.renderedRevision===revision){
+        const canvas=paper?.querySelector<HTMLCanvasElement>('[role="img"] > canvas');
+        if(canvas&&canvas.width>0&&canvas.dataset.paperRevision===revision&&paper?.dataset.renderedRevision===revision){
           if(copy(canvas,target)){target.dataset.thumbRevision=revision;delete target.dataset.thumbError;}
           continue;
         }
+        if(copyOnly)continue;
         if(info.index===null){target.dataset.thumbError="true";delete target.dataset.thumbRevision;continue;}
         const r=paper?.getBoundingClientRect();
         // Don't compete with a visible page that is still being painted.
@@ -92,9 +95,10 @@ export const PageRail=memo(function PageRail({doc,current,onGo,busy=false}:RailP
       if(typeof requestIdleCallback==="function")idle=requestIdleCallback(()=>void draw(),{timeout:600});
       else void draw();
     };
+    const quick=window.setTimeout(()=>void draw(true),50);
     timer=window.setTimeout(start,IDLE_DELAY);
     return ()=>{
-      stopped=true;clearTimeout(timer);
+      stopped=true;clearTimeout(timer);clearTimeout(quick);
       if(idle&&typeof cancelIdleCallback==="function")cancelIdleCallback(idle);
       cancel();
     };
@@ -104,11 +108,13 @@ export const PageRail=memo(function PageRail({doc,current,onGo,busy=false}:RailP
     setFocus(n);
     (rail.current?.children[n] as HTMLElement|undefined)?.focus();
   },[]);
+  const shown=doc?.revision??null;
+  const buttons=useMemo(()=>pages.map((p,i)=><PageButton key={i} index={i} count={pages.length} width={p.width} height={p.height}
+    current={i===current} tabbable={i===(focus??current)} revision={near.has(i)?shown:null}
+    onGo={onGo} focusAt={focusAt}/>),[pages,current,focus,near,shown,onGo,focusAt]);
   return <nav className="page-rail" ref={rail} aria-label="ページ一覧"
     onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget))setFocus(null);}}>
-    {pages.map((p,i)=><PageButton key={i} index={i} count={pages.length} width={p.width} height={p.height}
-      current={i===current} tabbable={i===(focus??current)} revision={near.has(i)?doc!.revision:null}
-      onGo={onGo} focusAt={focusAt}/>)}
+    {buttons}
   </nav>;
 });
 
@@ -148,21 +154,22 @@ function copy(from:HTMLCanvasElement,to:HTMLCanvasElement){
 /** 今読んでいるページ（0 から）：画面の上から 3 分の 1 の高さにあるページ */
 export function useCurrentPage(count: number, doc: ShownDocument | null): number {
   const [current, setCurrent] = useState(0);
+  const paper=doc?.paper;
   useEffect(() => {
-    if (!doc || count === 0) return;
+    if (!paper || count === 0) return;
     let frame = 0;
     const measure = () => {
       frame = 0;
       // Jump and current-page detection use the same ordered paper slots.
       // Avoid a document-wide selector scan on each scroll frame.
-      if (!doc.paper(0)) return;
+      if (!paper(0)) return;
       const line = window.innerHeight / 3;
       // ページは上から順に並ぶ：線より上で始まる最後のページ
       let lo = 0;
       let hi = count - 1;
       while (lo < hi) {
         const mid = (lo + hi + 1) >> 1;
-        const slot = doc.paper(mid);
+        const slot = paper(mid);
         if (!slot) return;
         if (slot.getBoundingClientRect().top <= line) lo = mid;
         else hi = mid - 1;
@@ -180,7 +187,7 @@ export function useCurrentPage(count: number, doc: ShownDocument | null): number
       window.removeEventListener("scroll", schedule);
       window.removeEventListener("resize", schedule);
     };
-  }, [count, doc]);
+  }, [count, paper, doc?.pages]);
   return current;
 }
 

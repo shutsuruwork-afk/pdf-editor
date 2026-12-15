@@ -4,7 +4,7 @@
 // 同じ文書の新しい版（編集のあと）は、裏で読み込んで描き終えてから、ページごとに差し替える（画面を消さない）。
 // 新しい版は、直しているページ（focus）を先に描き、見えているほかのページは、その後に描く（pdf.js は1ページずつ描く：
 // 大きな文書で、直したページが、隣のページの描き直しを待っていた）。
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Opened, Reader } from "./pdfjs";
 import { papers, type Layout, type PaperSource, type Slot, type ViewPage } from "./papers";
 export type { ViewPage } from "./papers";
@@ -90,6 +90,33 @@ class FirstDrawn {
 /** 直しているページを待つ長さの上限（ms）：描けないまま止まっても、ほかのページは描く */
 const FOCUS_WAIT = 1500;
 
+// All placeholders keep their place and physical size. One visibility list
+// watches the book; only nearby paper and the active input observe revisions.
+type Edition = { pdfjs: PdfJs; book: PaperSource; revision: number; overlay: PdfViewProps["overlay"] };
+const CurrentEdition = createContext<Edition | null>(null);
+const Dormant = createContext<Edition | null>(null);
+
+class PaperWindow {
+  private readonly watchers = new Map<Element, (visible: boolean) => void>();
+  private observer?: IntersectionObserver;
+
+  watch(element: Element, update: (visible: boolean) => void) {
+    this.observer ??= new IntersectionObserver(entries => {
+      for (const e of entries) this.watchers.get(e.target)?.(e.isIntersecting);
+    }, { rootMargin: "100% 0px" });
+    this.watchers.set(element, update);
+    this.observer.observe(element);
+    return () => {
+      this.watchers.delete(element);
+      this.observer?.unobserve(element);
+      if (!this.watchers.size) {
+        this.observer?.disconnect();
+        this.observer = undefined;
+      }
+    };
+  }
+}
+
 // Independent editor overlays subscribe to caret changes without rebuilding the paper.
 export const PdfView = memo(function PdfView({ data, password, pages, source, revision = 0, overlay, focus = null, onDocument, zoom="auto" }: PdfViewProps) {
   const [state, setState] = useState<State>({ status: "loading" });
@@ -153,7 +180,8 @@ export const PdfView = memo(function PdfView({ data, password, pages, source, re
   }, [current]);
 
   const ready = state.status === "ready" && state.scope === scope ? state : null;
-  const widest=ready?.book.slots.reduce((max,s)=>Math.max(max,s.width),0)??0;
+  const slots = ready?.book.slots;
+  const widest = useMemo(() => slots?.reduce((max, s) => Math.max(max, s.width), 0) ?? 0, [slots]);
   const scale=typeof zoom==="number"?MAX_SCALE*zoom:widest?Math.min(zoom==="width"?MAX_SCALE*2.5:MAX_SCALE,width/widest):0;
   const shownLayout=useRef({ready,scale});
   shownLayout.current={ready,scale};
@@ -180,15 +208,19 @@ export const PdfView = memo(function PdfView({ data, password, pages, source, re
     return () => ro.disconnect();
   }, []);
 
+  const windowOfPages = useMemo(() => new PaperWindow(), []);
+  const edition = useMemo<Edition | null>(() => ready && {
+    pdfjs: ready.pdfjs, book: ready.book, revision: ready.revision, overlay,
+  }, [ready, overlay]);
+  const frames = useMemo(() => scale > 0 && slots?.map((slot, i) => (
+    <PageSlot key={i} slot={slot} number={i + 1} scale={scale} active={focus === i} focus={focused}
+      first={first.current} windowOfPages={windowOfPages} />
+  )), [slots, scale, focus, windowOfPages]);
+
   let body: React.ReactNode = null;
   if (state.status === "loading" || (state.status === "ready" && state.scope !== scope)) body = <p>表示を準備しています…</p>;
   else if (state.status === "error") body = <p role="alert">ページを表示できませんでした：{state.message}</p>;
-  else if (width > 0 && state.book.slots.length > 0) {
-    // All pages use one physical scale; page ratios survive zoom and rotation.
-    body = state.book.slots.map((slot, i) => (
-      <PageSlot key={i} pdfjs={state.pdfjs} book={state.book} slot={slot} number={i + 1} scale={scale} revision={state.revision} overlay={overlay} active={focus===i} focus={focused} first={first.current} />
-    ));
-  }
+  else if (width > 0) body = <CurrentEdition.Provider value={edition}>{frames}</CurrentEdition.Provider>;
   return (
     <div ref={box} style={{ display: "flex", flexDirection: "column", alignItems: "safe center", gap: GAP }}>
       {body}
@@ -197,13 +229,10 @@ export const PdfView = memo(function PdfView({ data, password, pages, source, re
 });
 
 interface PageSlotProps {
-  pdfjs: PdfJs;
-  book: PaperSource;
+  windowOfPages: PaperWindow;
   slot: Slot;
   number: number;
   scale: number;
-  revision: number;
-  overlay: PdfViewProps["overlay"];
   /** 直しているページ（0 から） */
   focus: { readonly current: number | null };
   /** Keep the active input mounted outside the visible window. */
@@ -211,9 +240,11 @@ interface PageSlotProps {
   first: FirstDrawn;
 }
 
-const PageSlot = memo(function PageSlot({ pdfjs, book, slot, number, scale, revision, overlay, active, focus, first }: PageSlotProps) {
+const PageSlot = memo(function PageSlot({ windowOfPages, slot, number, scale, active, focus, first }: PageSlotProps) {
   const holder = useRef<HTMLDivElement>(null);
   const [near, setNear] = useState(false);
+  const edition = useContext(near || active ? CurrentEdition : Dormant);
+  const pdfjs = edition?.pdfjs, book = edition?.book, revision = edition?.revision, overlay = edition?.overlay;
   const [status, setStatus] = useState<"pending" | "rendered" | "error">("pending");
   /** 今見えている画の版 */
   const [rendered, setRendered] = useState<number | null>(null);
@@ -223,23 +254,18 @@ const PageSlot = memo(function PageSlot({ pdfjs, book, slot, number, scale, revi
   const cssHeight = slot.height * scale;
   const { index } = slot;
 
-  useEffect(() => {
-    // 画面の上下1画面分までに入ったら描き、出たら捨てる
-    const io = new IntersectionObserver(([e]) => setNear(e!.isIntersecting), { rootMargin: "100% 0px" });
-    io.observe(holder.current!);
-    return () => io.disconnect();
-  }, []);
+  useEffect(() => windowOfPages.watch(holder.current!, setNear), [windowOfPages]);
 
   useEffect(() => {
     const el = holder.current!;
     const focused = focus.current === number - 1;
-    if (!near || index === null) {
-      el.replaceChildren();
+    if (!near || index === null || !book || !pdfjs || revision === undefined) {
+      if (el.firstChild) el.replaceChildren();
       drawn.current = null;
       setStatus("pending");
       setRendered(null);
       // 直しているページが見えていなければ、ほかのページは待たない
-      if (focused) first.done(revision);
+      if (focused && revision !== undefined) first.done(revision);
       return;
     }
     let stopped = false;
@@ -271,6 +297,7 @@ const PageSlot = memo(function PageSlot({ pdfjs, book, slot, number, scale, revi
         await task.promise;
         if (stopped) return;
         performance.measure("page-render", { start: started, end: performance.now() });
+        canvas.dataset.paperRevision = String(revision);
         el.replaceChildren(canvas);
         drawn.current = { book, scale };
         setStatus("rendered");
