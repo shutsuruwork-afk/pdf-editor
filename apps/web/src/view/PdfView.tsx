@@ -1,3 +1,4 @@
+import type { FirstReader } from "./first-reader";
 // ページの表示。文書のページ木の順（core が読んだもの）に並べ、各ページを pdf.js で描く。
 // 描くのは保存したバイト列（見えているもの＝保存されるもの）。見えているあたりのページだけを描き、
 // 離れたページの画素は捨てる（ページ数が多くてもメモリが増え続けないように）。
@@ -47,6 +48,7 @@ type State =
 
 export interface PdfViewProps {
   data: Uint8Array;
+  firstReader?: FirstReader;
   password: string;
   pages: readonly ViewPage[];
   /** どの文書か。同じ source のまま data が変わったら、前の画を残したまま差し替える */
@@ -95,7 +97,7 @@ class FirstDrawn {
 /** 直しているページを待つ長さの上限（ms）：描けないまま止まっても、ほかのページは描く */
 const FOCUS_WAIT = 1500;
 
-export function PdfView({ data, password, pages, source, revision = 0, overlay, focus = null, onDocument }: PdfViewProps) {
+export function PdfView({ data, firstReader, password, pages, source, revision = 0, overlay, focus = null, onDocument }: PdfViewProps) {
   const [state, setState] = useState<State>({ status: "loading" });
   const first = useRef(new FirstDrawn());
   // 直しているページは、描き方を決めるときに読む（変わっただけでは、描き直さない）
@@ -126,7 +128,10 @@ export function PdfView({ data, password, pages, source, revision = 0, overlay, 
     (async () => {
       const pdfjs = await import("./pdfjs");
       if (cancelled) return;
-      if (source !== undefined) scope.reader ??= new pdfjs.Reader(() => setRetry((n) => n + 1));
+      if (source !== undefined) {
+        const restart = () => setRetry((n) => n + 1);
+        scope.reader ??= firstReader?.take(restart) ?? new pdfjs.Reader(restart);
+      }
       opened = (scope.reader ?? pdfjs).open(data, password);
       const o = opened;
       const { pdf, slots } = await timedAsync("pdfjs-open", async () => {
@@ -144,7 +149,7 @@ export function PdfView({ data, password, pages, source, revision = 0, overlay, 
       // 画面に出したものは、次の版に差し替わってから片づける（下の effect）
       if (shown.current !== opened) void opened?.destroy();
     };
-  }, [data, password, pages, source, revision, scope, retry]);
+  }, [data, firstReader, password, pages, source, revision, scope, retry]);
 
   useEffect(() => {
     if (!current) return;

@@ -1,3 +1,4 @@
+import { Opening } from "./opening";
 import { useMathCopy } from "./math/useMathCopy";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Entrance, StudioDoor } from "./studio/Door";
@@ -41,6 +42,8 @@ export function App() {
   }, []);
 
   const input = useRef<HTMLInputElement>(null);
+  const opening = useMemo(() => new Opening(), []);
+  useEffect(() => () => opening.cancel(), [opening]);
   const source = useRef<Source>(null);
   /** 今の文書の worker（別のファイルを開いたら止める） */
   const current = useRef<DocWorker | null>(null);
@@ -50,20 +53,27 @@ export function App() {
     if (dirty.current && !window.confirm("保存していない変更があります。変更を捨てて、別のファイルを開きますか？")) return;
     // ファイルはブラウザ内だけで読む。外部には送らない。
     const ticket = ++request.current;
+    // この試行が所有する空のワーカーを先に受け取り、ファイルを読む間に起動できるようにする。
     let data: Uint8Array;
-    try { data = new Uint8Array(await f.arrayBuffer()); }
-    catch {
+    let worker: DocWorker | undefined;
+    try {
+      worker = opening.take();
+      data = new Uint8Array(await f.arrayBuffer());
+    } catch {
+      worker?.terminate();
       if (ticket===request.current) window.alert("ファイルを読めませんでした。もう一度選んでください。");
       return;
     }
-    if (ticket!==request.current) return;
+    if (ticket!==request.current) {
+      worker.terminate();
+      return;
+    }
     dirty.current = false;
     source.current = handle;
     setPassword("");
     setWrongPassword(false);
     setOpened(null);
     current.current?.terminate();
-    const worker = new DocWorker();
     inputs.current.set(worker, f);
     if (reroute !== undefined) plain.current.add(worker);
     setRerouted(reroute ?? null);
@@ -72,8 +82,10 @@ export function App() {
       const info = await worker.load(data);
       if (ticket!==request.current) return;
       setFile({ name: f.name, size: f.size, info, worker });
-      if (!info.needsPassword && !info.securityError) setOpened({ worker, info, password: "", id: ++opens, source: handle });
+      if (info.securityError) worker.firstReader?.close();
+      else if (!info.needsPassword) setOpened({ worker, info, password: "", id: ++opens, source: handle });
     } catch (err) {
+      worker.firstReader?.close();
       if (ticket!==request.current) return;
       // 読めない文書（core の PdfError。worker が答えた理由）
       setFile({ name: f.name, size: f.size, error: err instanceof Error ? err.message : String(err) });
@@ -83,19 +95,24 @@ export function App() {
   /** ファイルを選ぶ：できれば、保存でそのファイルに上書きできる形で */
   async function choose() {
     if (!canPickFile()) {
+      opening.prepare(input.current);
       input.current?.click();
       return;
     }
     const prev = request.current;
-    const picked = await pickFile();
-    if (picked && request.current===prev) await load(picked.file, picked.handle);
+    const release = opening.prepare();
+    try {
+      const picked = await pickFile();
+      if (picked && request.current===prev) await load(picked.file, picked.handle);
+    } finally { release(); }
   }
 
   function onChange(e: React.ChangeEvent<HTMLInputElement>) {
     const f = e.target.files?.[0];
     // 同じファイルを選び直しても、もう一度 change が起きるように
     e.target.value = "";
-    if (f) void load(f, null);
+    if (f) void load(f, null).finally(opening.release);
+    else opening.cancel();
   }
 
   async function onUnlock(e: React.FormEvent) {
@@ -124,6 +141,7 @@ export function App() {
     refused={studio ? undefined : refused}
     onClose={() => { request.current++; current.current?.terminate(); current.current=null; setStudio(null); setOpened(null); setFile(null); }} />;
   if (!file) return <Entrance start={next => {
+    opening.cancel();
     request.current++;
     current.current?.terminate();
     current.current=null;
@@ -135,6 +153,7 @@ export function App() {
   function back() {
     if (dirty.current && !window.confirm("保存していない変更があります。変更を捨てて、最初の画面へ戻りますか？")) return;
     dirty.current = false;
+    opening.cancel();
     request.current++;
     current.current?.terminate();
     current.current = null;
@@ -226,6 +245,7 @@ async function render(worker: DocWorker): Promise<View> {
   try {
     return await worker.render();
   } catch (err) {
+    worker.firstReader.close();
     // 書き出せない文書（カタログがないなど）は、描くものもない
     return { error: err instanceof Error ? err.message : String(err) };
   }
@@ -479,7 +499,7 @@ function Workspace({ worker, info, password, name, source, rerouted, onDirty, on
           {!view ? null : "error" in view ? (
             <p role="alert">この文書は書き出せないため、表示できません：{view.error}</p>
           ) : (
-            <PdfView data={view.data} password={password} pages={pages} source={worker} revision={view.revision} overlay={session ? overlay : undefined}
+            <PdfView data={view.data} firstReader={worker.firstReader} password={password} pages={pages} source={worker} revision={view.revision} overlay={session ? overlay : undefined}
               focus={snap.selection?.page ?? null} onDocument={setOnScreen} />
           )}
         </main>

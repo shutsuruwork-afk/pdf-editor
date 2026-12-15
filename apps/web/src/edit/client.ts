@@ -1,3 +1,4 @@
+import { FirstReader } from "../view/first-reader";
 // 画面の流れの、文書と編集の窓口。文書は worker（worker.ts）が持ち、ここは操作を送り、編集の状態（Snapshot）と
 // ページの写し（PageView）を受け取って、画面に渡す。点から行を探す・選んだ文字列を写すなど、すぐ答えの要るものは、
 // 写しで答える（core の同じ関数。答えは worker と変わらない）。
@@ -99,9 +100,10 @@ export class OutlineStore {
   }
 }
 
+export const editWorker = () => new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });
+
 /** 文書を持つ worker との行き来：問いに答えを結ぶ・計測の印を写す・パソコンのフォントの問い合わせに答える */
 export class DocWorker {
-  private readonly worker = new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });
   private next = 0;
   private readonly replies = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
   /** 編集の状態・ページの写し・打つ字の見本を受け取る（SessionClient） */
@@ -109,7 +111,7 @@ export class DocWorker {
   /** パソコンのフォント（問い合わせで見つかったもの。worker が中身を取り寄せる） */
   private localFonts: { blob(): Promise<Blob> }[] = [];
 
-  constructor() {
+  constructor(private readonly worker = editWorker(), readonly firstReader = new FirstReader()) {
     this.worker.onmessage = (e: MessageEvent<FromWorker>) => this.receive(e.data);
     // worker の中の思わぬ誤りは、画面の流れの誤りとして見せる（黙って止まらない）
     this.worker.onerror = (e) => {
@@ -133,12 +135,22 @@ export class DocWorker {
   }
 
   terminate(): void {
+    this.firstReader.close();
     this.worker.terminate();
+    for (const { reject } of this.replies.values()) reject(new Error("文書が変わりました。"));
+    this.replies.clear();
   }
 
-  load(data: Uint8Array): Promise<DocInfo> {
+  async load(data: Uint8Array): Promise<DocInfo> {
     const localFonts = typeof (globalThis as { queryLocalFonts?: unknown }).queryLocalFonts === "function";
-    return this.ask((id) => ({ type: "load", id, data, localFonts }), [data.buffer]);
+    try {
+      const info = await this.ask<DocInfo>((id) => ({ type: "load", id, data, localFonts }), [data.buffer]);
+      if (info.needsPassword || info.securityError) this.firstReader.close();
+      return info;
+    } catch (err) {
+      this.firstReader.close();
+      throw err;
+    }
   }
 
   unlock(password: string): Promise<{ ok: boolean; info: DocInfo }> {
