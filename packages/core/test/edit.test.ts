@@ -1097,6 +1097,11 @@ describe("typing a character a Type 1 font lacks", () => {
     const other = open(content, { ...fontObjects(10, "ABCDEF", ["A", "B"]), ...fontObjects(11, "GHIJKL", ["A", "Ccedilla"], { A: rect(10, 0, 601, 700) }) }, resources);
     expect(type(other)).toMatchObject({ changed: false, rejected: ["Ç"] });
   });
+
+  it("names the Type 1 font it lacks a glyph in (the screen looks for it on the computer, then asks the similar typefaces)", () => {
+    const e = open("BT /F1 12 Tf 100 700 Td (AB) Tj ET", fontObjects(10, "ABCDEF", ["A", "B"]), "<< /Font << /F1 10 0 R >> >>");
+    expect(type(e)).toMatchObject({ changed: false, rejected: ["Ç"], wantedFonts: ["Test"] });
+  });
 });
 
 describe("typing a character whose glyph the font's program already has", () => {

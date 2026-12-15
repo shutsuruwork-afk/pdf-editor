@@ -1248,8 +1248,9 @@ export class PageEditor {
       }
     }
     if (plan.rejected.length > 0) {
-      // 足せる書体（TrueType か CFF の輪郭を埋め込んだもの）の名前：画面がパソコンのフォントを探す手がかり
-      const wanted = [...plan.missing.keys()].filter((f) => f.trueType || f.cff).map((f) => familyOf(f.name));
+      // 足せる書体（TrueType・CFF・Type 1 の輪郭を埋め込んだもの）の名前：画面がパソコンのフォントを探す手がかりで、
+      // なければ似た書体を頼む手がかり（Type 1 を落としていたので、画面は Type 1 の書体に似た書体で字を足さなかった）
+      const wanted = [...plan.missing.keys()].filter((f) => f.trueType || f.cff || f.type1).map((f) => familyOf(f.name));
       if (wanted.length > 0) return { changed: false, rejected: plan.rejected, caret: PageEditor.point(line, plan.caret.position, line.baseline), index: plan.caret.index, wantedFonts: [...new Set(wanted)] };
     }
     const caret = PageEditor.point(line, plan.caret.position, line.baseline);
@@ -1380,7 +1381,7 @@ export class PageEditor {
       if (editor.wantedSimilarFonts.length > 0) return { changed: false, rejected: plan.rejected, caret: here, index: from.index, position: from, wantedSimilar: editor.wantedSimilarFonts };
     }
     if (plan.rejected.length > 0) {
-      const wanted = [...plan.missing.keys()].filter((f) => f.trueType || f.cff).map((f) => familyOf(f.name));
+      const wanted = [...plan.missing.keys()].filter((f) => f.trueType || f.cff || f.type1).map((f) => familyOf(f.name));
       return { changed: false, rejected: plan.rejected, caret: here, index: from.index, position: from, ...(wanted.length > 0 ? { wantedFonts: [...new Set(wanted)] } : {}) };
     }
     const crowded = noRoom();
