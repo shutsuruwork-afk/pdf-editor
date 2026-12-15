@@ -761,7 +761,7 @@ export function flowBelow(
   const near = 0.05 * size;
   const touchesSpan = (a: Span, b: Span) => a.s0 <= b.s1 + near && a.s1 >= b.s0 - near && a.t0 <= b.t1 + near && a.t1 >= b.t0 - near;
   const partsOf = (x: Thing): readonly Span[] => x.parts ?? [x];
-  const touches = (a: Thing, b: Thing) => partsOf(a).some((p) => partsOf(b).some((q) => touchesSpan(p, q)));
+  const touches = (a: Thing, b: Thing) => !a.parts && !b.parts ? touchesSpan(a, b) : partsOf(a).some((p) => partsOf(b).some((q) => touchesSpan(p, q)));
   /**
    * 上の端と下の端のそろった箱（太さのある図形・画像どうし）：同じ行の欄（欄ごとに描いた地の色・枠）。間が空いて
    * いても、1つの行：片方だけを動かす・伸ばすと、行がちぎれる
@@ -1050,6 +1050,23 @@ export function flowBelow(
     const unit = new Set<Thing>([o]);
     const grown: [number, number] = [Math.min(hull[0], o.s0), Math.max(hull[1], o.s1)];
     let [u0, u1] = [o.t0, o.t1];
+    const members = [o];
+    let hasParts = !!o.parts;
+    const connected = (x: Thing) => {
+      // つながるには、範囲が触れ合うか、箱の上下がそろう必要がある。
+      // どちらもありえないときだけ、1つずつの照合を省く。伸ばす辺は
+      // 本体の範囲をはみ出しうる（parts）。この場合は範囲で省かない。
+      if (!hasParts && !x.parts) {
+        if ((u0 > x.t1 + near && u0 - x.t1 > near) || (u1 < x.t0 - near && x.t1 - u1 > near)) return false;
+        if (!boxed(x) && (grown[0] > x.s1 + near || grown[1] < x.s0 - near)) return false;
+      }
+      // 上、左の順に見ているため、直近のものが隣にいることが多い。
+      for (let i = members.length - 1; i >= 0; i--) {
+        const u = members[i]!;
+        if (drawn(u) && (touches(u, x) || levelBoxes(u, x))) return true;
+      }
+      return false;
+    };
     for (let more = true; more; ) {
       more = false;
       for (const x of around) {
@@ -1059,17 +1076,18 @@ export function flowBelow(
         // 読まれた欄の横にある、など）
         const mate =
           !within && x.kind === "text" && x.t0 >= cut - tol &&
-          [...unit].some((u) => ((x.first !== null && u.heads.some((h) => level(h, x.first!))) || (u.first !== null && x.heads.some((h) => level(u.first!, h)))) && row(u, x, unit));
+          members.some((u) => ((x.first !== null && u.heads.some((h) => level(h, x.first!))) || (u.first !== null && x.heads.some((h) => level(u.first!, h)))) && row(u, x, unit));
         // つながった図形：まとまりの図形・画像に触れている図形・画像。列の外にあっても、切れ目の上から続いていても
-        const joined = !within && !mate && drawn(x) && [...unit].some((u) => drawn(u) && (touches(u, x) || levelBoxes(u, x)));
+        const joined = !within && !mate && drawn(x) && connected(x);
         if (!within && !mate && !joined) continue;
         unit.add(x);
+        members.push(x);
+        if (x.parts) hasParts = true;
         [grown[0], grown[1]] = [Math.min(grown[0], x.s0), Math.max(grown[1], x.s1)];
         [u0, u1] = [Math.min(u0, x.t0), Math.max(u1, x.t1)];
         more = true;
       }
     }
-    const members = [...unit];
     // 広げる先の、まとまりの外のもの：どれも、まとまりより上で終わっている（縦に重なれば、まとまりに入っている）
     const reaches = (x: Span) => (grown[0] < hull[0] - tol && overlapsRange(x, grown[0], hull[0])) || (grown[1] > hull[1] + tol && overlapsRange(x, hull[1], grown[1]));
     const fresh = [...beside, ...skipped].filter((x) => x.ink && !unit.has(x) && !apart.has(x) && reaches(x));
