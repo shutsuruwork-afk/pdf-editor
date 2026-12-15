@@ -145,7 +145,8 @@ interface Glyph {
   readonly y: Vector;
   /** 横書き用の書体の字は、縦に積んでも行になる（直立した縦書き） */
   readonly vertical: boolean;
-  readonly corners: readonly Vector[];
+  /** 字の枠の4隅を座標の並びで持つ（x, y の順）。どの射影でも同じ4点を使う。 */
+  readonly corners: readonly number[];
   /** 一度の推定の中で、断片・欄の境目・行が同じ向きへの射影を使う。鏡に映したときは捨てる。 */
   axis: Vector | null;
   range: [number, number] | null;
@@ -212,15 +213,20 @@ function glyphOf(c: TextChar, index: number): Glyph | null {
   if (!m.every(Number.isFinite)) return null;
   // 字の大きさ：字の枠の高さ（Type 3 のほかは、字の大きさ 1 がそのまま高さ。Type 3 は書体の上下の範囲から）
   const tall = c.font.vertical ? 1 : c.font.ascent - c.font.descent;
-  const yl = Math.hypot(m[2], m[3]);
+  const yl = m[2] === 0 ? Math.abs(m[3]) : Math.hypot(m[2], m[3]);
   const size = yl * tall;
-  const xl = Math.hypot(m[0], m[1]);
+  const xl = m[1] === 0 ? Math.abs(m[0]) : Math.hypot(m[0], m[1]);
   if (!(size > 1e-6) || !(xl > 1e-6)) return null;
   const w = Math.max(0, c.glyph.width * (c.font.fontMatrix[0] ?? 0.001));
   // 字の枠（文字空間）：横書きは原点から送り幅・書体の下端から上端（ふつうはベースラインの下 0.2 から上 0.8）。
   // 縦書きは原点（上の中央）から下へ送りの分
   const [x0, x1, y0, y1] = c.font.vertical ? [-w / 2, w / 2, Math.min(0, (c.glyph.vertical?.w1 ?? -1000) / 1000), 0] : [0, w, c.font.descent, c.font.ascent];
-  const corners = [corner(m, x0, y0), corner(m, x1, y0), corner(m, x0, y1), corner(m, x1, y1)];
+  const corners = [
+    x0 * m[0] + y0 * m[2] + m[4], x0 * m[1] + y0 * m[3] + m[5],
+    x1 * m[0] + y0 * m[2] + m[4], x1 * m[1] + y0 * m[3] + m[5],
+    x0 * m[0] + y1 * m[2] + m[4], x0 * m[1] + y1 * m[3] + m[5],
+    x1 * m[0] + y1 * m[2] + m[4], x1 * m[1] + y1 * m[3] + m[5],
+  ];
   const cx = (x0 + x1) / 2;
   const cy = (y0 + y1) / 2;
   return {
@@ -247,8 +253,8 @@ function extent(g: Glyph, d: Vector): [number, number] {
   if (g.axis === d) return g.range!;
   let lo = Infinity;
   let hi = -Infinity;
-  for (const p of g.corners) {
-    const v = dot(p, d);
+  for (let k = 0; k < g.corners.length; k += 2) {
+    const v = g.corners[k]! * d[0] + g.corners[k + 1]! * d[1];
     if (v < lo) lo = v;
     if (v > hi) hi = v;
   }
@@ -1804,7 +1810,9 @@ function reflect(rtl: ReadonlyMap<Glyph, Vector>): Glyph[] {
         const t = 2 * dot(p, d);
         return [p[0] - t * d[0], p[1] - t * d[1]];
       };
-      out.push({ ...g, order: orders[k]!, corners: g.corners.map(flip), axis: null, range: null, center: flip(g.center) });
+      const corners: number[] = [];
+      for (let i = 0; i < g.corners.length; i += 2) corners.push(...flip([g.corners[i]!, g.corners[i + 1]!]));
+      out.push({ ...g, order: orders[k]!, corners, axis: null, range: null, center: flip(g.center) });
     });
     run = [];
     last = null;
