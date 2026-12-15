@@ -278,7 +278,12 @@ function Workspace({ worker, info, password, name, source, onDirty, onBack, onCh
 
   // 最初の版は編集の準備を待たずに開く。以降は確定した編集の知らせから直接、描き直す。
   const [error, setError] = useState<string | null>(null);
-  const feed = useMemo(() => new PaperFeed(setError), [worker]);
+  const [onScreen, setOnScreen] = useState<ShownDocument | null>(null);
+  const feed = useMemo(() => new PaperFeed(failure => {
+    // 表示できない版で、古い縮小図や検索の移動先を使い続けない。
+    if (failure !== null) setOnScreen(null);
+    setError(failure);
+  }), [worker]);
   useEffect(() => {
     let stopped = false;
     void render(worker).then(result => { if (!stopped) feed.accept(result, 0); });
@@ -394,7 +399,6 @@ function Workspace({ worker, info, password, name, source, onDirty, onBack, onCh
 
   // 左のページ一覧と、今読んでいるページ
   const wide = useWide();
-  const [onScreen, setOnScreen] = useState<ShownDocument | null>(null);
   const page = useCurrentPage(pages.length, onScreen);
   const jumpOnPaper=onScreen?.jump;
   const jump=useCallback((n:number,target?:PageBox)=>jumpOnPaper?.(n,target),[jumpOnPaper]);
