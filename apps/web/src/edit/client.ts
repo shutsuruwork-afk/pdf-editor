@@ -183,7 +183,7 @@ export class DocWorker {
   }
 
   /** 描く・保存するバイト列（前の版を残さない書き直し）と、その版 */
-  render(): Promise<{ data: Uint8Array; revision: number }> {
+  render(): Promise<{ data: Uint8Array; revision: number; writeMs: number }> {
     return this.ask((id) => ({ type: "render", id }));
   }
 

@@ -153,7 +153,14 @@ export function PageOverlay({ session, page, geometry }: Props) {
   const caretKey = caret ? `${caret.top[0].toFixed(1)},${caret.top[1].toFixed(1)},${caret.bottom[1].toFixed(1)}` : "";
   useEffect(() => {
     if (!caretKey || dragging.current || !focused) return;
-    input.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    // A burst can move the caret several times in one frame. Place only
+    // the final one, before painting that frame, without synchronous
+    // reflow in each input event.
+    const frame = requestAnimationFrame(() => {
+      if (!dragging.current && document.activeElement === input.current)
+        input.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    });
+    return () => cancelAnimationFrame(frame);
   }, [caretKey, focused]);
 
   const box = (l: EditableLine, from: number, to: number): string => {

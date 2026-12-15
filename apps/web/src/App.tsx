@@ -230,7 +230,7 @@ const IDLE: Snapshot = { revision: 0, selection: null, ghost: null, notice: null
 const noSubscription = () => () => {};
 const idle = () => IDLE;
 
-type View = { data: Uint8Array; revision: number } | { error: string };
+type View = { data: Uint8Array; revision: number; writeMs?: number } | { error: string };
 
 /** 画面に描くバイト列：保存と同じ、前の版を残さない書き直し（見えているもの＝保存されるもの）。worker が書き出す */
 async function render(worker: DocWorker): Promise<View> {
@@ -285,6 +285,9 @@ function Workspace({ worker, info, password, name, source, onDirty, onBack, onCh
   const show = useCallback((v: View) => {
     const revision = "error" in v ? 0 : v.revision;
     if (revision < shown.current) return;
+    // A queued input, font lookup or a busy UI is not the cost of writing
+    // the PDF. Only the worker measures that operation, including at open.
+    if ("writeMs" in v && v.writeMs !== undefined) cost.current = v.writeMs;
     shown.current = revision;
     setLatest(v);
   }, []);
@@ -304,11 +307,7 @@ function Workspace({ worker, info, password, name, source, onDirty, onBack, onCh
     const delay = pace.current.delay(snap.revision, performance.now(), echoing, ready ? 0 : cost.current);
     const update = () => {
       if (ready) return show(ready);
-      const started = performance.now();
-      void render(worker).then((v) => {
-        cost.current = performance.now() - started;
-        show(v);
-      });
+      void render(worker).then(show);
     };
     if (!delay) return update();
     const timer = setTimeout(update, delay);

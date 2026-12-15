@@ -11,6 +11,12 @@ test("only a real series of edits coalesces, never the first isolated edit", () 
   expect(p.delay(4, 500, true, 2)).toBe(0);
 });
 
+test("one edit in a medium document does not inherit an idle wait from a slow round trip", () => {
+  const p = new RedrawPace();
+  expect(p.delay(1, 150, true, 24)).toBe(0);
+  expect(p.delay(2, 184, true, 24)).toBeGreaterThan(0);
+});
+
 test("a slow rewrite does not starve typing; failure to draw is never debounced", () => {
   const p = new RedrawPace();
   expect(p.delay(1, 100, true, 430)).toBeGreaterThanOrEqual(430);

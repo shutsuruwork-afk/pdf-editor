@@ -120,6 +120,7 @@ function viewOf(index: number): PageViewData | null {
 }
 
 /** キャレット（選択が1点）で打つ字の見本（画面が、打った字を先に映すのに使う）と、それを作った編集器・キャレット */
+let pendingPalette: number | undefined;
 let lastPalette: { editor: object; line: number; index: number; palette: CaretPalette | null } | null = null;
 function paletteOf(snapshot: ReturnType<EditSession["getSnapshot"]>): ReturnType<typeof caretPalette> {
   const sel = snapshot.selection;
@@ -188,7 +189,17 @@ function publish(): void {
   const display = displayOf(snapshot.revision);
   post({ type: "snapshot", ...packSnapshot(snapshot, lastPosted), views: out, stale, seq, display }, display ? [display.buffer] : []);
   lastPosted = snapshot;
-  post({ type: "palette", seq, palette: paletteOf(snapshot) });
+  // A palette is a hint for a later key, never the edit itself. In a
+  // burst, let queued commands consume the current state before preparing
+  // another hint. Never consume outlines until we are sending the answer.
+  if (pendingPalette !== undefined) scope.clearTimeout(pendingPalette);
+  pendingPalette = undefined;
+  const sendPalette = () => {
+    pendingPalette = undefined;
+    if (session?.getSnapshot() === snapshot) post({ type: "palette", seq, palette: paletteOf(snapshot) });
+  };
+  if (snapshot.echo && snapshot.selection) pendingPalette = scope.setTimeout(sendPalette, 0);
+  else sendPalette();
 }
 
 // パソコンのフォント（Local Font Access）は画面の流れにしかない：画面に問い合わせる形を、ここの queryLocalFonts に置く
@@ -408,8 +419,10 @@ scope.onmessage = (event: MessageEvent<ToWorker>) => {
     }
     case "render": {
       try {
+        const started = performance.now();
         const data = rewrite();
-        reply(m.id, { data, revision: session?.getSnapshot().revision ?? 0 }, [data.buffer]);
+        const writeMs = performance.now() - started;
+        reply(m.id, { data, writeMs, revision: session?.getSnapshot().revision ?? 0 }, [data.buffer]);
       } catch (e) {
         // 書き出せない文書（カタログがないなど）は、描くものもない
         if (!(e instanceof PdfError)) throw e;

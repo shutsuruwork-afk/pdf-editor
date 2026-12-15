@@ -9,9 +9,9 @@ export class RedrawPace {
     const burst = last?.revision === revision ? last.burst : !!last && now - last.at < 120;
     if (last?.revision !== revision) this.previous = { revision, at: now, burst };
     if (!echoing) return 0; // no reliable early picture, or Undo/Redo
-    // A rewrite that itself exceeds a frame should not occupy the editing
-    // worker at the next keystroke. Preserve the longer quiet period there.
-    if (writeCost > 16) return Math.max(350, writeCost);
+    // A long rewrite must not occupy the editing worker at the next
+    // keystroke. Preserve a longer quiet period only for such documents.
+    if (writeCost > 50) return Math.max(350, writeCost);
     return burst ? 120 : 0;
   }
 }
