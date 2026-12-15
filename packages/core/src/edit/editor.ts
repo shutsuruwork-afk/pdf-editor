@@ -394,6 +394,19 @@ export interface SimilarUse {
   readonly accentOnly?: boolean;
 }
 
+interface ExtractedPage {
+  readonly text: PageText;
+  readonly layout: TextLayout;
+}
+
+/** 文書のある版で確かめた、ページの抽出結果。覚えた読み方、隙間、編集器自体は含めない。 */
+interface ReadAtMark {
+  readonly mark: ChangeMark;
+  readonly index: number;
+  readonly page: PdfDict;
+  readonly read: ExtractedPage;
+}
+
 /** 文書を編集する。ページごとの PageEditor を作り、取り消しの履歴を持つ */
 export class DocumentEditor {
   extractor: TextExtractor;
@@ -445,7 +458,10 @@ export class DocumentEditor {
    * ときは、読み直さない（1つの編集で、ページの編集器は3回作り直す：書き戻しの確かめ・読み方を覚えた後・隙間を
    * 覚えた後。内容の解析と字の抽出が、その時間の大半）
    */
-  private readonly extracted = new Map<number, { readonly text: PageText; readonly layout: TextLayout }>();
+  private readonly extracted = new Map<number, ExtractedPage>();
+  /** 直前の一手の反対側の読み。続けて打った字をまとめるまでは、その前の一手の始まりも残す。 */
+  private previousRead: ReadAtMark | undefined;
+  private groupRead: ReadAtMark | undefined;
   /**
    * 行の終わりの、まだ文書に書けていない隙間（空白の字のない書体で、行の終わりに打った空白など）。
    * char はその行の最後の字（ページの chars の添字）。文書が次に変わるまで覚えていて、その行の要素として見せる。
@@ -503,7 +519,7 @@ export class DocumentEditor {
   }
 
   /** ページ（0 から）の字と、推定した行・段落。文書が変わるまで同じものを返す */
-  read(index: number, page: PdfDict, bounds: readonly [number, number, number, number]): { readonly text: PageText; readonly layout: TextLayout } {
+  read(index: number, page: PdfDict, bounds: readonly [number, number, number, number]): ExtractedPage {
     let e = this.extracted.get(index);
     if (!e) {
       const text = this.extractor.page(page);
@@ -529,10 +545,39 @@ export class DocumentEditor {
     return this.undone.length > 0;
   }
 
+  /**
+   * 取り消しの前後で、版の印（番号ではなくオブジェクトそのもの）とページが一致したときだけ、読んだ字と行を戻す。
+   * 新しい書き戻しの検証には使わない。フォントを読み直す場合は、同じ版でも字の参照先が変わるので捨てる。
+   * 履歴の長さとともにメモリが増えないよう、直近の編集ページに限り、極端に大きなページは普通に読み直す。
+   */
+  private remember(index: number | undefined): ReadAtMark | undefined {
+    if (index === undefined || this.doc.recovered) return;
+    const page = this.pages[index]?.dict;
+    const read = this.extracted.get(index);
+    if (!page || !read || !read.text.complete) return;
+    const { chars, runs, shapes, images, executions, clips } = read.text;
+    if (chars.length + runs.length + shapes.length + images.length + executions.length + clips.length > 32_768) return;
+    let coordinates = 0;
+    for (const s of shapes) if ((coordinates += s.lines.length) > 262_144) return;
+    return { index, mark: this.mark, page, read };
+  }
+
+  private restorePage(step: Step, leaving: ReadAtMark | undefined): void {
+    this.refresh(step.changes);
+    const target = this.previousRead;
+    this.groupRead = undefined;
+    this.previousRead = step.changes.some((c) => c.font) ? undefined : leaving;
+    if (target && target.mark === this.mark && target.page === this.pages[target.index]?.dict && !this.doc.recovered) {
+      this.extracted.set(target.index, target.read);
+      this.pageCodes.set(target.index, target.read.text.chars);
+    }
+  }
+
   /** 直前の編集を取り消す。取り消すものがなければ false */
   undo(): boolean {
     const step = this.done.pop();
     if (!step) return false;
+    const leaving = this.remember(step.text?.page);
     this.unwritten = null;
     this.pageCodes.clear();
     const changes = step.changes;
@@ -540,7 +585,7 @@ export class DocumentEditor {
     this.restoreMark(step.marks.before);
     for (let i = step.reading.length - 1; i >= 0; i--) this.readings.set(step.reading[i]!.page, step.reading[i]!.before);
     this.undone.push(step);
-    this.refresh(changes);
+    this.restorePage(step, leaving);
     return true;
   }
 
@@ -548,6 +593,7 @@ export class DocumentEditor {
   redo(): boolean {
     const step = this.undone.pop();
     if (!step) return false;
+    const leaving = this.remember(step.text?.page);
     this.unwritten = null;
     this.pageCodes.clear();
     const changes = step.changes;
@@ -555,12 +601,22 @@ export class DocumentEditor {
     this.restoreMark(step.marks.after);
     for (const r of step.reading) this.readings.set(r.page, r.after);
     this.done.push(step);
-    this.refresh(changes);
+    this.restorePage(step, leaving);
     return true;
   }
 
   /** オブジェクトを置き換える（まだ履歴には入れない） */
   apply(changes: readonly Change[]): void {
+    const first = changes[0];
+    this.groupRead = this.previousRead;
+    this.previousRead = undefined;
+    if (first && !first.font) {
+      for (const index of this.extracted.keys()) {
+        if (this.pages[index]?.dict !== first.before) continue;
+        this.previousRead = this.remember(index);
+        break;
+      }
+    }
     for (const c of changes) this.doc.setObject(c.ref, c.after);
     this.refresh(changes);
   }
@@ -810,6 +866,8 @@ export class DocumentEditor {
     // だけ：ユーザーが直した段落の様子ではない）
     const [a, b] = [first.text, last.text];
     const text = a && b ? (a.page === b.page && b.from === a.after ? { ...a, after: b.after, state: keep ? a.state : b.state } : undefined) : !a && first.reading.length === 0 ? b : undefined;
+    if (this.groupRead?.mark === first.marks.before) this.previousRead = this.groupRead;
+    this.groupRead = undefined;
     this.done[this.done.length - 1] = { changes: [...first.changes, ...last.changes], reading: [...first.reading, ...last.reading], marks: { before: first.marks.before, after: last.marks.after }, ...(text ? { text } : {}) };
     return true;
   }
@@ -941,6 +999,7 @@ export class DocumentEditor {
 
   private refresh(changes: readonly Change[] = [], fonts = changes.some((c) => c.font)): void {
     if (fonts) {
+      this.previousRead = this.groupRead = undefined;
       // フォントが変わった：読んだフォント・書き方・取り寄せ元を作り直す
       this.extractor = new TextExtractor(this.doc);
       this.encoders = new FontEncoders();
