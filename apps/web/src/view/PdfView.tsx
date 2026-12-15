@@ -104,25 +104,11 @@ const FOCUS_WAIT = 1500;
 // watches the book; only nearby paper and the active input observe revisions.
 type Edition = { zoom: PaperZoom; pdfjs: PdfJs; book: PaperSource; revision: number; overlay: PdfViewProps["overlay"] };
 const CurrentEdition = createContext<Edition | null>(null);
-const Dormant = createContext<Edition | null>(null);
 
-class PaperWindow {
-  readonly paint = new PaintWindow();
-  private near = new Set<number>();
-  private readonly watchers = new Map<number, (visible: boolean) => void>();
-
-  readonly set = (next: Set<number>) => {
-    for (const i of this.near) if (!next.has(i)) this.watchers.get(i)?.(false);
-    for (const i of next) if (!this.near.has(i)) this.watchers.get(i)?.(true);
-    this.near = next;
-  };
-
-  watch(i: number, update: (visible: boolean) => void) {
-    this.watchers.set(i, update);
-    if (this.near.has(i)) update(true);
-    return () => { this.watchers.delete(i); };
-  }
-}
+// 画面の外は実寸の枠だけ残す。手前の紙と、離れても入力中の紙だけに描画や編集の状態を置く。
+const frameStyle = (width: number, height: number) => ({
+  position: "relative", width, height, background: "#fff", boxShadow: "0 1px 4px rgba(0,0,0,.3)", flex: "none",
+} as const);
 
 // Independent editor overlays subscribe to caret changes without rebuilding the paper.
 export const PdfView = memo(function PdfView({ feed, firstReader, password, pages, overlay, focus = null, onDocument, zoom="auto" }: PdfViewProps) {
@@ -220,17 +206,31 @@ export const PdfView = memo(function PdfView({ feed, firstReader, password, page
     return () => ro.disconnect();
   }, []);
 
-  const windowOfPages = useMemo(() => new PaperWindow(), []);
+  const paint = useMemo(() => new PaintWindow(), []);
+  const [near, setNear] = useState<ReadonlySet<number>>(() => new Set());
   useLayoutEffect(() => {
-    if (slots && width > 0 && scale > 0) return observeColumn(box.current!, false, windowOfPages.set, windowOfPages.paint.show);
-  }, [slots, width, scale, windowOfPages]);
+    if (slots && width > 0 && scale > 0) return observeColumn(box.current!, false, setNear, paint.show);
+  }, [slots, width, scale, paint]);
   const edition = useMemo<Edition | null>(() => ready && {
     zoom, pdfjs: ready.pdfjs, book: ready.book, revision: ready.revision, overlay,
   }, [ready, overlay, zoom]);
-  const frames = useMemo(() => scale > 0 && slots?.map((slot, i) => (
-    <PageSlot key={i} slot={slot} number={i + 1} scale={scale} active={focus === i} focus={focused}
-      first={first.current} windowOfPages={windowOfPages} />
-  )), [slots, scale, focus, windowOfPages]);
+  // どこへでもすぐ移れるよう、混在した寸法も省かない。離れた紙をスクロールのたびに作り直さない。
+  const places = useMemo(() => scale > 0 && slots?.map((s, i) => (
+    <div key={i} data-page={i + 1} data-state={s.index === null ? "missing" : "pending"}
+      role="img" aria-label={`${i + 1} ページ`} style={frameStyle(s.width * scale, s.height * scale)} />
+  )), [slots, scale]);
+  const frames = useMemo(() => {
+    if (!slots || !places) return null;
+    const shown = places.slice();
+    const attach = (i: number) => {
+      const slot = slots[i];
+      if (slot) shown[i] = <PageSlot key={i} slot={slot} number={i + 1} scale={scale}
+        near={near.has(i)} focus={focused} first={first.current} paint={paint} />;
+    };
+    for (const i of near) attach(i);
+    if (focus !== null && !near.has(focus)) attach(focus);
+    return shown;
+  }, [places, slots, scale, near, focus, paint]);
 
   let body: React.ReactNode = null;
   if (state.status === "loading" || (state.status === "ready" && state.scope !== scope)) body = <p>表示を準備しています…</p>;
@@ -244,28 +244,24 @@ export const PdfView = memo(function PdfView({ feed, firstReader, password, page
 });
 
 interface PageSlotProps {
-  windowOfPages: PaperWindow;
+  paint: PaintWindow;
+  near: boolean;
   slot: Slot;
   number: number;
   scale: number;
   /** 直しているページ（0 から） */
   focus: { readonly current: number | null };
-  /** Keep the active input mounted outside the visible window. */
-  active: boolean;
   first: FirstDrawn;
 }
 
-const PageSlot = memo(function PageSlot({ windowOfPages, slot, number, scale, active, focus, first }: PageSlotProps) {
+const PageSlot = memo(function PageSlot({ paint, slot, number, scale, near, focus, first }: PageSlotProps) {
   const holder = useRef<HTMLDivElement>(null);
   const linked = useRef(0);
   const withPaper = useCallback(() => {
     linked.current++;
     return () => { linked.current--; };
   }, []);
-  const [near, setNear] = useState(false);
-  const edition = useContext(near || active ? CurrentEdition : Dormant);
-  const zoom = edition?.zoom;
-  const pdfjs = edition?.pdfjs, book = edition?.book, revision = edition?.revision, overlay = edition?.overlay;
+  const { zoom, pdfjs, book, revision, overlay } = useContext(CurrentEdition)!;
   const [status, setStatus] = useState<"pending" | "rendered" | "error">("pending");
   /** 今見えている画の版 */
   const [rendered, setRendered] = useState<number | null>(null);
@@ -275,24 +271,32 @@ const PageSlot = memo(function PageSlot({ windowOfPages, slot, number, scale, ac
   const cssHeight = slot.height * scale;
   const { index } = slot;
 
-  useLayoutEffect(() => windowOfPages.watch(number - 1, setNear), [windowOfPages, number]);
+  // 離れたら描画済みの画だけを外して同じ読取器の短い履歴へ返す。編集中は入力欄を残す。
+  useLayoutEffect(() => {
+    const el = holder.current!;
+    if (!near) return;
+    return () => {
+      const last = drawn.current, previous = el.firstElementChild;
+      if (last && previous instanceof HTMLCanvasElement) {
+        previous.remove();
+        let cache = recent.get(last.book);
+        if (!cache) recent.set(last.book, cache = new RecentPapers());
+        cache.put(number, previous, last.scale, last.ratio);
+        drawn.current = null;
+      }
+    };
+  }, [number, near]);
 
   useLayoutEffect(() => {
     const el = holder.current!;
     const focused = focus.current === number - 1;
-    if (!near || index === null || !book || !pdfjs || revision === undefined || zoom === undefined) {
-      const last = drawn.current, previous = el.firstElementChild;
+    if (!near || index === null) {
       if (el.firstChild) el.replaceChildren();
-      if (!near && last && previous instanceof HTMLCanvasElement) {
-        let cache = recent.get(last.book);
-        if (!cache) recent.set(last.book, cache = new RecentPapers());
-        cache.put(number, previous, last.scale, last.ratio);
-      }
       drawn.current = null;
       setStatus("pending");
       setRendered(null);
       // 直しているページが見えていなければ、ほかのページは待たない
-      if (focused && revision !== undefined) first.done(revision);
+      if (focused) first.done(revision);
       return;
     }
     let stopped = false;
@@ -357,7 +361,7 @@ const PageSlot = memo(function PageSlot({ windowOfPages, slot, number, scale, ac
       }
     };
     let release: (() => void) | undefined;
-    const submit = () => { release = windowOfPages.paint.draw(number - 1, focused, draw); };
+    const submit = () => { release = paint.draw(number - 1, focused, draw); };
     const timer = resized ? setTimeout(submit, 150) : undefined;
     if (!resized) submit();
     return () => {
@@ -366,7 +370,7 @@ const PageSlot = memo(function PageSlot({ windowOfPages, slot, number, scale, ac
       release?.();
       cancel();
     };
-  }, [windowOfPages, near, pdfjs, book, number, index, zoom, scale, cssWidth, cssHeight, revision, focus, first]);
+  }, [paint, near, pdfjs, book, number, index, zoom, scale, cssWidth, cssHeight, revision, focus, first]);
 
   const state = index === null ? "missing" : status;
   const t = slot.transform;
@@ -375,7 +379,7 @@ const PageSlot = memo(function PageSlot({ windowOfPages, slot, number, scale, ac
       data-page={number}
       data-state={state}
       data-rendered-revision={rendered ?? undefined}
-      style={{ position: "relative", width: cssWidth, height: cssHeight, background: "#fff", boxShadow: "0 1px 4px rgba(0,0,0,.3)", flex: "none" }}
+      style={frameStyle(cssWidth, cssHeight)}
     >
       <div ref={holder} role="img" aria-label={`${number} ページ`} style={{ width: "100%", height: "100%" }} />
       {(state === "missing" || state === "error") && (
@@ -384,7 +388,7 @@ const PageSlot = memo(function PageSlot({ windowOfPages, slot, number, scale, ac
         </p>
       )}
       {/* Only visible/near paper or the active input needs the editing subscription. */}
-      {index !== null && (near || active) &&
+      {index !== null &&
         overlay?.(number - 1, {
           toView: [t[0]! * scale, t[1]! * scale, t[2]! * scale, t[3]! * scale, t[4]! * scale, t[5]! * scale],
           rendered, withPaper, cssWidth,
