@@ -13,6 +13,8 @@
 
 ## テストの強さ
 - 作業中・作業ブランチ：`pnpm check`（変わったパッケージと、それに依存するものだけ）。
+  変わったパッケージは `scripts/affected.sh` が git diff から出す（追加の作業場所 git worktree でも同じに動く）。
+  docs・`.md` だけの変更は検査しないと表示して終わり、変更があるのに対象が0件なら失敗する。
 - main への入口：`pnpm gate`（全型検査・全テスト・`*.gate.test.ts`・ビルド）。
 - 重い検査（ファジング、PDFコーパスの往復、描画の比較）は `*.gate.test.ts` に置く。
 - gate は qpdf と poppler-utils・poppler-data（CJK の CMap の突き合わせ）、pikepdf・fontTools・pypdfium2（PDFium の描画）
