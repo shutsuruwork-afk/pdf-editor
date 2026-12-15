@@ -88,6 +88,8 @@ export interface PdfFont {
   readonly type3?: Type3Program | null;
   /** Identity 以外で、代わりの読み方に頼らず読めた Encoding の CMap。共有しているので変更しない */
   readonly cidCodes?: CMap;
+  /** Identity で、Unicode と埋め込みの字形番号がありうる2バイトのコード（昇順）。字幅・字形の確認は別に要る。 */
+  readonly identityCandidates?: () => Iterable<number>;
 }
 
 const DEFAULT_MATRIX = [0.001, 0, 0, 0.001, 0, 0] as const;
@@ -447,7 +449,8 @@ function compositeFont(doc: PdfDocument, dict: PdfDict, programs: FontProgramCac
   // その ROS、次に CMap の文字集合（cmapCollection）、なければ CIDFont の /CIDSystemInfo。最後に CFF のグリフ名。
   const toUnicode = loadToUnicode(doc, dict, problems);
   const program = embedded && cidFont ? programs.load(descriptor, problems) : null;
-  const gidOf = program && cidFont ? cidToGid(doc, cidFont, program, problems) : null;
+  const mapping = program && cidFont ? cidToGid(doc, cidFont, program, problems) : null;
+  const gidOf = mapping?.glyph ?? null;
   const fromProgram = program && gidOf ? cidUnicodes(program, gidOf) : null;
   const cff = program && program.format !== "Type1" ? program.cff : null;
   const collection = cff?.ros
@@ -465,6 +468,9 @@ function compositeFont(doc: PdfDocument, dict: PdfDict, programs: FontProgramCac
     }
     return "";
   };
+
+  const unicodeOf = (code: number, cid: number, written: string | null) =>
+    known(toUnicode?.get(code)) ?? (written && !PRIVATE_USE.test(written) ? written : cidUnicode(cid) || written || "");
 
   // 字形の有無：CID からグリフ番号（CIDFontType2 は /CIDToGIDMap、CID-keyed の CFF は文字集合）を引いて、字形を見る
   const presence = (g: FontGlyph): GlyphPresence => {
@@ -488,6 +494,18 @@ function compositeFont(doc: PdfDocument, dict: PdfDict, programs: FontProgramCac
     return advance !== null && Math.abs((advance * 1000) / sfnt!.unitsPerEm - dw) <= 1;
   };
 
+  // Identity はコード = CID だが、CID = 字形番号とは限らない。埋め込まれた
+  // 部分集合で字形番号が明らかに範囲外なら、Unicode や幅を引く前に除ける。
+  // 不明な Encoding を Identity と仮定したときや、外部書体には適用しない。
+  const count = sfnt && glyfPresence(sfnt) ? sfnt.numGlyphs : cff?.charStrings.length;
+  const identityCandidates = (encoding === "Identity-H" || encoding === "Identity-V") && mapping && count
+    ? function* () {
+        // コードを Unicode として書く CMap ではない。対応のない字は
+        // 字幅・縦書き位置の参照が要らない（番号が飛び飛びの部分集合）。
+        for (const cid of mapping.candidates(count)) if (unicodeOf(cid, cid, null)) yield cid;
+      }
+    : null;
+
   return {
     kind: "Type0",
     name: baseFont,
@@ -495,6 +513,7 @@ function compositeFont(doc: PdfDocument, dict: PdfDict, programs: FontProgramCac
     ...NOMINAL_EXTENT,
     vertical: cmap.vertical,
     ...(custom ? { cidCodes: cmap } : {}),
+    ...(identityCandidates ? { identityCandidates } : {}),
     embedded,
     permission: program ? programPermission(program) : null,
     standard14: null,
@@ -510,7 +529,7 @@ function compositeFont(doc: PdfDocument, dict: PdfDict, programs: FontProgramCac
         const glyph: FontGlyph = {
           code: c.code,
           length: c.length,
-          unicode: known(toUnicode?.get(c.code)) ?? (written && !PRIVATE_USE.test(written) ? written : cidUnicode(cid) || written || ""),
+          unicode: unicodeOf(c.code, cid, written),
           width,
           space: c.length === 1 && c.code === 32,
           cid,
@@ -556,14 +575,21 @@ function cidUnicodes(program: FontProgram, gidOf: (cid: number) => number): ((ci
 }
 
 /** CID → グリフ番号：CID-keyed の CFF は文字集合、CIDFontType2 は /CIDToGIDMap（なければ CID のまま）。§9.7.4.2 */
-function cidToGid(doc: PdfDocument, cidFont: PdfDict, program: FontProgram, problems: string[]): (cid: number) => number {
+function cidToGid(doc: PdfDocument, cidFont: PdfDict, program: FontProgram, problems: string[]): {
+  glyph: (cid: number) => number;
+  candidates: (count: number) => Iterable<number>;
+} {
   const cff = program.format === "Type1" ? null : program.cff;
   if (cff?.cids) {
     const byCid = new Map<number, number>();
     cff.cids.forEach((cid, gid) => {
       if (!byCid.has(cid)) byCid.set(cid, gid);
     });
-    return (cid) => byCid.get(cid) ?? 0;
+    return {
+      glyph: (cid) => byCid.get(cid) ?? 0,
+      // 同じ Unicode の候補は最小のコードを優先する。字形番号の順とは限らない。
+      candidates: () => [...byCid.keys()].filter((c) => c > 0 && c < 0x10000).sort((a, b) => a - b),
+    };
   }
   if (name(doc.resolve(cidFont.get("Subtype"))) === "CIDFontType2") {
     const map = doc.resolve(cidFont.get("CIDToGIDMap"));
@@ -575,10 +601,25 @@ function cidToGid(doc: PdfDocument, cidFont: PdfDict, program: FontProgram, prob
         if (!(e instanceof PdfError)) throw e;
         problems.push(`/CIDToGIDMap cannot be decoded: ${e.message}`);
       }
-      return (cid) => (bytes && cid * 2 + 1 < bytes.length ? (bytes[cid * 2]! << 8) | bytes[cid * 2 + 1]! : 0);
+      const glyph = (cid: number) => (bytes && cid * 2 + 1 < bytes.length ? (bytes[cid * 2]! << 8) | bytes[cid * 2 + 1]! : 0);
+      return {
+        glyph,
+        *candidates(count) {
+          const end = bytes ? Math.min(0x10000, Math.floor(bytes.length / 2)) : 0;
+          for (let cid = 1; cid < end; cid++) {
+            const gid = glyph(cid);
+            if (gid > 0 && gid < count) yield cid;
+          }
+        },
+      };
     }
   }
-  return (cid) => cid;
+  return {
+    glyph: (cid) => cid,
+    *candidates(count) {
+      for (let cid = 1; cid < Math.min(count, 0x10000); cid++) yield cid;
+    },
+  };
 }
 
 /**
