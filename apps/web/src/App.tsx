@@ -121,6 +121,15 @@ export function App() {
     try {
       const picked = await pickFile();
       if (picked && request.current===prev) await load(picked.file, picked.handle);
+    } catch (error) {
+      if (request.current!==prev) return;
+      if (error instanceof DOMException && (error.name === "SecurityError" || error.name === "NotAllowedError")) {
+        // 選択の窓をホストが断ったら、通常のファイル入力に切り替える（空のワーカーも入力側に付け替える）。
+        opening.prepare(input.current);
+        input.current?.click();
+        return;
+      }
+      window.alert("ファイルを読めませんでした。もう一度選んでください。");
     } finally { release(); }
   }
 
