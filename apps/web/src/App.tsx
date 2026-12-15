@@ -16,7 +16,7 @@ import type { DocInfo } from "./edit/protocol";
 import type { Selection, Snapshot } from "./edit/session";
 import { canChooseDestination, canPickFile, pickFile, SaveTargets, type SaveHandle } from "./save";
 import { PdfView, type PageBox, type PageGeometry, type PaperZoom, type ShownDocument } from "./view/PdfView";
-import { RedrawPace } from "./view/redraw-pace";
+import { PaperFeed } from "./view/paper-feed";
 import { PageRail, useCurrentPage, useWide } from "./shell/PageRail";
 
 // 文書は、画面の流れでは持たない：読み込み・解析・編集・書き出しは worker（edit/worker.ts。画面を固まらせない）
@@ -276,44 +276,15 @@ function Workspace({ worker, info, password, name, source, onDirty, onBack, onCh
   const snap = useSyncExternalStore(session?.subscribe ?? noSubscription, session?.getSnapshot ?? idle);
   const pages = useMemo(() => info.pages ?? [], [info]);
 
-  // 最初の版はすぐに描く。編集のあとは、書き直しにかかる時間だけ打鍵が止まるのを待って描き直す
-  // （小さな文書では毎回すぐ、大きな文書では打ち終えてから）。描くのは、届いた中でいちばん新しい版
-  const [latest, setLatest] = useState<View | null>(null);
-  const cost = useRef(0);
-  const pace = useRef(new RedrawPace());
-  const shown = useRef(-1);
-  const show = useCallback((v: View) => {
-    const revision = "error" in v ? 0 : v.revision;
-    if (revision < shown.current) return;
-    // A queued input, font lookup or a busy UI is not the cost of writing
-    // the PDF. Only the worker measures that operation, including at open.
-    if ("writeMs" in v && v.writeMs !== undefined) cost.current = v.writeMs;
-    shown.current = revision;
-    setLatest(v);
-  }, []);
+  // 最初の版は編集の準備を待たずに開く。以降は確定した編集の知らせから直接、描き直す。
+  const [error, setError] = useState<string | null>(null);
+  const feed = useMemo(() => new PaperFeed(setError), [worker]);
   useEffect(() => {
-    void render(worker).then(show);
-  }, [worker, show]);
-  // 描き直しを待ち直すのは、版が変わったとき・映しが出た（消えた）とき・打った字の予測が増えたときだけ。映しの中身が
-  // 変わっただけ（キャレットの見本が届いて、予測を当て直した）では待ち直さない：大きなページでは、見本が打鍵の答えの
-  // 後に届き、そのたびに描き直しが遅れて、映しが長く残った
-  const echoing = snap.echo !== null && !snap.echo.history;
-  const predicted = snap.predicted ?? 0;
-  useEffect(() => {
-    // A prediction is never the PDF source. Start only with the accepted
-    // revision, and do not redraw it again when an unaccepted key disappears.
-    if (predicted || snap.revision === 0 || snap.revision <= shown.current) return;
-    const ready = session?.displayFor(snap.revision);
-    const delay = pace.current.delay(snap.revision, performance.now(), echoing, ready ? 0 : cost.current);
-    const update = () => {
-      if (ready) return show(ready);
-      void pace.current.writeOnce(snap.revision, () => render(worker).then(show));
-    };
-    if (!delay) return update();
-    const timer = setTimeout(update, delay);
-    return () => clearTimeout(timer);
-  }, [worker, session, show, snap.revision, echoing, predicted]);
-  const view = latest;
+    let stopped = false;
+    void render(worker).then(result => { if (!stopped) feed.accept(result, 0); });
+    return () => { stopped = true; };
+  }, [worker, feed]);
+  useEffect(() => session ? feed.follow(session, () => render(worker)) : undefined, [worker, feed, session]);
 
   useEffect(() => {
     onDirty(snap.dirty);
@@ -520,15 +491,15 @@ function Workspace({ worker, info, password, name, source, onDirty, onBack, onCh
         {(!wide&&panel)&&<button type="button" className="desk-scrim" tabIndex={-1} aria-label="パネルを閉じる"
           onClick={panel==="pages"?closePages:closeSearch}/>}
         {(wide||panel==="pages")&&pages.length>0&&<PageRail doc={onScreen} current={page} onGo={go}
-          busy={onScreen?.revision!==snap.revision}/>}
+          busy={onScreen?.revision!==snap.revision || !!snap.predicted}/>}
         <PaperSearch pageCount={pages.length} jump={jump} ready={!!session&&!!onScreen}
           worker={worker} revision={snap.revision} wide={wide} open={panel==="search"} close={closeSearch}
           onLight={setLight} replace={doReplace} select={selectFound}/>
         <main data-revision={snap.revision}>
-          {!view ? null : "error" in view ? (
-            <p role="alert">この文書は書き出せないため、表示できません：{view.error}</p>
+          {error !== null ? (
+            <p role="alert">この文書は書き出せないため、表示できません：{error}</p>
           ) : (
-            <PdfView data={view.data} password={password} pages={pages} source={worker} revision={view.revision} overlay={session ? overlay : undefined}
+            <PdfView feed={feed} password={password} pages={pages} overlay={session ? overlay : undefined}
               focus={snap.selection?.page ?? snap.ghost?.page ?? null} onDocument={setOnScreen} zoom={zoom} />
           )}
         </main>

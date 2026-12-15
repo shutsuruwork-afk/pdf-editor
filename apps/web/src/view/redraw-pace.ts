@@ -11,7 +11,9 @@ export class RedrawPace {
     if (!echoing) return 0; // no reliable early picture, or Undo/Redo
     // A long rewrite must not occupy the editing worker at the next
     // keystroke. Preserve a longer quiet period only for such documents.
-    if (writeCost > 50) return Math.max(350, writeCost);
+    // If a whole rewrite fits in the same quiet interval, a single
+    // moderately slow sample shouldn't postpone the next press by 350 ms.
+    if (writeCost >= 120) return writeCost;
     return burst ? 120 : 0;
   }
 

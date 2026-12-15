@@ -6,6 +6,7 @@
 // 大きな文書で、直したページが、隣のページの描き直しを待っていた）。
 import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
+import type { PaperFeed } from "./paper-feed";
 import type { Opened, Reader } from "./pdfjs";
 import { papers, type Layout, type PaperSource, type Slot, type ViewPage } from "./papers";
 export type { ViewPage } from "./papers";
@@ -19,6 +20,8 @@ type PdfJs = typeof import("./pdfjs");
 export interface PageGeometry {
   /** ユーザー空間の点 (x, y) → ページの枠の左上からの CSS px：(a·x + c·y + e, b·x + d·y + f) */
   readonly toView: readonly [number, number, number, number, number, number];
+  /** 紙に割り当てた枠の幅。版と別に、拡大や窓の大きさの切り替えで変わる。 */
+  readonly cssWidth?: number;
   /** 今見えているページの画の版（まだ描いていなければ null） */
   readonly rendered: number | null;
   /** 今見えているページの画（pdf.js が描いた canvas。ページの枠いっぱいに伸ばしてある） */
@@ -44,13 +47,10 @@ export type PageBox=readonly [left:number,bottom:number,right:number,top:number]
 export type PaperZoom="auto"|"width"|number;
 
 export interface PdfViewProps {
-  data: Uint8Array;
+  /** 同じ文書の表示用の書き出し（版付き）。文書を替えたら別のもの。 */
+  feed: PaperFeed;
   password: string;
   pages: readonly ViewPage[];
-  /** どの文書か。同じ source のまま data が変わったら、前の画を残したまま差し替える */
-  source?: unknown;
-  /** data の版。描き終えたページに data-rendered-revision として残す */
-  revision?: number;
   /** ページ（0 から）の上に重ねるもの（キャレットや選択） */
   overlay?: (page: number, geometry: PageGeometry) => React.ReactNode;
   /** 直しているページ（0 から）。新しい版では、このページを先に描く */
@@ -121,7 +121,7 @@ class PaperWindow {
 }
 
 // Independent editor overlays subscribe to caret changes without rebuilding the paper.
-export const PdfView = memo(function PdfView({ data, password, pages, source, revision = 0, overlay, focus = null, onDocument, zoom="auto" }: PdfViewProps) {
+export const PdfView = memo(function PdfView({ feed, password, pages, overlay, focus = null, onDocument, zoom="auto" }: PdfViewProps) {
   const [state, setState] = useState<State>({ status: "loading" });
   const first = useRef(new FirstDrawn());
   // 直しているページは、描き方を決めるときに読む（変わっただけでは、描き直さない）
@@ -131,7 +131,7 @@ export const PdfView = memo(function PdfView({ data, password, pages, source, re
   const [width, setWidth] = useState(0);
 
   // 文書（と開くための情報）をまたがない。一つの画面を離れたら解析用のワーカーも手放す。
-  const scope = useMemo<{ reader?: Reader; layout?: Layout }>(() => ({}), [source, password]);
+  const scope = useMemo<{ reader?: Reader; layout?: Layout; pdfjs?: PdfJs }>(() => ({}), [feed, password]);
   const [retry, setRetry] = useState(0);
   useEffect(() => {
     if (focus !== null) scope.reader?.prepare();
@@ -144,16 +144,16 @@ export const PdfView = memo(function PdfView({ data, password, pages, source, re
     scope.reader = undefined;
   }, [scope]);
 
-  useEffect(() => {
+  useEffect(() => feed.watch(({data, revision}) => {
     let cancelled = false;
     let opened: Opened | null = null;
     // 同じ文書の次の版なら、読み込めるまで前の版を見せておく
-    setState((s) => (s.status === "ready" && source !== undefined && s.scope === scope ? s : { status: "loading" }));
+    setState((s) => (s.status === "loading" || (s.status === "ready" && s.scope === scope) ? s : { status: "loading" }));
     (async () => {
-      const pdfjs = await import("./pdfjs");
+      const pdfjs = scope.pdfjs ??= await import("./pdfjs");
       if (cancelled) return;
-      if (source !== undefined) scope.reader ??= new pdfjs.Reader(() => setRetry((n) => n + 1));
-      opened = (scope.reader ?? pdfjs).open(data, password);
+      scope.reader ??= new pdfjs.Reader(() => setRetry((n) => n + 1));
+      opened = scope.reader.open(data, password);
       const o = opened;
       const book = await timedAsync("pdfjs-open", async () => {
         const pdf = await o.promise;
@@ -164,8 +164,12 @@ export const PdfView = memo(function PdfView({ data, password, pages, source, re
         });
       });
       if (cancelled) return;
-      if (source !== undefined) scope.layout = book.reusable;
-      setState({ status: "ready", pdfjs, opened, book, revision, scope });
+      scope.layout = book.reusable;
+      const next: State = { status: "ready", pdfjs, opened, book, revision, scope };
+      // 版替えの途中で次の版に追い越され、まだ表示していない読取器が破棄されてから
+      // 画面に出ることがないよう、ここで前の読取器から引き取る。紙の描画は非同期のまま。
+      if (shown.current) flushSync(() => setState(next));
+      else setState(next);
     })().catch((err: unknown) => {
       void opened?.destroy();
       if (!cancelled) setState({ status: "error", message: err instanceof Error ? err.message : String(err) });
@@ -175,7 +179,7 @@ export const PdfView = memo(function PdfView({ data, password, pages, source, re
       // 画面に出したものは、次の版に差し替わってから片づける（下の effect）
       if (shown.current !== opened) void opened?.destroy();
     };
-  }, [data, password, pages, source, revision, scope, retry]);
+  }), [feed, password, pages, scope, retry]);
 
   useEffect(() => {
     if (!current) return;
@@ -268,7 +272,7 @@ const PageSlot = memo(function PageSlot({ windowOfPages, slot, number, scale, ac
 
   useLayoutEffect(() => windowOfPages.watch(number - 1, setNear), [windowOfPages, number]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = holder.current!;
     const focused = focus.current === number - 1;
     if (!near || index === null || !book || !pdfjs || revision === undefined || zoom === undefined) {
@@ -375,7 +379,7 @@ const PageSlot = memo(function PageSlot({ windowOfPages, slot, number, scale, ac
       {index !== null && (near || active) &&
         overlay?.(number - 1, {
           toView: [t[0]! * scale, t[1]! * scale, t[2]! * scale, t[3]! * scale, t[4]! * scale, t[5]! * scale],
-          rendered, withPaper,
+          rendered, withPaper, cssWidth,
           canvas: () => (holder.current?.firstElementChild instanceof HTMLCanvasElement ? holder.current.firstElementChild : null),
         })}
     </div>

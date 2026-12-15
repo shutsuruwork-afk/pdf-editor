@@ -198,7 +198,9 @@ function publish(): void {
     pendingPalette = undefined;
     if (session?.getSnapshot() === snapshot) post({ type: "palette", seq, palette: paletteOf(snapshot) });
   };
-  if (snapshot.echo && snapshot.selection) pendingPalette = scope.setTimeout(sendPalette, 0);
+  // 書き出しが別の依頼で来る版では、次の字を試す組版でその依頼をふさがない。
+  // 待つのは予測の見本だけ。実際の編集とその答えは先に通る。
+  if (snapshot.echo && snapshot.selection) pendingPalette = scope.setTimeout(sendPalette, display ? 0 : 16);
   else sendPalette();
 }
 
