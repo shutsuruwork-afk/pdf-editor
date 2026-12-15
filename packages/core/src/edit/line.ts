@@ -187,12 +187,6 @@ export function clipOverrun(clip: Box, px: number, py: number): number {
   return Math.max(0, clip[0] - px, px - clip[2], clip[1] - py, py - clip[3]);
 }
 
-/** 字の枠の、その字の切り抜き（囲む矩形）からのはみ出し。切り抜いていなければ 0 */
-export function charOverrun(c: TextChar): number {
-  const clip = c.run.clip;
-  return clip ? Math.max(...charCorners(c).map(([x, y]) => clipOverrun(clip, x, y))) : 0;
-}
-
 /** run のペンの進む向き（ユーザー空間。単位にしていない）：横書きは行列の x 軸、縦書きは y 軸 */
 function penAxis(run: TextRun): Vector {
   return run.font.vertical ? [run.matrix[2], run.matrix[3]] : [run.matrix[0], run.matrix[1]];
