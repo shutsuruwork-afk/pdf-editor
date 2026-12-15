@@ -1,4 +1,5 @@
 import { Opening } from "./opening";
+import { OpenPassword, type UnlockResult } from "./OpenPassword";
 import { flushSync } from "react-dom";
 import { PaperSearch, SearchLight, searchId, type Light, type PageFind } from "./desk/Search";
 import { usePaperMarks } from "./desk/Markup";
@@ -27,6 +28,7 @@ type Loaded = { name: string; size: number } & ({ info: DocInfo; worker: DocWork
 /** 開いたファイルそのもの（保存で上書きする先）。上書きできる形で開けなかったら null */
 type Source = SaveHandle | null;
 type Opened = { takeInitial?: () => Promise<View> | undefined; worker: DocWorker; info: DocInfo; password: string; id: number; source: SaveTargets };
+type PendingOpen = { ticket: number; worker: DocWorker; file: File; source: SaveTargets; reroute?: Reroute };
 let opens = 0;
 
 export function App() {
@@ -53,6 +55,57 @@ export function App() {
   const source = useRef<SaveTargets|null>(null);
   /** 今の文書の worker（別のファイルを開いたら止める） */
   const current = useRef<DocWorker | null>(null);
+  // 新しいPDFを確かめる間、今の文書と履歴はそのまま持つ。
+  const candidate = useRef<DocWorker | null>(null);
+  const [locked, setLocked] = useState<PendingOpen | null>(null);
+  function nextRequest(): number {
+    const ticket = ++request.current;
+    const obsolete = candidate.current;
+    candidate.current = null;
+    setLocked(null);
+    obsolete?.terminate();
+    return ticket;
+  }
+
+  function commitOpen(next: PendingOpen, info: DocInfo, password = ""): boolean {
+    const { worker, ticket, file, source: targets, reroute } = next;
+    if (ticket !== request.current || candidate.current !== worker) return false;
+    const old = current.current;
+    // 確認するのは切り替えが決まる瞬間。読む間に加えた編集も捨てない。
+    if ((dirty.current || old?.unsaved) && !window.confirm("保存していない変更があります。変更を捨てて、別のファイルを開きますか？")) return false;
+
+    candidate.current = null;
+    setLocked(null);
+    current.current = worker;
+    old?.terminate();
+    dirty.current = false;
+    source.current = targets;
+    setPassword("");
+    setWrongPassword(false);
+    setOpened(null);
+    inputs.current.set(worker, file);
+    if (reroute !== undefined) plain.current.add(worker);
+    setRerouted(reroute ?? null);
+    setFile({ name: file.name, size: file.size, info, worker });
+    if (!info.needsPassword && !info.securityError) {
+      // 編集画面を組み立てる間に先に紙を頼む。原稿やパスワードの先回りはしない。
+      const takeInitial = !info.authorSource && !info.isEncrypted ? requestFirst(worker) : undefined;
+      setOpened({ worker, info, password, id: ++opens, source: targets, takeInitial });
+    }
+    return true;
+  }
+
+  async function unlockCandidate(next: PendingOpen, password: string): Promise<UnlockResult> {
+    const stillHere = () => next.ticket === request.current && candidate.current === next.worker;
+    if (!stillHere()) return "settled";
+    const result = await next.worker.unlock(password).catch(() => null);
+    if (!stillHere()) return "settled";
+    if (!result) return "unavailable";
+    if (!result.ok || result.info.needsPassword) return "wrong";
+    if (result.info.securityError) return "unavailable";
+    if (!commitOpen(next, result.info, password) && stillHere()) nextRequest();
+    return "settled";
+  }
 
   /**
    * reroute: 作成画面が開き直せなかった理由。あれば、印があっても通常の編集画面で開き、元のファイルを保存先にしない。
@@ -61,56 +114,50 @@ export function App() {
   async function load(f: File, handle: Source, options: { reroute?: Reroute; prepared?: { worker: DocWorker; data: Uint8Array } } = {}) {
     const { reroute, prepared } = options;
     if (reroute) handle = null;
-    const confirm="保存していない変更があります。変更を捨てて、別のファイルを開きますか？";
-    if ((dirty.current||current.current?.unsaved) && !window.confirm(confirm)) return;
-    current.current?.invalidateSave();
-    const held=current.current?.saveGuard();
-    // ファイルはブラウザ内だけで読む。外部には送らない。
-    const ticket = ++request.current;
+    const ticket = nextRequest();
     // 開くと決まってから文書の解析と並行して表示用モジュールを読む。
     // ファイルやパスワードは渡さない。読み込みの成否は PdfView が扱う。
     if (!prepared) void import("./view/pdfjs").catch(() => {});
-    let data:Uint8Array,targets:SaveTargets;
+    let worker: DocWorker | undefined;
+    let waitingForPassword = false;
     try {
-      data=prepared?.data??new Uint8Array(await f.arrayBuffer());
-      targets=await SaveTargets.open(handle,data.buffer as ArrayBuffer);
-    }
-    catch {
-      if (ticket===request.current) window.alert("ファイルを読めませんでした。もう一度選んでください。");
-      return;
-    }
-    if (ticket!==request.current) return;
-    if(held&&!held()&&(dirty.current||current.current?.unsaved)&&!window.confirm(confirm))return;
-    dirty.current = false;
-    source.current = targets;
-    setPassword("");
-    setWrongPassword(false);
-    setOpened(null);
-    current.current?.terminate();
-    const worker = prepared?.worker ?? opening.take();
-    inputs.current.set(worker, f);
-    if (reroute !== undefined) plain.current.add(worker);
-    setRerouted(reroute ?? null);
-    current.current = worker;
-    try {
+      // ファイルはブラウザ内だけで読む。読み込みが失敗しても、今の
+      // セッションや同じファイルを守る保存先の照合は壊さない。
+      const data = prepared?.data ?? new Uint8Array(await f.arrayBuffer());
+      const targets = await SaveTargets.open(handle, data.buffer as ArrayBuffer);
+      if (ticket !== request.current) return;
+      worker = prepared?.worker ?? opening.take();
+      candidate.current = worker;
       const info = await worker.load(data);
-      if (ticket!==request.current) return;
-      setFile({ name: f.name, size: f.size, info, worker });
-      if (!info.needsPassword && !info.securityError) {
-        // 編集画面を組み立てる間に、最初の紙の書き出しを頼む。原稿の行き先には先回りしない。
-        const takeInitial = !info.authorSource && !info.isEncrypted ? requestFirst(worker) : undefined;
-        setOpened({ worker, info, password: "", id: ++opens, source: targets, takeInitial });
+      if (ticket !== request.current) return;
+      if (current.current && info.securityError) {
+        window.alert("この PDF は開けません。対応していない暗号の方式です（" + info.securityError + "）。開いているPDFはそのままです。");
+        return;
       }
+      const next = { ticket, worker, file: f, source: targets, reroute };
+      const liveEditor = opened?.worker === current.current && (!opened.info.authorSource || plain.current.has(opened.worker)) && !studio;
+      if (info.needsPassword && liveEditor) {
+        waitingForPassword = true;
+        setLocked(next);
+        return;
+      }
+      commitOpen(next, info);
     } catch (err) {
-      if (ticket!==request.current) return;
-      // 読めない文書（core の PdfError。worker が答えた理由）
-      setFile({ name: f.name, size: f.size, error: err instanceof Error ? err.message : String(err) });
+      if (ticket !== request.current) return;
+      const error = err instanceof Error ? err.message : String(err);
+      if (current.current) window.alert("読み込みに失敗しました。" + error + " 開いているPDFはそのままです。");
+      else setFile({ name: f.name, size: f.size, error });
+    } finally {
+      if (!waitingForPassword && worker && candidate.current === worker) {
+        candidate.current = null;
+        worker.terminate();
+      }
     }
   }
 
   async function blank() {
     void import("./view/pdfjs").catch(() => {});
-    const ticket=++request.current;
+    const ticket=nextRequest();
     const worker=new DocWorker();
     try {
       const data=await worker.blank();
@@ -186,9 +233,9 @@ export function App() {
   };
   if (studio || fromFile) return <StudioDoor input={studio ?? { kind:"pdf", file:fromFile! }}
     refused={studio ? undefined : refused}
-    onClose={() => { request.current++; current.current?.terminate(); current.current=null; setStudio(null); setOpened(null); setFile(null); }} />;
+    onClose={() => { nextRequest(); current.current?.terminate(); current.current=null; setStudio(null); setOpened(null); setFile(null); }} />;
   if (!file) return <Entrance start={next => {
-    request.current++;
+    nextRequest();
     current.current?.terminate();
     current.current=null;
     setStudio(next);
@@ -199,7 +246,7 @@ export function App() {
   function back() {
     if ((dirty.current||current.current?.unsaved) && !window.confirm("保存していない変更があります。変更を捨てて、最初の画面へ戻りますか？")) return;
     dirty.current = false;
-    request.current++;
+    nextRequest();
     current.current?.terminate();
     current.current = null;
     source.current = null;
@@ -213,6 +260,8 @@ export function App() {
     return (
       <Workspace key={opened.id} takeInitial={opened.takeInitial} worker={opened.worker} info={opened.info} password={opened.password} name={file.name} source={opened.source}
         rerouted={rerouted}
+        passwordPrompt={locked && <OpenPassword key={locked.ticket} name={locked.file.name}
+          unlock={value => unlockCandidate(locked, value)} cancel={nextRequest} />}
         onDirty={setDirty} onBack={back} onChoose={() => void choose()} picker={picker} />
     );
   }
@@ -302,8 +351,9 @@ function requestFirst(worker: DocWorker) {
 }
 
 /** 開いた文書の表示と編集 */
-function Workspace({ takeInitial, worker, info, password, name, source, rerouted, onDirty, onBack, onChoose, picker }: {
+function Workspace({ takeInitial, worker, info, password, name, source, rerouted, passwordPrompt, onDirty, onBack, onChoose, picker }: {
   takeInitial?: Opened["takeInitial"];
+  passwordPrompt?: React.ReactNode;
   worker: DocWorker; info: DocInfo; password: string; name: string; source: SaveTargets; onDirty: (dirty: boolean) => void;
   /** 作成画面で開けなかったので、ここで開いた。その理由（閉じるまで見せる）と、見るだけか */
   rerouted?: Reroute | null;
@@ -529,6 +579,7 @@ function Workspace({ takeInitial, worker, info, password, name, source, rerouted
 
   return (
     <div className="app desk">
+      {passwordPrompt}
       <header className="topbar toolbar" role="toolbar" aria-label="編集">
         <div className="topbar-file">
           <button type="button" className="quiet" onMouseDown={keepFocus} onClick={onBack} title="最初の画面へ戻る" aria-label="最初の画面へ戻る">←</button>
