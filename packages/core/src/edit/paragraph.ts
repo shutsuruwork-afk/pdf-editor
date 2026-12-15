@@ -28,7 +28,7 @@ import { codeBytes, type FontEncoders } from "./encode";
 import { flowBelow, jointExceeds, jointShifts, type Flow, type FlowAnnotation, type FlowHome, type FlowOrigin, type FlowProp, type FlowRef, type FlowStop, type JointFlow, type JointShifts } from "./flow";
 import { subpaths, type PageGraphics } from "./graphics";
 import { chooseModel } from "./script";
-import { UNSPACED, elementText, encodeIn, inferAnchor, penScale, runLeads, steadyLead, usualLead, wordLeads, type EditableLine, type LineCell, type LineElement } from "./line";
+import { UNSPACED, charCorners, clipOverrun, elementText, encodeIn, inferAnchor, penScale, runLeads, steadyLead, usualLead, wordLeads, type EditableLine, type LineCell, type LineElement } from "./line";
 import { EditError, type PlacedGlyph } from "./patch";
 
 /** 行の中の位置：行（PageEditor.lines の番号）と、その行の境目（stops の番号） */
@@ -1892,15 +1892,8 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
   // 縁から少しはみ出して描かれている（行の頭の字の枠が、縁の 0.03pt 外：issue11913）なら、その分までは、動かした字にも
   // 許す（行の頭へ送った字が、元の行の頭の字と同じだけはみ出す）
   let clipped = false;
-  const cornersOf = (c: TextChar): [number, number][] => {
-    const m = c.matrix;
-    return (c.font.vertical ? [[-0.5, 0], [0.5, 0]] : [[0, c.font.descent], [0, c.font.ascent]]).flatMap(([x, y]) => {
-      const px = x! * m[0] + y! * m[2] + m[4];
-      const py = x! * m[1] + y! * m[3] + m[5];
-      return [[px, py], [px + c.advance[0], py + c.advance[1]]] as [number, number][];
-    });
-  };
-  const outOf = (clip: Box, px: number, py: number) => Math.max(0, clip[0] - px, px - clip[2], clip[1] - py, py - clip[3]);
+  const cornersOf = charCorners;
+  const outOf = clipOverrun;
   let slack: number | null = null;
   const edgeSlack = () =>
     (slack ??= Math.max(
