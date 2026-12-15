@@ -3,9 +3,8 @@
 // Paper and thumbnail use the same checked lookup on every new revision.
 import type { PDFDocumentProxy } from "./pdfjs";
 
-export interface ViewPage {
-  readonly ref: { readonly num: number; readonly gen: number } | null;
-}
+import type { PaperFrame as ViewPage } from "@pdf-editor/core";
+export type { ViewPage };
 
 export interface Slot {
   /** Zero-based PDF.js page, not necessarily the position in the editor. */
@@ -38,18 +37,47 @@ function same(page: Page, expected: ViewPage, slot: Slot): boolean {
     slot.transform.length === v.transform.length && slot.transform.every((v0, i) => v0 === v.transform[i]);
 }
 
+function frameOf(page: Page, index: number | null): Slot {
+  const { width, height, transform } = page.getViewport({ scale: 1 });
+  return { index, width, height, transform };
+}
+
+// 最初の版。どの大きさの紙も一度は測ってから幅を合わせる。
+// 使ってよいのは枠だけ。別の紙の内容・参照・画像を借りてはいけない。
+async function measureGroups(pdf: Reader, pages: readonly ViewPage[]): Promise<Layout | undefined> {
+  if (!pages.length || pdf.numPages !== pages.length || pages[0]?.frame !== 0) return;
+  const indices: number[] = [];
+  for (const [i, { ref, frame }] of pages.entries()) {
+    if (!ref || frame === undefined || frame > i || pages[frame]?.frame !== frame) return;
+    if (frame === i) indices.push(i);
+  }
+  const slots: Slot[] = [];
+  await Promise.all(indices.map(async i => {
+    const p = await pdf.getPage(i + 1).catch(() => null);
+    const ref = pages[i]!.ref!;
+    if (p?.ref?.num === ref.num && p.ref.gen === ref.gen) slots[i] = frameOf(p, i);
+  }));
+  if (indices.some(i => !slots[i])) return;
+  for (const [i, { frame }] of pages.entries()) {
+    if (frame !== i) slots[i] = { ...slots[frame!]!, index: i };
+  }
+  return { pages, slots };
+}
+
 export async function papers(
   pdf: Reader,
   pages: readonly ViewPage[],
   previous: Layout | undefined,
   rematch: () => void,
+  firstEdition = false,
 ): Promise<PaperSource> {
-  if (previous && previous.pages === pages && pdf.numPages === pages.length) {
-    const { slots } = previous;
+  const layout = previous ?? (firstEdition ? await measureGroups(pdf, pages) : undefined);
+  if (layout && layout.pages === pages && pdf.numPages === pages.length) {
+    const { slots } = layout;
     let valid = true;
     return {
       slots,
-      reusable: previous,
+      reusable: layout,
       async page(i) {
         if (!valid || !slots[i]) return null;
         const p = await pdf.getPage(i + 1).catch(() => null);
@@ -79,8 +107,7 @@ export async function papers(
     const page = index === null ? null : loaded[index];
     if (!p.ref || !page || index !== i) ordered = false;
     if (!page) return { index: null, width: 612, height: 792, transform: [1, 0, 0, -1, 0, 792] };
-    const viewport = page.getViewport({ scale: 1 });
-    return { index, width: viewport.width, height: viewport.height, transform: viewport.transform as number[] };
+    return frameOf(page, index);
   });
   return {
     slots,

@@ -13,8 +13,9 @@ interface Results extends MatchesSoFar { revision:number; query:string }
 const binding=(h:SearchMatch)=>h.page+":"+h.from+":"+h.to;
 type Picked={hit:SearchMatch;writable:boolean;query:string;revision:number};
 
-export function PaperSearch({pageCount,jump,ready,worker,revision,wide,open,close,onLight,replace,select}:{
+export function PaperSearch({pageCount,jump,paperAction,ready,worker,revision,wide,open,close,onLight,replace,select}:{
   pageCount:number;jump:(page:number,target?:PageBox)=>void;ready:boolean;worker:DocWorker;revision:number;wide:boolean;open:boolean;
+  paperAction:()=>number;
   close:()=>void;onLight:(light:Light|null)=>void;replace:(match:PageFind,text:string)=>Promise<void>;
   select:(match:PageFind)=>Promise<unknown>;
 }) {
@@ -27,6 +28,7 @@ export function PaperSearch({pageCount,jump,ready,worker,revision,wide,open,clos
   const [working,wait]=useState(false);
   const [showMore,limit]=useState(80);
   const ticket=useRef(0);
+  useEffect(()=>()=>{ticket.current++;},[open,worker]);
   const set=()=>{
     ticket.current++;
     onLight(null);
@@ -63,16 +65,22 @@ export function PaperSearch({pageCount,jump,ready,worker,revision,wide,open,clos
 
   const go=async(hit:SearchMatch,autoClose=false)=>{
     const key=++ticket.current;
+    const action=paperAction();
+    // Verifying a match can outlast a page click, scroll, or a new attempt
+    // to edit. A match is not permission to undo a later user action.
+    const current=()=>live.current.open && key===ticket.current &&
+      live.current.revision===revision && live.current.query===query &&
+      action===paperAction();
     inform("");
     try{
       const r=await worker.ask<{boxes:PageBox[];writable:boolean}>(id=>({type:"findLocation",id,hit,query,revision,select:false}));
-      if(!live.current.open||key!==ticket.current||live.current.revision!==revision||live.current.query!==query)return;
+      if(!current())return;
       pick({hit,writable:r.writable,query,revision});
       onLight({page:hit.page,revision,boxes:r.boxes});
       jump(hit.page,r.boxes[0]??hit.box);
       if(autoClose&&!wide)close();
     }catch{
-      if(key===ticket.current)inform("位置を確かめられませんでした。検索し直してください。");
+      if(current())inform("位置を確かめられませんでした。検索し直してください。");
     }
   };
   function step(direction:1|-1,autoClose=false) {
@@ -108,7 +116,7 @@ export function PaperSearch({pageCount,jump,ready,worker,revision,wide,open,clos
         <input type="search" id={searchId} placeholder="文書を検索" aria-label="文書を検索" maxLength={256}
           disabled={!ready} value={input}
           onChange={e=>{setInput(e.target.value);set();}}
-          onCompositionStart={()=>compose(true)} onCompositionEnd={()=>compose(false)}
+          onCompositionStart={()=>{ticket.current++;compose(true);}} onCompositionEnd={()=>compose(false)}
           onKeyDown={e=>{
             if(e.nativeEvent.isComposing || editing || e.keyCode===229)return;
             if(e.key==="Escape"&&input){e.stopPropagation();e.preventDefault();clear();}

@@ -70,12 +70,12 @@ function deliver(view: PageViewData, full = false): SentView {
   return { ...view, lines, version, base: before.version };
 }
 
-import { hasAuthorSource } from "@pdf-editor/core";
+import { hasAuthorSource, paperFrames } from "@pdf-editor/core";
 
 function info(d: PdfDocument): DocInfo {
   let pages: DocInfo["pages"] = null;
   try {
-    pages = d.getPages().map((p) => ({ ref: p.ref ? { num: p.ref.num, gen: p.ref.gen } : null }));
+    pages = paperFrames(d);
   } catch (e) {
     if (!(e instanceof PdfError)) throw e;
   }
@@ -198,7 +198,9 @@ function publish(): void {
     pendingPalette = undefined;
     if (session?.getSnapshot() === snapshot) post({ type: "palette", seq, palette: paletteOf(snapshot) });
   };
-  if (snapshot.echo && snapshot.selection) pendingPalette = scope.setTimeout(sendPalette, 0);
+  // 書き出しが別の依頼で来る版では、次の字を試す組版でその依頼をふさがない。
+  // 待つのは予測の見本だけ。実際の編集とその答えは先に通る。
+  if (snapshot.echo && snapshot.selection) pendingPalette = scope.setTimeout(sendPalette, display ? 0 : 16);
   else sendPalette();
 }
 
@@ -422,7 +424,8 @@ scope.onmessage = (event: MessageEvent<ToWorker>) => {
         const started = performance.now();
         const data = rewrite();
         const writeMs = performance.now() - started;
-        reply(m.id, { data, writeMs, revision: session?.getSnapshot().revision ?? 0 }, [data.buffer]);
+        const revision = session?.getSnapshot().revision ?? 0;
+        reply(m.id, { data, writeMs, revision, sameTree: revision === 0 && !doc!.recovered }, [data.buffer]);
       } catch (e) {
         // 書き出せない文書（カタログがないなど）は、描くものもない
         if (!(e instanceof PdfError)) throw e;
@@ -455,6 +458,10 @@ scope.onmessage = (event: MessageEvent<ToWorker>) => {
     case "similar": {
       similar = m.value;
       if (session) session.similar = m.value;
+      return;
+    }
+    case "rendered": {
+      session?.rendered(m.page, m.revision);
       return;
     }
     case "call": {

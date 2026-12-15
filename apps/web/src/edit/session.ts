@@ -1,6 +1,7 @@
 // 編集の状態：どの行のどこにキャレット（選択）があるか、取り消しの履歴、利用者への知らせ。
 // 文字の書き換えそのもの（どの命令をどう書き直すか・段落をどう組み直すか）は core の DocumentEditor が行う。
 // ここは操作を編集に結ぶだけ。
+import { appendContours } from "./contours";
 import { changePdfSelection, typedText, DocumentEditor, EditError, prepareTextSave, textEditRestriction, PLAIN_MARGIN, PageEditor, PdfError, textSpacePath, type EditResult, type SelectionFonts, type EditableLine, type LineLock, type PageText, type PdfDocument, type PdfFont, type Position, type ReflowProblem, type SimilarSignature, type Vector } from "@pdf-editor/core";
 import { recordAddition, recordInput, removals, RemovalMismatch, type InputChange, type InputTrace } from "./removals";
 import { exactColor } from "./color";
@@ -239,16 +240,7 @@ export function lineGlyphs(text: PageText, line: EditableLine, display?: (font: 
         if (ch.text.trim() === "") continue;
         return null;
       }
-      const [a, b, c, d, e, f] = ch.matrix;
-      const at = (x: number, y: number) => [a * x + c * y + e, b * x + d * y + f];
-      let contour: number[] | null = null;
-      for (const s of path) {
-        if (s.op === "move") {
-          contour = [...at(s.x, s.y)];
-          out.push(contour);
-        } else if (contour && s.op === "line") contour.push(1, ...at(s.x, s.y));
-        else if (contour && s.op === "curve") contour.push(2, ...at(s.x1, s.y1), ...at(s.x2, s.y2), ...at(s.x, s.y));
-      }
+      appendContours(out, path, ch.matrix);
     }
   }
   return out;

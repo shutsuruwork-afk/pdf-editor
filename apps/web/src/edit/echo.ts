@@ -10,12 +10,13 @@
 // 塗る（字の下の飾りは、ページの画の写しに。字の上の飾りは、字形の上に）。
 // 確かに描けないとき（字形の分からない書体・塗り以外の描き方・背景が一色でない・傾いたかたまり・色の分からない
 // 飾り）は何も描かず、描き直しを待つ。
-import { PLAIN_MARGIN, type EditableLine, type Vector } from "@pdf-editor/core";
+import { PLAIN_MARGIN, type EditableLine, type Vector, type ViewChar } from "@pdf-editor/core";
 import type { PageView } from "./client";
 import type { PageGeometry } from "../view/PdfView";
 import { cssColor, exactColor } from "./color";
 import { lineKey, lineQuad } from "./lines";
-import { isStandIn } from "./predict";
+import { sameContours } from "./contours";
+import { glyphsOf, isStandIn } from "./predict";
 import { pixelColors, type PixelColors as Colors } from "./pixel-colors";
 import type { Echo } from "./session";
 
@@ -46,6 +47,8 @@ export interface EchoStep {
 }
 
 export interface EchoDrawing {
+  /** この画を読んだときの幅。紙の大きさが変わらなければ、描いた直後に再び測らない。 */
+  readonly paperWidth: number;
   /** 操作（古い順） */
   readonly steps: readonly EchoStep[];
   /** 操作の当たる範囲（表示の座標の [x0, y0, x1, y1]）：ここにだけ、ページの画の写しを重ねる */
@@ -111,6 +114,64 @@ function coordinates() {
   };
 }
 
+// 予測と worker の答えは同じ輪郭でも別の配列で、版・born も違い得る。
+// 同じ紙・同じ倍率で消す行だけ、曲線の全座標の一致を確かめて使う。
+type Outline = readonly (readonly number[])[];
+type Erasures = { view: string; rows: { glyphs: Outline; d: string }[]; size: number };
+const erasures = new WeakMap<HTMLCanvasElement, Erasures>();
+
+function eraseD(canvas: HTMLCanvasElement, view: string, glyphs: Outline, at: (x:number, y:number) => string) {
+  let cache = erasures.get(canvas);
+  if (cache?.view !== view) {
+    cache = { view, rows: [], size: 0 };
+    erasures.set(canvas, cache);
+  }
+  const known = cache.rows.find(row => sameContours(row.glyphs, glyphs));
+  if (known) return known.d;
+  let path = "";
+  for (const contour of glyphs) {
+    path += `M${at(contour[0]!, contour[1]!)}`;
+    for (let i = 2; i < contour.length; ) {
+      if (contour[i] === 1) {
+        path += `L${at(contour[i + 1]!, contour[i + 2]!)}`;
+        i += 3;
+      } else {
+        path += `C${at(contour[i + 1]!, contour[i + 2]!)} ${at(contour[i + 3]!, contour[i + 4]!)} ${at(contour[i + 5]!, contour[i + 6]!)}`;
+        i += 7;
+      }
+    }
+    path += "Z";
+  }
+  if (path.length <= 240_000) {
+    while (cache.rows.length >= 8 || cache.size + path.length > 240_000) cache.size -= cache.rows.shift()!.d.length;
+    cache.rows.push({ glyphs, d: path });
+    cache.size += path.length;
+  }
+  return path;
+}
+
+function pathPoint({ toView: [a,b,c,d,e,f] }: PageGeometry) {
+  const fx = coordinates(), fy = coordinates();
+  return (x: number, y: number) => fx(a*x+c*y+e)+" "+fy(b*x+d*y+f);
+}
+
+/** 暇なとき、今ある短い一行の消去の形だけ用意する。字や編集の結果は予想しない。 */
+export function warmErase(editor: PageView, line: number, geometry: PageGeometry) {
+  const canvas = geometry.canvas(), row = editor.lines[line];
+  if (!canvas || !row || row.locked || row.elements.length > 64 || typeof Path2D === "undefined") return;
+  const cells: (readonly ViewChar[])[] = [];
+  for (const [k, e] of row.elements.entries()) {
+    if (e.kind !== "cell") continue;
+    const chars = editor.cellChars(line, k);
+    if (!chars) return;
+    cells.push(chars);
+  }
+  const glyphs = glyphsOf(editor, cells, 1600);
+  if (!glyphs) return;
+  const path = eraseD(canvas, geometry.toView.join(" "), glyphs, pathPoint(geometry));
+  erasePath(canvas, path);
+}
+
 export function drawEcho(editor: PageView, echo: Echo, geometry: PageGeometry): EchoDrawing | null {
   const rendered = geometry.rendered;
   // ページの画が、基準の版より古い（取り消しのあとなど）：画と基準が合わないので、描き直しを待つ
@@ -125,8 +186,7 @@ export function drawEcho(editor: PageView, echo: Echo, geometry: PageGeometry): 
   if (pending.length === 0 && moving.length === 0 && changed.length === 0 && marking.length === 0) return null;
   const [a, b, c, d, e, f] = geometry.toView;
   const toView = (p: Vector): Vector => [a * p[0] + c * p[1] + e, b * p[0] + d * p[1] + f];
-  const fx=coordinates(), fy=coordinates();
-  const at = (x:number,y:number) => fx(a*x+c*y+e)+" "+fy(b*x+d*y+f);
+  const at = pathPoint(geometry);
   const scope = editor.outlineScope;
   const covers = pending.map((cover) => cover.quad.map(toView));
   /** 表示への写し方（同じなら、前に作った path を使い回す。geometry.toView は描き直すたびに新しい配列） */
@@ -145,11 +205,13 @@ export function drawEcho(editor: PageView, echo: Echo, geometry: PageGeometry): 
   // 背景の色：消す行ごとに、その枠の画から（地の色のある行と、ない行が混ざっていてもよい）。一色でない行があれば、
   // 描き直しを待つ。インクの色（文書の色が分からない字に使う）は、最初の行のもの
   const canvas = geometry.canvas();
+  if (!canvas) return null;
   const colors = sampleColors(canvas, covers, rendered);
   if (!colors || colors.some((c) => c === null)) return null;
   // ページの画の画素の大きさ（表示の座標）と、画素の外側の境目への丸め：見えるものの縁は、ぼかしで、画素の境目まで
   // 広がる（細い線は、画素1つの幅で描かれる）
-  const pixel = canvas && canvas.width > 0 && canvas.clientWidth > 0 ? canvas.clientWidth / canvas.width : 1;
+  const paperWidth = canvas.clientWidth;
+  const pixel = canvas.width > 0 && paperWidth > 0 ? paperWidth / canvas.width : 1;
   const outward = (v: number, side: -1 | 1) => (side < 0 ? Math.floor(v / pixel - 0.5) : Math.ceil(v / pixel + 0.5)) * pixel;
 
   // 字と一緒に動いた飾り：編集の順に見て、ページの画にある範囲（消す）と、今の範囲（塗る）を決める。前の編集で
@@ -232,24 +294,7 @@ export function drawEcho(editor: PageView, echo: Echo, geometry: PageGeometry): 
       step.cover.set(fill, (step.cover.get(fill) ?? "") + `M${quad.map((p) => `${p[0].toFixed(2)} ${p[1].toFixed(2)}`).join("L")}Z`);
       return;
     }
-    const glyphs = cover.glyphs;
-    const made = madePath(scope, view, `e${editor.index}|${cover.born}|${cover.revision}|${cover.quad.join(" ")}`, () => {
-      let path = "";
-      for (const contour of glyphs) {
-        path += `M${at(contour[0]!, contour[1]!)}`;
-        for (let i = 2; i < contour.length; ) {
-          if (contour[i] === 1) {
-            path += `L${at(contour[i + 1]!, contour[i + 2]!)}`;
-            i += 3;
-          } else {
-            path += `C${at(contour[i + 1]!, contour[i + 2]!)} ${at(contour[i + 3]!, contour[i + 4]!)} ${at(contour[i + 5]!, contour[i + 6]!)}`;
-            i += 7;
-          }
-        }
-        path += "Z";
-      }
-      return path;
-    });
+    const made = eraseD(canvas, view, cover.glyphs, at);
     step.erase.set(fill, (step.erase.get(fill) ?? "") + made);
   });
   // 後ろへ送ったかたまり：表示の座標で、辺が縦横に沿った矩形を、縦か横にだけ移すもの（傾いた行の段落は、描き直しを待つ）。
@@ -356,6 +401,7 @@ export function drawEcho(editor: PageView, echo: Echo, geometry: PageGeometry): 
   }
   const list = (m: Map<string, string>) => [...m].map(([fill, d]) => ({ d, fill }));
   return {
+    paperWidth,
     steps: [...steps].sort(([p], [q]) => p - q).map(([, step]) => ({ erase: list(step.erase), cover: list(step.cover), moves: step.moves, wipe: step.wipe })),
     area,
     glyphs: [...byColor].map(([fill, d]) => ({ d, fill: fill || ink! })),
@@ -395,6 +441,20 @@ function erasePath(source:HTMLCanvasElement,d:string):Path2D {
   return path;
 }
 
+// 予測→確定、連打中の映しで「前の字を消す」操作だけが同じなら、下地を塗り直さない。
+// その場にある canvas 自身の内容だけを覚える。字・上の飾りは別の SVG で毎回更新する。
+type Erased = {
+  source: HTMLCanvasElement; x0: number; y0: number; ratio: number; d: string; fill: string;
+};
+const erased = new WeakMap<HTMLCanvasElement, Erased>();
+const watched = new WeakSet<HTMLCanvasElement>();
+function watch(target: HTMLCanvasElement) {
+  if (!watched.has(target)) {
+    watched.add(target);
+    target.addEventListener("contextlost", () => erased.delete(target));
+  }
+}
+
 /**
  * ページの画の写し（target。area の所だけを、ページの画と同じ画素の細かさで持つ）に、操作を当てる。
  * source はページの画、width は、ページの枠の幅（CSS px）
@@ -406,6 +466,15 @@ export function paintEcho(target: HTMLCanvasElement, source: HTMLCanvasElement, 
   const [x0, y0] = [Math.max(0, Math.floor(drawing.area[0] * ratio)), Math.max(0, Math.floor(drawing.area[1] * ratio))];
   const [x1, y1] = [Math.min(source.width, Math.ceil(drawing.area[2] * ratio)), Math.min(source.height, Math.ceil(drawing.area[3] * ratio))];
   if (x1 <= x0 || y1 <= y0) return null;
+  const placement = { left: x0 / ratio, top: y0 / ratio, width: (x1 - x0) / ratio, height: (y1 - y0) / ratio };
+  const step = drawing.steps.length === 1 && drawing.steps[0];
+  const mask = step && !step.moves.length && !step.cover.length && !step.wipe.length && !drawing.paint.length &&
+    step.erase.length === 1 ? step.erase[0] : undefined;
+  const before = erased.get(target);
+  if (mask && before?.source === source && before.ratio === ratio && before.x0 === x0 && before.y0 === y0 &&
+      target.width === x1 - x0 && target.height === y1 - y0 && mask.d === before.d && mask.fill === before.fill &&
+      target.getContext("2d")?.isContextLost?.() === false) return placement;
+  erased.delete(target);
   [target.width, target.height] = [x1 - x0, y1 - y0];
   const context = target.getContext("2d");
   if (!context) return null;
@@ -486,11 +555,15 @@ export function paintEcho(target: HTMLCanvasElement, source: HTMLCanvasElement, 
     context.fillRect(p.x, p.y, p.width, p.height);
   }
   context.setTransform(1, 0, 0, 1, 0, 0);
-  return { left: x0 / ratio, top: y0 / ratio, width: (x1 - x0) / ratio, height: (y1 - y0) / ratio };
+  if (mask && mask.d.length <= 240_000 && context.isContextLost?.() === false) {
+    watch(target);
+    erased.set(target, { source, ratio, x0, y0, d: mask.d, fill: mask.fill });
+  }
+  return placement;
 }
 
 /** 読んだ紙の色：同じページの画（同じ版）の同じ範囲なら、読み直さない */
-let paperBefore: { canvas: HTMLCanvasElement; rendered: number; colors: Map<string, string | null> } | null = null;
+const paperSamples = new WeakMap<HTMLCanvasElement, { rendered: number; colors: Map<string, string | null> }>();
 
 /**
  * 範囲 rect（表示の座標の矩形。core が、周りの色だけが見えると返した所）の、ページの画の色。範囲の縁から
@@ -499,7 +572,11 @@ let paperBefore: { canvas: HTMLCanvasElement; rendered: number; colors: Map<stri
  */
 function paperColor(canvas: HTMLCanvasElement | null, rect: readonly [number, number, number, number], rendered: number): string | null {
   if (!canvas) return null;
-  if (!paperBefore || paperBefore.canvas !== canvas || paperBefore.rendered !== rendered) paperBefore = { canvas, rendered, colors: new Map() };
+  let paperBefore = paperSamples.get(canvas);
+  if (paperBefore?.rendered !== rendered) {
+    paperBefore = { rendered, colors: new Map() };
+    paperSamples.set(canvas, paperBefore);
+  }
   const css = canvas.getBoundingClientRect();
   if (!(css.width > 0 && css.height > 0)) return null;
   const [sx, sy] = [canvas.width / css.width, canvas.height / css.height];
@@ -530,7 +607,7 @@ const PAPER_SAME = 2;
 const PAPER_INSET = 1;
 
 /** 拾った色：同じページの画（同じ版）の同じ範囲なら、拾い直さない（画素を読むのは、打つたびにするには重い） */
-let sampledBefore: { canvas: HTMLCanvasElement; rendered: number; colors: Map<string, Colors | null> } | null = null;
+const lineSamples = new WeakMap<HTMLCanvasElement, { rendered: number; colors: Map<string, Colors | null> }>();
 
 /**
  * 範囲（regions：表示の座標の点の集まり。それぞれを囲む矩形）ごとの、ページの画の背景の色とインクの色。背景が一色で
@@ -559,7 +636,7 @@ export function planColorWarmup(lines: readonly EditableLine[], geometry: PageGe
   if (!read) return () => false;
   let i = 0;
   return () => {
-    if (sampledBefore !== colors || geometry.canvas() !== canvas || i >= work.length) return false;
+    if (lineSamples.get(canvas) !== colors || geometry.canvas() !== canvas || i >= work.length) return false;
     const [key] = work[i]!;
     if (!colors.colors.has(key)) colors.colors.set(key,read(i));
     return ++i < work.length;
@@ -571,10 +648,13 @@ const colorBox = (r:readonly Vector[]):ColorBox => [
   Math.min(...r.map(p=>p[0])),Math.min(...r.map(p=>p[1])),
   Math.max(...r.map(p=>p[0])),Math.max(...r.map(p=>p[1])),
 ];
-const colorKey = (b:ColorBox) => b.map(v=>Math.round(v)).join(",");
+// CSS の小数位置が違えば、高密度の画では別の画素になり得る。
+const colorKey = (b:ColorBox) => b.join(",");
 function colorCache(canvas:HTMLCanvasElement, rendered:number) {
-  if (!sampledBefore || sampledBefore.canvas !== canvas || sampledBefore.rendered !== rendered) {
-    sampledBefore = {canvas,rendered,colors:new Map()};
+  let sampledBefore = lineSamples.get(canvas);
+  if (sampledBefore?.rendered !== rendered) {
+    sampledBefore = {rendered,colors:new Map()};
+    lineSamples.set(canvas,sampledBefore);
   }
   return sampledBefore;
 }

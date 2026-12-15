@@ -1,8 +1,17 @@
 // 画面の流れ（main thread）と、文書を持つ流れ（worker.ts）の間のやりとり。文書の読み込み・解析・編集・書き出しは
 // すべて worker で行い、画面の流れは、ページの写し（PageViewData）と編集の状態（Snapshot）を受け取って描くだけ
 // （画面を固まらせない：docs/decisions.md 2026-12-07）。
-import type { CaretPalette, EditableLine, PageViewData, RemovalAudit } from "@pdf-editor/core";
+import type { PaperFrame, CaretPalette, EditableLine, PageViewData, RemovalAudit } from "@pdf-editor/core";
 import type { SnapshotUpdate } from "./snapshot-update";
+
+/** 保存と同じ書き直しで描く版。書き直す途中に xref の復旧が必要になれば
+ * 開いた直後のページ木と同じとは限らず、寸法は全紙を測り直す。 */
+export interface DisplayBytes {
+  readonly data: Uint8Array;
+  readonly revision: number;
+  readonly writeMs?: number;
+  readonly sameTree?: boolean;
+}
 
 /** 開いた文書のこと（App の見出しに出す） */
 export interface DocInfo {
@@ -10,7 +19,7 @@ export interface DocInfo {
   /** 元の原稿がありそうな場合。再編集の許可は原稿専用workerが照合して決める。 */
   readonly authorSource?: boolean;
   /** ページ（ページのオブジェクトの番号）。ページ木が読めなければ null */
-  readonly pages: readonly { readonly ref: { readonly num: number; readonly gen: number } | null }[] | null;
+  readonly pages: readonly PaperFrame[] | null;
   readonly recovered: boolean;
   readonly isEncrypted: boolean;
   readonly securityError: string | null;
@@ -43,7 +52,6 @@ export type SessionCall =
   | { readonly method: "undo"; readonly args: [] }
   | { readonly method: "redo"; readonly args: [] }
   | { readonly method: "saved"; readonly args: [revision: number, downloadStarted?: boolean] }
-  | { readonly method: "rendered"; readonly args: [page: number, revision: number] }
   | { readonly method: "unshown"; readonly args: [revision: number] };
 
 /** 検査の結果。対象の文字そのものや未確認のバイト列を画面へ渡さない。 */
@@ -72,6 +80,8 @@ export type ToWorker =
   | { readonly type: "page"; readonly index: number; readonly full?: boolean }
   | { readonly type: "mathCopy"; readonly id: number; readonly revision: number; readonly page: number; readonly range: import("@pdf-editor/core").MathSelection }
   | { readonly type: "similar"; readonly value: boolean }
+  /** どの紙が届いたかを、操作と同じ順で伝える。編集の状態や選択を変えないので、番号や返事は要らない。 */
+  | { readonly type: "rendered"; readonly page: number; readonly revision: number }
   /** EditSession の操作。seq は送った順の番号（worker は、どこまで行ったかを snapshot・ack で返す） */
   | ({ readonly type: "call"; readonly seq: number } & SessionCall)
   /** パソコンのフォントの問い合わせへの答え（localFonts の要求に） */

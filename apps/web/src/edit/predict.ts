@@ -16,6 +16,7 @@
 // （standIn。echo.ts）。形は、字形を足した後の描き直しで置き換わる。
 // 予測しないとき：見本にない字（全角の字のほか：その書体で書けない字・空白）・選択の範囲を置き換える・キャレットの
 // 行の字が届いていない・ページの画が今の版より古いのに映しがない（drawEcho が確かめる）。
+import { appendContours } from "./contours";
 import type { EditableLine, LineElement, PaletteChar, Vector, ViewChar } from "@pdf-editor/core";
 import type { PageView } from "./client";
 import { lineKey, lineQuad, samePosition } from "./lines";
@@ -210,7 +211,7 @@ export function predictTyping(real: Snapshot, view: PageView, palette: TypingPal
 }
 
 /** 行の字の字形（ユーザー空間の輪郭。session.ts の lineGlyphs と同じ形）。字形の分からない字があれば null */
-function glyphsOf(view: PageView, cells: readonly (readonly ViewChar[])[]): number[][] | null {
+export function glyphsOf(view: PageView, cells: readonly (readonly ViewChar[])[], budget = Infinity): number[][] | null {
   const out: number[][] = [];
   for (const list of cells) {
     for (const ch of list) {
@@ -220,16 +221,8 @@ function glyphsOf(view: PageView, cells: readonly (readonly ViewChar[])[]): numb
         if (ch.text.trim() === "") continue;
         return null;
       }
-      const [a, b, c, d, e, f] = ch.matrix;
-      const at = (x: number, y: number) => [a * x + c * y + e, b * x + d * y + f];
-      let contour: number[] | null = null;
-      for (const s of path) {
-        if (s.op === "move") {
-          contour = [...at(s.x, s.y)];
-          out.push(contour);
-        } else if (contour && s.op === "line") contour.push(1, ...at(s.x, s.y));
-        else if (contour && s.op === "curve") contour.push(2, ...at(s.x1, s.y1), ...at(s.x2, s.y2), ...at(s.x, s.y));
-      }
+      if ((budget -= path.length) < 0) return null;
+      appendContours(out, path, ch.matrix);
     }
   }
   return out;

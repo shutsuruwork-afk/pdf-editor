@@ -1,12 +1,13 @@
 // 画面の流れの、文書と編集の窓口。文書は worker（worker.ts）が持ち、ここは操作を送り、編集の状態（Snapshot）と
 // ページの写し（PageView）を受け取って、画面に渡す。点から行を探す・選んだ文字列を写すなど、すぐ答えの要るものは、
 // 写しで答える（core の同じ関数。答えは worker と変わらない）。
+import { FirstReader } from "../view/first-reader";
 import { linePoint, locateLine, nearestStop, neighbourLine, paragraphIndex, textBetween, unpackOutline, type EditableLine, type LineLock, type PageViewData, type PathSegment, type Position, type Vector, type ViewChar } from "@pdf-editor/core";
 import { ordered } from "./lines";
 import { navDrag, navLine, navMove, navParagraph, navPress, navToEdge, type Nav } from "./navigate";
 import { unpackSnapshot } from "./snapshot-update";
 import { predictTyping, standIn, type Prediction } from "./predict";
-import type { DocInfo, FromWorker, LocalFontInfo, PreparedSave, SentView, SessionCall, ToWorker } from "./protocol";
+import type { DisplayBytes, DocInfo, FromWorker, LocalFontInfo, PreparedSave, SentView, SessionCall, ToWorker } from "./protocol";
 import type { Snapshot } from "./session";
 
 /**
@@ -100,9 +101,10 @@ export class OutlineStore {
   }
 }
 
+export const editWorker = () => new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });
+
 /** 文書を持つ worker との行き来：問いに答えを結ぶ・計測の印を写す・パソコンのフォントの問い合わせに答える */
 export class DocWorker {
-  private readonly worker = new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });
   private next = 0;
   /** 文書の切り替え・まだ答えの届いていない打鍵も、古い版へ書き戻さないための境目。 */
   private closed = false;
@@ -128,7 +130,7 @@ export class DocWorker {
   /** パソコンのフォント（問い合わせで見つかったもの。worker が中身を取り寄せる） */
   private localFonts: { blob(): Promise<Blob> }[] = [];
 
-  constructor() {
+  constructor(private readonly worker = editWorker(), readonly firstReader = new FirstReader()) {
     this.worker.onmessage = (e: MessageEvent<FromWorker>) => this.receive(e.data);
     // worker の中の思わぬ誤りは、画面の流れの誤りとして見せる（黙って止まらない）
     this.worker.onerror = (e) => {
@@ -163,6 +165,7 @@ export class DocWorker {
 
   terminate(): void {
     this.closed = true;
+    this.firstReader.close();
     this.worker.terminate();
     for (const { reject } of this.replies.values()) reject(new Error("文書が変わりました。"));
     this.replies.clear();
@@ -173,9 +176,16 @@ export class DocWorker {
     return this.ask(id => ({ type: "blank", id }));
   }
 
-  load(data: Uint8Array): Promise<DocInfo> {
+  async load(data: Uint8Array): Promise<DocInfo> {
     const localFonts = typeof (globalThis as { queryLocalFonts?: unknown }).queryLocalFonts === "function";
-    return this.ask((id) => ({ type: "load", id, data, localFonts }), [data.buffer]);
+    try {
+      const info = await this.ask<DocInfo>((id) => ({ type: "load", id, data, localFonts }), [data.buffer]);
+      if (info.needsPassword || info.securityError) this.firstReader.close();
+      return info;
+    } catch (err) {
+      this.firstReader.close();
+      throw err;
+    }
   }
 
   unlock(password: string): Promise<{ ok: boolean; info: DocInfo }> {
@@ -183,7 +193,7 @@ export class DocWorker {
   }
 
   /** 描く・保存するバイト列（前の版を残さない書き直し）と、その版 */
-  render(): Promise<{ data: Uint8Array; revision: number; writeMs: number }> {
+  render(): Promise<DisplayBytes & { writeMs: number }> {
     return this.ask((id) => ({ type: "render", id }));
   }
 
@@ -561,7 +571,7 @@ export class SessionClient {
   }
 
   rendered(page: number, revision: number): void {
-    this.call({ method: "rendered", args: [page, revision] }, "neutral");
+    this.link.send({ type: "rendered", page, revision });
   }
 
   /** 映しを描けなかった。打った字の予測なら、予測をやめて答えを待つ（worker の映しは、そのまま） */

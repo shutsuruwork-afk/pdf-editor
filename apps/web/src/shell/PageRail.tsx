@@ -1,13 +1,14 @@
 // The paper and the rail share one reader and the same displayed revision.
 // Reuse the paper canvas when possible; only offscreen thumbnails need rendering.
-import { memo,useCallback,useEffect,useLayoutEffect,useMemo,useRef,useState } from "react";
+import { memo,useEffect,useLayoutEffect,useMemo,useRef,useState } from "react";
 import { observeColumn } from "../view/column";
 import type { ShownDocument } from "../view/PdfView";
+import { THUMB_WIDTH as WIDTH, thumbnail, thumbnailScale } from "../view/thumbnail";
 
-const WIDTH=104;
 // Drawing an off-screen extra copy must never compete with a burst of typing.
 // On-screen pages are already pixels: copy once the very same revision is ready.
 const IDLE_DELAY=350;
+const HEIGHT=130;
 const EMPTY:ShownDocument["pages"]=[];
 
 type RailProps={
@@ -21,6 +22,27 @@ export const PageRail=memo(function PageRail({doc,current,onGo,busy=false}:RailP
   const pages=doc?.pages??EMPTY;
   const [near,setNear]=useState(new Set<number>());
   const [focus,setFocus]=useState<number|null>(null);
+  // すべての行に同じ操作を委ねる。位置だけを持つボタンにも一つずつ名前を残す。
+  useLayoutEffect(()=>{
+    const root=rail.current!;
+    const rows=root.children;
+    while(rows.length>pages.length)root.lastElementChild!.remove();
+    const extra=document.createDocumentFragment();
+    const present=rows.length;
+    for(let i=0;i<pages.length;i++){
+      const p=pages[i]!;
+      const button=i<present?rows[i] as HTMLButtonElement:document.createElement("button");
+      if(i>=present){
+        button.type="button";
+        button.dataset.thumb=String(i+1);
+        button.setAttribute("aria-label",`${i+1} ページへ移る`);
+        button.tabIndex=-1;
+        extra.append(button);
+      }
+      button.style.setProperty("--preview-height",Math.min(WIDTH*p.height/p.width,HEIGHT)+"px");
+    }
+    root.append(extra);
+  },[pages]);
   useLayoutEffect(()=>observeColumn(rail.current!,true,setNear),[pages]);
   useLayoutEffect(()=>{
     if(focus!==null)return;
@@ -28,45 +50,74 @@ export const PageRail=memo(function PageRail({doc,current,onGo,busy=false}:RailP
     if(!item)return;
     const a=el.getBoundingClientRect(),b=item.getBoundingClientRect();
     el.scrollTop+=Math.min(0,b.top-a.top-6)+Math.max(0,b.bottom-a.bottom+6);
-  },[current,focus]);
+  },[current,focus,pages]);
 
-  // React owns the permanent buttons; only the visible previews own a
-  // canvas. Never leave a previous revision behind a new page number.
+  // Every page keeps a real, labelled button. Only the current and focused
+  // buttons change when the reader moves; only the near ones need a canvas.
+  useLayoutEffect(()=>{
+    const buttons=rail.current!.children;
+    const active=buttons[current],tab=buttons[focus??current] as HTMLElement|undefined;
+    active?.setAttribute("aria-current","page");
+    if(tab)tab.tabIndex=0;
+    return ()=>{
+      active?.removeAttribute("aria-current");
+      if(tab)tab.tabIndex=-1;
+    };
+  },[pages,current,focus]);
+  // Never leave a previous revision behind a new page number.
   const shown=doc?.revision??null;
-  const previews=useMemo(()=>new Map<number,HTMLCanvasElement>(),[pages,shown]);
+  const previews=useMemo(()=>new Map<number,Element>(),[pages,shown]);
   useLayoutEffect(()=>()=>{
-    for(const canvas of previews.values())canvas.remove();
+    for(const button of previews.values())button.replaceChildren();
     previews.clear();
   },[previews]);
   useLayoutEffect(()=>{
     const el=rail.current!;
-    for(const [n,canvas] of previews)if(!near.has(n)){canvas.remove();previews.delete(n);}
+    for(const [n,button] of previews)if(!near.has(n)){button.replaceChildren();previews.delete(n);}
     if(shown!==null)for(const n of near){
       if(previews.has(n))continue;
-      const slot=el.children[n]?.querySelector(".page-rail-preview");
-      if(!slot)continue;
+      const button=el.children[n];
+      if(!button)continue;
+      const slot=document.createElement("span");
+      slot.className="page-rail-preview";
       const canvas=document.createElement("canvas");
       canvas.setAttribute("aria-hidden","true");
-      slot.append(canvas);previews.set(n,canvas);
+      const p=pages[n]!;
+      slot.style.width=Math.min(WIDTH,HEIGHT*p.width/p.height)+"px";
+      slot.style.aspectRatio=String(p.width/p.height);
+      const label=document.createElement("span");
+      label.setAttribute("aria-hidden","true");
+      label.textContent=String(n+1);
+      slot.append(canvas);
+      button.replaceChildren(slot,label);
+      previews.set(n,button);
     }
-  },[previews,near,shown]);
+  },[previews,near,shown,pages]);
 
   useEffect(()=>{
     const el=rail.current;
     if(!el||!doc||busy||near.size===0)return;
     const revision=String(doc.revision);
     let stopped=false,cancel=()=>{},timer=0,idle=0;
+    const pending=new Set<HTMLCanvasElement>();
     const draw=async(copyOnly=false)=>{
       let waitingForPaper=false;
       for(const n of near){
         if(stopped)return;
         const target=el.children[n]?.querySelector("canvas");
         const info=doc.pages[n];
-        if(!target||!info||target.dataset.thumbRevision===revision)continue;
+        if(!target||!info||target.dataset.thumbRevision===revision||pending.has(target))continue;
         const paper=doc.paper(n);
         const canvas=paper?.querySelector<HTMLCanvasElement>('[role="img"] > canvas');
         if(canvas&&canvas.width>0&&canvas.dataset.paperRevision===revision&&paper?.dataset.renderedRevision===revision){
-          if(copy(canvas,target)){target.dataset.thumbRevision=revision;delete target.dataset.thumbError;}
+          pending.add(target);
+          try{
+            const copied=await thumbnail(canvas,target,()=>!stopped);
+            if(stopped)return;
+            if(copied){target.dataset.thumbRevision=revision;delete target.dataset.thumbError;}
+            else if(!canvas.width||!canvas.height)waitingForPaper=true;
+            else target.dataset.thumbError="true";
+          }finally{pending.delete(target);}
           continue;
         }
         if(copyOnly)continue;
@@ -81,14 +132,14 @@ export const PageRail=memo(function PageRail({doc,current,onGo,busy=false}:RailP
         try{
           const p=await doc.page(n);
           if(stopped||!p)return;
-          const view=p.getViewport({scale:Math.min(WIDTH*ratio()/info.width,248/info.height,1)});
+          const view=p.getViewport({scale:thumbnailScale(info.width,info.height)});
           spare.width=Math.max(1,Math.round(view.width));
           spare.height=Math.max(1,Math.round(view.height));
           const job=p.render({canvas:spare,viewport:view});
           cancel=()=>job.cancel();
           await job.promise;
           if(stopped)return;
-          if(copy(spare,target)){target.dataset.thumbRevision=revision;delete target.dataset.thumbError;}
+          if(await thumbnail(spare,target,()=>!stopped)&&!stopped){target.dataset.thumbRevision=revision;delete target.dataset.thumbError;}
         }catch{
           if(!stopped){target.dataset.thumbError="true";delete target.dataset.thumbRevision;}
         }finally{
@@ -113,49 +164,27 @@ export const PageRail=memo(function PageRail({doc,current,onGo,busy=false}:RailP
     };
   },[doc,near,busy]);
 
-  const focusAt=useCallback((n:number)=>{
-    setFocus(n);
-    (rail.current?.children[n] as HTMLElement|undefined)?.focus();
-  },[]);
-  const buttons=useMemo(()=>pages.map((p,i)=><PageButton key={i} index={i} count={pages.length} width={p.width} height={p.height}
-    current={i===current} tabbable={i===(focus??current)}
-    onGo={onGo} focusAt={focusAt}/>),[pages,current,focus,onGo,focusAt]);
+  function at(target:EventTarget){
+    if(!(target instanceof Element))return;
+    const button=target.closest<HTMLButtonElement>("button[data-thumb]");
+    if(button&&button.parentElement===rail.current)return Number(button.dataset.thumb)-1;
+  }
   return <nav className="page-rail" ref={rail} aria-label="ページ一覧"
-    onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget))setFocus(null);}}>
-    {buttons}
-  </nav>;
-});
-
-// Moving between pages changes the current button and its predecessor.
-// A thumbnail belongs to one displayed revision, including when revisiting it.
-const PageButton=memo(function PageButton({index:i,count,width,height,current,tabbable,onGo,focusAt}:{
-  index:number;count:number;width:number;height:number;current:boolean;tabbable:boolean;
-  onGo:RailProps["onGo"];focusAt:(n:number)=>void;
-}){
-  return <button type="button" data-paper-number={i} data-thumb={i+1}
-    aria-current={current?"page":undefined} aria-label={`${i+1} ページへ移る`} tabIndex={tabbable?0:-1}
-    onMouseDown={e=>e.preventDefault()} onClick={()=>onGo(i)} onKeyDown={e=>{
+    onMouseDown={e=>{if(at(e.target)!==undefined)e.preventDefault();}}
+    onClick={e=>{const i=at(e.target);if(i!==undefined)onGo(i);}}
+    onKeyDown={e=>{
       if(e.altKey||e.metaKey||e.ctrlKey||e.nativeEvent.isComposing)return;
-      const next=e.key==="Home"?0:e.key==="End"?count-1:e.key==="ArrowUp"?i-1:e.key==="ArrowDown"?i+1:null;
+      const i=at(e.target),last=pages.length-1;
+      if(i===undefined)return;
+      const next=e.key==="Home"?0:e.key==="End"?last:e.key==="ArrowUp"?i-1:e.key==="ArrowDown"?i+1:null;
       if(next===null)return;
       e.preventDefault();
-      focusAt(Math.max(0,Math.min(count-1,next)));
-    }}>
-    <span className="page-rail-preview" style={{width:Math.min(WIDTH,130*width/height),aspectRatio:String(width/height)}}/>
-    <span aria-hidden="true">{i+1}</span>
-  </button>;
+      const n=Math.max(0,Math.min(last,next));
+      setFocus(n);
+      (rail.current?.children[n] as HTMLElement|undefined)?.focus();
+    }}
+    onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget))setFocus(null);}} />;
 });
-
-const ratio=()=>Math.min(window.devicePixelRatio||1,2);
-function copy(from:HTMLCanvasElement,to:HTMLCanvasElement){
-  const k=Math.min(WIDTH*ratio()/from.width,248/from.height,1);
-  to.width=Math.max(1,Math.round(k*from.width));to.height=Math.max(1,Math.round(k*from.height));
-  const g=to.getContext("2d");
-  if(!g)return false;
-  g.imageSmoothingQuality="high";g.fillStyle="#fff";g.fillRect(0,0,to.width,to.height);
-  g.drawImage(from,0,0,to.width,to.height);
-  return true;
-}
 
 /** 今読んでいるページ（0 から）：画面の上から 3 分の 1 の高さにあるページ */
 export function useCurrentPage(count: number, doc: ShownDocument | null): number {

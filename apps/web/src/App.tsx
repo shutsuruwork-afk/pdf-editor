@@ -1,3 +1,4 @@
+import { Opening } from "./opening";
 import { flushSync } from "react-dom";
 import { PaperSearch, SearchLight, searchId, type Light, type PageFind } from "./desk/Search";
 import { usePaperMarks } from "./desk/Markup";
@@ -16,7 +17,7 @@ import type { DocInfo } from "./edit/protocol";
 import type { Selection, Snapshot } from "./edit/session";
 import { canChooseDestination, canPickFile, pickFile, SaveTargets, type SaveHandle } from "./save";
 import { PdfView, type PageBox, type PageGeometry, type PaperZoom, type ShownDocument } from "./view/PdfView";
-import { RedrawPace } from "./view/redraw-pace";
+import { PaperFeed, type PaperResult as View } from "./view/paper-feed";
 import { PageRail, useCurrentPage, useWide } from "./shell/PageRail";
 
 // 文書は、画面の流れでは持たない：読み込み・解析・編集・書き出しは worker（edit/worker.ts。画面を固まらせない）
@@ -24,7 +25,7 @@ type Loaded = { name: string; size: number } & ({ info: DocInfo; worker: DocWork
 /** 読めて、中身まで見られる状態になった文書と、そのとき使ったパスワード。id は開くたびに変わる */
 /** 開いたファイルそのもの（保存で上書きする先）。上書きできる形で開けなかったら null */
 type Source = SaveHandle | null;
-type Opened = { worker: DocWorker; info: DocInfo; password: string; id: number; source: SaveTargets };
+type Opened = { takeInitial?: () => Promise<View> | undefined; worker: DocWorker; info: DocInfo; password: string; id: number; source: SaveTargets };
 let opens = 0;
 
 export function App() {
@@ -43,6 +44,8 @@ export function App() {
   }, []);
 
   const input = useRef<HTMLInputElement>(null);
+  const opening = useMemo(() => new Opening(), []);
+  useEffect(() => () => opening.cancel(), [opening]);
   const source = useRef<SaveTargets|null>(null);
   /** 今の文書の worker（別のファイルを開いたら止める） */
   const current = useRef<DocWorker | null>(null);
@@ -74,14 +77,18 @@ export function App() {
     setWrongPassword(false);
     setOpened(null);
     current.current?.terminate();
-    const worker = prepared?.worker ?? new DocWorker();
+    const worker = prepared?.worker ?? opening.take();
     inputs.current.set(worker, f);
     current.current = worker;
     try {
       const info = await worker.load(data);
       if (ticket!==request.current) return;
       setFile({ name: f.name, size: f.size, info, worker });
-      if (!info.needsPassword && !info.securityError) setOpened({ worker, info, password: "", id: ++opens, source: targets });
+      if (!info.needsPassword && !info.securityError) {
+        // 編集画面を組み立てる間に、最初の紙の書き出しを頼む。原稿の行き先には先回りしない。
+        const takeInitial = !info.authorSource && !info.isEncrypted ? requestFirst(worker) : undefined;
+        setOpened({ worker, info, password: "", id: ++opens, source: targets, takeInitial });
+      }
     } catch (err) {
       if (ticket!==request.current) return;
       // 読めない文書（core の PdfError。worker が答えた理由）
@@ -105,19 +112,30 @@ export function App() {
   /** ファイルを選ぶ：できれば、保存でそのファイルに上書きできる形で */
   async function choose() {
     if (!canPickFile()) {
+      opening.prepare(input.current);
       input.current?.click();
       return;
     }
     const prev = request.current;
-    const picked = await pickFile();
-    if (picked && request.current===prev) await load(picked.file, picked.handle);
+    const release = opening.prepare();
+    try {
+      const picked = await pickFile();
+      if (picked && request.current===prev) await load(picked.file, picked.handle);
+    } finally { release(); }
+  }
+
+  async function openFile(f: File) {
+    // ドロップでも、ファイルそのものを読むのと空のワーカーを起こすのを重ねる。
+    const release = opening.release ?? opening.prepare();
+    try { await load(f, null); } finally { release(); }
   }
 
   function onChange(e: React.ChangeEvent<HTMLInputElement>) {
     const f = e.target.files?.[0];
     // 同じファイルを選び直しても、もう一度 change が起きるように
     e.target.value = "";
-    if (f) void load(f, null);
+    if (f) void openFile(f);
+    else opening.cancel();
   }
 
   async function onUnlock(e: React.FormEvent) {
@@ -144,7 +162,7 @@ export function App() {
     current.current?.terminate();
     current.current=null;
     setStudio(next);
-  }} blank={blank} choose={() => void choose()} drop={f => void load(f,null)}
+  }} blank={blank} choose={() => void choose()} drop={f => void openFile(f)}
     picker={<input ref={input} type="file" accept="application/pdf" onChange={onChange} hidden />} />;
 
   /** 最初の画面へ戻る（保存していない変更があれば確かめる） */
@@ -162,7 +180,7 @@ export function App() {
   const picker = <input ref={input} type="file" accept="application/pdf" onChange={onChange} hidden />;
   if (opened && file) {
     return (
-      <Workspace key={opened.id} worker={opened.worker} info={opened.info} password={opened.password} name={file.name} source={opened.source}
+      <Workspace key={opened.id} takeInitial={opened.takeInitial} worker={opened.worker} info={opened.info} password={opened.password} name={file.name} source={opened.source}
         onDirty={setDirty} onBack={back} onChoose={() => void choose()} picker={picker} />
     );
   }
@@ -230,20 +248,30 @@ const IDLE: Snapshot = { revision: 0, selection: null, ghost: null, notice: null
 const noSubscription = () => () => {};
 const idle = () => IDLE;
 
-type View = { data: Uint8Array; revision: number; writeMs?: number } | { error: string };
-
 /** 画面に描くバイト列：保存と同じ、前の版を残さない書き直し（見えているもの＝保存されるもの）。worker が書き出す */
 async function render(worker: DocWorker): Promise<View> {
   try {
     return await worker.render();
   } catch (err) {
+    worker.firstReader.close();
     // 書き出せない文書（カタログがないなど）は、描くものもない
     return { error: err instanceof Error ? err.message : String(err) };
   }
 }
 
+// 初版のバイト列への参照を、受け渡した後の履歴や別の文書に持ち越さない。
+function requestFirst(worker: DocWorker) {
+  let pending: Promise<View> | undefined = render(worker);
+  return () => {
+    const first = pending;
+    pending = undefined;
+    return first;
+  };
+}
+
 /** 開いた文書の表示と編集 */
-function Workspace({ worker, info, password, name, source, onDirty, onBack, onChoose, picker }: {
+function Workspace({ takeInitial, worker, info, password, name, source, onDirty, onBack, onChoose, picker }: {
+  takeInitial?: Opened["takeInitial"];
   worker: DocWorker; info: DocInfo; password: string; name: string; source: SaveTargets; onDirty: (dirty: boolean) => void;
   /** 最初の画面へ戻る・別の PDF を選ぶ（どちらも、保存していない変更があれば確かめる） */
   onBack: () => void; onChoose: () => void; picker: React.ReactNode;
@@ -257,12 +285,30 @@ function Workspace({ worker, info, password, name, source, onDirty, onBack, onCh
     localStorage.setItem(SIMILAR_KEY, similar ? "on" : "off");
   }, [session, similar]);
   const [unavailable, setUnavailable] = useState<string | null>(null);
+  // 最初の版は編集の準備を待たずに開く。以降は確定した編集の知らせから直接、描き直す。
+  const [error, setError] = useState<string | null>(null);
+  const [onScreen, setOnScreen] = useState<ShownDocument | null>(null);
+  const feed = useMemo(() => new PaperFeed(failure => {
+    // 表示できない版で、古い縮小図や検索の移動先を使い続けない。
+    if (failure !== null) setOnScreen(null);
+    setError(failure);
+  }), [worker]);
+  useEffect(() => {
+    let stopped = false;
+    void (takeInitial?.() ?? render(worker)).then(result => { if (!stopped) feed.accept(result, 0); });
+    return () => { stopped = true; };
+  }, [worker, feed, takeInitial]);
+
   const initialSimilar = useRef(similar);
   useEffect(() => {
     let cancelled = false;
     worker.start(initialSimilar.current).then(
       (s) => {
-        if (!cancelled) setSession(s);
+        if (cancelled) return;
+        setSession(s);
+        // 最初の紙を描く間に、押した位置の字を引けるようにする。編集の許可と
+        // 書体の準備を終えた通常のセッションだけ。PageOverlay と同じ写しを使う。
+        if (info.pages?.length) s.page(0);
       },
       (err: unknown) => {
         if (!cancelled) setUnavailable(err instanceof Error ? err.message : String(err));
@@ -271,49 +317,12 @@ function Workspace({ worker, info, password, name, source, onDirty, onBack, onCh
     return () => {
       cancelled = true;
     };
-  }, [worker]);
+  }, [worker, info.pages]);
 
   const snap = useSyncExternalStore(session?.subscribe ?? noSubscription, session?.getSnapshot ?? idle);
   const pages = useMemo(() => info.pages ?? [], [info]);
 
-  // 最初の版はすぐに描く。編集のあとは、書き直しにかかる時間だけ打鍵が止まるのを待って描き直す
-  // （小さな文書では毎回すぐ、大きな文書では打ち終えてから）。描くのは、届いた中でいちばん新しい版
-  const [latest, setLatest] = useState<View | null>(null);
-  const cost = useRef(0);
-  const pace = useRef(new RedrawPace());
-  const shown = useRef(-1);
-  const show = useCallback((v: View) => {
-    const revision = "error" in v ? 0 : v.revision;
-    if (revision < shown.current) return;
-    // A queued input, font lookup or a busy UI is not the cost of writing
-    // the PDF. Only the worker measures that operation, including at open.
-    if ("writeMs" in v && v.writeMs !== undefined) cost.current = v.writeMs;
-    shown.current = revision;
-    setLatest(v);
-  }, []);
-  useEffect(() => {
-    void render(worker).then(show);
-  }, [worker, show]);
-  // 描き直しを待ち直すのは、版が変わったとき・映しが出た（消えた）とき・打った字の予測が増えたときだけ。映しの中身が
-  // 変わっただけ（キャレットの見本が届いて、予測を当て直した）では待ち直さない：大きなページでは、見本が打鍵の答えの
-  // 後に届き、そのたびに描き直しが遅れて、映しが長く残った
-  const echoing = snap.echo !== null && !snap.echo.history;
-  const predicted = snap.predicted ?? 0;
-  useEffect(() => {
-    // A prediction is never the PDF source. Start only with the accepted
-    // revision, and do not redraw it again when an unaccepted key disappears.
-    if (predicted || snap.revision === 0 || snap.revision <= shown.current) return;
-    const ready = session?.displayFor(snap.revision);
-    const delay = pace.current.delay(snap.revision, performance.now(), echoing, ready ? 0 : cost.current);
-    const update = () => {
-      if (ready) return show(ready);
-      void pace.current.writeOnce(snap.revision, () => render(worker).then(show));
-    };
-    if (!delay) return update();
-    const timer = setTimeout(update, delay);
-    return () => clearTimeout(timer);
-  }, [worker, session, show, snap.revision, echoing, predicted]);
-  const view = latest;
+  useEffect(() => session ? feed.follow(session, () => render(worker)) : undefined, [worker, feed, session]);
 
   useEffect(() => {
     onDirty(snap.dirty);
@@ -423,14 +432,31 @@ function Workspace({ worker, info, password, name, source, onDirty, onBack, onCh
 
   // 左のページ一覧と、今読んでいるページ
   const wide = useWide();
-  const [onScreen, setOnScreen] = useState<ShownDocument | null>(null);
   const page = useCurrentPage(pages.length, onScreen);
   const jumpOnPaper=onScreen?.jump;
   const jump=useCallback((n:number,target?:PageBox)=>jumpOnPaper?.(n,target),[jumpOnPaper]);
+  const paperMain=useRef<HTMLElement>(null);
+  const paperAction=useRef({serial:0,x:0,y:0,left:0});
+  const moved=useCallback(()=>{ paperAction.current.serial++; },[]);
+  const readPaperAction=useCallback(()=>{
+    const action=paperAction.current;
+    const {scrollX:x,scrollY:y}=window,left=paperMain.current?.scrollLeft??0;
+    // Count movement, not a scroll event which might have been posted before
+    // the search request. Read again at activation and before jumping.
+    if(action.x!==x||action.y!==y||action.left!==left){
+      action.x=x;action.y=y;action.left=left;action.serial++;
+    }
+    return action.serial;
+  },[]);
+  useEffect(() => {
+    window.addEventListener("scroll",readPaperAction,{passive:true});
+    return () => window.removeEventListener("scroll",readPaperAction);
+  },[readPaperAction]);
   const go=useCallback((n:number)=>{
+    moved();
     jump(n);
     if(!wide)closePages();
-  },[jump,wide,closePages]);
+  },[jump,wide,closePages,moved]);
   useEffect(()=>{
     if(wide||!panel)return;
     const el=workspace.current?.querySelector<HTMLElement>(panel==="pages"?".page-rail":".desk-search-pane");
@@ -520,15 +546,15 @@ function Workspace({ worker, info, password, name, source, onDirty, onBack, onCh
         {(!wide&&panel)&&<button type="button" className="desk-scrim" tabIndex={-1} aria-label="パネルを閉じる"
           onClick={panel==="pages"?closePages:closeSearch}/>}
         {(wide||panel==="pages")&&pages.length>0&&<PageRail doc={onScreen} current={page} onGo={go}
-          busy={onScreen?.revision!==snap.revision}/>}
-        <PaperSearch pageCount={pages.length} jump={jump} ready={!!session&&!!onScreen}
+          busy={onScreen?.revision!==snap.revision || !!snap.predicted}/>}
+        <PaperSearch pageCount={pages.length} jump={jump} paperAction={readPaperAction} ready={!!session&&!!onScreen}
           worker={worker} revision={snap.revision} wide={wide} open={panel==="search"} close={closeSearch}
           onLight={setLight} replace={doReplace} select={selectFound}/>
-        <main data-revision={snap.revision}>
-          {!view ? null : "error" in view ? (
-            <p role="alert">この文書は書き出せないため、表示できません：{view.error}</p>
+        <main ref={paperMain} data-revision={snap.revision} onPointerDownCapture={moved} onScroll={readPaperAction}>
+          {error !== null ? (
+            <p role="alert">この文書は書き出せないため、表示できません：{error}</p>
           ) : (
-            <PdfView data={view.data} password={password} pages={pages} source={worker} revision={view.revision} overlay={session ? overlay : undefined}
+            <PdfView feed={feed} firstReader={worker.firstReader} password={password} pages={pages} overlay={session ? overlay : undefined}
               focus={snap.selection?.page ?? snap.ghost?.page ?? null} onDocument={setOnScreen} zoom={zoom} />
           )}
         </main>
