@@ -453,8 +453,13 @@ export function flowBelow(
   const tol = 0.1 * size;
   const proj = (x: number, y: number): [number, number] => [x * d[0] + y * d[1], x * n[0] + y * n[1]];
   const spanOf = (b: readonly [number, number, number, number]) => {
-    const c = [proj(b[0], b[1]), proj(b[2], b[1]), proj(b[0], b[3]), proj(b[2], b[3])];
-    return { s0: Math.min(...c.map((p) => p[0])), s1: Math.max(...c.map((p) => p[0])), t0: Math.min(...c.map((p) => p[1])), t1: Math.max(...c.map((p) => p[1])) };
+    const p00 = proj(b[0], b[1]), p10 = proj(b[2], b[1]), p01 = proj(b[0], b[3]), p11 = proj(b[2], b[3]);
+    return {
+      s0: Math.min(p00[0], p10[0], p01[0], p11[0]),
+      s1: Math.max(p00[0], p10[0], p01[0], p11[0]),
+      t0: Math.min(p00[1], p10[1], p01[1], p11[1]),
+      t1: Math.max(p00[1], p10[1], p01[1], p11[1]),
+    };
   };
   /** 切り抜きの範囲を行送りの向きで測れるか（行送りの向きが、ページの縦か横） */
   const upright = Math.abs(n[0]) < 1e-9 || Math.abs(n[1]) < 1e-9;
@@ -568,25 +573,30 @@ export function flowBelow(
     if (list) list.push(i);
     else carried.set(k, [i]);
   }
+  const none: readonly never[] = [];
   graphics?.carriers.forEach((c, k) => {
-    const borne = carried.get(k) ?? [];
-    const shown = borne.filter((i) => page.lines[i]!.locked !== "invisible");
-    const visible = shown.reduce<Span | null>((b, i) => union(b, boxes[i]!), c.unbounded ? spanOf(page.bounds) : c.box ? spanOf(c.box) : null);
-    const all = borne.reduce<Span | null>((b, i) => union(b, boxes[i]!), union(visible, c.extent ? spanOf(c.extent) : null));
-    const span = visible ?? all;
+    const borne = carried.get(k) ?? none;
+    // あるのは多くが絵だけ。見えるものがあるとき、見えない部分の範囲は使わない。
+    let visible: Span | null = c.unbounded ? spanOf(page.bounds) : c.box ? spanOf(c.box) : null;
+    for (const i of borne) if (page.lines[i]!.locked !== "invisible") visible = union(visible, boxes[i]!);
+    let span = visible;
+    if (!span) {
+      span = c.extent ? spanOf(c.extent) : null;
+      for (const i of borne) span = union(span, boxes[i]!);
+    }
     if (!span) return;
     // 窓（動かす範囲の外の切り抜き）の中で、動かせる長さ
     const window = c.window ? spanOf(c.window) : null;
     things.push({
       kind: c.images.length > 0 || borne.length > 0 ? "image" : "shape",
-      ...span,
+      s0: span.s0, s1: span.s1, t0: span.t0, t1: span.t1,
       shapes: c.shapes,
-      lines: [],
-      annotations: [],
+      lines: none,
+      annotations: none,
       graphics: [k],
       borne,
       first: null,
-      heads: [],
+      heads: none,
       movable: c.movable && !tangled.has(k) && (window === null || upright),
       pinned: pinnedGraphics.has(k) || borne.some((i) => pinned.has(i)),
       visible: visible !== null,
@@ -792,6 +802,16 @@ export function flowBelow(
     // 頂点（行の向き・行送りの向き）。伸ばしてあるもの・送ってあるものは、元の位置に戻す
     const back = home?.stretched?.get(index);
     const sent = back ? 0 : (x.at ?? 0);
+    // 頂点が切れ目の片側だけにある図形には、伸ばす辺の調査は要らない。
+    // 切り抜き後の外接枠ではなく、輪郭の元の頂点で見る。
+    let above = false, under = false;
+    for (let k = 0; k + 1 < outline.points.length; k += 2) {
+      const v = outline.points[k]! * n[0] + outline.points[k + 1]! * n[1];
+      if ((back && v >= back.level ? v - back.by : v - sent) >= level0) under = true;
+      else above = true;
+      if (above && under) break;
+    }
+    if (!above || !under) return [x];
     const s: number[] = [];
     const t: number[] = [];
     for (let k = 0; k + 1 < outline.points.length; k += 2) {
@@ -800,7 +820,6 @@ export function flowBelow(
       t.push(back && p[1] >= back.level ? p[1] - back.by : p[1] - sent);
     }
     const lower = t.map((v) => v >= level0);
-    if (!lower.includes(true) || !lower.includes(false)) return [x];
     // またぐ曲線・斜めにまたぐ辺があれば、伸ばせない。またぐ辺がなければ、罫線だけ（縦横の直線だけ）であること
     if (outline.curves.some((c) => c.some((i) => lower[i] !== lower[c[0]]))) return [x];
     const straight = (a: number, b: number) => Math.abs(s[a]! - s[b]!) <= 1e-4 * Math.max(1, Math.abs(t[a]! - t[b]!));
@@ -1038,6 +1057,15 @@ export function flowBelow(
   const tiers: { floor: number; props: FlowProp[]; slack: number; things: Thing[]; riders: Thing[]; cells: FlowCell[] }[] = [{ floor: rest, props: propsOf(resting), slack: -Infinity, things: [], riders: [], cells: [] }];
   /** まとまりに入りうるもの：切れ目より下のものと、切れ目をまたぐもの（段落の横から続く段） */
   const around = [...below, ...beside.filter((x) => !apart.has(x) && !ended.has(x))];
+  // 下に並ぶものの末尾から、上の端の順で、範囲で接続を判断できる所まで。
+  // 字はベースライン、伸ばす辺は部分の範囲でつながるので、ここには含めない。
+  let tail = below.length;
+  while (tail > 0 && tol >= 0) {
+    const x = below[tail - 1]!;
+    if (x.kind === "text" || x.parts || !(x.t0 <= x.t1) || (tail < below.length && !(x.t0 <= below[tail]!.t0))) break;
+    tail--;
+  }
+  let first = 0;
   for (const o of below) {
     if (moved.has(o)) continue;
     if (o.t0 >= limit - tol) break;
@@ -1067,9 +1095,17 @@ export function flowBelow(
       }
       return false;
     };
+    while (first < below.length && moved.has(around[first]!)) first++;
     for (let more = true; more; ) {
       more = false;
-      for (const x of around) {
+      for (let i = first; i < around.length; i++) {
+        const x = around[i]!;
+        // 残りがすべて下に離れていれば、この周回では重なるものもつながるものもない。
+        // 横から続くものは元の順に調べ、広がったらもう 1 周する。
+        if (i >= tail && i < below.length && !hasParts && x.t0 > u1 && u1 < x.t0 - near && x.t0 - u1 > near) {
+          i = below.length - 1;
+          continue;
+        }
         if (unit.has(x) || moved.has(x)) continue;
         const within = overlapsRange(x, grown[0], grown[1]) && meets(x.t0, x.t1, u0, u1);
         // 横に並ぶ項目：どちらかの最初の行が、相手のどれかの行と同じ高さ（表の行の見出しが、上の段落の最後の行と
