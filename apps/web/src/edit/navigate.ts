@@ -28,8 +28,50 @@ export type Nav = { readonly kind: "show"; readonly selection: NavSelection | nu
 
 const isSpace = (line: EditableLine, i: number) => {
   const e = line.elements[i];
-  return !e || e.kind === "gap" || /^\s+$/u.test(e.text);
+  return !e || e.kind === "gap" || e.blank || /^\s+$/u.test(e.text);
 };
+
+/**
+ * 行の要素を、語のまとまりに分ける：空白の続き（space）・語（word）・記号の続き（mark）。語の境目は Intl.Segmenter
+ * （ブラウザが文の語を選ぶのと同じ決まり：UAX #29 と、語の間に空白のない和文などの辞書）で決めるので、語の後ろの
+ * カンマ・句点は語に入らず、和文も語ごとに分かれる。ダブルクリックで選ぶ語と、語ごとの移動・削除が、これ1つを使う。
+ * 境目が1つの要素（合字など）の中に落ちたら、その要素は前のまとまりに入れる。
+ */
+type Unit = { readonly from: number; readonly to: number; readonly kind: "space" | "word" | "mark" };
+let segmenter: Intl.Segmenter | null | undefined;
+function segments(text: string): { index: number; word: boolean }[] {
+  if (segmenter === undefined) segmenter = typeof Intl.Segmenter === "function" ? new Intl.Segmenter("ja", { granularity: "word" }) : null;
+  if (segmenter) return Array.from(segmenter.segment(text), (x) => ({ index: x.index, word: x.isWordLike === true }));
+  // Intl.Segmenter のないブラウザ：字・数字の続きを語にする（和文は、記号までが1つの語になる）
+  return Array.from(text.matchAll(/\s+|[\p{L}\p{N}\p{M}_]+|[^\s\p{L}\p{N}\p{M}_]+/gu), (m) => ({ index: m.index, word: /^[\p{L}\p{N}\p{M}_]/u.test(m[0]) }));
+}
+export function wordUnits(line: EditableLine): Unit[] {
+  const n = line.elements.length;
+  // 要素ごとの文字列の始まり（空白の要素は空白1つ、文字列のない字は記号として数える）
+  const starts: number[] = [];
+  let text = "";
+  for (let i = 0; i < n; i++) {
+    const e = line.elements[i]!;
+    starts.push(text.length);
+    text += isSpace(line, i) ? " " : (e.kind === "cell" && e.text) || "\ufffd";
+  }
+  const out: Unit[] = [];
+  const segs = segments(text);
+  let from = 0;
+  segs.forEach((seg, k) => {
+    const end = segs[k + 1]?.index ?? text.length;
+    let to = from;
+    while (to < n && starts[to]! < end) to++;
+    if (to === from) return;
+    const kind = isSpace(line, from) ? "space" : seg.word ? "word" : "mark";
+    const last = out[out.length - 1];
+    // 空白・記号は、続きを1つにまとめる（語は、隣り合っても別）
+    if (last && last.kind === kind && kind !== "word") out[out.length - 1] = { ...last, to };
+    else out.push({ from, to, kind });
+    from = to;
+  });
+  return out;
+}
 
 const caretAt = (page: number, at: Position): NavSelection => ({ page, anchor: at, focus: at });
 
@@ -44,15 +86,11 @@ export function navPress(p: NavPage | null, page: number, point: Vector, reach: 
   if (mode === "extend" && current && current.page === page) selection = { ...current, focus: here };
   else if (mode === "paragraph") selection = paragraphSelection(p, page, at.line);
   else if (mode === "word") {
-    // 押した位置の語（空白でない字の続き）。空白の上なら、その空白の続き
-    const n = line.elements.length;
-    const i = Math.min(n - 1, Math.max(0, at.index - (at.index === n || (at.index > 0 && isSpace(line, at.index) && !isSpace(line, at.index - 1)) ? 1 : 0)));
-    const space = isSpace(line, i);
-    let from = i;
-    let to = i + 1;
-    while (from > 0 && isSpace(line, from - 1) === space) from--;
-    while (to < n && isSpace(line, to) === space) to++;
-    selection = { page, anchor: { line: at.line, index: from }, focus: { line: at.line, index: to } };
+    // 押した所の要素（ポインターの下の字。いちばん近い境目の、ポインターの側）を含む語。記号・空白の上なら、その続き
+    const s = point[0] * line.direction[0] + point[1] * line.direction[1];
+    const i = Math.min(line.elements.length - 1, Math.max(0, s < line.stops[at.index]! ? at.index - 1 : at.index));
+    const unit = wordUnits(line).find((u) => i < u.to);
+    if (unit) selection = { page, anchor: { line: at.line, index: unit.from }, focus: { line: at.line, index: unit.to } };
   }
   return { kind: "show", selection };
 }
@@ -82,18 +120,11 @@ export function navMove(p: NavPage | null, sel: NavSelection | null, step: 1 | -
   return { kind: "show", selection: { page: sel.page, focus, anchor: extend ? sel.anchor : focus } };
 }
 
-/** 行の中で、from から step の向きに、次の語の境目 */
+/** 行の中で、from から step の向きに、次の語の境目（空白を飛ばし、その先の語か記号の続きの端まで） */
 export function wordEdge(line: EditableLine, from: number, step: 1 | -1): number {
-  const n = line.elements.length;
-  let i = from;
-  if (step > 0) {
-    while (i < n && isSpace(line, i)) i++;
-    while (i < n && !isSpace(line, i)) i++;
-  } else {
-    while (i > 0 && isSpace(line, i - 1)) i--;
-    while (i > 0 && !isSpace(line, i - 1)) i--;
-  }
-  return i;
+  const units = wordUnits(line).filter((u) => u.kind !== "space");
+  if (step > 0) return units.find((u) => u.to > from)?.to ?? line.elements.length;
+  return units.reduce((edge, u) => (u.from < from ? u.from : edge), 0);
 }
 
 /** キャレットを、行の始まり・終わりへ */
