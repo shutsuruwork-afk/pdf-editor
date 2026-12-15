@@ -435,10 +435,28 @@ function Workspace({ takeInitial, worker, info, password, name, source, onDirty,
   const page = useCurrentPage(pages.length, onScreen);
   const jumpOnPaper=onScreen?.jump;
   const jump=useCallback((n:number,target?:PageBox)=>jumpOnPaper?.(n,target),[jumpOnPaper]);
+  const paperMain=useRef<HTMLElement>(null);
+  const paperAction=useRef({serial:0,x:0,y:0,left:0});
+  const moved=useCallback(()=>{ paperAction.current.serial++; },[]);
+  const readPaperAction=useCallback(()=>{
+    const action=paperAction.current;
+    const {scrollX:x,scrollY:y}=window,left=paperMain.current?.scrollLeft??0;
+    // Count movement, not a scroll event which might have been posted before
+    // the search request. Read again at activation and before jumping.
+    if(action.x!==x||action.y!==y||action.left!==left){
+      action.x=x;action.y=y;action.left=left;action.serial++;
+    }
+    return action.serial;
+  },[]);
+  useEffect(() => {
+    window.addEventListener("scroll",readPaperAction,{passive:true});
+    return () => window.removeEventListener("scroll",readPaperAction);
+  },[readPaperAction]);
   const go=useCallback((n:number)=>{
+    moved();
     jump(n);
     if(!wide)closePages();
-  },[jump,wide,closePages]);
+  },[jump,wide,closePages,moved]);
   useEffect(()=>{
     if(wide||!panel)return;
     const el=workspace.current?.querySelector<HTMLElement>(panel==="pages"?".page-rail":".desk-search-pane");
@@ -529,10 +547,10 @@ function Workspace({ takeInitial, worker, info, password, name, source, onDirty,
           onClick={panel==="pages"?closePages:closeSearch}/>}
         {(wide||panel==="pages")&&pages.length>0&&<PageRail doc={onScreen} current={page} onGo={go}
           busy={onScreen?.revision!==snap.revision || !!snap.predicted}/>}
-        <PaperSearch pageCount={pages.length} jump={jump} ready={!!session&&!!onScreen}
+        <PaperSearch pageCount={pages.length} jump={jump} paperAction={readPaperAction} ready={!!session&&!!onScreen}
           worker={worker} revision={snap.revision} wide={wide} open={panel==="search"} close={closeSearch}
           onLight={setLight} replace={doReplace} select={selectFound}/>
-        <main data-revision={snap.revision}>
+        <main ref={paperMain} data-revision={snap.revision} onPointerDownCapture={moved} onScroll={readPaperAction}>
           {error !== null ? (
             <p role="alert">この文書は書き出せないため、表示できません：{error}</p>
           ) : (
