@@ -1,6 +1,6 @@
 // 似た書体で字を補う（src/font/similar.ts と、編集での使い方）。
 import { describe, expect, it } from "vitest";
-import { SimilarFont, decodeFontName, similarRaster, isTeXFontName, japaneseStyle, matchSimilar, outlineDistance, parseSfnt, rankSimilar, similarGlyph, similarPart, similarSamples, similarSignature, subsetTrueType, textSpacePath, trueTypeGlyphOutline, type GlyphOutline } from "../src";
+import { SimilarFont, decodeFontName, glyphDifference, similarRaster, isIdeograph, isTeXFontName, japaneseStyle, matchSimilar, similarScript, outlineDistance, parseSfnt, rankSimilar, similarGlyph, similarPart, similarSamples, similarSignature, subsetTrueType, textSpacePath, trueTypeGlyphOutline, type GlyphOutline } from "../src";
 import { lineOf, lines, open } from "./helpers/edit";
 import { empty, font, simple, type P } from "./helpers/truetype";
 import { rng } from "./helpers/random";
@@ -90,15 +90,16 @@ describe("matching a similar typeface", () => {
 });
 
 /** 和文の書体：かな（と漢字）を SHAPES の形で、送り幅は advance（全角）。名前を付ける */
-const KANA_SHAPES: Record<string, string> = { あ: "A", い: "B", う: "C", え: "D", お: "E", か: "F", 漢: "G", 字: "H", 国: "Z" };
-function japanese(chars: string, s = 1, k = 0, advance = 1000): Uint8Array {
+const KANA_SHAPES: Record<string, string> = { あ: "A", い: "B", う: "C", え: "D", お: "E", か: "F", 漢: "G", 字: "H", 国: "Z", 日: "A", 一: "E", 会: "D", 人: "B" };
+/** lift は漢字を上げる量（単位） */
+function japanese(chars: string, s = 1, k = 0, advance = 1000, lift = 0): Uint8Array {
   const list = [...chars];
   const be = (v: number, n: number) => Array.from({ length: n }, (_, i) => (v >>> (8 * (n - 1 - i))) & 0xff);
   // cmap の (3,10) の format 12（字ごとに1つの組）
   const groups = list.map((ch, i) => [ch.codePointAt(0)!, i + 1] as const).sort((a, b) => a[0] - b[0]);
   const sub = [...be(12, 2), ...be(0, 2), ...be(16 + groups.length * 12, 4), ...be(0, 4), ...be(groups.length, 4), ...groups.flatMap(([c, g]) => [...be(c, 4), ...be(c, 4), ...be(g, 4)])];
   return font({
-    glyphs: [empty, ...list.map((ch) => simple(SHAPES[KANA_SHAPES[ch]!]!.map(([w, h], i): P[] => [[10, i * 20], [10, h], [w, h], [w, i * 20]].map(([x, y]): P => [Math.round(10 + (x! - 10) * s + k * y! * s), Math.round(y! * s), true]))))],
+    glyphs: [empty, ...list.map((ch) => simple(SHAPES[KANA_SHAPES[ch]!]!.map(([w, h], i): P[] => [[10, i * 20], [10, h], [w, h], [w, i * 20]].map(([x, y]): P => [Math.round(10 + (x! - 10) * s + k * y! * s), Math.round(y! * s) + (isIdeograph(ch) ? lift : 0), true]))))],
     advances: [500, ...list.map(() => Math.round(advance * s))],
     extra: { cmap: [...be(0, 2), ...be(1, 2), ...be(3, 2), ...be(10, 2), ...be(12, 4), ...sub] },
   });
@@ -120,6 +121,34 @@ describe("matching a similar Japanese typeface", () => {
     // 漢字は、元の書体の全角の送り幅（1 em）で、真ん中に置く
     const made = similarGlyph(match, "字")!;
     expect(made.advance / made.em).toBeCloseTo(1, 6);
+  });
+
+  it("fits a kanji by the document's sample kanji, also to the height they sit at in the em", () => {
+    expect(["漢", "あ", "ア", "Ａ", "。", "A"].map(similarScript)).toEqual(["ideograph", "kana", "kana", "kana", "kana", "latin"]);
+    // 元の書体：漢字が 60 単位上にある（メイリオの漢字は、Noto の漢字より上）
+    const own = outlines(japanese("あいうえおか日一会人国字", 1, 0, 1000, 60), "あいうえおか日一会人国字");
+    const candidate = new SimilarFont("notosansjp/a.ttf", "Noto Sans JP", parseSfnt(japanese("あいうえおか日一会人国字", 1.1)));
+    // かなを手本に：縦はずらさない
+    const byKana = matchSimilar(similarSamples(own, "MS-Gothic", "kana")!, [candidate])!;
+    expect(byKana.dy).toBe(0);
+    // 手本の漢字（日・一・会・人・国）を手本に：倍率は同じで、漢字の高さに上げる。候補はかなで絞る
+    const samples = similarSamples(own, "MS-Gothic", "ideograph")!;
+    expect(samples.ideograph).toBe(true);
+    expect([...samples.glyphs.keys()].sort()).toEqual([..."一人会国日"].sort());
+    expect([...samples.rank!.keys()].sort()).toEqual([..."あいうえおか"].sort());
+    expect(rankSimilar(samples, [similarSignature(candidate)])).toEqual([candidate.id]);
+    const match = matchSimilar(samples, [candidate])!;
+    expect(match.sy).toBeCloseTo(1 / 1.1, 2);
+    expect(match.dy).toBeCloseTo(0.06, 2);
+    // 作った漢字（手本でない字）は本物と重なる（かなで合わせると、低い）
+    const top = (g: GlyphOutline) => Math.max(...g.path.map((p) => p.y));
+    expect(top(similarGlyph(match, "字")!) - top(similarGlyph(byKana, "字")!)).toBeCloseTo(60, 0);
+    expect(glyphDifference(own.get("字")!, similarGlyph(match, "字")!)).toBeLessThan(0.002);
+    expect(glyphDifference(own.get("字")!, similarGlyph(byKana, "字")!)).toBeGreaterThan(0.02);
+    // 手本の漢字が 4 字に満たなければ、かなを手本に
+    const few = similarSamples(outlines(japanese("あいうえおか日一会", 1, 0, 1000, 60), "あいうえおか日一会"), "MS-Gothic", "ideograph")!;
+    expect(few.ideograph).toBe(false);
+    expect(few.kana).toBe(true);
   });
 
   it("offers Japanese typefaces only for Japanese fonts, and only of the style their name tells", () => {
@@ -221,6 +250,9 @@ describe("typing a character the typeface lacks, with similar typefaces allowed"
     const z = (x: ReturnType<typeof open>) => x.page(0).text.chars.find((c) => c.text === "Z")!;
     expect(z(e).glyph.width).toBe(z(whole).glyph.width);
     expect(textSpacePath(z(e).font, z(e).glyph)).toEqual(textSpacePath(z(whole).font, z(whole).glyph));
+    // 土台にある字には、部分を頼まない（同じ 0 番の部分でも）
+    const base = new SimilarFont("similar.ttf", "Similar", parseSfnt(subsetTrueType(similar, cps("ABCDEFGH")).data), [0]);
+    expect([base.wantedPart("A"), base.wantedPart("Z")]).toEqual([null, 0]);
     // 部分は1度だけ足す・ない書体の部分は渡せない
     expect(e.addSimilarPart("other.ttf", 0, subsetTrueType(similar, cps("Z")).data)).toBe(false);
   });

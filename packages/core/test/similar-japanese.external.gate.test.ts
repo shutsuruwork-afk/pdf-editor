@@ -1,6 +1,7 @@
-// 和文の書体の似た書体（src/font/similar.ts：かなを手本に、名前の系統の中で太さを合わせる）を、対象の文書と pdf.js の
-// コーパスの和文の書体で確かめる。gate でだけ走る。埋め込みの書体（TrueType・CFF。かなが 8 字以上）のそれぞれで、
-// かな 2 字と漢字 3 字を隠して、残りのかなを手本に同梱の書体から作り、本物の字形との形の違い（em あたりの輪郭の平均の
+// 和文の書体の似た書体（src/font/similar.ts：かなを手本に、名前の系統の中で太さを合わせる。漢字は、書体にある手本の
+// 漢字を手本に）を、対象の文書と pdf.js のコーパスの和文の書体で確かめる。gate でだけ走る。埋め込みの書体（TrueType・
+// CFF。かなが 8 字以上）のそれぞれで、かな 2 字と漢字 3 字を隠して、残りの字を手本に（画面の手本と同じ字：かな・
+// 文書での順の初めの漢字 16 字・手本の漢字）同梱の書体から作り、本物の字形との形の違い（em あたりの輪郭の平均の
 // ずれ）を測る。名前が系統（明朝・ゴシック・丸ゴシック）を言う書体には、その系統の書体だけを選ぶこと、和文の書体は
 // 傾けないことも確かめる。字ごとの結果を基準 test/corpus/similar-japanese.tsv と比べる：
 //   UPDATE_CORPUS_BASELINE=1 GATE=1 pnpm --filter @pdf-editor/core test similar-japanese
@@ -24,6 +25,7 @@ import {
   glyfPresence,
   glyphDifference,
   isIdeograph,
+  isKanjiSample,
   japaneseStyle,
   loadPredefined,
   matchSimilar,
@@ -120,8 +122,10 @@ describe("similar typefaces for the Japanese fonts of the target documents and t
           const all = new Map([...kana, ...kanji]);
           for (const ch of hidden) {
             const kind = KANA.has(ch) ? "kana" : "kanji";
-            // 手本：隠した字を除くかなと、全角の送り幅を測る漢字（16 字まで）
-            const samples = similarSamples(new Map([...[...kana].filter(([c]) => c !== ch), ...kanji.filter(([c]) => c !== ch).slice(0, 16)]), font.name, "kana")!;
+            // 手本：隠した字を除くかなと、全角の送り幅を測る漢字（16 字まで）。漢字を補うなら、手本の漢字も
+            const others = kanji.filter(([c]) => c !== ch);
+            const pool = new Map([...[...kana].filter(([c]) => c !== ch), ...others.slice(0, 16), ...(kind === "kanji" ? others.filter(([c]) => isKanjiSample(c)) : [])]);
+            const samples = similarSamples(pool, font.name, kind === "kanji" ? "ideograph" : "kana")!;
             const match = matchSimilar(samples, rankSimilar(samples, index).map((id) => byId.get(id)!));
             const made = match ? similarGlyph(match, ch) : null;
             const where = `${file}\t${num} ${gen}\t${name}\t${ch}\t${kind}`;

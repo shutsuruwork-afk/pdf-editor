@@ -55,10 +55,10 @@ export class SimilarFont {
     this.cache.clear();
   }
 
-  /** 字 ch を引くのに、まだ足していない部分が要るなら、その番号（要らない・書体にその部分がなければ null） */
+  /** 字 ch を引くのに、まだ足していない部分が要るなら、その番号（要らない・書体にその部分がなければ null。土台にある字は要らない） */
   wantedPart(ch: string): number | null {
     const part = similarPart(canonical(ch).codePointAt(0)!);
-    return this.missing.has(part) ? part : null;
+    return this.missing.has(part) && !this.glyph(ch) ? part : null;
   }
 
   /** 字 ch の字形（軸の位置 location で。互換漢字は、統合漢字の字形）。なければ null */
@@ -95,13 +95,21 @@ export const similarPart = (codepoint: number): number => codepoint >> 7;
 
 /**
  * 和文の手本にする字：ひらがな・カタカナ（小書きの字・濁点のつく字を除く 92 字）。和文の書体の形（明朝・ゴシック・
- * 丸ゴシック）と太さは、どの文書にもあるかなで見分ける。漢字は字の数が多く、文書ごとに違うので手本にしない
+ * 丸ゴシック）と太さは、どの文書にもあるかなで見分ける
  */
 export const KANA_SAMPLE = [..."あいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほまみむめもやゆよらりるれろわをんアイウエオカキクケコサシスセソタチツテトナニヌネノハヒフヘホマミムメモヤユヨラリルレロワヲン"];
 const KANA = new Set(KANA_SAMPLE);
 
-/** 分けた書体の土台に入れる字：手本の英字・数字・かなと空白 */
-export const SIMILAR_BASE = [..." ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789", ...KANA_SAMPLE];
+/**
+ * 漢字を補うときの手本にする字：よく使う漢字 100 字（新聞での使われ方の多い順）。書体の漢字は、かなと太さ・大きさの
+ * 釣り合いが書体ごとに違う（丸ゴシックの漢字はかなより細い、など）ので、漢字は漢字を手本に合わせる。字の数が多く、
+ * 文書ごとに違うので、文書の書体にあるこの 100 字のうちの字を使う（同梱の書体の土台にも入れる：部分を読まずに合わせる）
+ */
+export const KANJI_SAMPLE = [..."日一国会人年大十二本中長出三同時政事自行社見月分議後前民生連五発間対上部東者党地合市業内相方四定今回新場金員九入選立開手米力学問高代明実円関決子動京全目表戦経通外最言氏現理調体化田当八六約主題下首意法"];
+const KANJI = new Set(KANJI_SAMPLE);
+
+/** 分けた書体の土台に入れる字：手本の英字・数字・かな・漢字と空白 */
+export const SIMILAR_BASE = [..." ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789", ...KANA_SAMPLE, ...KANJI_SAMPLE];
 
 /** 合わせ方：書体・軸の位置・縦横の倍率・傾き。difference は手本の字との形の違いの平均（em） */
 export interface SimilarMatch {
@@ -110,6 +118,12 @@ export interface SimilarMatch {
   readonly sx: number;
   readonly sy: number;
   readonly shear: number;
+  /**
+   * 縦にずらす量（em）。漢字を手本にしたときは、字の上下の真ん中の高さを手本に合わせる（字を置く枠の中の高さが書体ごとに
+   * 違う：メイリオの漢字は Noto の漢字より上にある）。ほかは 0（ベースラインに載せる。かなは字ごとの上下の位置の違いが
+   * 大きく、合わせても本物に近づかなかった：docs/decisions.md 2026-12-15）
+   */
+  readonly dy: number;
   readonly difference: number;
   /** 和文の書体：全角の字（漢字・全角の記号。かなが等幅ならかなも）の送り幅（em）と、かなが等幅か。分からなければ null */
   readonly fullWidth: number | null;
@@ -120,10 +134,16 @@ export interface SimilarMatch {
 export const isSampleCharacter = (ch: string) => /^[A-Za-z0-9]$/.test(ch);
 /** 和文の書体の手本にする字（かな） */
 export const isKanaSample = (ch: string) => KANA.has(ch);
+/** 漢字を補うときの手本にする字 */
+export const isKanjiSample = (ch: string) => KANJI.has(ch);
 
-/** 似た書体で補う字の書き方：和文の字（かな・漢字・和文の記号・全角と半角の形）は "kana"（かなを手本に和文の書体から）、ほかは "latin" */
-export type SimilarScript = "latin" | "kana";
-export const similarScript = (ch: string): SimilarScript => (/^[\u3000-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef\u{20000}-\u{3134f}]$/u.test(ch) ? "kana" : "latin");
+/**
+ * 似た書体で補う字の書き方：漢字は "ideograph"（文書の書体の漢字を手本に和文の書体から。足りなければ "kana" と同じ）、
+ * ほかの和文の字（かな・和文の記号・全角と半角の形）は "kana"（かなを手本に和文の書体から）、ほかは "latin"
+ */
+export type SimilarScript = "latin" | "kana" | "ideograph";
+export const similarScript = (ch: string): SimilarScript =>
+  isIdeograph(ch) ? "ideograph" : /^[\u3000-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef\u{20000}-\u{3134f}]$/u.test(ch) ? "kana" : "latin";
 
 const SAMPLE = [..."ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789", ...KANA_SAMPLE];
 
@@ -154,6 +174,10 @@ export interface SimilarSamples {
   readonly name?: string;
   /** かなを手本にしたか（和文の書体）と、名前から読んだ和文の書体の系統（分からなければ null） */
   readonly kana: boolean;
+  /** 漢字を手本にしたか */
+  readonly ideograph: boolean;
+  /** 候補を絞るのに使う手本（漢字を手本にしたとき：かな。目録に漢字はない。かなもなければ空：系統だけで絞る）。なければ glyphs */
+  readonly rank?: ReadonlyMap<string, SimilarSample>;
   readonly style: JapaneseStyle | null;
   /** 和文の書体の、全角の字の送り幅（em。漢字の送り幅の中央値。漢字がなく、かなが等幅なら、かなの送り幅）と、かなが等幅か */
   readonly fullWidth: number | null;
@@ -164,9 +188,10 @@ const MAX_SEGMENTS = 400;
 
 /**
  * 手本の字（元の書体の字形）をまとめる（24 字まで、字の並びから等間隔に）。script は補う字の書き方（similarScript）：
- * "kana" はかなを手本に（和文の書体の英字・数字は、和文の形を表さない）、"latin" は英字・数字を手本に（和文の書体の
- * 英字は、和文の同梱の書体の英字より、欧文の書体に近い）。"latin" で英字・数字が足りず、かなが足りれば、かなを手本に
- * する（和文の同梱の書体の英字を使う）。script を渡さなければ、かなが4字以上あればかな、なければ英字・数字。
+ * "kana" はかなを手本に（和文の書体の英字・数字は、和文の形を表さない）、"ideograph" は手本の漢字（KANJI_SAMPLE）を
+ * 手本に（4字に満たなければ "kana" と同じ）、"latin" は英字・数字を手本に（和文の書体の英字は、和文の同梱の書体の
+ * 英字より、欧文の書体に近い）。"latin" で英字・数字が足りず、かなが足りれば、かなを手本にする（和文の同梱の書体の
+ * 英字を使う）。script を渡さなければ、かなが4字以上あればかな、なければ英字・数字。
  * name は元の書体の名前（同じ形・同じ系統の書体だけを候補にする書体があるので）。4字に満たなければ null
  */
 export function similarSamples(glyphs: ReadonlyMap<string, GlyphOutline>, name?: string, script?: SimilarScript): SimilarSamples | null {
@@ -174,8 +199,10 @@ export function similarSamples(glyphs: ReadonlyMap<string, GlyphOutline>, name?:
   const usable = (want: (ch: string) => boolean) => [...glyphs.keys()].filter((ch) => want(ch) && glyphs.get(ch)!.path.length <= MAX_SEGMENTS).sort();
   const kanaChars = usable(isKanaSample);
   const latinChars = usable(isSampleCharacter);
-  const kana = script === "kana" || (kanaChars.length >= 4 && (script === undefined || latinChars.length < 4));
-  const all = kana ? kanaChars : latinChars;
+  const ideographChars = script === "ideograph" ? usable(isKanjiSample) : [];
+  const ideograph = ideographChars.length >= 4;
+  const kana = script === "kana" || script === "ideograph" || (kanaChars.length >= 4 && (script === undefined || latinChars.length < 4));
+  const all = ideograph ? ideographChars : kana ? kanaChars : latinChars;
   if (all.length < 4) return null;
   const chars = all.filter((_, i) => i % Math.ceil(all.length / 24) === 0);
   // 全角の送り幅：漢字（glyphs にあれば）の中央値。なければ、かなが等幅なら、かなの送り幅
@@ -185,7 +212,10 @@ export function similarSamples(glyphs: ReadonlyMap<string, GlyphOutline>, name?:
   const ideographs = [...glyphs.keys()].filter(isIdeograph).map(em).filter((a) => a > 0);
   const fullWidth = !kana ? null : (median(ideographs) ?? (kanaFixed ? kanaAdvances[0]! : null));
   const style = kana && name !== undefined ? japaneseStyle(name) : null;
-  return { chars, glyphs: new Map(chars.map((ch) => [ch, prepare(glyphs.get(ch)!)])), ...(name !== undefined ? { name } : {}), kana, style, fullWidth, kanaFixed };
+  // 漢字を手本にしたとき、候補はかなで絞る（目録にあるのは英字・数字・かな）
+  const rankChars = kanaChars.length >= 4 ? kanaChars.filter((_, i) => i % Math.ceil(kanaChars.length / 24) === 0) : [];
+  const rank = ideograph ? { rank: new Map(rankChars.map((ch) => [ch, prepare(glyphs.get(ch)!)])) } : {};
+  return { chars, glyphs: new Map(chars.map((ch) => [ch, prepare(glyphs.get(ch)!)])), ...rank, ...(name !== undefined ? { name } : {}), kana, ideograph, style, fullWidth, kanaFixed };
 }
 
 /** 漢字（CJK 統合漢字とその拡張・互換漢字） */
@@ -305,7 +335,8 @@ export function similarGlyph(match: SimilarMatch, ch: string): GlyphOutline | nu
   const g = match.font.glyph(ch, match.location);
   if (!g) return null;
   const { sx, sy, shear } = match;
-  const map = (x: number, y: number): Pt => [sx * x + shear * sy * y, sy * y];
+  const lift = match.dy * g.em;
+  const map = (x: number, y: number): Pt => [sx * x + shear * sy * y, sy * y + lift];
   const path = g.path.map((s) => {
     if (s.op === "curve") {
       const [x1, y1] = map(s.x1, s.y1);
@@ -338,33 +369,41 @@ export function similarGlyph(match: SimilarMatch, ch: string): GlyphOutline | nu
 export interface SimilarSample {
   readonly advance: number;
   readonly height: number;
+  /** 字の上下の真ん中の高さ（em） */
+  readonly middle: number;
   readonly polys: Pt[][];
 }
 
 function prepare(g: GlyphOutline): SimilarSample {
   const polys = polylines(g, 1, 1, 0);
   const box = bounds(polys);
-  return { advance: g.advance / g.em, height: box ? box[3] - box[1] : 0, polys };
+  return { advance: g.advance / g.em, height: box ? box[3] - box[1] : 0, middle: box ? (box[1] + box[3]) / 2 : 0, polys };
 }
 
-/** 安い比べ方：送り幅の比・高さの比の対数のばらつき（小さいほど骨組みが同じ）。共通の字が半分に満たなければ Infinity */
+/**
+ * 安い比べ方：送り幅の比・高さの比の対数のばらつき（小さいほど骨組みが同じ）。共通の字が半分に満たなければ Infinity。
+ * 絞る手本がなければ（漢字だけの書体）0：どれも同じに扱い、合わせて選ぶ
+ */
 function proportionScore(samples: SimilarSamples, glyphs: Readonly<Record<string, readonly number[]>>): number {
   const adv: number[] = [];
   const hgt: number[] = [];
-  for (const [ch, t] of samples.glyphs) {
+  const of = samples.rank ?? samples.glyphs;
+  if (of.size === 0) return 0;
+  for (const [ch, t] of of) {
     const g = glyphs[ch];
     if (!g) continue;
     const [advance = 0, height = 0] = g;
     if (t.advance > 0 && advance > 0) adv.push(Math.log(t.advance / advance));
     if (t.height > 0.05 && height > 0.05) hgt.push(Math.log(t.height / height));
   }
-  if (adv.length < samples.glyphs.size / 2) return Infinity;
+  if (adv.length < of.size / 2) return Infinity;
   return spread(adv) + spread(hgt);
 }
 
 /**
- * 候補を手本に合わせる。和文の書体（かなが手本）は、縦横を同じ倍率（高さの比の中央値）にし、傾けない：和文の書体は
- * 傾かず、かなの送り幅は等幅とプロポーショナルで違う（送り幅の比で横を縮めると、字の形が変わる）
+ * 候補を手本に合わせる。和文の書体（かな・漢字が手本）は、縦横を同じ倍率（高さの比の中央値）にし、傾けない：和文の
+ * 書体は傾かず、かなの送り幅は等幅とプロポーショナルで違う（送り幅の比で横を縮めると、字の形が変わる）。漢字が手本なら、
+ * 字の上下の真ん中の高さも合わせる（字を置く枠の中の高さは書体ごとに違う）
  */
 function fit(samples: SimilarSamples, font: SimilarFont): SimilarMatch | null {
   const target = samples.glyphs;
@@ -414,8 +453,18 @@ function fit(samples: SimilarSamples, font: SimilarFont): SimilarMatch | null {
     }
   }
   const { sx, sy } = ratios(location);
+  // 縦のずれ（漢字が手本）：倍率を掛けた字の、上下の真ん中の高さの差の中央値
+  const middles: number[] = [];
+  if (samples.ideograph) {
+    for (const ch of chars) {
+      const t = target.get(ch)!;
+      const box = bounds(polylines(font.glyph(ch, location)!, 1, 1, 0));
+      if (box && t.height > 0.05 && box[3] - box[1] > 0.05) middles.push(t.middle - (sy * (box[1] + box[3])) / 2);
+    }
+  }
+  const dy = median(middles) ?? 0;
   // 傾き：いくつかの字の形の違いの和が最も小さい k（0 から刻みを細かくして探す）
-  const cost = (k: number) => sample.reduce((s, ch) => s + outlineDifference(target.get(ch)!.polys, polylines(font.glyph(ch, location)!, sx, sy, k), FIT_RESOLUTION), 0);
+  const cost = (k: number) => sample.reduce((s, ch) => s + outlineDifference(target.get(ch)!.polys, polylines(font.glyph(ch, location)!, sx, sy, k, dy), FIT_RESOLUTION), 0);
   let shear = 0;
   let best = cost(0);
   for (const step of samples.kana ? [] : [0.1, 0.04, 0.015]) {
@@ -426,20 +475,20 @@ function fit(samples: SimilarSamples, font: SimilarFont): SimilarMatch | null {
       }
     }
   }
-  const difference = chars.reduce((s, ch) => s + outlineDifference(target.get(ch)!.polys, polylines(font.glyph(ch, location)!, sx, sy, shear), RESOLUTION), 0) / chars.length;
-  return { font, location, sx, sy, shear, difference, fullWidth: samples.fullWidth, kanaFixed: samples.kanaFixed };
+  const difference = chars.reduce((s, ch) => s + outlineDifference(target.get(ch)!.polys, polylines(font.glyph(ch, location)!, sx, sy, shear, dy), RESOLUTION), 0) / chars.length;
+  return { font, location, sx, sy, shear, dy, difference, fullWidth: samples.fullWidth, kanaFixed: samples.kanaFixed };
 }
 
 const RESOLUTION = 64;
 const FIT_RESOLUTION = 40;
 
-/** 輪郭を折れ線に（em を 1 とする座標に、x' = sx·x + k·sy·y・y' = sy·y で写す。曲線は 8 に分ける） */
-function polylines(g: GlyphOutline, sx: number, sy: number, k: number): Pt[][] {
+/** 輪郭を折れ線に（em を 1 とする座標に、x' = sx·x + k·sy·y・y' = sy·y + dy で写す。曲線は 8 に分ける） */
+function polylines(g: GlyphOutline, sx: number, sy: number, k: number, dy = 0): Pt[][] {
   const out: Pt[][] = [];
   let c: Pt[] = [];
   let [x, y] = [0, 0];
   const e = 1 / g.em;
-  const t = (px: number, py: number): Pt => [(sx * px + k * sy * py) * e, sy * py * e];
+  const t = (px: number, py: number): Pt => [(sx * px + k * sy * py) * e, sy * py * e + dy];
   for (const s of g.path) {
     if (s.op === "move") {
       if (c.length > 1) out.push(c);
@@ -620,3 +669,4 @@ function spread(v: number[]): number {
 export function glyphDifference(a: GlyphOutline, b: GlyphOutline): number {
   return outlineDifference(polylines(a, 1, 1, 0), polylines(b, 1, 1, 0), RESOLUTION);
 }
+

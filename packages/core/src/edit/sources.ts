@@ -33,7 +33,7 @@ import { cffGlyphOutline, outlineDistance, trueTypeGlyphOutline, type GlyphOutli
 import { cffPresence, glyfPresence, type1Presence } from "../font/presence";
 import type { Type1Program } from "../font/type1";
 import { type1GlyphOutline } from "../font/type1-charstring";
-import { SIMILAR_CANDIDATES, isIdeograph, isKanaSample, isSampleCharacter, matchSimilar, similarScript, rankSimilar, similarGlyph, similarSamples, similarSignature, type SimilarFont, type SimilarMatch, type SimilarSamples, type SimilarScript, type SimilarSignature } from "../font/similar";
+import { SIMILAR_CANDIDATES, isIdeograph, isKanaSample, isKanjiSample, isSampleCharacter, matchSimilar, similarScript, rankSimilar, similarGlyph, similarSamples, similarSignature, type SimilarFont, type SimilarMatch, type SimilarSamples, type SimilarScript, type SimilarSignature } from "../font/similar";
 import { parseSfnt, sfntFontCount, sfntNames, type Sfnt } from "../font/sfnt";
 import { trueTypeOutline } from "../font/truetype-write";
 import { runType2 } from "../font/type2";
@@ -428,7 +428,7 @@ export class GlyphSources {
     return known;
   }
 
-  /** 書き方 script の字を補う手本：書体の英字・数字・かなの字形と、全角の送り幅を測る漢字（16 字まで） */
+  /** 書き方 script の字を補う手本：書体の英字・数字・かなの字形と、全角の送り幅を測る漢字（16 字まで）。漢字を補うなら、手本の漢字も */
   private samplesOf(font: PdfFont, script: SimilarScript): SimilarSamples | null {
     const byScript = this.samples.get(font) ?? (this.samples.set(font, new Map()), this.samples.get(font)!);
     const known = byScript.get(script);
@@ -439,7 +439,7 @@ export class GlyphSources {
       let ideographs = 0;
       for (const ch of this.encoders.of(font).characters()) {
         if (isIdeograph(ch) && ideographs < 16) ideographs++;
-        else if (!isSampleCharacter(ch) && !isKanaSample(ch)) continue;
+        else if (!isSampleCharacter(ch) && !isKanaSample(ch) && !(script === "ideograph" && isKanjiSample(ch))) continue;
         if (!face) {
           const code = this.encoders.of(font).encode(ch)!.glyph.code;
           const shape = font.type3!.outline(code, true);
