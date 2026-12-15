@@ -31,8 +31,12 @@ const I = 0x49;
 
 /** コンテンツストリーム（展開したもの）を命令の列にする。 */
 export function parseContent(data: Uint8Array): ContentOp[] {
-  const lx = new Lexer(data);
-  const ops: ContentOp[] = [];
+  return appendContent(data, 0, []);
+}
+
+/** 命令の切れ目（被演算子なし）から読み、ふたたび切れ目に来た所でだけ中断できる。 */
+export function appendContent(data: Uint8Array, from: number, ops: ContentOp[], stop?: (pos: number) => boolean): ContentOp[] {
+  const lx = new Lexer(data, from);
   let operands: PdfObject[] = [];
   let start = -1;
   for (;;) {
@@ -48,6 +52,7 @@ export function parseContent(data: Uint8Array): ContentOp[] {
       } else {
         ops.push({ operator: tok.value, operands, start, end: lx.pos });
       }
+      if (stop?.(lx.pos)) break;
       operands = [];
       start = -1;
       continue;

@@ -28,6 +28,7 @@
 // （切り抜きに切られていない・マスクやパターンに縛られていない）。
 
 import type { ContentOp } from "../content/parse";
+import { PAINT, PATH } from "../content/program";
 import { multiply, operandMatrix, type Box, type MaskSource, type Matrix, type PageText, type TextChar } from "../text/extract";
 import { formatNumber } from "../writer";
 
@@ -86,8 +87,6 @@ export interface ContentEdit {
   readonly bytes: Uint8Array;
 }
 
-const PATH = new Set(["m", "l", "c", "v", "y", "h", "re"]);
-const PAINT = new Set(["n", "S", "s", "f", "F", "f*", "B", "B*", "b", "b*"]);
 const SHOW = new Set(["Tj", "TJ", "'", '"']);
 
 interface Group {

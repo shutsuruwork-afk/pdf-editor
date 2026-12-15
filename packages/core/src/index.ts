@@ -9,6 +9,7 @@ export * from "./xref";
 export * from "./document";
 export * from "./privacy";
 export * from "./security";
+export { sha256 } from "./crypto";
 export * from "./writer";
 export * from "./content";
 export * from "./font";
@@ -17,3 +18,6 @@ export * from "./math";
 export * from "./edit";
 export * from "./add";
 export * from "./authoring";
+export * from "./ordinary";
+
+export { isSigned } from "./signature";

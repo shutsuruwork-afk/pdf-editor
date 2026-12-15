@@ -13,8 +13,29 @@ const MAX_DEPTH = 512;
 export class ByteWriter {
   private buf: Uint8Array;
   private used = 0;
-  /** 今の行で書いたバイト数 */
-  column = 0;
+  private checked = 0;
+  private lineStart = 0;
+
+  /**
+   * 今の行で書いたバイト数。区切りを決めるときに、未確認の部分を末尾から
+   * 最初の改行までだけ調べる。画像・書体の本体は直後に改行を書くため、
+   * 巨大なバイナリを CR と LF のために毎回走査する必要はない。
+   */
+  get column(): number {
+    for (let i = this.used - 1; i >= this.checked; i--) {
+      if (this.buf[i] === 0x0a || this.buf[i] === 0x0d) {
+        this.lineStart = i + 1;
+        break;
+      }
+    }
+    this.checked = this.used;
+    return this.used - this.lineStart;
+  }
+
+  set column(n: number) {
+    this.checked = this.used;
+    this.lineStart = this.used - n;
+  }
 
   /** capacity は、はじめに取る大きさ（書く量の見込み。足りなければ広げる） */
   constructor(
@@ -41,8 +62,6 @@ export class ByteWriter {
     this.reserve(b.length);
     this.buf.set(b, this.used);
     this.used += b.length;
-    const nl = Math.max(b.lastIndexOf(0x0a), b.lastIndexOf(0x0d));
-    this.column = nl < 0 ? this.column + b.length : b.length - nl - 1;
     return this;
   }
 
@@ -51,8 +70,6 @@ export class ByteWriter {
     this.reserve(s.length);
     for (let i = 0; i < s.length; i++) this.buf[this.used + i] = s.charCodeAt(i);
     this.used += s.length;
-    const nl = Math.max(s.lastIndexOf("\n"), s.lastIndexOf("\r"));
-    this.column = nl < 0 ? this.column + s.length : s.length - nl - 1;
     return this;
   }
 

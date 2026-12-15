@@ -1,11 +1,13 @@
 // 画面の流れの、文書と編集の窓口。文書は worker（worker.ts）が持ち、ここは操作を送り、編集の状態（Snapshot）と
 // ページの写し（PageView）を受け取って、画面に渡す。点から行を探す・選んだ文字列を写すなど、すぐ答えの要るものは、
 // 写しで答える（core の同じ関数。答えは worker と変わらない）。
+import { FirstReader } from "../view/first-reader";
 import { linePoint, locateLine, nearestStop, neighbourLine, paragraphIndex, textBetween, unpackOutline, type EditableLine, type LineLock, type PageViewData, type PathSegment, type Position, type Vector, type ViewChar } from "@pdf-editor/core";
 import { ordered } from "./lines";
 import { navDrag, navLine, navMove, navParagraph, navPress, navToEdge, type Nav } from "./navigate";
+import { unpackSnapshot } from "./snapshot-update";
 import { predictTyping, standIn, type Prediction } from "./predict";
-import type { DocInfo, FromWorker, LocalFontInfo, SentView, SessionCall, ToWorker } from "./protocol";
+import type { DisplayBytes, DocInfo, FromWorker, LocalFontInfo, PreparedSave, SentView, SessionCall, ToWorker } from "./protocol";
 import type { Snapshot } from "./session";
 
 /**
@@ -40,6 +42,9 @@ export class PageView {
   cellChars(line: number, element: number): readonly ViewChar[] | null {
     return this.cells.get(line)?.[element] ?? null;
   }
+
+  /** 文書の中だけで輪郭番号は共通。途中の映しにも、別文書の輪郭は再利用しない。 */
+  get outlineScope(): object { return this.outlines; }
 
   /** 字の字形の輪郭（文字空間）。分からなければ null */
   outline(char: ViewChar): PathSegment[] | null {
@@ -99,17 +104,36 @@ export class OutlineStore {
   }
 }
 
+export const editWorker = () => new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });
+
 /** 文書を持つ worker との行き来：問いに答えを結ぶ・計測の印を写す・パソコンのフォントの問い合わせに答える */
 export class DocWorker {
-  private readonly worker = new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });
   private next = 0;
+  /** 文書の切り替え・まだ答えの届いていない打鍵も、古い版へ書き戻さないための境目。 */
+  private closed = false;
+  private changes = 0;
+  private pendingChange = 0;
+  private dirty = false;
+  private started?: Promise<SessionClient>;
+
+  /** 画面を描き直す前の変更や、まだ受理されたか分からない入力も、別の文書で捨てない。 */
+  get unsaved(): boolean {
+    return !!this.pendingChange || this.dirty;
+  }
+
+  invalidateSave(): void { this.changes++; }
+
+  saveGuard(): () => boolean {
+    const changes = this.changes;
+    return () => !this.closed && this.changes === changes;
+  }
   private readonly replies = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
   /** 編集の状態・ページの写し・打つ字の見本を受け取る（SessionClient） */
   onSession: ((m: Extract<FromWorker, { type: "snapshot" | "view" | "ack" | "palette" }>) => void) | null = null;
   /** パソコンのフォント（問い合わせで見つかったもの。worker が中身を取り寄せる） */
   private localFonts: { blob(): Promise<Blob> }[] = [];
 
-  constructor() {
+  constructor(private readonly worker = editWorker(), readonly firstReader = new FirstReader()) {
     this.worker.onmessage = (e: MessageEvent<FromWorker>) => this.receive(e.data);
     // worker の中の思わぬ誤りは、画面の流れの誤りとして見せる（黙って止まらない）
     this.worker.onerror = (e) => {
@@ -120,11 +144,21 @@ export class DocWorker {
   }
 
   send(message: ToWorker, transfer: Transferable[] = []): void {
+    if (this.closed) return;
+    if (message.type === "call" && (message.method === "insert" || message.method === "remove" ||
+        message.method === "undo" || message.method === "redo")) {
+      this.changes++;
+      this.pendingChange = message.seq;
+    } else if ((message.type==="paperTransfer" || message.type==="pageMarks") && message.command.action==="accept") {
+      // Avoid committing a file while an accepted atomic edit is still in flight.
+      this.changes++;
+    }
     this.worker.postMessage(message, transfer);
   }
 
   /** 答えのある問い */
   ask<T>(make: (id: number) => ToWorker, transfer: Transferable[] = []): Promise<T> {
+    if (this.closed) return Promise.reject(new Error("文書が変わりました。"));
     const id = ++this.next;
     return new Promise<T>((resolve, reject) => {
       this.replies.set(id, { resolve: resolve as (v: unknown) => void, reject });
@@ -133,12 +167,28 @@ export class DocWorker {
   }
 
   terminate(): void {
+    this.closed = true;
+    this.firstReader.close();
     this.worker.terminate();
+    for (const { reject } of this.replies.values()) reject(new Error("文書が変わりました。"));
+    this.replies.clear();
+    this.onSession = null;
   }
 
-  load(data: Uint8Array): Promise<DocInfo> {
+  blank(): Promise<Uint8Array> {
+    return this.ask(id => ({ type: "blank", id }));
+  }
+
+  async load(data: Uint8Array): Promise<DocInfo> {
     const localFonts = typeof (globalThis as { queryLocalFonts?: unknown }).queryLocalFonts === "function";
-    return this.ask((id) => ({ type: "load", id, data, localFonts }), [data.buffer]);
+    try {
+      const info = await this.ask<DocInfo>((id) => ({ type: "load", id, data, localFonts }), [data.buffer]);
+      if (info.needsPassword || info.securityError) this.firstReader.close();
+      return info;
+    } catch (err) {
+      this.firstReader.close();
+      throw err;
+    }
   }
 
   unlock(password: string): Promise<{ ok: boolean; info: DocInfo }> {
@@ -146,17 +196,23 @@ export class DocWorker {
   }
 
   /** 描く・保存するバイト列（前の版を残さない書き直し）と、その版 */
-  render(): Promise<{ data: Uint8Array; revision: number }> {
+  render(): Promise<DisplayBytes & { writeMs: number }> {
     return this.ask((id) => ({ type: "render", id }));
   }
 
+  prepareSave(accept?: number): Promise<PreparedSave> {
+    return this.ask(id=>({type:"save",id,accept}));
+  }
+
   /** 編集を始める */
-  async start(similar: boolean): Promise<SessionClient> {
-    const first = await this.ask<Snapshot>((id) => ({ type: "start", id, similar }));
-    return new SessionClient(this, first);
+  start(similar: boolean): Promise<SessionClient> {
+    // StrictMode の再接続などで同じ worker の履歴を作り直さない。
+    return this.started ??= this.ask<Snapshot>((id) => ({ type: "start", id, similar })).then(first => new SessionClient(this, first));
   }
 
   private receive(m: FromWorker): void {
+    if (m.type === "snapshot") this.dirty = m.snapshot.dirty;
+    if ((m.type === "snapshot" || m.type === "ack") && m.seq >= this.pendingChange) this.pendingChange = 0;
     switch (m.type) {
       case "reply": {
         const r = this.replies.get(m.id);
@@ -296,9 +352,9 @@ export class SessionClient {
         if (known) known.current = false;
       }
       for (const v of m.views) this.accept(v);
-      this.real = m.snapshot;
+      this.real = unpackSnapshot(m, this.real);
       // ここで先に動かしたキャレット・選択に、worker がまだ追いついていなければ、それを残す
-      this.snapshot = m.seq >= this.predicted ? m.snapshot : { ...m.snapshot, selection: this.snapshot.selection, ghost: this.snapshot.ghost, notice: this.snapshot.notice };
+      this.snapshot = m.seq >= this.predicted ? this.real : { ...this.real, selection: this.snapshot.selection, ghost: this.snapshot.ghost, notice: this.snapshot.notice };
       // 答えの届いた打鍵の予測は捨て（その送りは、見本の幅を使った分）、残りを、届いた状態に当て直す（当てられなければ、
       // 届いた状態を見せる）。見本は、新しいものが届くまで、前の状態のものを使う
       let typedAnswered = 0;
@@ -459,12 +515,19 @@ export class SessionClient {
    * 後の打鍵も：前の字が映らないまま後の字だけを映さない）
    */
   insert(text: string): void {
+    // A known refusal must not briefly show a speculative character.
+    if(this.real.readOnly)return this.call({method:"insert",args:[text]});
     const seq = this.sent + 1;
     const chars = [...text];
     // 和文の入力は、IME で確定した語（「東京都」）が1つの文字列で届く。1字ずつの打鍵と同じに映す（貼り付けた長い文字列は
     // 映さない：行に収まらず、予測しないことが多い）
     const predictable = chars.length > 0 && chars.length <= MAX_PREDICTED && !/[\r\n]/.test(text);
-    if (predictable && this.done >= this.unpredictable && (this.typed.length > 0 ? this.prediction !== null : this.done === this.sent)) {
+    const canPredict = predictable && this.done >= this.unpredictable && (this.typed.length > 0 ? this.prediction !== null : this.done === this.sent);
+    // Start the authoritative edit before composing or mounting the local
+    // preview. The reply is a later worker message, never a synchronous call.
+    this.sent = this.unpredicted = seq;
+    this.link.send({ type: "call", seq, method: "insert", args: [text] } as ToWorker);
+    if (canPredict) {
       // 送り：見本の字の。見本になければ仮の字の（predict.ts の standIn。キャレットの行の向き）
       const palette = this.palette.palette;
       const direction = palette ? this.views.get(palette.page)?.view.lines[palette.line]?.direction : undefined;
@@ -474,8 +537,6 @@ export class SessionClient {
       if (this.repredict()) this.changed();
       else this.dropPrediction();
     } else this.dropPrediction();
-    this.link.send({ type: "call", seq: ++this.sent, method: "insert", args: [text] } as ToWorker);
-    this.unpredicted = this.sent;
   }
 
   /**
@@ -512,12 +573,12 @@ export class SessionClient {
     this.call({ method: "redo", args: [] });
   }
 
-  saved(revision: number): void {
-    this.call({ method: "saved", args: [revision] }, "neutral");
+  saved(revision: number,downloadStarted?:boolean): void {
+    this.call({ method: "saved", args: [revision,downloadStarted] }, "neutral");
   }
 
   rendered(page: number, revision: number): void {
-    this.call({ method: "rendered", args: [page, revision] }, "neutral");
+    this.link.send({ type: "rendered", page, revision });
   }
 
   /** 映しを描けなかった。打った字の予測なら、予測をやめて答えを待つ（worker の映しは、そのまま） */

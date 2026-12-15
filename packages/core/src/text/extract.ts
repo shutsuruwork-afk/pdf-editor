@@ -11,6 +11,8 @@ import { PdfError } from "../errors";
 import { PdfDict, PdfName, PdfRef, PdfStream, PdfString, type PdfObject } from "../objects";
 import { OptionalContent } from "../content/optional";
 import { pageContent } from "../content/page";
+import { pageProgram, tracked } from "../content/program";
+import { Repetition, type ShowItems } from "./repeat";
 import { parseContent, type ContentOp } from "../content/parse";
 import { FontLoader, fallbackFont, type FontGlyph, type PdfFont } from "../font/font";
 import { BLACK, deviceColor, selectColorSpace, setColor, type Color } from "./color";
@@ -408,13 +410,16 @@ export class TextExtractor {
 
   /** ページ（getPages の辞書）の文字。 */
   page(page: PdfDict): PageText {
-    const run = new Run(this.doc, this);
     const content = pageContent(this.doc, page);
+    const ops = pageProgram(this, content.data);
+    const repeat = tracked(this) && !this.doc.recovered ? new Repetition(this, ops) : undefined;
+    const run = new Run(this.doc, this, repeat);
     for (const part of content.parts) if (part.error) run.problems.push(`content stream cannot be decoded: ${part.error}`);
     const doubt = content.parts.find((part) => part.error ?? part.guessed);
     const resources = asDict(this.doc.resolve(inherited(this.doc, page, "Resources")));
-    run.execute(parseContent(content.data), resources, null, 0, initialState(IDENTITY), [], null, null, doubt?.error ?? doubt?.guessed ?? null);
+    run.execute(ops, resources, null, 0, initialState(IDENTITY), [], null, null, doubt?.error ?? doubt?.guessed ?? null);
     this.annotations(run, page);
+    if (!run.stopped) repeat?.finish(run.chars);
     return { chars: run.chars, shapes: run.shapes, images: run.images, clips: run.clips, runs: run.runs, executions: run.executions, complete: !run.stopped, problems: run.problems };
   }
 
@@ -525,6 +530,7 @@ class Run {
   constructor(
     private readonly doc: PdfDocument,
     private readonly extractor: TextExtractor,
+    private readonly repeat: Repetition | undefined,
   ) {}
 
   /**
@@ -569,6 +575,9 @@ class Run {
 
     // 作っている経路（§8.5.2）。グラフィックス状態には入らない（q・Q で変わらない）。点は、作った時点の CTM で
     // ページのユーザー空間へ移して持つ。closing は、閉じずに終わった部分を閉じる辺（塗るときだけ使う）
+    // 経路の印を使うのは切り抜き（W・W*）だけ。ページ全体に無ければ、点ごとの印の計算をしない。
+    // 繰り返し呼ばれるフォームでは先読みせず、元の命令数の上限を保つ。
+    const mayClip = depth !== 0 || ops.length > this.extractor.maxOperations || ops.some(({ operator }) => operator === "W" || operator === "W*");
     let path = { lines: [] as number[], closing: [] as number[], curves: 0, box: [Infinity, Infinity, -Infinity, -Infinity], sx: 0, sy: 0, x: 0, y: 0, started: false, open: false, clip: false, evenOdd: false, hash: newHash() };
     // 今のテキストオブジェクトで、切り抜きに加わる字（描画モード 4〜7）を描いた
     let clipping = false;
@@ -579,13 +588,17 @@ class Run {
       if (x > b[2]!) b[2] = x;
       if (y > b[3]!) b[3] = y;
     };
+    /** 経路のユーザー空間の座標をページへ。矩形の各隅も同じ式で、被演算子の配列を作り直さずに移す。 */
+    const toPage = (x: number, y: number): [number, number] => {
+      const m = s.ctm;
+      return [x * m[0] + y * m[2] + m[4], x * m[1] + y * m[3] + m[5]];
+    };
     /** 経路の命令の被演算子の点（k 番目から）を、ページのユーザー空間へ。数でなければ null */
     const point = (a: readonly PdfObject[], k: number): [number, number] | null => {
       const x = a[k];
       const y = a[k + 1];
       if (typeof x !== "number" || typeof y !== "number" || !Number.isFinite(x) || !Number.isFinite(y)) return null;
-      const m = s.ctm;
-      return [x * m[0] + y * m[2] + m[4], x * m[1] + y * m[3] + m[5]];
+      return toPage(x, y);
     };
     /** 今の部分を終える */
     const endSubpath = () => {
@@ -594,13 +607,14 @@ class Run {
     };
     const moveTo = (p: readonly [number, number]) => {
       endSubpath();
-      [path.sx, path.sy] = [path.x, path.y] = p;
+      path.sx = path.x = p[0];
+      path.sy = path.y = p[1];
       path.started = true;
-      mix(path.hash, 1, p[0], p[1]);
+      if (mayClip) mix(path.hash, 1, p[0], p[1]);
     };
     const lineTo = (p: readonly [number, number]) => {
       if (!path.started) return;
-      mix(path.hash, 2, p[0], p[1]);
+      if (mayClip) mix(path.hash, 2, p[0], p[1]);
       if (this.edges < MAX_EDGES) {
         path.lines.push(path.x, path.y, p[0], p[1]);
         this.edges++;
@@ -610,13 +624,14 @@ class Run {
       }
       grow(path.x, path.y);
       grow(p[0], p[1]);
-      [path.x, path.y] = p;
+      path.x = p[0];
+      path.y = p[1];
       path.open = true;
     };
     const curveTo = (...points: (readonly [number, number] | null)[]) => {
       const end = points[points.length - 1];
       if (!path.started || !end || points.some((p) => !p)) return;
-      for (const p of points) mix(path.hash, 3, p![0], p![1]);
+      if (mayClip) for (const p of points) mix(path.hash, 3, p![0], p![1]);
       path.curves++;
       grow(path.x, path.y);
       for (const p of points) grow(p![0], p![1]);
@@ -624,7 +639,7 @@ class Run {
       path.open = true;
     };
     const closePath = () => {
-      mix(path.hash, 4, 0, 0);
+      if (mayClip) mix(path.hash, 4, 0, 0);
       if (!path.open) return;
       if (path.x !== path.sx || path.y !== path.sy) lineTo([path.sx, path.sy]);
       path.open = false;
@@ -676,8 +691,17 @@ class Run {
       this.images.push({ execution, op, kind, annotation: this.annotation, fromAnnotation: this.inAnnotation, widget: this.widget, box, alpha: s.opacity * s.fillAlpha, clip: s.clip, throughText: s.textClip, mask: s.mask, hidden: hidden || concealed, before: this.chars.length });
     };
 
+    // 字形の座標が同じでも、色・印・隠す指定・実行は新しく読んだもの。
+    const emit = (run: TextRun, glyph: FontGlyph, matrix: Matrix, advance: TextChar["advance"], source: TextSource, pen: TextChar["pen"]) => {
+      this.chars.push({
+        text: glyph.unicode, glyph, font: run.font, fontSize: run.fontSize, matrix, advance,
+        renderMode: run.renderMode, fill: run.fill, stroke: run.stroke, fillAlpha: run.fillAlpha, strokeAlpha: run.strokeAlpha,
+        hidden, source, marks, run, pen,
+      });
+    };
+    const repeat = execution === 0 ? this.repeat : undefined;
     /** 文字を描く命令の1回の実行。items は文字列（element は TJ の配列の中の番号）と、TJ の数 */
-    const show = (op: number, items: readonly (readonly [Uint8Array, number] | number)[]) => {
+    const show = (op: number, items: ShowItems) => {
       // 書体を決める前に字を描いた（数だけの TJ は、書体がなくても意味が決まるので問題にしない）
       const unset = "text shown before any font is set";
       const font = s.font ?? (items.some((item) => typeof item !== "number") ? this.missingFont(unset) : fallbackFont(unset));
@@ -718,6 +742,19 @@ class Run {
         first,
         count: 0,
       };
+      const known = repeat?.shown(run, items);
+      if (known && first + known.run.count <= MAX_CHARS) {
+        const prior = known.run;
+        if (s.renderMode >= 4 && s.renderMode <= 7 && prior.count > 0) clipping = true;
+        for (let k = prior.first; k < prior.first + prior.count; k++) {
+          const c = known.chars[k]!;
+          emit(run, c.glyph, c.matrix, c.advance, prior.op === op ? c.source : { ...c.source, op }, c.pen);
+        }
+        [px, py] = run.end = prior.end;
+        run.count = prior.count;
+        this.runs.push(run);
+        return;
+      }
       for (const item of items) {
         if (typeof item === "number") {
           const [tx, ty] = adjustAdvance(item, font.vertical, fs, s.hScale);
@@ -731,24 +768,13 @@ class Run {
           const [tx, ty] = glyphAdvance(g, font, fs, s.charSpacing, s.wordSpacing, s.hScale);
           if (s.renderMode >= 4 && s.renderMode <= 7) clipping = true;
           if (this.chars.length < MAX_CHARS) {
-            this.chars.push({
-              text: g.unicode,
-              glyph: g,
-              font,
-              fontSize: fs,
-              matrix: multiply([fs * s.hScale, 0, 0, fs, px, py + s.rise], base),
-              advance: [tx * base[0] + ty * base[2], tx * base[1] + ty * base[3]],
-              renderMode: s.renderMode,
-              fill: s.fill,
-              stroke: s.stroke,
-              fillAlpha: run.fillAlpha,
-              strokeAlpha: run.strokeAlpha,
-              hidden,
-              source: { form, annotation: this.annotation, fromAnnotation: this.inAnnotation, op, element, start: at, end: at + g.length },
-              marks,
-              run,
-              pen: [px, py],
-            });
+            emit(
+              run, g,
+              multiply([fs * s.hScale, 0, 0, fs, px, py + s.rise], base),
+              [tx * base[0] + ty * base[2], tx * base[1] + ty * base[3]],
+              { form, annotation: this.annotation, fromAnnotation: this.inAnnotation, op, element, start: at, end: at + g.length },
+              [px, py],
+            );
           } else if (!this.stopped) {
             this.stopped = true;
             this.problems.push(`more than ${MAX_CHARS} characters; the rest is not read`);
@@ -763,7 +789,16 @@ class Run {
       this.runs.push(run);
     };
 
-    for (let i = 0; i < ops.length && !this.stopped; i++) {
+    let firstOp = 0;
+    const drawing = repeat?.drawing();
+    if (drawing && drawing.count <= this.extractor.maxOperations) {
+      for (const shape of drawing.shapes) this.shapes.push(shape);
+      firstOp = drawing.count;
+      this.ops += firstOp;
+      this.edges = drawing.edges;
+    }
+    for (let i = firstOp; i < ops.length && !this.stopped; i++) {
+      if (i > 0 && i === repeat?.drawingEnd) repeat.painted(this.shapes, this.edges);
       if (++this.ops > this.extractor.maxOperations) {
         this.stopped = true;
         this.problems.push(`more than ${this.extractor.maxOperations} operations; the rest is not read`);
@@ -820,13 +855,19 @@ class Run {
           break;
         case "re": {
           // §8.5.2.1：x y m、(x+w) y l、(x+w) (y+h) l、x (y+h) l、h
-          const [x, y, w, h] = [a[0], a[1], a[2], a[3]];
-          if (typeof x !== "number" || typeof y !== "number" || typeof w !== "number" || typeof h !== "number" || ![x, y, w, h].every(Number.isFinite)) break;
-          const corner = (px: number, py: number) => point([px, py], 0)!;
-          moveTo(corner(x, y));
-          lineTo(corner(x + w, y));
-          lineTo(corner(x + w, y + h));
-          lineTo(corner(x, y + h));
+          const x = a[0], y = a[1], w = a[2], h = a[3];
+          if (typeof x !== "number" || typeof y !== "number" || typeof w !== "number" || typeof h !== "number") break;
+          if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(w) || !Number.isFinite(h)) break;
+          const right = x + w, top = y + h;
+          if (!Number.isFinite(right) || !Number.isFinite(top)) {
+            this.problems.push("rectangle corner is out of range");
+            this.stopped = true;
+            break;
+          }
+          moveTo(toPage(x, y));
+          lineTo(toPage(right, y));
+          lineTo(toPage(right, top));
+          lineTo(toPage(x, top));
           lineTo([path.sx, path.sy]);
           path.open = false;
           break;

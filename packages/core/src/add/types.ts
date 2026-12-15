@@ -30,6 +30,8 @@ export interface AddedText {
 /** PNG・JPEG。向きを反映した画像を、左下 (x, y) の指定した幅・高さに置く。 */
 export interface AddedImage {
   kind: "image";
+  /** Retain original proportions inside the declared rectangle. */
+  fit?: "contain";
   bytes: Uint8Array;
   x: number;
   y: number;

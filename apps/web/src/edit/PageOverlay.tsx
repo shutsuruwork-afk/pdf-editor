@@ -5,7 +5,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { EditableLine, Vector } from "@pdf-editor/core";
 import type { PageGeometry } from "../view/PdfView";
-import { drawEcho, paintEcho, warmColors } from "./echo";
+import { drawEcho, paintEcho, planColorWarmup, warmErase } from "./echo";
 import { timed } from "../perf";
 import { PageView, type SessionClient } from "./client";
 import { ordered } from "./lines";
@@ -63,16 +63,23 @@ export function PageOverlay({ session, page, geometry }: Props) {
   }, [session, page, geometry.rendered]);
   // 映しの下地：ページの画の写しに、前の字を消す・後ろへ送ったかたまりを移す、を当てたもの。描く前に用意する
   const echoCanvas = useRef<HTMLCanvasElement>(null);
+  const lastWidth = useRef<number | undefined>(undefined);
+  // 入力位置がほかのページに移った後にも、映しは紙が届くまでここに残る。
+  useLayoutEffect(() => echo ? geometry.withPaper?.() : undefined, [echo, geometry.withPaper]);
   useLayoutEffect(() => {
+    const stable = lastWidth.current !== undefined && lastWidth.current === geometry.cssWidth;
+    lastWidth.current = geometry.cssWidth;
     const target = echoCanvas.current;
     const source = geometry.canvas();
     if (!target) return;
-    const placed = echo && source && root.current ? timed("echo", () => paintEcho(target, source, root.current!.clientWidth, echo)) : null;
+    // 画と層は同じ枠いっぱい。大きさを変えた回だけ、新しい枠をここで測る。
+    const placed = echo && source && root.current ? timed("echo", () =>
+      paintEcho(target, source, stable && echo.paperWidth > 0 ? echo.paperWidth : root.current!.clientWidth, echo)) : null;
     target.style.display = placed ? "block" : "none";
     if (!placed) return;
     Object.assign(target.style, { left: `${placed.left}px`, top: `${placed.top}px`, width: `${placed.width}px`, height: `${placed.height}px` });
     // （geometry.canvas は、同じ版なら同じ画を返す）
-  }, [echo]);
+  }, [echo, geometry.cssWidth]);
 
   const selection = snap.selection?.page === page ? snap.selection : null;
   const ghost = snap.ghost?.page === page ? snap.ghost : null;
@@ -110,27 +117,40 @@ export function PageOverlay({ session, page, geometry }: Props) {
   // ときに待たないように）
   const visible = geometry.rendered !== null;
   useEffect(() => {
-    if (visible) session.page(page);
-  }, [session, page, visible, snap.revision]);
+    if (visible && geometry.rendered === snap.revision) session.page(page);
+  }, [session, page, visible, geometry.rendered, snap.revision]);
 
-  // キャレットを置いた段落の行の色を、手が空いたときに先に読んでおく（最初の1字の映しを待たせない：echo.ts の warmColors）
+  // キャレットを置いた段落の行の色を、手が空いたときに先に読んでおく（最初の1字の映しを待たせない：echo.ts の planColorWarmup）
   const paragraph = selection && editor ? editor.paragraphOf(selection.focus.line) : -1;
   useEffect(() => {
     if (!editor || paragraph < 0 || geometry.rendered === null) return;
-    const rows = (editor.paragraphs[paragraph] ?? []).map((i) => editor.lines[i]!).filter(Boolean);
-    const run = () => warmColors(rows, geometry);
-    if (typeof requestIdleCallback === "function") {
-      const id = requestIdleCallback(run, { timeout: 500 });
-      return () => cancelIdleCallback(id);
-    }
-    const id = setTimeout(run, 50);
-    return () => clearTimeout(id);
+    const front = selection?.focus.line;
+    const rows = [...(editor.paragraphs[paragraph] ?? [])].sort((a,b)=>Number(b===front)-Number(a===front))
+      .map(i=>editor.lines[i]!).filter(Boolean);
+    let step:(()=>boolean)|undefined,id=0;
+    const idle = typeof requestIdleCallback === "function";
+    const schedule = (first=false) => {
+      id = idle ? requestIdleCallback(run,{timeout:500}) : window.setTimeout(run,first?50:16);
+    };
+    const run = (deadline?:IdleDeadline) => {
+      const start = performance.now();
+      step ??= planColorWarmup(rows,geometry);
+      // 段落の全行を一度に走査すると、新しいクリックや打鍵を待たせる。
+      // 残り時間が少ないときも1行で止まり、次の入力と描画を先に通す。
+      let more:boolean;
+      do {more=step();} while (more&&performance.now()-start<6&&(!deadline||deadline.timeRemaining()>2));
+      if (more) schedule();
+      else if (front !== undefined && geometry.rendered === snap.revision && !snap.predicted &&
+        deadline && deadline.timeRemaining() > 6) warmErase(editor, front, geometry);
+    };
+    schedule(true);
+    return ()=>{if(idle)cancelIdleCallback(id);else clearTimeout(id);};
     // geometry は描き直すたびに新しい：中身（a〜f と rendered）で比べる
-  }, [editor, paragraph, geometry.rendered, a, b, c, d, e, f]);
+  }, [editor, paragraph, geometry.rendered, snap.revision, snap.predicted, selection?.focus.line, a, b, c, d, e, f]);
 
   // 入力を受ける textarea に、キャレットがある間はフォーカスを置く
   useEffect(() => {
-    if (active) input.current?.focus({ preventScroll: true });
+    if (active && document.activeElement !== input.current) input.current?.focus({ preventScroll: true });
   }, [active, snap.selection, snap.ghost]);
 
   // 版が変わったら、ホバーしていた行はもう同じ行とは限らない
@@ -142,7 +162,14 @@ export function PageOverlay({ session, page, geometry }: Props) {
   const caretKey = caret ? `${caret.top[0].toFixed(1)},${caret.top[1].toFixed(1)},${caret.bottom[1].toFixed(1)}` : "";
   useEffect(() => {
     if (!caretKey || dragging.current || !focused) return;
-    input.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    // A burst can move the caret several times in one frame. Place only
+    // the final one, before painting that frame, without synchronous
+    // reflow in each input event.
+    const frame = requestAnimationFrame(() => {
+      if (!dragging.current && document.activeElement === input.current)
+        input.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    });
+    return () => cancelAnimationFrame(frame);
   }, [caretKey, focused]);
 
   const box = (l: EditableLine, from: number, to: number): string => {

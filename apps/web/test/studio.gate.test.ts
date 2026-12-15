@@ -5,6 +5,7 @@ import {afterAll,beforeAll,describe,expect,it} from "vitest";
 import {openApp,startApp,upload,waitRendered,type App} from "./helpers/app";
 import type {ProposalAPI} from "../src/studio/grant";
 
+const fixedEmptyAuthor=readFileSync(new URL("./fixtures/empty-author-1afacbe.pdf",import.meta.url));
 let app:App;
 beforeAll(async()=>{app=await startApp();},180_000);
 afterAll(async()=>{await app?.close();});
@@ -49,7 +50,7 @@ describe("作成する人と提案ツールの共通経路",()=>{
   it("選択した2回目だけを直し、一括反映を取り消し、原稿だけを再開する",async()=>{
     const {page:p,context,problems}=await openApp(app,{width:1360,height:900});
     try {
-      await p.getByText("白紙から作る").click();
+      await upload(p,"旧版の空原稿.pdf",fixedEmptyAuthor);
       await loaded(p);await closed(p);
       const text=p.locator("#studio-text");
       await text.fill("午前9時、午前9時");
@@ -178,7 +179,7 @@ describe("作成する人と提案ツールの共通経路",()=>{
     });
     try{
       await p.goto(app.url);
-      await p.getByText("白紙から作る").tap();await loaded(p);
+      await upload(p,"旧版の空原稿.pdf",fixedEmptyAuthor);await loaded(p);
       await button(p,"ここから書く").tap();
       const text=p.locator("#studio-text");
       await text.fill("図書館の行事");

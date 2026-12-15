@@ -2,12 +2,17 @@
 // 文書を持つ流れ（Web Worker）。文書の読み込み・字と行の解析・編集・書き出しを、すべてここで行う：どれも、大きな
 // 文書・字や図形の多いページでは 0.1〜0.5 秒かかり、画面の流れで行うと、そのあいだ画面が固まる（入力にも応えない）。
 // 編集の状態（EditSession）も、ここに置く。画面の流れ（client.ts）は、操作を送り、編集の状態とページの写しを受け取る。
-import { DocumentEditor, OutlineTable, PdfDocument, PdfError, caretPalette, loadPredefined, pageView, predefinedResources, sameViewLine, type CaretPalette, type EditableLine, type PageViewData } from "@pdf-editor/core";
+import { DocumentEditor, PdfDocument, PdfError, createBlankPdf, caretPalette, loadPredefined, pageView, predefinedResources, sameViewLine, type CaretPalette, type EditableLine, type PageViewData, type TextSavePlan } from "@pdf-editor/core";
 import { setOnMeasure, timed } from "../perf";
 import { lineKey, samePosition } from "./lines";
-import type { DocInfo, FromWorker, LocalFontInfo, SentView, ToWorker } from "./protocol";
-import { EditSession } from "./session";
-import { copyMath } from "@pdf-editor/core";
+import type { DocInfo, FromWorker, LocalFontInfo, PreparedSave, SentView, ToWorker } from "./protocol";
+import { PageMarks } from "./page-marks";
+import { PaperTransfer } from "./paper-transfer";
+import { EditSession, type Snapshot } from "./session";
+import { packSnapshot } from "./snapshot-update";
+import { DisplayOutlines } from "./display-outlines";
+import { findChunk } from "./find-pages";
+import { copyMath,locatePaperMatch } from "@pdf-editor/core";
 
 // 画面に見せる打鍵の見本だけ。正式な編集は EditSession がページ全体で行う。
 import { typingPalette } from "./typing-palette";
@@ -24,16 +29,21 @@ setOnMeasure((name, start, end) => {
 let doc: PdfDocument | null = null;
 let session: EditSession | null = null;
 let similar = true;
+const marks=new PageMarks();
+const transfer=new PaperTransfer();
+let password = "";
+let candidate: { token: number; revision: number; plan: Extract<TextSavePlan, { status: "confirm" }> } | null = null;
 /** 行った操作の番号（画面が送った順）と、いま行っている操作で、編集の状態を送ったか */
 let seq = 0;
 let published = false;
+let lastPosted: Snapshot | null = null;
 /**
  * 画面に送ったページの写しと、それを作ったページの編集器（PageEditor）。編集器が作り直されたら（文書・読み方・覚えた
  * 隙間が変わった。版が変わらないこともある）、写しは古い
  */
 const sent = new Map<number, { editor: object; view: PageViewData; lines: ReadonlySet<number> }>();
 /** 字形の輪郭の表（画面は、送った輪郭を番号で覚えている：同じ輪郭を送り直さない） */
-const outlines = new OutlineTable();
+const outlines = new DisplayOutlines();
 /** ページごとに、画面に最後に送った写しの行と版（次の写しは、その行との違いで送る） */
 const delivered = new Map<number, { version: number; lines: readonly EditableLine[] }>();
 let versions = 0;
@@ -61,12 +71,12 @@ function deliver(view: PageViewData, full = false): SentView {
   return { ...view, lines, version, base: before.version };
 }
 
-import { hasAuthorSource } from "@pdf-editor/core";
+import { hasAuthorSource, paperFrames } from "@pdf-editor/core";
 
 function info(d: PdfDocument): DocInfo {
   let pages: DocInfo["pages"] = null;
   try {
-    pages = d.getPages().map((p) => ({ ref: p.ref ? { num: p.ref.num, gen: p.ref.gen } : null }));
+    pages = paperFrames(d);
   } catch (e) {
     if (!(e instanceof PdfError)) throw e;
   }
@@ -102,12 +112,16 @@ function viewOf(index: number): PageViewData | null {
   const known = sent.get(index);
   // 同じ編集器の写しに、要る行の字が入っていれば、送り直さない
   if (known && known.editor === page && only.every((l) => known.lines.has(l))) return known.view;
+  if (!session!.getSnapshot().readOnly && known?.editor !== page) {
+    for (const run of page.text.runs) void outlines.prepare(run.font);
+  }
   const view = timed("view", () => pageView(page, only, outlines));
   sent.set(index, { editor: page, view, lines: new Set(only) });
   return view;
 }
 
 /** キャレット（選択が1点）で打つ字の見本（画面が、打った字を先に映すのに使う）と、それを作った編集器・キャレット */
+let pendingPalette: number | undefined;
 let lastPalette: { editor: object; line: number; index: number; palette: CaretPalette | null } | null = null;
 function paletteOf(snapshot: ReturnType<EditSession["getSnapshot"]>): ReturnType<typeof caretPalette> {
   const sel = snapshot.selection;
@@ -116,7 +130,7 @@ function paletteOf(snapshot: ReturnType<EditSession["getSnapshot"]>): ReturnType
   if (!page) return null;
   const { line, index } = sel.focus;
   if (lastPalette?.editor === page && lastPalette.line === line && lastPalette.index === index) return lastPalette.palette;
-  const palette = timed("palette", () => typingPalette(page, line, index, outlines, session!.editor.encoders));
+  const palette = timed("palette", () => outlines.restrict(typingPalette(page, line, index, outlines, session!.editor.encoders)));
   lastPalette = { editor: page, line, index, palette };
   return palette;
 }
@@ -153,7 +167,10 @@ function displayOf(revision: number): Uint8Array | undefined {
  * 一緒に送り、ほかは古いと知らせる（画面が要るときに取り直す）
  */
 function publish(): void {
+  transfer.changed();
+  marks.changed();
   const snapshot = session!.getSnapshot();
+  if(candidate?.revision!==snapshot.revision)candidate=null;
   const interest = new Set([snapshot.selection?.page, snapshot.ghost?.page, snapshot.echo?.page].filter((p): p is number => p !== undefined));
   const out: SentView[] = [];
   const stale: number[] = [];
@@ -171,8 +188,21 @@ function publish(): void {
   }
   published = true;
   const display = displayOf(snapshot.revision);
-  post({ type: "snapshot", snapshot, views: out, stale, seq, display }, display ? [display.buffer] : []);
-  post({ type: "palette", seq, palette: paletteOf(snapshot) });
+  post({ type: "snapshot", ...packSnapshot(snapshot, lastPosted), views: out, stale, seq, display }, display ? [display.buffer] : []);
+  lastPosted = snapshot;
+  // A palette is a hint for a later key, never the edit itself. In a
+  // burst, let queued commands consume the current state before preparing
+  // another hint. Never consume outlines until we are sending the answer.
+  if (pendingPalette !== undefined) scope.clearTimeout(pendingPalette);
+  pendingPalette = undefined;
+  const sendPalette = () => {
+    pendingPalette = undefined;
+    if (session?.getSnapshot() === snapshot) post({ type: "palette", seq, palette: paletteOf(snapshot) });
+  };
+  // 書き出しが別の依頼で来る版では、次の字を試す組版でその依頼をふさがない。
+  // 待つのは予測の見本だけ。実際の編集とその答えは先に通る。
+  if (snapshot.echo && snapshot.selection) pendingPalette = scope.setTimeout(sendPalette, display ? 0 : 16);
+  else sendPalette();
 }
 
 // パソコンのフォント（Local Font Access）は画面の流れにしかない：画面に問い合わせる形を、ここの queryLocalFonts に置く
@@ -283,10 +313,50 @@ scope.onmessage = (event: MessageEvent<ToWorker>) => {
   // 編集・取り消しで覚えたコードが捨てられたら、また手の空いたときに読む
   if (session) prepareWhenIdle();
   switch (m.type) {
+    case "findPaper":
+    case "findLocation": {
+      try {
+        if(!session||session.getSnapshot().revision!==m.revision)throw Error("文書の版が変わりました。");
+        if(m.type==="findPaper") {
+          reply(m.id,findChunk(session.editor,m.page,m.query,m.limit));
+        } else {
+          const found=locatePaperMatch(session.editor,m.hit,m.query,m.select);
+          if(m.select && found.selection)session.pickMatch(m.hit.page,found.selection.from,found.selection.to);
+          reply(m.id,{boxes:found.boxes,writable:found.writable,selection:m.select&&found.selection?
+            {page:m.hit.page,anchor:found.selection.from,focus:found.selection.to}:undefined});
+        }
+      }catch(e){fail(m.id,e);}
+      return;
+    }
+    case "pageMarks": {
+      if(!session)return fail(m.id,new Error("PDFを開き直してください。"));
+      if(m.command.action==="prepare")transfer.close();
+      marks.run(session,m.command).then(
+        v=>reply(m.id,v,v?[v.before.buffer,v.after.buffer]:[]),
+        e=>fail(m.id,e),
+      );
+      return;
+    }
+    case "paperTransfer": {
+      if (!session) return fail(m.id,new Error("文書を開き直してください。"));
+      if(m.command.action==="issue")marks.close();
+      transfer.run(session,m.command).then(
+        v=>reply(m.id,v,v && "before" in v ? [v.before.buffer,v.after.buffer]:[]),
+        e=>fail(m.id,e),
+      );
+      return;
+    }
+    case "blank": {
+      const bytes = createBlankPdf();
+      reply(m.id, bytes, [bytes.buffer]);
+      return;
+    }
     case "load": {
+      transfer.close();marks.close();
       if (m.localFonts) installLocalFonts();
       try {
         doc = PdfDocument.load(m.data);
+        password="";candidate=null;
         reply(m.id, info(doc));
       } catch (e) {
         if (!(e instanceof PdfError)) throw e;
@@ -296,15 +366,18 @@ scope.onmessage = (event: MessageEvent<ToWorker>) => {
     }
     case "unlock": {
       const ok = doc!.unlock(m.password);
+      if(ok)password=m.password;
       reply(m.id, { ok, info: info(doc!) });
       return;
     }
     case "start": {
+      transfer.close();marks.close();
       similar = m.similar;
       const d = doc!;
       loadPredefined(predefinedResources(d)).then(
         () => {
-          session = new EditSession(d);
+          try { session = new EditSession(d, outlines.forDisplay); }
+          catch { return fail(m.id,new Error("この文書の編集条件を確認できませんでした。")); }
           session.similar = similar;
           session.subscribe(publish);
           reply(m.id, session.getSnapshot());
@@ -315,10 +388,45 @@ scope.onmessage = (event: MessageEvent<ToWorker>) => {
       );
       return;
     }
+    case "cancelSave": {
+      if (candidate?.token === m.token) candidate = null;
+      return;
+    }
+    case "save": {
+      const previous = candidate;
+      candidate = null;
+      if (!session) return fail(m.id, new Error("まだ編集の準備ができていません。"));
+      const revision = session.editor.revision;
+      const answer = (value: PreparedSave) => reply(m.id, value, value.status === "ready" ? [value.data.buffer] : []);
+      if (m.accept !== undefined) {
+        if (!previous || previous.token !== m.accept || revision !== previous.revision) {
+          return fail(m.id, new Error("確認した版が変わりました。もう一度保存してください。"));
+        }
+        const { plan } = previous;
+        return answer({ status: "ready", revision, audit: plan.audit, removed: plan.removed.length, data: plan.acceptNotices() });
+      }
+      try {
+        const plan = session.prepareSave(password);
+        const audit = plan.audit;
+        if (plan.status === "blocked") return answer({ status: "blocked", revision, audit, removed: 0 });
+        const removed = plan.removed.length;
+        if (plan.status === "confirm") {
+          candidate = { token: m.id, revision, plan };
+          return answer({ status: "confirm", revision, audit, removed, token: m.id });
+        }
+        return answer({ status: "ready", revision, audit, removed, data: plan.bytes });
+      } catch (e) {
+        fail(m.id, e);
+      }
+      return;
+    }
     case "render": {
       try {
+        const started = performance.now();
         const data = rewrite();
-        reply(m.id, { data, revision: session?.getSnapshot().revision ?? 0 }, [data.buffer]);
+        const writeMs = performance.now() - started;
+        const revision = session?.getSnapshot().revision ?? 0;
+        reply(m.id, { data, writeMs, revision, sameTree: revision === 0 && !doc!.recovered }, [data.buffer]);
       } catch (e) {
         // 書き出せない文書（カタログがないなど）は、描くものもない
         if (!(e instanceof PdfError)) throw e;
@@ -353,9 +461,14 @@ scope.onmessage = (event: MessageEvent<ToWorker>) => {
       if (session) session.similar = m.value;
       return;
     }
+    case "rendered": {
+      session?.rendered(m.page, m.revision);
+      return;
+    }
     case "call": {
       seq = m.seq;
       published = false;
+      if(m.method==="insert"||m.method==="remove"||m.method==="undo"||m.method==="redo")candidate=null;
       if (session) (session[m.method] as (...args: unknown[]) => void).apply(session, m.args);
       if (!published) post({ type: "ack", seq });
       return;

@@ -65,17 +65,25 @@ export class FontEncoder {
         table.set(g.unicode, { bytes: bytes.slice(), glyph: g });
       }
     };
-    const one = new Uint8Array(1);
-    for (let c = 0; c < 256; c++) {
-      one[0] = c;
-      consider(one);
+    const candidates = font.identityCandidates;
+    if (!candidates) {
+      const one = new Uint8Array(1);
+      for (let c = 0; c < 256; c++) {
+        one[0] = c;
+        consider(one);
+      }
     }
     if (font.kind === "Type0") {
       const two = new Uint8Array(2);
-      for (let c = 0; c < 0x10000; c++) {
+      const pair = (c: number) => {
         two[0] = c >> 8;
         two[1] = c & 0xff;
         consider(two);
+      };
+      if (candidates) {
+        for (const code of candidates()) pair(code);
+      } else {
+        for (let c = 0; c < 0x10000; c++) pair(c);
       }
       // 可変長では 3・4 バイトも。全範囲を走査せず、対応の書かれたコードについてだけ試す。
       const custom = font.cidCodes;

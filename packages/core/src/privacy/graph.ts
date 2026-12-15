@@ -4,6 +4,7 @@ import type { PageEntry, PdfDocument } from "../document";
 import { PdfError } from "../errors";
 import { deflate } from "../filters";
 import { PdfDict, PdfName, PdfRef, PdfStream, PdfString, type PdfObject } from "../objects";
+import { isSigned, marksSignature, signedPermissions } from "../signature";
 import { Findings, Terms, possibleText, suspectText, textString, type RemovalLocation, type TextRemoval } from "./report";
 
 export function dictionary(doc: PdfDocument, raw: PdfObject | undefined): PdfDict | undefined {
@@ -19,6 +20,17 @@ export function name(doc: PdfDocument, raw: PdfObject | undefined): string | und
 export function array(doc: PdfDocument, raw: PdfObject | undefined): PdfObject[] {
   const v = doc.resolve(raw);
   return Array.isArray(v) ? v : [];
+}
+
+/** Editing and final save use the same permission and page-tree checks. */
+export function textEditRestriction(doc: PdfDocument): "permission" | "signature" | "unreadable" | null {
+  if (!doc.mayModify || doc.needsPassword || doc.securityError || (doc.isEncrypted && !doc.security?.hasKey)) return "permission";
+  if (doc.recovered || !doc.catalog) return "unreadable";
+  if (isSigned(doc)) return "signature";
+  try {
+    const pages=doc.getPages();
+    return pages.length&&validTree(doc,pages)?null:"unreadable";
+  } catch { return "unreadable"; }
 }
 
 export class Scan {
@@ -58,8 +70,7 @@ export class Scan {
       this.index(value, ref);
     }
     this.index(doc.trailer);
-    const perms = dictionary(doc, doc.catalog.get("Perms"));
-    if (perms && ["DocMDP", "UR", "UR3"].some(k => perms.get(k) != null)) this.signed = true;
+    if (signedPermissions(doc)) this.signed = true;
     if (this.signed) this.report.add("signature", { area: "document" });
     if (!doc.mayModify) this.report.add("permission", { area: "document" });
     if (doc.recovered || this.invalidTree) this.report.add("unreadable", { area: "document" });
@@ -99,8 +110,8 @@ export class Scan {
           }
         }
         if (this.doc.resolve(item.get("K")) === true) this.knockout = true;
-        if (item.get("ByteRange") !== undefined || name(this.doc, item.get("Type")) === "Sig" ||
-            (name(this.doc, item.get("FT")) === "Sig" && item.get("V") != null)) this.signed = true;
+        // 署名の決め方は src/signature.ts（書き足し・通常の編集と同じ）
+        if (marksSignature(this.doc, item)) this.signed = true;
         for (const child of item.map.values()) todo.push(child);
       } else if (Array.isArray(item)) {
         for (const child of item) todo.push(child);
@@ -236,7 +247,7 @@ export class Scan {
 }
 
 // §7.7.3。読めるところだけを返す getPages の振る舞いを「全部調べた」とはしない。
-function validTree(doc: PdfDocument, pages: readonly PageEntry[]): boolean {
+export function validTree(doc: PdfDocument, pages: readonly PageEntry[]): boolean {
   const root = dictionary(doc, doc.catalog?.get("Pages"));
   if (!root || doc.resolve(root.get("Count")) !== pages.length) return false;
   const todo: { node: PdfDict; first?: number }[] = [{ node: root }];

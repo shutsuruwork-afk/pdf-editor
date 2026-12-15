@@ -9,7 +9,7 @@ import type { Matrix } from "../text/extract";
 import type { Vector } from "../text/layout";
 import type { FontEncoders } from "./encode";
 import type { EditableLine } from "./line";
-import { lacksRoom, planParagraphEdit, widestPlan, type ParagraphPage, type ParagraphPlan, type Position } from "./paragraph";
+import { lacksRoom, planParagraphEdit, widestPlan, type ParagraphPage, type Position } from "./paragraph";
 
 /** 写しの字：描くのに要るものだけ */
 export interface ViewChar {
@@ -155,8 +155,10 @@ export interface PaletteEncoders {
 /** 見本にする字：英数字と記号（ASCII）・Latin-1 の字と、ページにその書体で描かれている字 */
 const COMMON = [...Array.from({ length: 0x7e - 0x21 + 1 }, (_, i) => String.fromCharCode(0x21 + i)), ...Array.from({ length: 0xff - 0xa1 + 1 }, (_, i) => String.fromCharCode(0xa1 + i))];
 
-/** ページの編集器ごと、書体の印ごとの見本（字 → 字形と行の向きの送り） */
-const palettes = new WeakMap<object, Map<string, Map<string, { glyph: ViewGlyph; advance: number }>>>();
+// 同名で同じ大きさの書体でも、埋め込まれたプログラム・字幅・符号は同じとは限らない。
+// ページのこの版と書体の実体ごとに「見本にする文字」だけを覚える。実際のコードは、別のページを
+// 読んで FontEncoder が覚えた字も使うので、打つときと同じく、その時点の encoder で引く。
+const paletteTexts = new WeakMap<object, WeakMap<object, ReadonlySet<string>>>();
 
 /**
  * キャレット（行 line の境目 index）で打つ字の見本。字形と送りは、キャレットの書体の命令の状態（字の大きさ・字間・
@@ -178,29 +180,25 @@ export function caretPalette(page: ViewSource & ParagraphPage, line: number, ind
   const run = style.run;
   if (style.font.kind === "Type3" || style.font.vertical) return null;
   const [a, b, c, d] = style.matrix;
-  const key = `${a} ${b} ${c} ${d}|${run.fontSize} ${run.charSpacing} ${run.wordSpacing} ${run.hScale} ${run.matrix.slice(0, 4).join(" ")}|${l.direction[0]} ${l.direction[1]}`;
-  let byStyle = palettes.get(page);
-  if (!byStyle) palettes.set(page, (byStyle = new Map()));
-  let found = byStyle.get(key);
-  if (!found) {
-    found = new Map();
-    const encoder = encoders.of(style.font);
-    const texts = new Set(COMMON);
-    for (const ch of chars) if (ch.font === style.font && [...ch.text].length === 1) texts.add(ch.text);
-    const [ra, rb] = run.matrix;
-    for (const text of texts) {
-      if (text.trim() === "") continue;
-      const glyph = encoder.encode(text)?.glyph;
-      if (!glyph) continue;
-      // 送り（テキスト空間 → ユーザー空間 → 行の向き）：§9.4.4
-      const tx = ((glyph.width / 1000) * run.fontSize + run.charSpacing + (glyph.space ? run.wordSpacing : 0)) * run.hScale;
-      found.set(text, { glyph, advance: tx * ra * l.direction[0] + tx * rb * l.direction[1] });
-    }
-    byStyle.set(key, found);
+  let byFont = paletteTexts.get(chars);
+  if (!byFont) paletteTexts.set(chars, (byFont = new WeakMap()));
+  let texts = byFont.get(style.font);
+  if (!texts) {
+    const own = new Set(COMMON);
+    for (const ch of chars) if (ch.font === style.font && [...ch.text].length === 1) own.add(ch.text);
+    byFont.set(style.font, (texts = own));
   }
   const outlines: [number, Float64Array][] = [];
   const out: [string, PaletteChar][] = [];
-  for (const [text, { glyph, advance }] of found) {
+  const encoder = encoders.of(style.font);
+  const [ra, rb] = run.matrix;
+  for (const text of texts) {
+    if (text.trim() === "") continue;
+    const glyph = encoder.encode(text)?.glyph;
+    if (!glyph) continue;
+    // 送り（テキスト空間 → ユーザー空間 → 行の向き）：§9.4.4
+    const tx = ((glyph.width / 1000) * run.fontSize + run.charSpacing + (glyph.space ? run.wordSpacing : 0)) * run.hScale;
+    const advance = tx * ra * l.direction[0] + tx * rb * l.direction[1];
     const outline = table.id(style.font, glyph);
     if (outline < 0) continue;
     const packed = table.take(outline);
@@ -243,7 +241,7 @@ export function caretRoom(page: ParagraphPage, pos: Position, encoders: FontEnco
   if (!line || line.locked || !(advance > 0)) return null;
   const size = line.line.size;
   const eps = 0.02 * size;
-  const plan = (text: string): ParagraphPlan => planParagraphEdit(page, pos, pos, text, encoders, 0, { flow: false, decor: false });
+  const plan = (text: string) => planParagraphEdit(page, pos, pos, text, encoders, 0, { flow: false, decor: false, measure: true });
   const base = plan("");
   if (base.problem) return { limit: ROOM_PROBES * advance, anchor: "start" };
   const at = base.caretAt.line;

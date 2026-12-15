@@ -1,10 +1,11 @@
 // 通常の編集・保存と混同しない、削除後の再検査付きの書き直し。
-import { PdfDocument, type SaveOptions } from "../document";
+import { PdfDocument, type ChangeMark, type SaveOptions } from "../document";
 import { PdfError } from "../errors";
 import { findStartxref, readXrefSection } from "../xref";
 import { fields, remainder } from "./fields";
 import { content, checkPositions } from "./content";
-import { Scan } from "./graph";
+import { Scan, textEditRestriction } from "./graph";
+export { textEditRestriction } from "./graph";
 import { metadata } from "./metadata";
 import type { RemovalAudit, RemovalLocation, TextRemoval } from "./report";
 export type { RemovalArea, RemovalAudit, RemovalDoubt, RemovalLocation, TextRemoval } from "./report";
@@ -52,14 +53,22 @@ export type RemovalResult = {
  */
 export function rewriteAfterRemoval(doc: PdfDocument, removed: readonly TextRemoval[],
   options: RemovalSaveOptions = {}): RemovalResult {
+  return prepareRemovalRewrite(doc,removed,options).result;
+}
+
+/** Internal proof for a transaction which will install exactly this cleaned
+ * object mark in the editor's history. Never changes the passed document. */
+export function prepareRemovalRewrite(doc: PdfDocument, removed: readonly TextRemoval[],
+  options: RemovalSaveOptions = {}): { result:RemovalResult; mark:ChangeMark } {
   const scan = inspect(doc, removed);
   if (scan.signed || !doc.mayModify || doc.recovered || scan.invalidTree) {
     throw new PdfError("cannot rewrite a signed, protected, malformed or recovered document after removal");
   }
   const mark = doc.changeMark();
-  let bytes: Uint8Array;
+  let bytes: Uint8Array, reviewed:ChangeMark;
   try {
     scan.apply();
+    reviewed=doc.changeMark();
     bytes = doc.rewrite({ randomBytes: options.randomBytes });
   } finally {
     doc.restoreChanges(mark);
@@ -81,9 +90,33 @@ export function rewriteAfterRemoval(doc: PdfDocument, removed: readonly TextRemo
   const result = { removed: scan.report.hidden, audit };
   if (audit.hidden.length || audit.visible.length || audit.unverified.length) {
     // JavaScript からの呼び出しでも、文字列 "false" などを同意と解釈しない。
-    return options.includeReviewCopy === true
+    const pending:RemovalResult=options.includeReviewCopy === true
       ? { ...result, status: "review", reviewCopy: bytes }
       : { ...result, status: "review" };
+    return {result:pending,mark:reviewed};
   }
-  return { ...result, status: "text-checked", bytes };
+  return {result:{ ...result, status: "text-checked", bytes },mark:reviewed};
+}
+
+/** File-save candidate, never used for live display. Unresolved evidence stays
+ * blocked; visible repetitions or genuinely unreadable media require consent. */
+export type TextSavePlan =
+  | { status:"ready"; bytes:Uint8Array; removed:readonly RemovalLocation[]; audit:RemovalAudit|null }
+  | { status:"blocked"; audit:RemovalAudit }
+  | { status:"confirm"; acceptNotices:()=>Uint8Array; removed:readonly RemovalLocation[]; audit:RemovalAudit };
+export function prepareTextSave(doc:PdfDocument,removed:readonly TextRemoval[],
+  options:SaveOptions & {password?:string}={}):TextSavePlan {
+  if (!removed.length) {
+    if (textEditRestriction(doc)) throw new PdfError("cannot rewrite this document");
+    return {status:"ready",bytes:doc.rewrite({randomBytes:options.randomBytes}),removed:[],audit:null};
+  }
+  const {result}=prepareRemovalRewrite(doc,removed,{...options,includeReviewCopy:true});
+  if(result.status==="text-checked")return {...result,status:"ready"};
+  const {audit}=result;
+  if (audit.hidden.length||audit.unverified.some(x=>x.target!==undefined||
+    (x.reason!=="uninspected"&&x.reason!=="uncertain-text"&&x.reason!=="unknown-encoding"))||!result.reviewCopy) {
+    return {status:"blocked",audit};
+  }
+  const bytes=result.reviewCopy;
+  return {status:"confirm",audit,removed:result.removed,acceptNotices:()=>bytes};
 }

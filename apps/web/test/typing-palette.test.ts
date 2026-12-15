@@ -107,3 +107,43 @@ it("does not leave an old prediction behind when the new sample arrives with les
   expect(session.getSnapshot()).toBe(answer);
   expect(session.page(0)?.lines).toEqual(data.lines);
 });
+
+function openedForPaint() {
+  const { data, palette } = fixture("", 1);
+  const sent: unknown[] = [];
+  const link: Pick<DocWorker, "send" | "onSession"> = { onSession: null, send: (m) => sent.push(m) };
+  const session = new SessionClient(link, first);
+  link.onSession!({ type: "view", index: 0, view: { ...data, version: 1, base: null } });
+  link.onSession!({ type: "palette", seq: 0, palette });
+  return { session, link, sent, palette };
+}
+
+it("allows keys while the worker has not yet seen which papers are on screen", () => {
+  const { session, sent } = openedForPaint();
+  session.rendered(0, 0);
+  session.rendered(1, 0);
+  session.insert("A");
+  session.insert("A");
+  expect(session.getSnapshot().predicted).toBe(2);
+  expect(session.getSnapshot().selection?.focus.index).toBe(2);
+  expect(sent).toEqual([
+    { type: "rendered", page: 0, revision: 0 },
+    { type: "rendered", page: 1, revision: 0 },
+    { type: "call", seq: 1, method: "insert", args: ["A"] },
+    { type: "call", seq: 2, method: "insert", args: ["A"] },
+  ]);
+});
+
+it("still waits for an actual edit and cannot resurrect an old sample through a paint", () => {
+  const { session, link, palette } = openedForPaint();
+  session.remove(1);
+  session.rendered(0, 0);
+  session.insert("A");
+  expect(session.getSnapshot().predicted).toBeUndefined();
+  const answer = { ...first, dirty: true, revision: 2 };
+  link.onSession!({ type: "snapshot", seq: 2, snapshot: answer, views: [], stale: [] });
+  session.rendered(0, 2);
+  link.onSession!({ type: "palette", seq: 0, palette });
+  session.insert("A");
+  expect(session.getSnapshot()).toBe(answer);
+});
