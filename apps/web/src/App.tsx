@@ -34,12 +34,6 @@ export function App() {
   const [opened, setOpened] = useState<Opened | null>(null);
   const [password, setPassword] = useState("");
   const [wrongPassword, setWrongPassword] = useState(false);
-  /** 保存していない変更があるか（別のファイルを開く前に確かめる） */
-  const dirty = useRef(false);
-  const setDirty = useCallback((d: boolean) => {
-    dirty.current = d;
-  }, []);
-
   const input = useRef<HTMLInputElement>(null);
   const source = useRef<Source>(null);
   /** 今の文書の worker（別のファイルを開いたら止める） */
@@ -47,7 +41,6 @@ export function App() {
 
   /** reroute: 作成画面が開き直せなかった理由。あれば、印があっても通常の編集画面で開く */
   async function load(f: File, handle: Source, reroute?: Reroute) {
-    if (dirty.current && !window.confirm("保存していない変更があります。変更を捨てて、別のファイルを開きますか？")) return;
     // ファイルはブラウザ内だけで読む。外部には送らない。
     const ticket = ++request.current;
     let data: Uint8Array;
@@ -57,7 +50,8 @@ export function App() {
       return;
     }
     if (ticket!==request.current) return;
-    dirty.current = false;
+    // 読み込みの間に入力されたものも、ここで前の文書を離れるときに確かめる。
+    if (current.current?.unsaved && !window.confirm("保存していない変更があります。変更を捨てて、別のファイルを開きますか？")) return;
     source.current = handle;
     setPassword("");
     setWrongPassword(false);
@@ -133,8 +127,7 @@ export function App() {
 
   /** 最初の画面へ戻る（保存していない変更があれば確かめる） */
   function back() {
-    if (dirty.current && !window.confirm("保存していない変更があります。変更を捨てて、最初の画面へ戻りますか？")) return;
-    dirty.current = false;
+    if (current.current?.unsaved && !window.confirm("保存していない変更があります。変更を捨てて、最初の画面へ戻りますか？")) return;
     request.current++;
     current.current?.terminate();
     current.current = null;
@@ -149,7 +142,7 @@ export function App() {
     return (
       <Workspace key={opened.id} worker={opened.worker} info={opened.info} password={opened.password} name={file.name} source={opened.source}
         rerouted={rerouted}
-        onDirty={setDirty} onBack={back} onChoose={() => void choose()} picker={picker} />
+        onBack={back} onChoose={() => void choose()} picker={picker} />
     );
   }
 
@@ -232,8 +225,8 @@ async function render(worker: DocWorker): Promise<View> {
 }
 
 /** 開いた文書の表示と編集 */
-function Workspace({ worker, info, password, name, source, rerouted, onDirty, onBack, onChoose, picker }: {
-  worker: DocWorker; info: DocInfo; password: string; name: string; source: Source; onDirty: (dirty: boolean) => void;
+function Workspace({ worker, info, password, name, source, rerouted, onBack, onChoose, picker }: {
+  worker: DocWorker; info: DocInfo; password: string; name: string; source: Source;
   /** 作成画面で開けなかったので、ここで開いた。その理由（閉じるまで見せる）と、見るだけか */
   rerouted?: Reroute | null;
   /** 最初の画面へ戻る・別の PDF を選ぶ（どちらも、保存していない変更があれば確かめる） */
@@ -313,15 +306,20 @@ function Workspace({ worker, info, password, name, source, rerouted, onDirty, on
   const view = latest;
 
   useEffect(() => {
-    onDirty(snap.dirty);
-  }, [onDirty, snap.dirty]);
-  useEffect(() => {
-    if (!snap.dirty) return;
-    // 保存していない変更があるまま閉じようとしたら、確かめる
-    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
-    window.addEventListener("beforeunload", warn);
-    return () => window.removeEventListener("beforeunload", warn);
-  }, [snap.dirty]);
+    // 確定を待つ編集も閉じるときに確かめる。何も変えていないページには通知を付けない。
+    const warn = (e: BeforeUnloadEvent) => {
+      if (!worker.unsaved) return;
+      e.preventDefault();
+      e.returnValue = true;
+    };
+    const match = () => {
+      if (worker.unsaved) window.addEventListener("beforeunload", warn);
+      else window.removeEventListener("beforeunload", warn);
+    };
+    const unwatch = worker.watchUnsaved(match);
+    match();
+    return () => { unwatch(); window.removeEventListener("beforeunload", warn); };
+  }, [worker]);
 
   // 保存先：開いたファイル（上書き）。別名で保存したら、そのファイル。作成画面が断ったPDFは、保存先なしで開くので
   // 最初の保存は別名で、元とは別の名前を勧める

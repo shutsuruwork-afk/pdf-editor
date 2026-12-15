@@ -48,6 +48,11 @@ export type SessionCall =
   | { readonly method: "rendered"; readonly args: [page: number, revision: number] }
   | { readonly method: "unshown"; readonly args: [revision: number] };
 
+/** 返事まで文書を離れると失われうる操作。下見・選択を動かすことは含めない。 */
+export function canChangePaper(method: SessionCall["method"]): boolean {
+  return method === "insert" || method === "remove" || method === "undo" || method === "redo" || method === "acceptSignature";
+}
+
 /** 画面 → worker。id のあるものには、同じ id で答える */
 export type ToWorker =
   | { readonly type: "load"; readonly id: number; readonly data: Uint8Array; readonly localFonts: boolean }
@@ -87,7 +92,7 @@ export type FromWorker =
    * predict.ts）。なければ null。編集の状態（snapshot）を送ったあとで作って送る（作るのに、字の多いページで 0.01 秒ほど）
    */
   | { readonly type: "palette"; readonly seq: number; readonly palette: TypingPalette | null }
-  /** 操作 seq までを行った（編集の状態は変わらなかった） */
+  /** 操作 seq までを行い終えた（変わりうる操作は、途中の状態を送っていても完了を返す） */
   | { readonly type: "ack"; readonly seq: number }
   | { readonly type: "view"; readonly view: SentView | null; readonly index: number }
   /** 計測の印（worker の時計の、ページを開いた時刻からの ms） */

@@ -5,7 +5,7 @@
 import { DocumentEditor, OutlineTable, PdfDocument, PdfError, caretPalette, loadPredefined, pageView, predefinedResources, sameViewLine, type CaretPalette, type EditableLine, type PageViewData } from "@pdf-editor/core";
 import { setOnMeasure, timed } from "../perf";
 import { lineKey, samePosition } from "./lines";
-import type { DocInfo, FromWorker, LocalFontInfo, SentView, ToWorker } from "./protocol";
+import { canChangePaper, type DocInfo, type FromWorker, type LocalFontInfo, type SentView, type ToWorker } from "./protocol";
 import { EditSession } from "./session";
 import { copyMath } from "@pdf-editor/core";
 
@@ -294,7 +294,7 @@ function runCalls(): void {
     published = false;
     (s[m.method] as (...args: unknown[]) => void).apply(s, m.args);
     if (s.busy) return void waitFor(s);
-    if (!published) post({ type: "ack", seq });
+    if (!published || canChangePaper(m.method)) post({ type: "ack", seq });
   }
 }
 
@@ -303,7 +303,7 @@ function waitFor(s: EditSession): void {
   const settle = () => {
     if (session !== s) return;
     if (s.busy) return waitFor(s);
-    if (!published) post({ type: "ack", seq });
+    post({ type: "ack", seq });
     runCalls();
   };
   void s.busy!.then(settle, settle);

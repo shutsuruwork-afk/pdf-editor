@@ -5,7 +5,7 @@ import { linePoint, locateLine, nearestStop, neighbourLine, paragraphIndex, text
 import { ordered } from "./lines";
 import { navDrag, navLine, navMove, navParagraph, navPress, navToEdge, type Nav } from "./navigate";
 import { predictTyping, standIn, type Prediction } from "./predict";
-import type { DocInfo, FromWorker, LocalFontInfo, SentView, SessionCall, ToWorker } from "./protocol";
+import { canChangePaper, type DocInfo, type FromWorker, type LocalFontInfo, type SentView, type SessionCall, type ToWorker } from "./protocol";
 import type { Snapshot } from "./session";
 
 /**
@@ -103,6 +103,10 @@ export class OutlineStore {
 export class DocWorker {
   private readonly worker = new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });
   private next = 0;
+  private closed = false;
+  private dirty = false;
+  private pendingChange = 0;
+  private readonly unsavedListeners = new Set<() => void>();
   private readonly replies = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
   /** 編集の状態・ページの写し・打つ字の見本を受け取る（SessionClient） */
   onSession: ((m: Extract<FromWorker, { type: "snapshot" | "view" | "ack" | "palette" }>) => void) | null = null;
@@ -119,8 +123,28 @@ export class DocWorker {
     };
   }
 
+  /** 確定した変更だけでなく、返事を待つ編集もこの文書の作業。紙や React の更新を待たない。 */
+  get unsaved(): boolean {
+    return !this.closed && (this.dirty || this.pendingChange !== 0);
+  }
+
+  watchUnsaved(listener: () => void): () => void {
+    this.unsavedListeners.add(listener);
+    return () => this.unsavedListeners.delete(listener);
+  }
+
+  private unsavedChanged(was: boolean): void {
+    if (was !== this.unsaved) for (const listener of this.unsavedListeners) listener();
+  }
+
   send(message: ToWorker, transfer: Transferable[] = []): void {
+    if (this.closed) return;
     this.worker.postMessage(message, transfer);
+    if (message.type === "call" && canChangePaper(message.method)) {
+      const was = this.unsaved;
+      this.pendingChange = message.seq;
+      this.unsavedChanged(was);
+    }
   }
 
   /** 答えのある問い */
@@ -133,6 +157,10 @@ export class DocWorker {
   }
 
   terminate(): void {
+    const was = this.unsaved;
+    this.closed = true;
+    this.unsavedChanged(was);
+    this.unsavedListeners.clear();
     this.worker.terminate();
   }
 
@@ -157,6 +185,14 @@ export class DocWorker {
   }
 
   private receive(m: FromWorker): void {
+    if (this.closed) return;
+    if (m.type === "snapshot" || m.type === "ack") {
+      const was = this.unsaved;
+      if (m.type === "snapshot") this.dirty = m.snapshot.dirty;
+      // 確認を受けた直後の状態などは、操作全部の完了ではない。
+      if (m.type === "ack" && m.seq >= this.pendingChange) this.pendingChange = 0;
+      this.unsavedChanged(was);
+    }
     switch (m.type) {
       case "reply": {
         const r = this.replies.get(m.id);
