@@ -1,10 +1,11 @@
 import { expect, it } from "vitest";
 import { PdfDict, PdfDocument, PdfRef, PdfStream, TextExtractor, parseContent } from "../src";
 import { editingReader, pageProgram } from "../src/content/program";
-import { jointShifts, type JointFlow, type JointTier } from "../src/edit/flow";
-import { pageGraphics, readGraphics } from "../src/edit/graphics";
+import { flowBelow, jointShifts, type Flow, type FlowOrigin, type JointFlow, type JointTier } from "../src/edit/flow";
+import { pageGraphics } from "../src/edit/picture";
+import { readGraphics } from "../src/edit/graphics";
 import { enc } from "./helpers/build";
-import { build } from "./helpers/edit";
+import { build, open } from "./helpers/edit";
 
 it("後ろの文字だけ変わった図形の範囲と、後ろの Q で動かせなくなった図形を読み分ける", () => {
   const doc = PdfDocument.load(build(""));
@@ -45,5 +46,27 @@ it("同じ部品が複数の層から見えるとき、送りの最大値と初�
       expect([...map]).toEqual(shift ? [[i + 1, shift]] : []);
     }
     expect([...out.stretched]).toEqual(shift ? [[5, { level: 30, by: shift }]] : []);
+  }
+});
+
+it("同じ経路を使っても、切れ目・向き・固定するもの・すでに送った長さごとに流れを読み直す", () => {
+  const strokes = Array.from({ length: 45 }, (_, i) => `${60 + (i % 5) * 24} ${720 - (i % 9) * 34} 16 24 re S\n`).join("");
+  const page = open(strokes).page(0);
+  const current = page.graphics(0)!;
+  const reference = { text: page.text, bounds: page.bounds, paragraphs: page.paragraphs, lines: page.lines,
+    graphics: () => readGraphics(page.text, current.ops, 0) };
+  const read = (f: Flow) => ({
+    ...f,
+    tiers: f.tiers.map((t) => ({ ...t, cells: t.cells.map((c) => c.bands ? { ...c, bands: c.bands() } : c) })),
+  });
+  for (const [i, bottom] of [-750, -747, -719, -715, -719, -725, -711, -684, -682, -438, -750].entries()) {
+    const origin: FlowOrigin = i === 4
+      ? { own: new Set(), direction: [0, 1], normal: [1, 0], start: 450, end: 720, top: 30, bottom: 64, size: 10, execution: 0, first: null }
+      : { own: new Set(), direction: [1, 0], normal: [0, -1], start: 58, end: 172, top: bottom - 20, bottom, size: 10, execution: 0, first: null };
+    const fixed = new Set(i === 6 ? [0, 20] : []);
+    const home = i === 7 ? { lines: new Map<number, number>(), shapes: new Map([[2, 12]]), images: new Map<number, number>(), annotations: new Map<number, number>(), stretched: new Map([[7, { level: -510, by: 2 }]]) } : undefined;
+    expect(read(flowBelow(page, origin, new Set(), fixed, home))).toStrictEqual(
+      read(flowBelow(reference, origin, new Set(), fixed, home)),
+    );
   }
 });
