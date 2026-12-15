@@ -8,7 +8,8 @@ import { lineKey, samePosition } from "./lines";
 import type { DocInfo, FromWorker, LocalFontInfo, PreparedSave, SentView, ToWorker } from "./protocol";
 import { PageMarks } from "./page-marks";
 import { PaperTransfer } from "./paper-transfer";
-import { EditSession } from "./session";
+import { EditSession, type Snapshot } from "./session";
+import { packSnapshot } from "./snapshot-update";
 import { DisplayOutlines } from "./display-outlines";
 import { copyMath,findPaperPage,locatePaperMatch } from "@pdf-editor/core";
 
@@ -34,6 +35,7 @@ let candidate: { token: number; revision: number; plan: Extract<TextSavePlan, { 
 /** 行った操作の番号（画面が送った順）と、いま行っている操作で、編集の状態を送ったか */
 let seq = 0;
 let published = false;
+let lastPosted: Snapshot | null = null;
 /**
  * 画面に送ったページの写しと、それを作ったページの編集器（PageEditor）。編集器が作り直されたら（文書・読み方・覚えた
  * 隙間が変わった。版が変わらないこともある）、写しは古い
@@ -184,7 +186,8 @@ function publish(): void {
   }
   published = true;
   const display = displayOf(snapshot.revision);
-  post({ type: "snapshot", snapshot, views: out, stale, seq, display }, display ? [display.buffer] : []);
+  post({ type: "snapshot", ...packSnapshot(snapshot, lastPosted), views: out, stale, seq, display }, display ? [display.buffer] : []);
+  lastPosted = snapshot;
   post({ type: "palette", seq, palette: paletteOf(snapshot) });
 }
 

@@ -2,7 +2,7 @@
 // すべて worker で行い、画面の流れは、ページの写し（PageViewData）と編集の状態（Snapshot）を受け取って描くだけ
 // （画面を固まらせない：docs/decisions.md 2026-12-07）。
 import type { CaretPalette, EditableLine, PageViewData, RemovalAudit } from "@pdf-editor/core";
-import type { Snapshot } from "./session";
+import type { SnapshotUpdate } from "./snapshot-update";
 
 /** 開いた文書のこと（App の見出しに出す） */
 export interface DocInfo {
@@ -85,9 +85,8 @@ export type FromWorker =
    * 編集の状態が変わった。views は、画面に要るページ（キャレット・映しのあるページ）の、新しくなった写し。stale は、
    * 前に送った写しが古くなったページ（文書・読み方・覚えた隙間が変わった）：画面が、要るときに取り直す
    */
-  | {
+  | SnapshotUpdate & {
       readonly type: "snapshot";
-      readonly snapshot: Snapshot;
       /** 小さく安く書ける版だけ、描画用の書き出しも状態と一緒に渡す。 */
       readonly display?: Uint8Array;
       readonly views: readonly SentView[];

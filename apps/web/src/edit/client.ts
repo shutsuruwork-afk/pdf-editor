@@ -4,6 +4,7 @@
 import { linePoint, locateLine, nearestStop, neighbourLine, paragraphIndex, textBetween, unpackOutline, type EditableLine, type LineLock, type PageViewData, type PathSegment, type Position, type Vector, type ViewChar } from "@pdf-editor/core";
 import { ordered } from "./lines";
 import { navDrag, navLine, navMove, navParagraph, navPress, navToEdge, type Nav } from "./navigate";
+import { unpackSnapshot } from "./snapshot-update";
 import { predictTyping, standIn, type Prediction } from "./predict";
 import type { DocInfo, FromWorker, LocalFontInfo, PreparedSave, SentView, SessionCall, ToWorker } from "./protocol";
 import type { Snapshot } from "./session";
@@ -338,9 +339,9 @@ export class SessionClient {
         if (known) known.current = false;
       }
       for (const v of m.views) this.accept(v);
-      this.real = m.snapshot;
+      this.real = unpackSnapshot(m, this.real);
       // ここで先に動かしたキャレット・選択に、worker がまだ追いついていなければ、それを残す
-      this.snapshot = m.seq >= this.predicted ? m.snapshot : { ...m.snapshot, selection: this.snapshot.selection, ghost: this.snapshot.ghost, notice: this.snapshot.notice };
+      this.snapshot = m.seq >= this.predicted ? this.real : { ...this.real, selection: this.snapshot.selection, ghost: this.snapshot.ghost, notice: this.snapshot.notice };
       // 答えの届いた打鍵の予測は捨て（その送りは、見本の幅を使った分）、残りを、届いた状態に当て直す（当てられなければ、
       // 届いた状態を見せる）。見本は、新しいものが届くまで、前の状態のものを使う
       let typedAnswered = 0;
@@ -505,7 +506,12 @@ export class SessionClient {
     if(this.real.readOnly)return this.call({method:"insert",args:[text]});
     const seq = this.sent + 1;
     const single = [...text].length === 1 && text !== "\n";
-    if (single && this.done >= this.unpredictable && (this.typed.length > 0 ? this.prediction !== null : this.done === this.sent)) {
+    const canPredict = single && this.done >= this.unpredictable && (this.typed.length > 0 ? this.prediction !== null : this.done === this.sent);
+    // Start the authoritative edit before composing or mounting the local
+    // preview. The reply is a later worker message, never a synchronous call.
+    this.sent = this.unpredicted = seq;
+    this.link.send({ type: "call", seq, method: "insert", args: [text] } as ToWorker);
+    if (canPredict) {
       // 送り：見本の字の。見本になければ仮の字の（predict.ts の standIn。キャレットの行の向き）
       const palette = this.palette.palette;
       const direction = palette ? this.views.get(palette.page)?.view.lines[palette.line]?.direction : undefined;
@@ -514,8 +520,6 @@ export class SessionClient {
       if (this.repredict()) this.changed();
       else this.dropPrediction();
     } else this.dropPrediction();
-    this.link.send({ type: "call", seq: ++this.sent, method: "insert", args: [text] } as ToWorker);
-    this.unpredicted = this.sent;
   }
 
   /**

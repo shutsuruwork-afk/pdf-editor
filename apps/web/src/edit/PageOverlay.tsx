@@ -141,7 +141,7 @@ export function PageOverlay({ session, page, geometry }: Props) {
 
   // 入力を受ける textarea に、キャレットがある間はフォーカスを置く
   useEffect(() => {
-    if (active) input.current?.focus({ preventScroll: true });
+    if (active && document.activeElement !== input.current) input.current?.focus({ preventScroll: true });
   }, [active, snap.selection, snap.ghost]);
 
   // 版が変わったら、ホバーしていた行はもう同じ行とは限らない
