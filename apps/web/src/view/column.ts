@@ -18,6 +18,7 @@ export function visibleRange(count: number, row: (i: number) => Row, top: number
  * need no duplicated layout arithmetic. No React update within a window. */
 export function observeColumn(
   column: HTMLElement, rail: boolean, changed: (near: Set<number>) => void,
+  visible?: (first: number, end: number) => void,
 ) {
   let frame = 0, first = -1, end = -1;
   const measure = () => {
@@ -27,6 +28,13 @@ export function observeColumn(
     const rows = column.children;
     const next = visibleRange(rows.length, i => rows[i]!.getBoundingClientRect(),
       viewport.top - margin, viewport.bottom + margin);
+    // スクロールしても予備の範囲が同じことがある。今見えるのはそのうちのどれか。
+    if (visible) {
+      let a = next.first, b = next.end;
+      while (a < b && rows[a]!.getBoundingClientRect().bottom <= viewport.top) a++;
+      while (a < b && rows[b - 1]!.getBoundingClientRect().top >= viewport.bottom) b--;
+      visible(a, b);
+    }
     if (first === next.first && end === next.end) return;
     ({ first, end } = next);
     const near = new Set<number>();

@@ -6,6 +6,7 @@
 // 大きな文書で、直したページが、隣のページの描き直しを待っていた）。
 import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
+import { PaintWindow } from "./paint-window";
 import type { PaperFeed } from "./paper-feed";
 import type { Opened, Reader } from "./pdfjs";
 import { papers, type Layout, type PaperSource, type Slot, type ViewPage } from "./papers";
@@ -104,6 +105,7 @@ const CurrentEdition = createContext<Edition | null>(null);
 const Dormant = createContext<Edition | null>(null);
 
 class PaperWindow {
+  readonly paint = new PaintWindow();
   private near = new Set<number>();
   private readonly watchers = new Map<number, (visible: boolean) => void>();
 
@@ -217,7 +219,7 @@ export const PdfView = memo(function PdfView({ feed, password, pages, overlay, f
 
   const windowOfPages = useMemo(() => new PaperWindow(), []);
   useLayoutEffect(() => {
-    if (slots && width > 0 && scale > 0) return observeColumn(box.current!, false, windowOfPages.set);
+    if (slots && width > 0 && scale > 0) return observeColumn(box.current!, false, windowOfPages.set, windowOfPages.paint.show);
   }, [slots, width, scale, windowOfPages]);
   const edition = useMemo<Edition | null>(() => ready && {
     zoom, pdfjs: ready.pdfjs, book: ready.book, revision: ready.revision, overlay,
@@ -351,14 +353,17 @@ const PageSlot = memo(function PageSlot({ windowOfPages, slot, number, scale, ac
         if (!stopped && !pdfjs.isCancelled(err)) setStatus("error");
       }
     };
-    const timer = resized ? setTimeout(draw, 150) : undefined;
-    if (!resized) void draw();
+    let release: (() => void) | undefined;
+    const submit = () => { release = windowOfPages.paint.draw(number - 1, focused, draw); };
+    const timer = resized ? setTimeout(submit, 150) : undefined;
+    if (!resized) submit();
     return () => {
       stopped = true;
       clearTimeout(timer);
+      release?.();
       cancel();
     };
-  }, [near, pdfjs, book, number, index, zoom, scale, cssWidth, cssHeight, revision, focus, first]);
+  }, [windowOfPages, near, pdfjs, book, number, index, zoom, scale, cssWidth, cssHeight, revision, focus, first]);
 
   const state = index === null ? "missing" : status;
   const t = slot.transform;
