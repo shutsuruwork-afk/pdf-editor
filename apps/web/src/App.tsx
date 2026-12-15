@@ -384,13 +384,19 @@ function Workspace({ worker, info, password, name, source, rerouted, writing, on
         const to = signedSaveTarget(saveName, handle.current, source, signed);
         const result = await saveFile(written.data, to.name, to.handle, files, current, choose, signed || !!rerouted);
         if (result.status === "cancelled") return;
+        if (result.status === "downloaded") {
+          // ブラウザに頼んだだけでは、止められずにファイルが届いたか分からない。
+          // 保存済み・保存先の確定にはせず、未保存の作業を離れるときの警告を残す。
+          session.notify(`ブラウザに「${to.name}」のダウンロードを要求しました。保存完了は確認できていません。`);
+          return;
+        }
         handle.current = result.handle;
         if (!current()) {
           session.notify("保存した後に変更がありました。今の内容をもう一度保存してください。");
           return;
         }
         session.saved(written.revision);
-        session.notify(result.status === "downloaded" ? `「${to.name}」のダウンロードを開始しました。` : `「${result.name}」に保存しました。`);
+        session.notify(`「${result.name}」に保存しました。`);
       } catch (err) {
         session.notify(`保存できませんでした：${err instanceof Error ? err.message : String(err)}`);
       } finally {
