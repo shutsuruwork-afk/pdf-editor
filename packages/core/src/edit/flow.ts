@@ -286,11 +286,18 @@ export function jointShifts(flows: readonly JointFlow[]): JointShifts | null {
   const above: Set<number>[] = flows.map(() => new Set<number>());
   for (let i = 0; i < n; i++) for (let h = 0; h < n; h++) if (h !== i && flows[i]!.own.some((l) => holds[h]!.has(l))) above[i]!.add(h);
   for (let round = 0; round < n; round++) for (let i = 0; i < n; i++) for (const h of [...above[i]!]) for (const g of above[h]!) if (g !== i) above[i]!.add(g);
-  type Views = Map<number, { flow: number; by: number }[]>;
+  // 流れが1本なら、同じ物が複数の層に現れても最大値だけで決まる。
+  // 複数の流れでは従来どおり、近いほうの流れを選ぶまで全候補を残す。
+  const collection = () => ({ single: new Map<number, number>(), many: new Map<number, { flow: number; by: number }[]>() });
+  type Views = ReturnType<typeof collection>;
   /** いくつかの流れの見立てから、1つに決める */
   const settle = (views: Views): Map<number, number> => {
-    const out = new Map<number, number>();
-    for (const [key, list] of views) {
+    const out = views.single;
+    if (n === 1) {
+      for (const [key, by] of out) if (by === 0) out.delete(key);
+      return out;
+    }
+    for (const [key, list] of views.many) {
       const near = list.length > 1 ? list.filter((v) => !list.some((w) => w.flow !== v.flow && above[w.flow]!.has(v.flow))) : list;
       let by = -Infinity;
       for (const v of near.length > 0 ? near : list) by = Math.max(by, v.by);
@@ -301,7 +308,6 @@ export function jointShifts(flows: readonly JointFlow[]): JointShifts | null {
   let now: JointShifts = { by: flows.map((f) => f.tiers.map(() => 0)), frames: flows.map(() => 0), lines: new Map(), shapes: new Map(), images: new Map(), annotations: new Map(), stretched: new Map() };
   const moved = (ref: FlowRef | null, at: JointShifts): number =>
     !ref ? 0 : ref.kind === "line" ? (at.lines.get(ref.index) ?? 0) : ref.kind === "shape" ? (at.shapes.get(ref.index) ?? at.stretched.get(ref.index)?.by ?? 0) : ref.kind === "image" ? (at.images.get(ref.index) ?? 0) : ref.kind === "annotation" ? (at.annotations.get(ref.index) ?? 0) : (at.stretched.get(ref.index)?.by ?? at.shapes.get(ref.index) ?? 0);
-  const same = (a: ReadonlyMap<number, number>, b: ReadonlyMap<number, number>) => a.size === b.size && [...a].every(([k, v]) => b.get(k) === v);
   for (let round = 0; round <= n + 1; round++) {
     const frames = flows.map((f) => {
       // 段落の行の動き（行によって違えば、多いほう）
@@ -331,12 +337,24 @@ export function jointShifts(flows: readonly JointFlow[]): JointShifts | null {
       }
       return out;
     });
-    const views = { lines: new Map() as Views, shapes: new Map() as Views, images: new Map() as Views, annotations: new Map() as Views, stretched: new Map() as Views };
+    // 物ごとの動きは、層の動き by と変わらない所属・上下関係だけで一意に決まる。
+    // 前の回と全層が一致すれば、図形や行を数え直す必要はない（第0回：すべて0なら空の表）。
+    if (by.every((list, i) => list.every((v, k) => v === now.by[i]![k]))) {
+      const steady = frames.every((v, i) => v === now.frames[i]);
+      now = { ...now, frames, by };
+      if (steady) return now;
+      continue;
+    }
+    const views = { lines: collection(), shapes: collection(), images: collection(), annotations: collection(), stretched: collection() };
     const levels = new Map<number, number>();
     const add = (to: Views, key: number, flow: number, shift: number) => {
-      const list = to.get(key);
+      if (n === 1) {
+        to.single.set(key, Math.max(to.single.get(key) ?? -Infinity, shift));
+        return;
+      }
+      const list = to.many.get(key);
       if (list) list.push({ flow, by: shift });
-      else to.set(key, [{ flow, by: shift }]);
+      else to.many.set(key, [{ flow, by: shift }]);
     };
     flows.forEach((f, i) =>
       f.tiers.forEach((tier, k) => {
@@ -353,13 +371,7 @@ export function jointShifts(flows: readonly JointFlow[]): JointShifts | null {
     );
     const stretched = new Map<number, { level: number; by: number }>();
     for (const [shape, shift] of settle(views.stretched)) stretched.set(shape, { level: levels.get(shape)!, by: shift });
-    const next: JointShifts = { by, frames, lines: settle(views.lines), shapes: settle(views.shapes), images: settle(views.images), annotations: settle(views.annotations), stretched };
-    const steady =
-      same(next.lines, now.lines) && same(next.shapes, now.shapes) && same(next.images, now.images) && same(next.annotations, now.annotations) &&
-      next.stretched.size === now.stretched.size && [...next.stretched].every(([key, v]) => now.stretched.get(key)?.by === v.by) &&
-      next.frames.every((v, i) => v === now.frames[i]) && next.by.every((list, i) => list.every((v, k) => v === now.by[i]![k]));
-    now = next;
-    if (steady) return now;
+    now = { by, frames, lines: settle(views.lines), shapes: settle(views.shapes), images: settle(views.images), annotations: settle(views.annotations), stretched };
   }
   return null;
 }

@@ -33,7 +33,7 @@ import type { PdfFont } from "../font/font";
 import { measuredLines } from "./measured";
 import { elementText, inferAnchor, lineText, planLineEdit, withGaps, withHeld, type Anchor, type EditableLine, type HeldGap, type LineChange } from "./line";
 import { clipped, flowBelow, glyphBox, graphicMarks, jointShifts, lineMarks, pinnedGraphics, pinnedLines, type FlowOrigin, type FlowProp, type FlowRef, type FlowStop, type PageMarks } from "./flow";
-import { carrierShift, moveGraphics, readGraphics, redrawPath, stretchPath, type PageGraphics } from "./graphics";
+import { carrierShift, moveGraphics, pageGraphics, readGraphics, redrawPath, stretchPath, type PageGraphics } from "./graphics";
 import { attachedDecor, flowMatches, jointHome, jointOf, lacksRoom, offsetOf, pageText, planParagraphEdit, positionAt, textBetween, waitingExtent, widestPlan, type FlowEntry, type WaitingParagraph, type ComposedLine, type Composition, type DecorMemory, type FlowMemory, type MovedBlock, type ParagraphPlan, type PlannedDecor, type Position, type ReflowProblem } from "./paragraph";
 import { EditError, patchContent, type PlacedGlyph } from "./patch";
 import { linePoint, locateLine, nearestStop, neighbourLine, paragraphIndex } from "./view";
@@ -1216,7 +1216,7 @@ export class PageEditor {
       found = null;
       const at = this.text.executions[execution];
       try {
-        if (execution === 0) found = readGraphics(this.text, pageProgram(this.editor.extractor, this.content()), 0);
+        if (execution === 0) found = pageGraphics(this.editor.extractor, this.text, pageProgram(this.editor.extractor, this.content()));
         else if (at?.stream && at.caller && !at.fromAnnotation) found = readGraphics(this.text, parseContent(this.decode(at.stream)), execution);
       } catch (e) {
         if (!(e instanceof EditError)) throw e;

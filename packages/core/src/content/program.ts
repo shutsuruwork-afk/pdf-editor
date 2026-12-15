@@ -65,3 +65,7 @@ function remember(owner: object, bytes: Uint8Array, ops: ContentOp[], prefix: nu
 export function tracked(owner: object): boolean {
   return programs.get(owner) != null;
 }
+
+/** §8.5。経路の構成・描画（W・W* は描画ではない）。 */
+export const PATH = new Set(["m", "l", "c", "v", "y", "h", "re"]);
+export const PAINT = new Set(["n", "S", "s", "f", "F", "f*", "B", "B*", "b", "b*"]);

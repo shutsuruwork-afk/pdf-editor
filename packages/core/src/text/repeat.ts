@@ -2,6 +2,7 @@
 // デコードとペンの計算の入力が全く同じものだけ、前回の数値を使う。
 // 色・切り抜き・印・文脈・出所は位置の計算への入力ではなく、今回の実行から毎回作る。
 import type { ContentOp } from "../content/parse";
+import { PAINT, PATH } from "../content/program";
 import type { PageShape, TextChar, TextRun } from "./extract";
 
 export type ShowItems = readonly (readonly [Uint8Array, number] | number)[];
@@ -27,16 +28,13 @@ function sameItems(a: ShowItems, b: ShowItems): boolean {
   return true;
 }
 
-const path = new Set(["m", "l", "h", "c", "v", "y", "re"]);
-const paint = new Set(["n", "S", "s", "f", "F", "f*", "B", "B*", "b", "b*"]);
-
 /** 先頭が経路を作って塗るだけの区間なら、経路が空に戻る所まで。切り抜きも状態の変更も含まない。 */
 function drawingEnd(ops: readonly ContentOp[]): number {
   let count = 0;
   for (let i = 0; i < ops.length; i++) {
     const op = ops[i]!.operator;
-    if (paint.has(op)) count = i + 1;
-    else if (!path.has(op)) break;
+    if (PAINT.has(op)) count = i + 1;
+    else if (!PATH.has(op)) break;
   }
   return count >= 64 ? count : 0;
 }
