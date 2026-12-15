@@ -13,7 +13,7 @@ describe("a refused authored PDF in the ordinary editor", () => {
   });
   it("opens a PDF from a newer editor for reading only", () => {
     expect(rerouteFor({ code: "newer", message: "新しい版" })).toEqual({ message: "新しい版", readOnly: true });
-    for (const code of ["version", "changed", "foreign", "locked", "limit"]) expect(rerouteFor({ code, message: "" }).readOnly).toBe(false);
+    for (const code of ["version", "changed", "foreign", "locked", "limit", "signed"]) expect(rerouteFor({ code, message: "" }).readOnly).toBe(false);
   });
   it("names the copy apart from the original", () => {
     expect(plainCopyName("a.pdf")).toBe("a_通常PDF.pdf");

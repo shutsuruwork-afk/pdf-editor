@@ -1,3 +1,4 @@
+import { CannotAdd } from "../add/primitives";
 import { imageMark, type ImageCache } from "../add/image";
 import { checkDocument } from "../add/permissions";
 import { dict, name, numbers, stream } from "../add/primitives";
@@ -178,7 +179,15 @@ const next="変更されたPDFを原稿で上書きしません。元の編集�
 export function restore(pdf: Uint8Array, assets: AuthorAssets): { current: Compiled; lib: Library } {
   need(pdf instanceof Uint8Array && pdf.length<=128*1024*1024,"対象PDFは128MiB以内です。","limit");
   const doc=PdfDocument.load(pdf);
-  checkDocument(doc);
+  // 署名・時刻印のある文書は、作成機能（作成画面・MCP・CLI）では直さない：原稿から作り直せば署名は必ず無効になる。
+  // 決め方は通常の編集と同じ isSigned（checkDocument）。画面は通常の編集で開き、署名が無効になると本人が確かめてから
+  // 直して、別名で保存する（docs/decisions.md 2026-12-15）
+  try { checkDocument(doc); }
+  catch (e) {
+    need(!(e instanceof CannotAdd && e.reason==="signed"),"電子署名か時刻印のあるPDFです。作り直すと署名が無効になるため、作成機能では直しません。",
+      "signed","通常の編集画面で、署名が無効になることを本人が確かめてから直し、別名で保存してください。");
+    throw e;
+  }
   need(!doc.isEncrypted, "この作成機能では暗号化されたPDFを開き直せません。","locked",next);
   const info=doc.resolve(doc.catalog?.get("PieceInfo"));
   const app=info instanceof PdfDict?doc.resolve(info.get("PDFEditor")):null;
