@@ -1,7 +1,7 @@
 // 画面の流れ（main thread）と、文書を持つ流れ（worker.ts）の間のやりとり。文書の読み込み・解析・編集・書き出しは
 // すべて worker で行い、画面の流れは、ページの写し（PageViewData）と編集の状態（Snapshot）を受け取って描くだけ
 // （画面を固まらせない：docs/decisions.md 2026-12-07）。
-import type { CaretPalette, EditableLine, PageViewData, RemovalAudit } from "@pdf-editor/core";
+import type { PaperFrame, CaretPalette, EditableLine, PageViewData, RemovalAudit } from "@pdf-editor/core";
 import type { SnapshotUpdate } from "./snapshot-update";
 
 /** 開いた文書のこと（App の見出しに出す） */
@@ -10,7 +10,7 @@ export interface DocInfo {
   /** 元の原稿がありそうな場合。再編集の許可は原稿専用workerが照合して決める。 */
   readonly authorSource?: boolean;
   /** ページ（ページのオブジェクトの番号）。ページ木が読めなければ null */
-  readonly pages: readonly { readonly ref: { readonly num: number; readonly gen: number } | null }[] | null;
+  readonly pages: readonly PaperFrame[] | null;
   readonly recovered: boolean;
   readonly isEncrypted: boolean;
   readonly securityError: string | null;

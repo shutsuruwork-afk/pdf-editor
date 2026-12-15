@@ -166,7 +166,7 @@ export const PdfView = memo(function PdfView({ feed, firstReader, password, page
           if (cancelled) return;
           scope.layout = undefined;
           setRetry(n => n + 1);
-        });
+        }, revision === 0 && retry === 0);
       });
       if (cancelled) return;
       scope.layout = book.reusable;

@@ -4,3 +4,4 @@ export type { OrdinaryMark, OrdinaryNotice, OrdinaryIssue, OrdinaryOperation, Or
 export { changePdfSelection, typedText, type PdfSelectionChange } from "./selection";
 export type { SelectionFonts } from "./batch";
 export { literalPdfMatches, findPaperPage, locatePaperMatch, type PaperMatches, type SearchMatch } from "./find";
+export { paperFrames, type PaperFrame } from "./paper-frames";

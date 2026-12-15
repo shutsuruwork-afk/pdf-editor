@@ -247,7 +247,7 @@ export class Scan {
 }
 
 // §7.7.3。読めるところだけを返す getPages の振る舞いを「全部調べた」とはしない。
-function validTree(doc: PdfDocument, pages: readonly PageEntry[]): boolean {
+export function validTree(doc: PdfDocument, pages: readonly PageEntry[]): boolean {
   const root = dictionary(doc, doc.catalog?.get("Pages"));
   if (!root || doc.resolve(root.get("Count")) !== pages.length) return false;
   const todo: { node: PdfDict; first?: number }[] = [{ node: root }];

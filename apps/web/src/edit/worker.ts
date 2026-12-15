@@ -70,12 +70,12 @@ function deliver(view: PageViewData, full = false): SentView {
   return { ...view, lines, version, base: before.version };
 }
 
-import { hasAuthorSource } from "@pdf-editor/core";
+import { hasAuthorSource, paperFrames } from "@pdf-editor/core";
 
 function info(d: PdfDocument): DocInfo {
   let pages: DocInfo["pages"] = null;
   try {
-    pages = d.getPages().map((p) => ({ ref: p.ref ? { num: p.ref.num, gen: p.ref.gen } : null }));
+    pages = paperFrames(d);
   } catch (e) {
     if (!(e instanceof PdfError)) throw e;
   }
