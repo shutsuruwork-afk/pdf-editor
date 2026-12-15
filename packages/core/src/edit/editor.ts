@@ -12,6 +12,7 @@
 
 import { pageContent } from "../content/page";
 import { parseContent } from "../content/parse";
+import { editingReader, pageProgram } from "../content/program";
 import type { ChangeMark, PageEntry, PdfDocument } from "../document";
 import { PdfError } from "../errors";
 import { deflate } from "../filters";
@@ -29,7 +30,8 @@ import { FontEncoders } from "./encode";
 import { GlyphSources, familyOf } from "./sources";
 import { extendFont, type FontAddition } from "./supplement";
 import type { PdfFont } from "../font/font";
-import { editableLine, elementText, inferAnchor, lineText, planLineEdit, withGaps, withHeld, type Anchor, type EditableLine, type HeldGap, type LineChange } from "./line";
+import { measuredLines } from "./measured";
+import { elementText, inferAnchor, lineText, planLineEdit, withGaps, withHeld, type Anchor, type EditableLine, type HeldGap, type LineChange } from "./line";
 import { clipped, flowBelow, glyphBox, graphicMarks, jointShifts, lineMarks, pinnedGraphics, pinnedLines, type FlowOrigin, type FlowProp, type FlowRef, type FlowStop, type PageMarks } from "./flow";
 import { carrierShift, moveGraphics, readGraphics, redrawPath, stretchPath, type PageGraphics } from "./graphics";
 import { attachedDecor, flowMatches, jointHome, jointOf, lacksRoom, offsetOf, pageText, planParagraphEdit, positionAt, textBetween, waitingExtent, widestPlan, type FlowEntry, type WaitingParagraph, type ComposedLine, type Composition, type DecorMemory, type FlowMemory, type MovedBlock, type ParagraphPlan, type PlannedDecor, type Position, type ReflowProblem } from "./paragraph";
@@ -479,7 +481,7 @@ export class DocumentEditor {
   constructor(readonly doc: PdfDocument) {
     this.mark = doc.changeMark();
     this.license = forbiddingFont(doc);
-    this.extractor = new TextExtractor(doc);
+    this.extractor = editingReader(new TextExtractor(doc));
     this.sources = new GlyphSources(doc, this.extractor.fonts, this.encoders);
     this.pages = doc.getPages();
   }
@@ -1003,7 +1005,7 @@ export class DocumentEditor {
     if (fonts) {
       this.previousRead = this.groupRead = undefined;
       // フォントが変わった：読んだフォント・書き方・取り寄せ元を作り直す
-      this.extractor = new TextExtractor(this.doc);
+      this.extractor = editingReader(new TextExtractor(this.doc));
       this.encoders = new FontEncoders();
       this.sources = new GlyphSources(this.doc, this.extractor.fonts, this.encoders, this.sources.memories);
       for (const data of this.external) this.sources.addFont(data, "installed");
@@ -1069,8 +1071,7 @@ export class PageEditor {
     /** 覚えた隙間（文書に、行の要素のとおりには書けないもの）：隣の字ごと */
     const held = new Map<number, HeldGap[]>();
     for (const g of editor.held(index)) (held.get(g.char) ?? held.set(g.char, []).get(g.char)!).push(g);
-    const lines = inferred.lines.map((l) => {
-      const found = editableLine(this.text, inferred, l);
+    const lines = measuredLines(editor.extractor, this.text, inferred).map((found) => {
       // 書体のライセンスの印が編集を禁じる字（表示・印刷のみ・埋め込み禁止の書体）を含む行は、編集させない
       const locked = !doc.mayModify ? "restricted" : found.line.chars.some((c) => forbidsEditing(this.text.chars[c]!.font.permission)) ? "license" : null;
       const line: EditableLine = locked ? { ...found, locked } : found;
@@ -1215,7 +1216,7 @@ export class PageEditor {
       found = null;
       const at = this.text.executions[execution];
       try {
-        if (execution === 0) found = readGraphics(this.text, parseContent(this.content()), 0);
+        if (execution === 0) found = readGraphics(this.text, pageProgram(this.editor.extractor, this.content()), 0);
         else if (at?.stream && at.caller && !at.fromAnnotation) found = readGraphics(this.text, parseContent(this.decode(at.stream)), execution);
       } catch (e) {
         if (!(e instanceof EditError)) throw e;
@@ -2014,7 +2015,7 @@ export class PageEditor {
     }
     if (execution === 0) {
       const content = this.content();
-      const patched = patchContent(content, parseContent(content), runs, text.chars, patches, { edits });
+      const patched = patchContent(content, pageProgram(editor.extractor, content), runs, text.chars, patches, { edits });
       if (patched === content) return null;
       page.map.set("Contents", doc.createObject(contentStream(new PdfDict(), patched)));
     } else {

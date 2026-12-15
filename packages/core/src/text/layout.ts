@@ -13,6 +13,7 @@ import { bidiClass, bidiClassIndex, bidiMirror, bracketPairs, readingOrder, type
 import type { PageShape, TextChar } from "./extract";
 import { centeredPair, fieldGap, fieldReading, type Neighbours } from "./fields";
 import { pageRules } from "./rules";
+import { measuredBy } from "./repeat";
 
 export type Vector = readonly [number, number];
 
@@ -1842,16 +1843,44 @@ export interface LayoutOptions {
   readonly shapes?: readonly PageShape[];
 }
 
+// 行・段落の推定には、周りの行・重ね書き・欄外まで影響するので、毎回すべての字を渡す。
+// その手前、字そのものの外形だけを、前回と実際に同じ行列・字形のときに使い回す。
+// 先頭からの位置と末尾からの位置は候補を見つける手掛かりにすぎない。
+const measured = new WeakMap<object, { chars: readonly TextChar[]; forms: (Glyph | null)[] }>();
+
+function formsOf(chars: readonly TextChar[]): Glyph[] {
+  const owner = measuredBy.get(chars);
+  if (owner) measuredBy.delete(chars);
+  const last = owner && measured.get(owner);
+  const forms: (Glyph | null)[] = [];
+  const glyphs: Glyph[] = [];
+  const delta = last ? last.chars.length - chars.length : 0;
+  for (let i = 0; i < chars.length; i++) {
+    const c = chars[i]!;
+    let g: Glyph | null = null;
+    if (last) {
+      const j = c.matrix === last.chars[i]?.matrix ? i : i + delta;
+      const previous = last.chars[j];
+      if (previous && c.matrix === previous.matrix && c.font === previous.font && c.glyph === previous.glyph && c.text === previous.text) {
+        const known = last.forms[j];
+        // 位置を基にした重ね書きの相手は、この版で改めて決める。前回の行やその番号は持ち越さない。
+        if (known) g = { ...known, index: i, order: i, duplicate: false, duplicateOf: null };
+      }
+    }
+    g ??= glyphOf(c, i);
+    if (owner) forms.push(g);
+    if (g) glyphs.push(g);
+  }
+  if (owner) measured.set(owner, { chars: chars.slice(), forms });
+  return glyphs;
+}
+
 /**
  * 字の並びから行と段落を推定する。chars はページの字（TextExtractor の順）か、そのうち使う側が選んだもの。
  * 大きさの分からない字（行列が退化したもの）は、どの行にも入らない。
  */
 export function layoutText(chars: readonly TextChar[], options: LayoutOptions = {}): TextLayout {
-  const glyphs: Glyph[] = [];
-  chars.forEach((c, i) => {
-    const g = glyphOf(c, i);
-    if (g) glyphs.push(g);
-  });
+  const glyphs = formsOf(chars);
   markDuplicates(chars, glyphs);
   // 注釈の外観は、ページの内容とも、注釈どうしでも、別の層。図形も同じ：その層の字には、その層の図形だけが罫線
   // （ページの上に重ねた注釈の枠・印は、ページの文を区切らない）。ただし記入欄（Widget）の図形は書式の一部で、
