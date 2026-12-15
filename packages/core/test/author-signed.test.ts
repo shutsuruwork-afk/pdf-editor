@@ -21,7 +21,7 @@ it("refuses a signed authored PDF as signed, and points to the ordinary editor",
   const r = AuthorSession.open(signed, { fonts });
   expect(r).toMatchObject({ ok: false, issue: { code: "signed" } });
   if (!r.ok) {
-    expect(r.issue.message).toMatch(/作成機能では直しません/);
+    expect(r.issue.message).toMatch(/署名のあとの文書は開けません/);
     expect(r.issue.next).toMatch(/通常の編集画面/);
   }
 });
