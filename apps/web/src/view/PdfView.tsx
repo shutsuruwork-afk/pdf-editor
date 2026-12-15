@@ -4,9 +4,10 @@
 // 同じ文書の新しい版（編集のあと）は、裏で読み込んで描き終えてから、ページごとに差し替える（画面を消さない）。
 // 新しい版は、直しているページ（focus）を先に描き、見えているほかのページは、その後に描く（pdf.js は1ページずつ描く：
 // 大きな文書で、直したページが、隣のページの描き直しを待っていた）。
-import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { flushSync } from "react-dom";
 import { PaintWindow } from "./paint-window";
+import { paperDensity, watchPaperDensity } from "./paper-density";
 import type { PaperFeed } from "./paper-feed";
 import type { Opened, Reader } from "./pdfjs";
 import { papers, type Layout, type PaperSource, type Slot, type ViewPage } from "./papers";
@@ -102,7 +103,7 @@ const FOCUS_WAIT = 1500;
 
 // All placeholders keep their place and physical size. One visibility list
 // watches the book; only nearby paper and the active input observe revisions.
-type Edition = { zoom: PaperZoom; pdfjs: PdfJs; book: PaperSource; revision: number; overlay: PdfViewProps["overlay"] };
+type Edition = { density: number; zoom: PaperZoom; pdfjs: PdfJs; book: PaperSource; revision: number; overlay: PdfViewProps["overlay"] };
 const CurrentEdition = createContext<Edition | null>(null);
 
 // 画面の外は実寸の枠だけ残す。手前の紙と、離れても入力中の紙だけに描画や編集の状態を置く。
@@ -115,6 +116,7 @@ export const PdfView = memo(function PdfView({ feed, firstReader, password, page
   focused.current = focus;
   const box = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
+  const density = useSyncExternalStore(watchPaperDensity, paperDensity);
 
   // 文書（と開くための情報）をまたがない。一つの画面を離れたら解析用のワーカーも手放す。
   const scope = useMemo<{ reader?: Reader; layout?: Layout; pdfjs?: PdfJs }>(() => ({}), [feed, password]);
@@ -208,8 +210,8 @@ export const PdfView = memo(function PdfView({ feed, firstReader, password, page
     if (slots && width > 0 && scale > 0) return observeColumn(box.current!, false, setNear, paint.show);
   }, [slots, width, scale, paint]);
   const edition = useMemo<Edition | null>(() => ready && {
-    zoom, pdfjs: ready.pdfjs, book: ready.book, revision: ready.revision, overlay,
-  }, [ready, overlay, zoom]);
+    density, zoom, pdfjs: ready.pdfjs, book: ready.book, revision: ready.revision, overlay,
+  }, [density, ready, overlay, zoom]);
   // どこへでもすぐ移れるよう、混在した寸法も省かない。離れた紙をスクロールのたびに作り直さない。
   const places = useMemo(() => scale > 0 && slots?.map((s, i) => (
     <div key={i} data-page={i + 1} data-state={s.index === null ? "missing" : "pending"}
@@ -257,12 +259,12 @@ const PageSlot = memo(function PageSlot({ paint, slot, number, scale, near, focu
     linked.current++;
     return () => { linked.current--; };
   }, []);
-  const { zoom, pdfjs, book, revision, overlay } = useContext(CurrentEdition)!;
+  const { density, zoom, pdfjs, book, revision, overlay } = useContext(CurrentEdition)!;
   const [status, setStatus] = useState<"pending" | "rendered" | "error">("pending");
   /** 今見えている画の版 */
   const [rendered, setRendered] = useState<number | null>(null);
   /** 今見えている画を描いた文書と倍率 */
-  const drawn = useRef<{ book: PaperSource; scale: number; ratio: number; zoom: PaperZoom } | null>(null);
+  const drawn = useRef<{ book: PaperSource; scale: number; ratio: number; density: number; zoom: PaperZoom } | null>(null);
   const cssWidth = slot.width * scale;
   const cssHeight = slot.height * scale;
   const { index } = slot;
@@ -300,12 +302,15 @@ const PageSlot = memo(function PageSlot({ paint, slot, number, scale, near, focu
     // 大きさが変わったときの描き直しは、変化が落ち着くまで少し待つ（それまでは前の画を伸び縮みさせて見せる）。
     // 文書が変わったとき（編集のあと）は、すぐに描く。描き終えるまでは前の版の画が見えている。
     // 一回の倍率選択は待たない。連続するウィンドウの伸縮だけをまとめる。
-    if (drawn.current?.book === book && drawn.current.scale === scale) {
+    const ratio = Math.min(density, Math.sqrt(MAX_CANVAS_PIXELS / (cssWidth * cssHeight)));
+    if (drawn.current?.book === book && drawn.current.scale === scale && drawn.current.ratio === ratio) {
       drawn.current.zoom = zoom;
+      drawn.current.density = density;
       if (focused) first.done(revision);
       return;
     }
-    const resized = drawn.current?.book === book && drawn.current.zoom === zoom;
+    // 画素比だけが変わったときは、寸法の連続した変化を待たない。
+    const resized = drawn.current?.book === book && drawn.current.zoom === zoom && drawn.current.density === density;
     // 新しい版（前の版の画がある）で、ほかのページを直しているなら、そのページを描き終えるまで待つ
     const later = !resized && drawn.current !== null && drawn.current.book !== book && focus.current !== null && !focused;
     const draw = async () => {
@@ -319,7 +324,6 @@ const PageSlot = memo(function PageSlot({ paint, slot, number, scale, near, focu
           if (focused) first.done(revision);
           return;
         }
-        const ratio = Math.min(window.devicePixelRatio || 1, Math.sqrt(MAX_CANVAS_PIXELS / (cssWidth * cssHeight)));
         // Even on a hit, book.page above rechecks the identity and geometry.
         let canvas = recent.get(book)?.take(number, scale, ratio);
         const context = canvas?.getContext("2d");
@@ -342,7 +346,7 @@ const PageSlot = memo(function PageSlot({ paint, slot, number, scale, near, focu
         const commit = () => {
           canvas.dataset.paperRevision = String(revision);
           el.replaceChildren(canvas);
-          drawn.current = { book, scale, ratio, zoom };
+          drawn.current = { book, scale, ratio, density, zoom };
           setStatus("rendered");
           setRendered(revision);
         };
@@ -366,7 +370,7 @@ const PageSlot = memo(function PageSlot({ paint, slot, number, scale, near, focu
       release?.();
       cancel();
     };
-  }, [paint, near, pdfjs, book, number, index, zoom, scale, cssWidth, cssHeight, revision, focus, first]);
+  }, [paint, near, pdfjs, book, number, index, zoom, scale, cssWidth, cssHeight, density, revision, focus, first]);
 
   const state = index === null ? "missing" : status;
   const t = slot.transform;
