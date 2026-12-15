@@ -58,6 +58,9 @@ export interface PdfFont {
   readonly permission: EmbeddingPermission | null;
   /** 字幅を標準14書体の表から取ったとき、その書体名 */
   readonly standard14: string | null;
+  /** §9.6.2・§9.6.5：明示的な変更のない標準欧文書体で、表示用の字形を名前で引けるときだけ。
+   * 表示専用。書き込めるか、埋め込めるかの判定には使わない。 */
+  readonly standardGlyphName?: (glyph: FontGlyph) => string | null;
   /** 読めなかったこと・推測したこと */
   readonly problems: readonly string[];
   /** 文字列を、コードごとのグリフに分ける */
@@ -271,6 +274,15 @@ function simpleFont(doc: PdfDocument, dict: PdfDict, subtype: string | null, pro
     return alike[g.code] ?? true;
   };
 
+  // §9.6.2・§9.6.5：標準幅を借りただけの別名、独自の字幅・対応表・記述子は除く。
+  // 見えている書体の代わりを、表示する側が確実に選べる場合だけ。名前は decode と同じ表から引く。
+  const plainLatin = kind === "Type1" && usedStandard && !embedded && !problems.length &&
+    std?.name === baseFont && std.encoding === "Standard" &&
+    (!dict.map.has("Encoding") || name(encoding) === "WinAnsiEncoding") &&
+    dict.map.size <= 5 && [...dict.map.keys()].every(k => ["Type", "Subtype", "BaseFont", "Encoding", "Name"].includes(k));
+  const standardGlyphName = (g: FontGlyph) => g.length === 1 && glyphs[g.code]?.unicode === g.unicode
+    ? names[g.code] || null : null;
+
   return {
     kind,
     name: baseFont,
@@ -281,6 +293,7 @@ function simpleFont(doc: PdfDocument, dict: PdfDict, subtype: string | null, pro
     embedded,
     permission: program ? programPermission(program) : null,
     standard14: usedStandard ? std!.name : null,
+    ...(plainLatin ? { standardGlyphName } : {}),
     problems,
     decode: (bytes) => Array.from(bytes, (b) => glyphs[b]!),
     presence,
