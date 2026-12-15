@@ -19,7 +19,9 @@ function inkBox(run: TextRun, glyph: TextChar["glyph"]) {
   // An unembedded standard face has no authoritative outline. Its nominal
   // writing cell is still available, but may include side bearings.
   // Use the interior of that cell, not the spacing after the character.
-  if (!run.font.standardGlyphName?.(glyph) || !(glyph.width > 0)) return null;
+  const font = run.font;
+  if (font.kind !== "Type1" || font.embedded || font.standard14 !== font.name || font.problems.length > 0 ||
+      glyph.length !== 1 || !glyph.unicode || !(glyph.width > 0)) return null;
   const w = glyph.width / 1000;
   return [0.12 * w, 0, 0.82 * w, 0.62] as const;
 }
