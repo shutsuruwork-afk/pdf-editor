@@ -25,7 +25,7 @@ type Loaded = { name: string; size: number } & ({ info: DocInfo; worker: DocWork
 /** 読めて、中身まで見られる状態になった文書と、そのとき使ったパスワード。id は開くたびに変わる */
 /** 開いたファイルそのもの（保存で上書きする先）。上書きできる形で開けなかったら null */
 type Source = SaveHandle | null;
-type Opened = { worker: DocWorker; info: DocInfo; password: string; id: number; source: SaveTargets };
+type Opened = { takeInitial?: () => Promise<View> | undefined; worker: DocWorker; info: DocInfo; password: string; id: number; source: SaveTargets };
 let opens = 0;
 
 export function App() {
@@ -84,7 +84,11 @@ export function App() {
       const info = await worker.load(data);
       if (ticket!==request.current) return;
       setFile({ name: f.name, size: f.size, info, worker });
-      if (!info.needsPassword && !info.securityError) setOpened({ worker, info, password: "", id: ++opens, source: targets });
+      if (!info.needsPassword && !info.securityError) {
+        // 編集画面を組み立てる間に、最初の紙の書き出しを頼む。原稿の行き先には先回りしない。
+        const takeInitial = !info.authorSource && !info.isEncrypted ? requestFirst(worker) : undefined;
+        setOpened({ worker, info, password: "", id: ++opens, source: targets, takeInitial });
+      }
     } catch (err) {
       if (ticket!==request.current) return;
       // 読めない文書（core の PdfError。worker が答えた理由）
@@ -120,11 +124,17 @@ export function App() {
     } finally { release(); }
   }
 
+  async function openFile(f: File) {
+    // ドロップでも、ファイルそのものを読むのと空のワーカーを起こすのを重ねる。
+    const release = opening.release ?? opening.prepare();
+    try { await load(f, null); } finally { release(); }
+  }
+
   function onChange(e: React.ChangeEvent<HTMLInputElement>) {
     const f = e.target.files?.[0];
     // 同じファイルを選び直しても、もう一度 change が起きるように
     e.target.value = "";
-    if (f) void load(f, null).finally(opening.release);
+    if (f) void openFile(f);
     else opening.cancel();
   }
 
@@ -152,7 +162,7 @@ export function App() {
     current.current?.terminate();
     current.current=null;
     setStudio(next);
-  }} blank={blank} choose={() => void choose()} drop={f => void load(f,null)}
+  }} blank={blank} choose={() => void choose()} drop={f => void openFile(f)}
     picker={<input ref={input} type="file" accept="application/pdf" onChange={onChange} hidden />} />;
 
   /** 最初の画面へ戻る（保存していない変更があれば確かめる） */
@@ -170,7 +180,7 @@ export function App() {
   const picker = <input ref={input} type="file" accept="application/pdf" onChange={onChange} hidden />;
   if (opened && file) {
     return (
-      <Workspace key={opened.id} worker={opened.worker} info={opened.info} password={opened.password} name={file.name} source={opened.source}
+      <Workspace key={opened.id} takeInitial={opened.takeInitial} worker={opened.worker} info={opened.info} password={opened.password} name={file.name} source={opened.source}
         onDirty={setDirty} onBack={back} onChoose={() => void choose()} picker={picker} />
     );
   }
@@ -251,8 +261,19 @@ async function render(worker: DocWorker): Promise<View> {
   }
 }
 
+// 初版のバイト列への参照を、受け渡した後の履歴や別の文書に持ち越さない。
+function requestFirst(worker: DocWorker) {
+  let pending: Promise<View> | undefined = render(worker);
+  return () => {
+    const first = pending;
+    pending = undefined;
+    return first;
+  };
+}
+
 /** 開いた文書の表示と編集 */
-function Workspace({ worker, info, password, name, source, onDirty, onBack, onChoose, picker }: {
+function Workspace({ takeInitial, worker, info, password, name, source, onDirty, onBack, onChoose, picker }: {
+  takeInitial?: Opened["takeInitial"];
   worker: DocWorker; info: DocInfo; password: string; name: string; source: SaveTargets; onDirty: (dirty: boolean) => void;
   /** 最初の画面へ戻る・別の PDF を選ぶ（どちらも、保存していない変更があれば確かめる） */
   onBack: () => void; onChoose: () => void; picker: React.ReactNode;
@@ -276,9 +297,9 @@ function Workspace({ worker, info, password, name, source, onDirty, onBack, onCh
   }), [worker]);
   useEffect(() => {
     let stopped = false;
-    void render(worker).then(result => { if (!stopped) feed.accept(result, 0); });
+    void (takeInitial?.() ?? render(worker)).then(result => { if (!stopped) feed.accept(result, 0); });
     return () => { stopped = true; };
-  }, [worker, feed]);
+  }, [worker, feed, takeInitial]);
 
   const initialSimilar = useRef(similar);
   useEffect(() => {
