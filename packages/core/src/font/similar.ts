@@ -467,41 +467,99 @@ function bounds(polys: Pt[][]): [number, number, number, number] | null {
 }
 
 /** 塗った画素（非ゼロの規則）。範囲は em で x -0.5〜1.7、y -0.5〜1.3、resolution 画素 / em */
-/** 行ごとの、輪郭が横切る所（x と、向き）を集める入れ物（使い回す：配列を字ごと・行ごとに作ると、合わせるのに時間がかかった） */
+/**
+ * 行ごとの、輪郭が横切る所（x・向き・辺の番号）を集める入れ物と、辺の表（使い回す：配列を字ごと・行ごとに作ると、
+ * 合わせるのに時間がかかった）
+ */
 let crossX = new Float64Array(64);
 let crossDir = new Int8Array(64);
+let crossEdge = new Int32Array(64);
+let edgeFirst = new Int32Array(256);
+let edgeLast = new Int32Array(256);
+let edgeOrder = new Int32Array(256);
+let edgeAx = new Float64Array(256);
+let edgeAy = new Float64Array(256);
+let edgeBx = new Float64Array(256);
+let edgeBy = new Float64Array(256);
 
+/**
+ * 輪郭を塗った画。辺ごとに、横切りうる行の範囲だけを見る（走査線の辺の表）：行ごとにすべての辺を見ていた形
+ * （1字で行 115 × 辺 数百）と、画素は同じ。横切るかの判定・横切る x の式・行の y は前のまま。同じ x の横切りは、
+ * 輪郭の順（前の形で入れた順）に並べる
+ */
 function raster(polys: Pt[][], resolution: number): Uint8Array {
   const [x0, x1, y0, y1] = [-0.5, 1.7, -0.5, 1.3];
   const w = Math.round((x1 - x0) * resolution);
   const h = Math.round((y1 - y0) * resolution);
   const img = new Uint8Array(w * h);
+  // 辺の表：輪郭の順の番号と、横切りうる行（前後に1行の余裕。最後は、行ごとに前と同じ判定で決める）
+  let edges = 0;
+  for (const c of polys) edges += c.length;
+  if (edges > edgeFirst.length) {
+    const size = Math.max(edges, edgeFirst.length * 2);
+    [edgeFirst, edgeLast, edgeOrder] = [new Int32Array(size), new Int32Array(size), new Int32Array(size)];
+    [edgeAx, edgeAy, edgeBx, edgeBy] = [new Float64Array(size), new Float64Array(size), new Float64Array(size), new Float64Array(size)];
+  }
+  let m = 0;
+  for (const c of polys) {
+    for (let i = 0; i < c.length; i++) {
+      const [ax, ay] = c[i]!;
+      const [bx, by] = c[(i + 1) % c.length]!;
+      if (!(ay !== by)) continue; // 水平な辺（と NaN）は、どの行も横切らない
+      const [lo, hi] = ay < by ? [ay, by] : [by, ay];
+      // 行の y は y1 − (row + 0.5) / resolution：lo ≤ y < hi の行
+      const first = Math.max(0, Math.floor((y1 - hi) * resolution - 0.5) - 1);
+      const last = Math.min(h - 1, Math.ceil((y1 - lo) * resolution - 0.5) + 1);
+      if (first > last) continue;
+      edgeAx[m] = ax;
+      edgeAy[m] = ay;
+      edgeBx[m] = bx;
+      edgeBy[m] = by;
+      edgeFirst[m] = first;
+      edgeLast[m] = last;
+      edgeOrder[m] = m;
+      m++;
+    }
+  }
+  // 始まりの行の順に（同じなら輪郭の順）
+  const order = edgeOrder.subarray(0, m).sort((a, b) => edgeFirst[a]! - edgeFirst[b]! || a - b);
+  let next = 0;
+  /** 今の行に掛かりうる辺（輪郭の順の番号） */
+  const active: number[] = [];
   for (let row = 0; row < h; row++) {
     const yy = y1 - (row + 0.5) / resolution;
+    while (next < m && edgeFirst[order[next]!]! <= row) active.push(order[next++]!);
     let n = 0;
-    for (const c of polys) {
-      for (let i = 0; i < c.length; i++) {
-        const [ax, ay] = c[i]!;
-        const [bx, by] = c[(i + 1) % c.length]!;
-        if ((ay <= yy && by > yy) || (by <= yy && ay > yy)) {
-          if (n === crossX.length) {
-            const [xs, ds] = [new Float64Array(n * 2), new Int8Array(n * 2)];
-            xs.set(crossX);
-            ds.set(crossDir);
-            [crossX, crossDir] = [xs, ds];
-          }
-          // x の順に入れる（1行の横切りは少ないので、挿入で並べる。同じ x の順は、塗る所を変えない）
-          const x = ax + ((yy - ay) / (by - ay)) * (bx - ax);
-          const dir = by > ay ? 1 : -1;
-          let k = n++;
-          while (k > 0 && crossX[k - 1]! > x) {
-            crossX[k] = crossX[k - 1]!;
-            crossDir[k] = crossDir[k - 1]!;
-            k--;
-          }
-          crossX[k] = x;
-          crossDir[k] = dir;
+    for (let j = 0; j < active.length; ) {
+      const e = active[j]!;
+      if (edgeLast[e]! < row) {
+        active[j] = active[active.length - 1]!;
+        active.pop();
+        continue;
+      }
+      j++;
+      const [ax, ay, bx, by] = [edgeAx[e]!, edgeAy[e]!, edgeBx[e]!, edgeBy[e]!];
+      if ((ay <= yy && by > yy) || (by <= yy && ay > yy)) {
+        if (n === crossX.length) {
+          const [xs, ds, es] = [new Float64Array(n * 2), new Int8Array(n * 2), new Int32Array(n * 2)];
+          xs.set(crossX);
+          ds.set(crossDir);
+          es.set(crossEdge);
+          [crossX, crossDir, crossEdge] = [xs, ds, es];
         }
+        // x の順に入れる（1行の横切りは少ないので、挿入で並べる）。同じ x なら、輪郭の順
+        const x = ax + ((yy - ay) / (by - ay)) * (bx - ax);
+        const dir = by > ay ? 1 : -1;
+        let k = n++;
+        while (k > 0 && (crossX[k - 1]! > x || (crossX[k - 1]! === x && crossEdge[k - 1]! > e))) {
+          crossX[k] = crossX[k - 1]!;
+          crossDir[k] = crossDir[k - 1]!;
+          crossEdge[k] = crossEdge[k - 1]!;
+          k--;
+        }
+        crossX[k] = x;
+        crossDir[k] = dir;
+        crossEdge[k] = e;
       }
     }
     let wind = 0;
@@ -516,6 +574,9 @@ function raster(polys: Pt[][], resolution: number): Uint8Array {
   }
   return img;
 }
+
+/** テストのため：raster（塗った画素）。範囲と解像度は raster と同じ */
+export const similarRaster = (polys: Pt[][], resolution: number): Uint8Array => raster(polys, resolution);
 
 const area = (img: Uint8Array) => img.reduce((s, v) => s + v, 0);
 

@@ -1,8 +1,9 @@
 // 似た書体で字を補う（src/font/similar.ts と、編集での使い方）。
 import { describe, expect, it } from "vitest";
-import { SimilarFont, decodeFontName, isTeXFontName, japaneseStyle, matchSimilar, outlineDistance, parseSfnt, rankSimilar, similarGlyph, similarPart, similarSamples, similarSignature, subsetTrueType, textSpacePath, trueTypeGlyphOutline, type GlyphOutline } from "../src";
+import { SimilarFont, decodeFontName, similarRaster, isTeXFontName, japaneseStyle, matchSimilar, outlineDistance, parseSfnt, rankSimilar, similarGlyph, similarPart, similarSamples, similarSignature, subsetTrueType, textSpacePath, trueTypeGlyphOutline, type GlyphOutline } from "../src";
 import { lineOf, lines, open } from "./helpers/edit";
 import { empty, font, simple, type P } from "./helpers/truetype";
+import { rng } from "./helpers/random";
 
 /** 字の形（左端 10・下端 0 の、いくつかの長方形。字ごとに比率を変える） */
 const SHAPES: Record<string, [number, number][]> = {
@@ -227,5 +228,78 @@ describe("typing a character the typeface lacks, with similar typefaces allowed"
   it("does not take a glyph from a typeface that is not a TrueType font", () => {
     const e = open(content, objects, resources);
     expect(e.addSimilarFont("x", "X", Uint8Array.of(1, 2, 3))).toBe(false);
+  });
+});
+
+describe("drawing outlines to compare their shapes", () => {
+  // 形を比べる画（font/similar.ts の raster）は、辺ごとに横切りうる行だけを見る。行ごとにすべての辺を見る素直な形と、
+  // 1画素も違わないこと（似た書体の選び方と、形の違いの値を変えない）
+  type Pt = [number, number];
+  const reference = (polys: Pt[][], resolution: number): Uint8Array => {
+    const [x0, x1, y0, y1] = [-0.5, 1.7, -0.5, 1.3];
+    const w = Math.round((x1 - x0) * resolution);
+    const h = Math.round((y1 - y0) * resolution);
+    const img = new Uint8Array(w * h);
+    for (let row = 0; row < h; row++) {
+      const yy = y1 - (row + 0.5) / resolution;
+      const cross: [number, number][] = [];
+      for (const c of polys) {
+        for (let i = 0; i < c.length; i++) {
+          const [ax, ay] = c[i]!;
+          const [bx, by] = c[(i + 1) % c.length]!;
+          if ((ay <= yy && by > yy) || (by <= yy && ay > yy)) {
+            const x = ax + ((yy - ay) / (by - ay)) * (bx - ax);
+            let k = cross.length;
+            cross.push([x, by > ay ? 1 : -1]);
+            while (k > 0 && cross[k - 1]![0] > x) {
+              [cross[k], cross[k - 1]] = [cross[k - 1]!, cross[k]!];
+              k--;
+            }
+          }
+        }
+      }
+      let wind = 0;
+      cross.forEach(([x, dir], i) => {
+        const before = wind;
+        wind += dir;
+        if (before === 0 || i === 0) return;
+        const from = Math.max(0, Math.ceil((cross[i - 1]![0] - x0) * resolution - 0.5));
+        const to = Math.min(w - 1, Math.floor((x - x0) * resolution - 0.5));
+        for (let p = from; p <= to; p++) img[row * w + p] = 1;
+      });
+    }
+    return img;
+  };
+  const same = (polys: Pt[][], resolution: number) => expect(Buffer.from(similarRaster(polys, resolution)).equals(Buffer.from(reference(polys, resolution)))).toBe(true);
+
+  it("draws random outlines exactly as drawing every edge on every row does", () => {
+    const random = rng(7);
+    for (let n = 0; n < 300; n++) {
+      const polys: Pt[][] = [];
+      for (let c = 0; c < 1 + Math.floor(random() * 4); c++) {
+        const points: Pt[] = [];
+        for (let k = 0; k < 3 + Math.floor(random() * 30); k++) points.push([-0.6 + random() * 2.4, -0.6 + random() * 2]);
+        polys.push(points);
+      }
+      for (const resolution of [40, 64]) same(polys, resolution);
+    }
+  });
+
+  it("draws the edge cases the same: points on pixel centres, rows through corners, coincident and opposite edges", () => {
+    for (const resolution of [40, 64]) {
+      // 画素の中心・行の y にちょうど乗る座標
+      const px = (i: number) => (i + 0.5) / resolution - 0.5;
+      const py = (row: number) => 1.3 - (row + 0.5) / resolution;
+      const square: Pt[] = [[px(10), py(30)], [px(30), py(30)], [px(30), py(10)], [px(10), py(10)]];
+      same([square], resolution);
+      // 同じ辺を逆向きに重ねた輪郭（同じ x で、向きの逆の横切りが並ぶ）
+      same([square, [...square].reverse()], resolution);
+      same([square, square], resolution);
+      // 自分と交わる輪郭（8の字）と、水平な辺だけの輪郭
+      same([[[px(5), py(5)], [px(40), py(40)], [px(40), py(5)], [px(5), py(40)]]], resolution);
+      same([[[0, 0.5], [1, 0.5], [0.5, 0.5]]], resolution);
+      // 範囲の外にはみ出す輪郭
+      same([[[-3, -3], [5, -2], [4, 6], [-2, 5]]], resolution);
+    }
   });
 });
