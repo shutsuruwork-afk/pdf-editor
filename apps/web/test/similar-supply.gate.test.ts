@@ -116,8 +116,9 @@ describe("supplying a character the typeface lacks from a similar bundled typefa
           throw new Error(`${c.label}: the typed character was not added (${notices.join(" / ")}; ${s.problems.join(" / ")}; fonts ${[...fonts.keys()].join(" ")}): ${e.message}`);
         });
       const ms = Date.now() - started;
-      await page.locator(".notice.info").filter({ hasText: "似た書体" }).waitFor({ timeout: 10_000 });
+      // 版が進んだ（字が入った）。書体にない字なので、似た書体を読んで補った（知らせの出し方は、ここでは見ない）
       const read = [...fonts].filter(([path]) => !before.has(path));
+      expect(read.length, `${c.label}: no similar typeface was read`).toBeGreaterThan(0);
       const kb = Math.round(read.reduce((sum, [, n]) => sum + n, 0) / 1024);
       rows.push(`| ${c.label} | ${c.ch} | ${ms} | ${kb} | ${read.length} |`);
       expect(s.problems).toEqual([]);
