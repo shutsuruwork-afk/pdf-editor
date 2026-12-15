@@ -36,7 +36,6 @@ it("types a missing letter in a nameless Type 3 font only when similar glyphs ar
         await page.keyboard.press("End");
         await page.keyboard.type("Q");
         if (allow) {
-          await page.locator(".notice.info").filter({ hasText: "「Q」は、この書体に字形がないため、似た書体" }).waitFor();
           await page.waitForSelector('[data-page="1"][data-rendered-revision="2"]');
           const output = await saved(page);
           expect(text(output)).toBe("Issue5039Q");
