@@ -1,6 +1,8 @@
 import type { PaperMatches, SearchMatch } from "@pdf-editor/core";
+import { resultCap, type FindChunk } from "../edit/find-chunk";
+export { resultCap };
 
-export const resultCap = 600;
+type Reply = PaperMatches | FindChunk;
 
 export interface MatchesSoFar {
   hits: SearchMatch[];
@@ -10,23 +12,27 @@ export interface MatchesSoFar {
   searching: boolean;
 }
 
-/** One request in flight. Each worker reply already yields to the browser.
+/** One request in flight. Already searched pages can share a bounded reply.
  * Start with the first page immediately, publish the first hit wherever it is,
- * and never scan past a change in the requested document or query. */
+ * and discard the entire reply before publishing or asking again if the request changed. */
 export async function searchPages(
   count: number,
-  read: (page: number, limit: number) => Promise<PaperMatches>,
+  read: (page: number, limit: number) => Promise<Reply>,
   current: () => boolean,
   publish: (matches: MatchesSoFar) => void,
 ) {
   const hits: SearchMatch[] = [];
   let total = 0, unreadable = 0, last = performance.now(), shown = 0;
   for (let page = 0; page < count && current(); page++) {
-    let result: PaperMatches | undefined;
+    let result: Reply | undefined;
     try { result = await read(page, resultCap - hits.length); }
     catch { unreadable++; }
     if (!current()) return;
     if (result) {
+      if ("pages" in result) {
+        page += result.pages - 1;
+        unreadable += result.unreadable;
+      }
       total += result.total;
       hits.push(...result.matches);
     }
