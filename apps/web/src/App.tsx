@@ -365,12 +365,21 @@ function Workspace({ takeInitial, worker, info, password, name, source, rerouted
     onDirty(snap.dirty);
   }, [onDirty, snap.dirty]);
   useEffect(() => {
-    if (!snap.dirty) return;
-    // 保存していない変更があるまま閉じようとしたら、確かめる
-    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
-    window.addEventListener("beforeunload", warn);
-    return () => window.removeEventListener("beforeunload", warn);
-  }, [snap.dirty]);
+    // 長い貼り付けなどは紙に即座に出ない。返事やReactの再描画を待たず、
+    // 確定を待っている入力も含めて閉じるときに知らせる。変更のない紙には付けない。
+    const warn = (e: BeforeUnloadEvent) => {
+      if (!worker.unsaved) return;
+      e.preventDefault();
+      e.returnValue = true; // preventDefault だけでは確認しないブラウザもある。
+    };
+    const match = () => {
+      if (worker.unsaved) window.addEventListener("beforeunload", warn);
+      else window.removeEventListener("beforeunload", warn);
+    };
+    const stop = worker.watchUnsaved(match);
+    match();
+    return () => { stop(); window.removeEventListener("beforeunload", warn); };
+  }, [worker]);
 
   // 保存先：開いたファイル（上書き）。別名で保存したら、そのファイル。作成画面が断ったPDFは、保存先なしで開いた
   // （load が handle を渡さない）ので最初の保存は別名で、元とは別の名前を勧める
