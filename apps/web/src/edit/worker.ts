@@ -4,6 +4,7 @@
 // 編集の状態（EditSession）も、ここに置く。画面の流れ（client.ts）は、操作を送り、編集の状態とページの写しを受け取る。
 import { DocumentEditor, OutlineTable, PdfDocument, PdfError, caretPalette, loadPredefined, pageView, predefinedResources, sameViewLine, type CaretPalette, type EditableLine, type PageViewData } from "@pdf-editor/core";
 import { setOnMeasure, timed } from "../perf";
+import { saveFingerprint } from "../save-fingerprint";
 import { lineKey, samePosition } from "./lines";
 import type { DocInfo, FromWorker, LocalFontInfo, SentView, ToWorker } from "./protocol";
 import { EditSession } from "./session";
@@ -22,6 +23,7 @@ setOnMeasure((name, start, end) => {
 });
 
 let doc: PdfDocument | null = null;
+let originalHash: Promise<Uint8Array> | undefined;
 let session: EditSession | null = null;
 let similar = true;
 /** 行った操作の番号（画面が送った順）と、いま行っている操作で、編集の状態を送ったか */
@@ -322,6 +324,7 @@ scope.onmessage = (event: MessageEvent<ToWorker>) => {
       if (m.localFonts) installLocalFonts();
       try {
         doc = PdfDocument.load(m.data);
+        originalHash = undefined;
         reply(m.id, info(doc));
       } catch (e) {
         if (!(e instanceof PdfError)) throw e;
@@ -361,6 +364,15 @@ scope.onmessage = (event: MessageEvent<ToWorker>) => {
         if (!(e instanceof PdfError)) throw e;
         fail(m.id, e);
       }
+      return;
+    }
+    case "originalHash": {
+      if (!doc) return fail(m.id, new Error("文書を開いていません。"));
+      originalHash ??= saveFingerprint(doc.data);
+      void originalHash.then(hash => reply(m.id, hash), error => {
+        originalHash = undefined;
+        fail(m.id, error);
+      });
       return;
     }
     case "page": {

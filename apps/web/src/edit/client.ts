@@ -5,7 +5,7 @@ import { linePoint, locateLine, nearestStop, neighbourLine, paragraphIndex, text
 import { ordered } from "./lines";
 import { navDrag, navLine, navMove, navParagraph, navPress, navToEdge, type Nav } from "./navigate";
 import { predictTyping, standIn, type Prediction } from "./predict";
-import type { DocInfo, FromWorker, LocalFontInfo, SentView, SessionCall, ToWorker } from "./protocol";
+import { canChangePaper, type DocInfo, type FromWorker, type LocalFontInfo, type SentView, type SessionCall, type ToWorker } from "./protocol";
 import type { Snapshot } from "./session";
 
 /**
@@ -103,6 +103,8 @@ export class OutlineStore {
 export class DocWorker {
   private readonly worker = new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });
   private next = 0;
+  private closed = false;
+  private changes = 0;
   private readonly replies = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
   /** 編集の状態・ページの写し・打つ字の見本を受け取る（SessionClient） */
   onSession: ((m: Extract<FromWorker, { type: "snapshot" | "view" | "ack" | "palette" }>) => void) | null = null;
@@ -120,11 +122,20 @@ export class DocWorker {
   }
 
   send(message: ToWorker, transfer: Transferable[] = []): void {
+    if (this.closed) return;
     this.worker.postMessage(message, transfer);
+    if (message.type === "call" && canChangePaper(message.method)) this.changes++;
+  }
+
+  /** まだ画面に反映されていない編集、文書の入れ替わりも保存候補を無効にする。 */
+  saveGuard(): () => boolean {
+    const at = this.changes;
+    return () => !this.closed && this.changes === at;
   }
 
   /** 答えのある問い */
   ask<T>(make: (id: number) => ToWorker, transfer: Transferable[] = []): Promise<T> {
+    if (this.closed) return Promise.reject(new Error("文書が変わりました。"));
     const id = ++this.next;
     return new Promise<T>((resolve, reject) => {
       this.replies.set(id, { resolve: resolve as (v: unknown) => void, reject });
@@ -133,7 +144,11 @@ export class DocWorker {
   }
 
   terminate(): void {
+    this.closed = true;
     this.worker.terminate();
+    for (const { reject } of this.replies.values()) reject(new Error("文書が変わりました。"));
+    this.replies.clear();
+    this.onSession = null;
   }
 
   load(data: Uint8Array): Promise<DocInfo> {
@@ -148,6 +163,11 @@ export class DocWorker {
   /** 描く・保存するバイト列（前の版を残さない書き直し）と、その版 */
   render(): Promise<{ data: Uint8Array; revision: number }> {
     return this.ask((id) => ({ type: "render", id }));
+  }
+
+  /** 上書きする先が、開いたときの内容かを確かめるための値。 */
+  originalHash(): Promise<Uint8Array> {
+    return this.ask(id => ({ type: "originalHash", id }));
   }
 
   /** 編集を始める */

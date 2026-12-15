@@ -48,6 +48,11 @@ export type SessionCall =
   | { readonly method: "rendered"; readonly args: [page: number, revision: number] }
   | { readonly method: "unshown"; readonly args: [revision: number] };
 
+/** 返事まで文書を離れると失われうる操作。下見・選択を動かすことは含めない。 */
+export function canChangePaper(method: SessionCall["method"]): boolean {
+  return method === "insert" || method === "remove" || method === "undo" || method === "redo" || method === "acceptSignature";
+}
+
 /** 画面 → worker。id のあるものには、同じ id で答える */
 export type ToWorker =
   | { readonly type: "load"; readonly id: number; readonly data: Uint8Array; readonly localFonts: boolean }
@@ -56,6 +61,8 @@ export type ToWorker =
   | { readonly type: "start"; readonly id: number; readonly similar: boolean }
   /** 描く・保存するバイト列（前の版を残さない書き直し） */
   | { readonly type: "render"; readonly id: number }
+  /** 実際に開いたバイト列の照合用。上書きするときにだけ調べる。 */
+  | { readonly type: "originalHash"; readonly id: number }
   /** ページの写しを頼む（full：前の写しとの違いでなく、すべての行を） */
   | { readonly type: "page"; readonly index: number; readonly full?: boolean }
   | { readonly type: "mathCopy"; readonly id: number; readonly revision: number; readonly page: number; readonly range: import("@pdf-editor/core").MathSelection }
