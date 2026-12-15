@@ -276,12 +276,15 @@ export class EditSession {
   /** パソコンのフォントを探した書体の名前（同じ名前で何度も探さない） */
   private readonly asked = new Set<string>();
   /**
-   * 書体にない字を、同梱の似た書体から形を合わせて補うか（ユーザーが切れる。既定は補う）。補ったら小さく知らせる。
+   * 書体にない字を、同梱の似た書体から形を合わせて補うか（ユーザーが切れる。既定は補う）。この文書で初めて補ったときだけ、
+   * 小さく知らせる（toldSimilar）。
    * 同じ書体（文書の中・パソコン）があれば、そちらが先
    */
   similar = true;
   /** 読み込んだ同梱の書体の id */
   private readonly loaded = new Set<string>();
+  /** この文書で、似た書体で補ったことを知らせた（知らせるのは、文書ごとに初めの1回だけ：ユーザーの判断 2026-12-15） */
+  private toldSimilar = false;
   /**
    * 続けて打っている・消している途中：次の同じ操作が、この選択（前の操作の結果そのもの）から始まるなら、
    * 取り消しの同じ単位にまとめる。語の区切り（空白のあとの字）で改める。
@@ -373,10 +376,12 @@ export class EditSession {
   }
 
   /**
-   * 編集の後の知らせ：字に付いた飾りを動かしきれなかったことと、似た書体で補った字（小さく）
+   * 編集の後の知らせ：字に付いた飾りを動かしきれなかったことと、似た書体で補った字（小さく）。補った字は、この文書で
+   * 初めて補ったときだけ知らせ、切り替えの場所を添える（ユーザーの判断。docs/decisions.md 2026-12-15）
    */
   private told(result: EditResult): Notice | null {
-    const used = result.similar ?? [];
+    const used = this.toldSimilar ? [] : (result.similar ?? []);
+    if (used.length > 0) this.toldSimilar = true;
     const full = (result.left ?? 0) > 0 ? LEFT : "";
     if (full) return this.say(used.length > 0 ? `${full}${similarNotice(used)}` : full);
     return used.length > 0 ? this.say(similarNotice(used), "info") : null;
@@ -942,6 +947,9 @@ const hasLocalFonts = () => typeof (globalThis as { queryLocalFonts?: unknown })
 /** 名前の比べ方：英数字だけ、小文字で */
 const normalize = (name: string) => name.replace(/[^A-Za-z0-9]/g, "").toLowerCase();
 
+/** 似た書体で補った知らせに添える、切り替えの場所（知らせは文書ごとに1回だけなので、そのときに伝える） */
+const SIMILAR_SWITCH = "下の「書体にない字を似た書体で補う」で切り替えられます。";
+
 /**
  * 似た書体で補った知らせ。手本の字との形の違いが大きいとき（16/1000 em 以上：コーパスで本物との違いが平均 25/1000 em）は、
  * 形が違って見えうることも書く。アクセントだけを似た書体から取った字（é の e は元の書体）は、そう書く
@@ -955,6 +963,7 @@ function similarNotice(used: readonly { readonly char: string; readonly typeface
   return [
     whole.length > 0 ? `${chars(whole)}は、この書体に字形がないため、似た書体（${typefaces(whole)}）の形を合わせて補いました。${rough ? "形が少し違って見えることがあります。" : ""}` : "",
     accent.length > 0 ? `${chars(accent)}は、この書体にアクセントの字形がないため、似た書体（${typefaces(accent)}）のアクセントを形を合わせて付けました。` : "",
+    SIMILAR_SWITCH,
   ].join("");
 }
 
