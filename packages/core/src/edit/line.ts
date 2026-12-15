@@ -153,6 +153,7 @@ export function encodeIn(encoders: FontEncoders, font: PdfFont, ch: string): Enc
  */
 const RTL_CLASSES = new Set([bidiClassIndex("R"), bidiClassIndex("AL")]);
 function rightToLeft(text: string): boolean {
+  if (text.length === 1) return RTL_CLASSES.has(bidiClass(text.charCodeAt(0)));
   for (const ch of text) if (RTL_CLASSES.has(bidiClass(ch.codePointAt(0)!))) return true;
   return false;
 }
@@ -277,6 +278,7 @@ export function editableLine(text: Pick<PageText, "chars" | "executions" | "comp
 
   let locked: LineLock | null = null;
   const execution = members[0]?.run.execution;
+  let lastRun: TextRun | undefined;
   if (!complete) locked = "incomplete";
   else if (members.some((c) => c.source.fromAnnotation)) locked = "annotation";
   else if (members.some((c) => c.run.execution !== execution)) locked = "container";
@@ -286,6 +288,9 @@ export function editableLine(text: Pick<PageText, "chars" | "executions" | "comp
   else if (members.some((c) => !measurable(c))) locked = "metrics";
   else if (
     members.some((c) => {
+      // ペンの向きは文字を見せる命令ごとに決まる。続けて同じ命令の字なら確かめてある。
+      if (lastRun === c.run) return false;
+      lastRun = c.run;
       const axis = penAxis(c.run);
       const length = Math.hypot(axis[0], axis[1]);
       // ペンが行の向き（前向き）に進むこと
@@ -296,7 +301,7 @@ export function editableLine(text: Pick<PageText, "chars" | "executions" | "comp
   else if (crowded(elements)) locked = "metrics";
 
   // ベースライン：字の原点の、行送りの向きの座標の中央値
-  origins.sort((a, b) => a - b);
+  if (origins.some((v) => !Object.is(v, origins[0]))) origins.sort((a, b) => a - b);
   const baseline = origins[origins.length >> 1] ?? line.position;
   // 上端・下端：字の枠（layoutText と同じ。横書きは書体の上下の範囲、縦書きは原点（上の中央）の左右に半分ずつ）を
   // 行送りの向きに測り、ベースラインからいちばん遠いところまで
@@ -305,11 +310,12 @@ export function editableLine(text: Pick<PageText, "chars" | "executions" | "comp
   for (const c of members) {
     const m = c.matrix;
     const at = (x: number, y: number) => (x * m[0] + y * m[2] + m[4]) * n[0] + (x * m[1] + y * m[3] + m[5]) * n[1];
-    const ends = c.font.vertical ? [at(-0.5, 0), at(0.5, 0)] : [at(0, c.font.descent), at(0, c.font.ascent)];
-    for (const t of ends) {
-      if (t < top) top = t;
-      if (t > bottom) bottom = t;
-    }
+    const low = c.font.vertical ? at(-0.5, 0) : at(0, c.font.descent);
+    const high = c.font.vertical ? at(0.5, 0) : at(0, c.font.ascent);
+    if (low < top) top = low;
+    if (low > bottom) bottom = low;
+    if (high < top) top = high;
+    if (high > bottom) bottom = high;
   }
   return { line, elements, locked, direction: d, normal: n, baseline, ascent: baseline - top, descent: bottom - baseline, stops: stopsOf(elements) };
 }
