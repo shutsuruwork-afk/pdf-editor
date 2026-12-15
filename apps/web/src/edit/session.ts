@@ -526,6 +526,13 @@ export class EditSession {
    * 続きを取り消しの1つの単位にまとめる。similar：書体にない字を、似た書体から補ってよいか（同じ書体を探した
    * あとに、もう一度呼ぶ）
    */
+  /** Optional durable-recovery write barrier; runs also for late font retries and MCP commits. */
+  beforeRecoveryMutation?: () => void;
+  private recoveryMutation(): boolean {
+    try { this.beforeRecoveryMutation?.(); return true; }
+    catch { this.notify("前の復旧用コピーを消せなかったため、この変更は行っていません。"); return false; }
+  }
+
   private apply(pageIndex: number, change: InputChange, kind: "type" | "erase" | null, similar = false): void {
     if (this.snapshot.readOnly) return this.set({notice:this.say(this.snapshot.readOnly.message)});
     const page = this.page(pageIndex);
@@ -540,6 +547,7 @@ export class EditSession {
     const shapes = page.lines.map((l) => ({ key: lineKey(l), line: l }));
     const textBefore = page.text;
     const revisionBefore = this.editor.revision;
+    if (!this.recoveryMutation()) return;
     let result: EditResult;
     try {
       result = timed("edit", () => changePdfSelection(page, change, similar));
@@ -714,6 +722,7 @@ export class EditSession {
   private refill(pending: Pending & { kind: "emptied" }, text: string, similar = false): void {
     this.run = null;
     const step = this.done[this.done.length - 1];
+    if (step && !this.recoveryMutation()) return;
     if (!step || !this.editor.undo()) return this.show(null);
     const page = this.page(pending.page);
     let result: EditResult | null = null;
@@ -798,6 +807,7 @@ export class EditSession {
   }
   private acceptPaperChange(before:Selection|null,trace:InputTrace|undefined,install:()=>void,text:string) {
     if(this.snapshot.readOnly)throw new Error(this.snapshot.readOnly.message);
+    if (!this.recoveryMutation()) throw new Error("先に前の復旧用コピーを消してください。");
     install();
     this.run=null;
     this.pending=null;
@@ -825,6 +835,7 @@ export class EditSession {
   }
 
   undo(): void {
+    if (this.editor.canUndo && !this.recoveryMutation()) return;
     this.run = null;
     const preview = this.historyEcho(this.done.at(-1));
     if (!this.editor.undo()) return;
@@ -836,6 +847,7 @@ export class EditSession {
   }
 
   redo(): void {
+    if (this.editor.canRedo && !this.recoveryMutation()) return;
     this.run = null;
     const preview = this.historyEcho(this.undone.at(-1));
     if (!this.editor.redo()) return;
@@ -883,6 +895,7 @@ export class EditSession {
   /** 版 revision を保存した（そのあとに編集していれば、まだ保存していない変更がある） */
   saved(revision: number, downloadStarted=false): void {
     if (this.editor.revision !== revision) return;
+    if (!downloadStarted && !this.recoveryMutation()) return;
     // 保存境界を覚えても、打鍵や消去をまとめる取り消し単位（run）は切らない。
     const seen = new Set<number>();
     for (let t = this.done.at(-1)?.trace; t; t = t.previous) if (!seen.has(t.page)) {

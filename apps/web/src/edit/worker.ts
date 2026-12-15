@@ -1,4 +1,5 @@
 /// <reference lib="webworker" />
+import { recoverySlot, recoveryFingerprint, recoveryKey, deviceRecoveryKey, sealRecovery, openRecovery, type RecoverySecret, type RecoverySlot } from "./recovery-slot";
 // 文書を持つ流れ（Web Worker）。文書の読み込み・字と行の解析・編集・書き出しを、すべてここで行う：どれも、大きな
 // 文書・字や図形の多いページでは 0.1〜0.5 秒かかり、画面の流れで行うと、そのあいだ画面が固まる（入力にも応えない）。
 // 編集の状態（EditSession）も、ここに置く。画面の流れ（client.ts）は、操作を送り、編集の状態とページの写しを受け取る。
@@ -307,12 +308,90 @@ function prepareWhenIdle(): void {
 const reply = (id: number, value: unknown, transfer: Transferable[] = []) => post({ type: "reply", id, value }, transfer);
 const fail = (id: number, e: unknown) => post({ type: "reply", id, value: null, error: e instanceof Error ? e.message : String(e) });
 
+type Armed = { slot:RecoverySlot; secret:RecoverySecret; fingerprint:Uint8Array<ArrayBuffer>; owner:EditSession; timer?:ReturnType<typeof setTimeout> };
+let recovery:Armed|undefined;
+let recoveryTicket=0;
+let lastRecoveryStatus:string|undefined;
+function recoveryStatus(state: "waiting"|"ready"|"unavailable") {
+  if(state===lastRecoveryStatus)return;
+  lastRecoveryStatus=state;
+  post({type:"recoveryStatus",state});
+}
+function scheduleRecovery(): void {
+  const r=recovery;
+  if(!r)return;
+  clearTimeout(r.timer);
+  const rev=r.owner.getSnapshot().revision;
+  if(!r.owner.getSnapshot().dirty || r.slot.hasPacket)return;
+  const stamp=r.slot.stamp;
+  r.timer=setTimeout(()=>{
+    if(recovery!==r || r.slot.stamp!==stamp || r.owner.getSnapshot().revision!==rev)return;
+    try {
+      const p=timed("recovery-prepare",()=>r.owner.prepareSave(""));
+      if(p.status!=="ready"){recoveryStatus("unavailable");return;}
+      void sealRecovery(p.bytes as Uint8Array<ArrayBuffer>,r.fingerprint,r.secret).then(packet=>{
+        if(recovery!==r || r.owner.getSnapshot().revision!==rev)return;
+        if(r.slot.writeIfCurrent(stamp,packet))recoveryStatus("ready");
+      }).catch(()=>{if(recovery===r && r.slot.stamp===stamp)recoveryStatus("unavailable");});
+    }catch{recoveryStatus("unavailable");}
+  },650);
+}
+
 scope.onmessage = (event: MessageEvent<ToWorker>) => {
   const m = event.data;
   lastMessage = performance.now();
   // 編集・取り消しで覚えたコードが捨てられたら、また手の空いたときに読む
   if (session) prepareWhenIdle();
   switch (m.type) {
+    case "recoveryEnable": {
+      const owner=session,d=doc,ticket=++recoveryTicket;
+      if(recovery||!owner||!d||owner.getSnapshot().readOnly||d.isEncrypted||d.recovered||d.data.length>32*1024*1024||info(d).authorSource)
+        return fail(m.id,new Error("このPDFには復旧用コピーを作れません。"));
+      void (async ()=>{
+        const [secret,fingerprint]=await Promise.all([m.passphrase ? recoveryKey(m.passphrase) : deviceRecoveryKey(true),recoveryFingerprint(d.data as Uint8Array<ArrayBuffer>)]);
+        const slot=await recoverySlot();
+        try{
+          if(ticket!==recoveryTicket||session!==owner||doc!==d||slot.hasPacket)
+            throw new Error("別の復旧用コピーが残っています。先に確認するか破棄してください。");
+          const r:Armed={slot,secret,fingerprint,owner};
+          recovery=r;lastRecoveryStatus=undefined;
+          owner.beforeRecoveryMutation=()=>{
+            if(slot.hasPacket)timed("recovery-invalidate",()=>slot.invalidate());
+            else slot.invalidate();
+            recoveryStatus("waiting");
+          };
+          scheduleRecovery();
+          reply(m.id,true);
+        }catch(e){slot.close();throw e;}
+      })().catch(e=>fail(m.id,e));
+      return;
+    }
+    case "recoveryDisable": {
+      recoveryTicket++;
+      try{
+        if(recovery){
+          const r=recovery;
+          r.slot.invalidate();r.slot.close();
+          clearTimeout(r.timer);r.owner.beforeRecoveryMutation=undefined;recovery=undefined;
+        }
+        reply(m.id,true);
+      }catch{fail(m.id,new Error("復旧用コピーを消せませんでした。"));}
+      return;
+    }
+    case "recoveryRead":
+    case "recoveryDiscard": {
+      void (async ()=>{
+        const slot=await recoverySlot();
+        try{
+          if(m.type==="recoveryDiscard"){slot.invalidate();reply(m.id,true);return;}
+          const packet=slot.read();
+          if(!packet){reply(m.id,null);return;}
+          const data=await openRecovery(packet,await recoveryFingerprint(m.source),m.passphrase);
+          reply(m.id,data,[data.buffer]);
+        }finally{slot.close();}
+      })().catch(()=>fail(m.id,new Error("復旧用コピー、元のPDF、または合言葉を確認できません。")));
+      return;
+    }
     case "findPaper":
     case "findLocation": {
       try {
@@ -379,7 +458,7 @@ scope.onmessage = (event: MessageEvent<ToWorker>) => {
           try { session = new EditSession(d, outlines.forDisplay); }
           catch { return fail(m.id,new Error("この文書の編集条件を確認できませんでした。")); }
           session.similar = similar;
-          session.subscribe(publish);
+          session.subscribe(() => { publish(); scheduleRecovery(); });
           reply(m.id, session.getSnapshot());
           setTimeout(warmUp, WARM_AFTER);
           prepareWhenIdle();

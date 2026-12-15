@@ -1,3 +1,4 @@
+import { RecoveryDoor, RecoveryMode } from "./Recovery";
 import { Opening } from "./opening";
 import { flushSync } from "react-dom";
 import { PaperSearch, SearchLight, searchId, type Light, type PageFind } from "./desk/Search";
@@ -26,7 +27,7 @@ type Loaded = { name: string; size: number } & ({ info: DocInfo; worker: DocWork
 /** 読めて、中身まで見られる状態になった文書と、そのとき使ったパスワード。id は開くたびに変わる */
 /** 開いたファイルそのもの（保存で上書きする先）。上書きできる形で開けなかったら null */
 type Source = SaveHandle | null;
-type Opened = { takeInitial?: () => Promise<View> | undefined; worker: DocWorker; info: DocInfo; password: string; id: number; source: SaveTargets };
+type Opened = { newBlank?: boolean; takeInitial?: () => Promise<View> | undefined; worker: DocWorker; info: DocInfo; password: string; id: number; source: SaveTargets };
 let opens = 0;
 
 export function App() {
@@ -81,6 +82,13 @@ export function App() {
     }
     if (ticket!==request.current) return;
     if(held&&!held()&&(dirty.current||current.current?.unsaved)&&!window.confirm(confirm))return;
+    const departing=current.current;
+    if(departing?.recoveryActive){
+      try{await departing.disableRecovery();}
+      catch{window.alert("復旧用コピーを消せなかったため、文書を切り替えていません。");return;}
+      if(ticket!==request.current || current.current!==departing)return;
+      if(held&&!held()&&(dirty.current||departing.unsaved)&&!window.confirm(confirm))return;
+    }
     dirty.current = false;
     source.current = targets;
     setPassword("");
@@ -99,7 +107,7 @@ export function App() {
       if (!info.needsPassword && !info.securityError) {
         // 編集画面を組み立てる間に、最初の紙の書き出しを頼む。原稿の行き先には先回りしない。
         const takeInitial = !info.authorSource && !info.isEncrypted ? requestFirst(worker) : undefined;
-        setOpened({ worker, info, password: "", id: ++opens, source: targets, takeInitial });
+        setOpened({ worker, info, password: "", id: ++opens, source: targets, takeInitial, newBlank: !!prepared });
       }
     } catch (err) {
       if (ticket!==request.current) return;
@@ -193,11 +201,18 @@ export function App() {
     current.current=null;
     setStudio(next);
   }} blank={blank} choose={() => void choose()} drop={f => void openFile(f)}
-    picker={<input ref={input} type="file" accept="application/pdf" onChange={onChange} hidden />} />;
+    picker={<><input ref={input} type="file" accept="application/pdf" onChange={onChange} hidden /><RecoveryDoor /></>} />;
 
   /** 最初の画面へ戻る（保存していない変更があれば確かめる） */
-  function back() {
+  async function back() {
     if ((dirty.current||current.current?.unsaved) && !window.confirm("保存していない変更があります。変更を捨てて、最初の画面へ戻りますか？")) return;
+    const departing=current.current, ticket=request.current, unchanged=departing?.saveGuard();
+    if(departing?.recoveryActive){
+      try{await departing.disableRecovery();}
+      catch{window.alert("復旧用コピーを消せなかったため、文書を閉じていません。");return;}
+      if(ticket!==request.current||departing!==current.current)return;
+      if(unchanged&&!unchanged()&&(dirty.current||departing.unsaved)&&!window.confirm("処理中に変更がありました。変更を捨てて戻りますか？"))return;
+    }
     dirty.current = false;
     request.current++;
     current.current?.terminate();
@@ -211,7 +226,7 @@ export function App() {
   const picker = <input ref={input} type="file" accept="application/pdf" onChange={onChange} hidden />;
   if (opened && file) {
     return (
-      <Workspace key={opened.id} takeInitial={opened.takeInitial} worker={opened.worker} info={opened.info} password={opened.password} name={file.name} source={opened.source}
+      <Workspace key={opened.id} newBlank={opened.newBlank} takeInitial={opened.takeInitial} worker={opened.worker} info={opened.info} password={opened.password} name={file.name} source={opened.source}
         rerouted={rerouted}
         onDirty={setDirty} onBack={back} onChoose={() => void choose()} picker={picker} />
     );
@@ -302,7 +317,8 @@ function requestFirst(worker: DocWorker) {
 }
 
 /** 開いた文書の表示と編集 */
-function Workspace({ takeInitial, worker, info, password, name, source, rerouted, onDirty, onBack, onChoose, picker }: {
+function Workspace({ newBlank, takeInitial, worker, info, password, name, source, rerouted, onDirty, onBack, onChoose, picker }: {
+  newBlank?: boolean;
   takeInitial?: Opened["takeInitial"];
   worker: DocWorker; info: DocInfo; password: string; name: string; source: SaveTargets; onDirty: (dirty: boolean) => void;
   /** 作成画面で開けなかったので、ここで開いた。その理由（閉じるまで見せる）と、見るだけか */
@@ -619,6 +635,7 @@ function Workspace({ takeInitial, worker, info, password, name, source, rerouted
         {info.recovered && <span className="note">壊れていた目次を組み立て直して開きました</span>}
         {info.isEncrypted && <span className="note">暗号を解いて開いています</span>}
         {pages.length > 0 && <span className="page-count">{page + 1} / {pages.length} ページ</span>}
+        {session && !newBlank && !snap.readOnly && !info.isEncrypted && !info.recovered && !info.authorSource && <RecoveryMode worker={worker}/>}
         <label className="option" onMouseDown={keepFocus}>
           <input type="checkbox" checked={similar} onChange={(e) => setSimilar(e.target.checked)} />
           書体にない字を似た書体で補う

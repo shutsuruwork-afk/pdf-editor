@@ -127,6 +127,20 @@ export class DocWorker {
     const changes = this.changes;
     return () => !this.closed && this.changes === changes;
   }
+  recoveryActive = false;
+  onRecovery: ((state:"waiting"|"ready"|"unavailable"|"off")=>void)|null=null;
+  async enableRecovery():Promise<void>{
+    // No speculative word while an older on-disk copy may still exist.
+    this.recoveryActive=true;
+    try{await this.ask(id=>({type:"recoveryEnable",id,passphrase:""}));}
+    catch(e){this.recoveryActive=false;throw e;}
+  }
+  async disableRecovery():Promise<void>{
+    if(!this.recoveryActive)return;
+    await this.ask(id=>({type:"recoveryDisable",id}));
+    this.recoveryActive=false;this.onRecovery?.("off");
+  }
+
   private readonly replies = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
   /** 編集の状態・ページの写し・打つ字の見本を受け取る（SessionClient） */
   onSession: ((m: Extract<FromWorker, { type: "snapshot" | "view" | "ack" | "palette" }>) => void) | null = null;
@@ -214,6 +228,7 @@ export class DocWorker {
     if (m.type === "snapshot") this.dirty = m.snapshot.dirty;
     if ((m.type === "snapshot" || m.type === "ack") && m.seq >= this.pendingChange) this.pendingChange = 0;
     switch (m.type) {
+      case "recoveryStatus":this.onRecovery?.(m.state);return;
       case "reply": {
         const r = this.replies.get(m.id);
         this.replies.delete(m.id);
@@ -297,7 +312,7 @@ export class SessionClient {
   private unpredictable = 0;
 
   constructor(
-    private readonly link: Pick<DocWorker, "send" | "onSession">,
+    private readonly link: Pick<DocWorker, "send" | "onSession"> & { readonly recoveryActive?: boolean },
     first: Snapshot,
   ) {
     this.snapshot = first;
@@ -516,7 +531,7 @@ export class SessionClient {
    */
   insert(text: string): void {
     // A known refusal must not briefly show a speculative character.
-    if(this.real.readOnly)return this.call({method:"insert",args:[text]});
+    if(this.real.readOnly||this.link.recoveryActive)return this.call({method:"insert",args:[text]});
     const seq = this.sent + 1;
     const chars = [...text];
     // 和文の入力は、IME で確定した語（「東京都」）が1つの文字列で届く。1字ずつの打鍵と同じに映す（貼り付けた長い文字列は

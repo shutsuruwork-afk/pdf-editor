@@ -142,3 +142,7 @@
   box-shadow:0 4px 20px #18202d29; overflow:auto; max-height:calc(80dvh - var(--bar)); }
 .desk .save-check button { margin:6px 5px 0 0; }
 .desk .save-reason { overflow-wrap:anywhere; }
+
+.recovery-mode { display:inline-flex; gap:.45rem; align-items:center; min-width:0; pointer-events:auto }
+.recovery-mode small { overflow:hidden; text-overflow:ellipsis }
+.recovery-mode button { flex:none }

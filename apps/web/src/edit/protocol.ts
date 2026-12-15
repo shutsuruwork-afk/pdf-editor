@@ -63,6 +63,10 @@ export type PreparedSave = { readonly revision: number; readonly audit: RemovalA
 
 /** 画面 → worker。id のあるものには、同じ id で答える */
 export type ToWorker =
+  | { readonly type:"recoveryEnable"; readonly id:number; readonly passphrase:string }
+  | { readonly type:"recoveryDisable"; readonly id:number }
+  | { readonly type:"recoveryRead"; readonly id:number; readonly source:Uint8Array<ArrayBuffer>; readonly passphrase:string }
+  | { readonly type:"recoveryDiscard"; readonly id:number }
   | { readonly type:"findPaper"; readonly id:number; readonly page:number; readonly revision:number; readonly query:string; readonly limit:number }
   | { readonly type:"findLocation"; readonly id:number; readonly hit:import("@pdf-editor/core").SearchMatch; readonly revision:number; readonly query:string; readonly select:boolean }
   | { readonly type:"pageMarks"; readonly id:number; readonly command:import("./page-marks").MarkCommand }
@@ -90,6 +94,7 @@ export type ToWorker =
 
 /** worker → 画面 */
 export type FromWorker =
+  | { readonly type:"recoveryStatus"; readonly state:"waiting"|"ready"|"unavailable" }
   | { readonly type: "reply"; readonly id: number; readonly value: unknown; readonly error?: string }
   /**
    * 編集の状態が変わった。views は、画面に要るページ（キャレット・映しのあるページ）の、新しくなった写し。stale は、
