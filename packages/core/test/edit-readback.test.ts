@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { PdfDict, PdfDocument, PdfRef, PdfStream, TextExtractor, changePdfSelection, layoutText, lineText, parseContent, type PageText } from "../src";
 import { editingReader, pageProgram } from "../src/content/program";
+import { pageText } from "../src/edit/paragraph";
 import { measuredLines } from "../src/edit/measured";
 import { editableLine } from "../src/edit/line";
 import { enc } from "./helpers/build";
@@ -140,4 +141,18 @@ describe("編集のたびに実際の命令を読む", () => {
     expect(ed.canRedo).toBe(false);
     expect(original.lines.map(lineText)).toEqual(first);
   });
+});
+
+it("単語の照合は改行のハイフンで行い、行の始まりと文を保つ", () => {
+  for (const [part, join, n] of [["exam-", "example", 1], ["exam", "exam ple", 0]] as const) {
+    const page = open(`BT /F2 10 Tf 100 700 Td (aaaa bbbb cccc dddd ${part}) Tj 0 -12 Td (ple ffff gggg hhhh iiii) Tj 0 -12 Td (kkkk llll.) Tj ET
+      BT /F2 10 Tf 100 600 Td (An example of it) Tj ET`).page(0);
+    let calls = 0;
+    const starts: number[] = [];
+    const result = pageText({ lines: page.lines, paragraphs: page.paragraphs, vocabulary: () => { calls++; return page.vocabulary(); } }, starts);
+    expect(result).toContain(join);
+    expect(result.slice(starts[1])).toMatch(/^ple /);
+    expect(result.slice(starts[3])).toBe("An example of it");
+    expect(calls).toBe(n);
+  }
 });

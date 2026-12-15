@@ -2250,7 +2250,7 @@ function planDecor(page: ParagraphPage, decorations: readonly Decoration[], foll
  * 文字列にしたもの。行の切れ目は、空白の代わりなら空白1つ、ほかは何もなし（改行のためだけのハイフン U+00AD は
  * 除く）。段落の切れ目は "\n"
  */
-export function textBetween(page: Pick<ParagraphPage, "lines" | "paragraphs">, from: Position, to: Position, starts?: number[], vocabulary?: ReadonlySet<string>): string {
+export function textBetween(page: Pick<ParagraphPage, "lines" | "paragraphs">, from: Position, to: Position, starts?: number[], vocabulary?: ReadonlySet<string> | (() => ReadonlySet<string>)): string {
   if (from.line > to.line || (from.line === to.line && from.index > to.index)) [from, to] = [to, from];
   const old = (line: number, k: number): Item | null => {
     const e = page.lines[line]?.elements[k];
@@ -2271,10 +2271,9 @@ export function textBetween(page: Pick<ParagraphPage, "lines" | "paragraphs">, f
     if (!line) break;
     if (starts) starts[l] = out.length;
     const n = line.elements.length;
-    const piece = line.elements
-      .slice(l === from.line ? from.index : 0, l === to.line ? to.index : n)
-      .map(elementText)
-      .join("");
+    const start = l === from.line ? from.index : 0;
+    const end = l === to.line ? to.index : n;
+    const piece = (start === 0 && end === n ? line.elements : line.elements.slice(start, end)).map(elementText).join("");
     out += piece;
     if (l === to.line) break;
     if (!together(l, l + 1)) {
@@ -2291,6 +2290,7 @@ export function textBetween(page: Pick<ParagraphPage, "lines" | "paragraphs">, f
       // 行の終わりの語は、この行の中だけで探す（読んだ文の全体に掛けると、行の数の2乗の手間）
       const head = /([\p{L}\p{M}]*)[-\u2010]$/u.exec(piece)?.[1] ?? "";
       const tail = /^[\p{L}\p{M}]*/u.exec(page.lines[l + 1]!.elements.map(elementText).join(""))?.[0] ?? "";
+      if (typeof vocabulary === "function") vocabulary = vocabulary();
       if (vocabulary.has((head + tail).toLowerCase())) out = out.slice(0, -1);
     }
   }
@@ -2304,7 +2304,8 @@ export function textBetween(page: Pick<ParagraphPage, "lines" | "paragraphs">, f
  */
 export function pageText(page: Pick<ParagraphPage, "lines" | "paragraphs" | "vocabulary">, starts?: number[]): string {
   const n = page.lines.length;
-  return n === 0 ? "" : textBetween(page, { line: 0, index: 0 }, { line: n - 1, index: page.lines[n - 1]!.elements.length }, starts, page.vocabulary());
+  // 語の照会が必要なハイフンが初めて見つかったときだけ、ページ全体を単語に分ける。
+  return n === 0 ? "" : textBetween(page, { line: 0, index: 0 }, { line: n - 1, index: page.lines[n - 1]!.elements.length }, starts, () => page.vocabulary());
 }
 
 /** ページの文（pageText。starts は、その行ごとの始まり）での、行の境目 at の字の数 */
