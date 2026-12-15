@@ -5,6 +5,7 @@
 // 新しい版は、直しているページ（focus）を先に描き、見えているほかのページは、その後に描く（pdf.js は1ページずつ描く：
 // 大きな文書で、直したページが、隣のページの描き直しを待っていた）。
 import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import type { Opened, Reader } from "./pdfjs";
 import { papers, type Layout, type PaperSource, type Slot, type ViewPage } from "./papers";
 export type { ViewPage } from "./papers";
@@ -22,6 +23,8 @@ export interface PageGeometry {
   readonly rendered: number | null;
   /** 今見えているページの画（pdf.js が描いた canvas。ページの枠いっぱいに伸ばしてある） */
   readonly canvas: () => HTMLCanvasElement | null;
+  /** 今の画を下地にした層がある間だけ、次の画と層を同じ機会に差し替える。返った関数で解除する。 */
+  readonly withPaper?: () => () => void;
 }
 
 /** 拡大の上限：実寸（1pt = 1/72 インチ、CSS では 96/72 px） */
@@ -245,6 +248,11 @@ interface PageSlotProps {
 
 const PageSlot = memo(function PageSlot({ windowOfPages, slot, number, scale, active, focus, first }: PageSlotProps) {
   const holder = useRef<HTMLDivElement>(null);
+  const linked = useRef(0);
+  const withPaper = useCallback(() => {
+    linked.current++;
+    return () => { linked.current--; };
+  }, []);
   const [near, setNear] = useState(false);
   const edition = useContext(near || active ? CurrentEdition : Dormant);
   const zoom = edition?.zoom;
@@ -322,11 +330,17 @@ const PageSlot = memo(function PageSlot({ windowOfPages, slot, number, scale, ac
           if (stopped) return;
           performance.measure("page-render", { start: started, end: performance.now() });
         }
-        canvas.dataset.paperRevision = String(revision);
-        el.replaceChildren(canvas);
-        drawn.current = { book, scale, ratio, zoom };
-        setStatus("rendered");
-        setRendered(revision);
+        const commit = () => {
+          canvas.dataset.paperRevision = String(revision);
+          el.replaceChildren(canvas);
+          drawn.current = { book, scale, ratio, zoom };
+          setStatus("rendered");
+          setRendered(revision);
+        };
+        // 紙だけ先に替えると、次の描画や入力が古い版を下地にした層を新しい画に重ねてしまう。
+        // 画を使う層がある版替えだけ、一緒に反映する。初回・隣の紙・倍率の変更は待たせない。
+        if (linked.current && drawn.current && drawn.current.book !== book) flushSync(commit);
+        else commit();
         if (focused) first.done(revision);
       } catch (err) {
         if (focused) first.done(revision);
@@ -361,7 +375,7 @@ const PageSlot = memo(function PageSlot({ windowOfPages, slot, number, scale, ac
       {index !== null && (near || active) &&
         overlay?.(number - 1, {
           toView: [t[0]! * scale, t[1]! * scale, t[2]! * scale, t[3]! * scale, t[4]! * scale, t[5]! * scale],
-          rendered,
+          rendered, withPaper,
           canvas: () => (holder.current?.firstElementChild instanceof HTMLCanvasElement ? holder.current.firstElementChild : null),
         })}
     </div>

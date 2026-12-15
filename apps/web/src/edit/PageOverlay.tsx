@@ -63,6 +63,8 @@ export function PageOverlay({ session, page, geometry }: Props) {
   }, [session, page, geometry.rendered]);
   // 映しの下地：ページの画の写しに、前の字を消す・後ろへ送ったかたまりを移す、を当てたもの。描く前に用意する
   const echoCanvas = useRef<HTMLCanvasElement>(null);
+  // 入力位置がほかのページに移った後にも、映しは紙が届くまでここに残る。
+  useLayoutEffect(() => echo ? geometry.withPaper?.() : undefined, [echo, geometry.withPaper]);
   useLayoutEffect(() => {
     const target = echoCanvas.current;
     const source = geometry.canvas();
