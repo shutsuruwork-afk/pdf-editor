@@ -11,7 +11,7 @@ import type { Snapshot } from "./edit/session";
 /** 署名のある文書を編集しようとしたときに確かめること（edit/session.ts の signature） */
 const SIGNATURE_ASK = "この文書には電子署名か時刻印があります。編集して保存すると、署名は検証できなくなります。元のファイルには上書きせず、別の名前で保存します。";
 import { rerouteFor, saveTarget, signedSaveTarget, type Reroute } from "./reroute";
-import { canChooseDestination, canPickFile, pickFile, saveFile, type SaveHandle } from "./save";
+import { canChooseDestination, canPickFile, pickFile, requireCurrent, saveFile, SaveTargets, type SaveHandle } from "./save";
 import { PdfView, type PageGeometry, type ShownDocument } from "./view/PdfView";
 import { PageRail, useCurrentPage, useWide } from "./shell/PageRail";
 
@@ -45,6 +45,8 @@ export function App() {
   const source = useRef<Source>(null);
   /** 今の文書の worker（別のファイルを開いたら止める） */
   const current = useRef<DocWorker | null>(null);
+  // 文書を切り替えても、同じ画面から別の保存を重ねない。
+  const writing = useRef<DocWorker | null>(null);
 
   /** reroute: 作成画面が開き直せなかった理由。あれば、印があっても通常の編集画面で開く */
   async function load(f: File, handle: Source, reroute?: Reroute) {
@@ -158,7 +160,7 @@ export function App() {
     return (
       <Workspace key={opened.id} worker={opened.worker} info={opened.info} password={opened.password} name={file.name} source={opened.source}
         rerouted={rerouted}
-        onDirty={setDirty} onBack={back} onChoose={() => void choose()} picker={picker} />
+        writing={writing} onDirty={setDirty} onBack={back} onChoose={() => void choose()} picker={picker} />
     );
   }
 
@@ -257,7 +259,8 @@ async function render(worker: DocWorker): Promise<View> {
 }
 
 /** 開いた文書の表示と編集 */
-function Workspace({ worker, info, password, name, source, rerouted, onDirty, onBack, onChoose, picker }: {
+function Workspace({ worker, info, password, name, source, rerouted, writing, onDirty, onBack, onChoose, picker }: {
+  writing: React.RefObject<DocWorker | null>;
   worker: DocWorker; info: DocInfo; password: string; name: string; source: Source; onDirty: (dirty: boolean) => void;
   /** 作成画面で開けなかったので、ここで開いた。その理由（閉じるまで見せる）と、見るだけか */
   rerouted?: Reroute | null;
@@ -355,27 +358,47 @@ function Workspace({ worker, info, password, name, source, rerouted, onDirty, on
   const target = saveTarget(name, source, rerouted);
   const handle = useRef<Source>(target.handle);
   const saveName = target.name;
+  const files = useMemo(() => new SaveTargets(source, () => worker.originalHash()), [source, worker]);
   const [saving, setSaving] = useState(false);
   const save = useCallback(
     async (choose = false) => {
       if (!session) return;
+      if (writing.current) {
+        if (writing.current !== worker) session.notify("先の保存が終わってから、もう一度保存してください。");
+        return;
+      }
+      const composing = () => !!document.querySelector(".edit-input.composing");
+      if (composing()) {
+        session.notify("文字の変換を確定してから保存してください。");
+        return;
+      }
+      const guard = worker.saveGuard();
+      writing.current = worker;
       setSaving(true);
       try {
         const written = await worker.render();
+        const current = () => guard() && session.getSnapshot().revision === written.revision && !composing();
+        requireCurrent(current);
         // 署名のある文書を直したら、署名した元のファイルには上書きしない（最初の保存は別名）
-        const to = signedSaveTarget(saveName, handle.current, source, !!session.getSnapshot().signature);
-        const result = await saveFile(written.data, to.name, to.handle, choose);
+        const signed = !!session.getSnapshot().signature;
+        const to = signedSaveTarget(saveName, handle.current, source, signed);
+        const result = await saveFile(written.data, to.name, to.handle, files, current, choose, signed || !!rerouted);
         if (result.status === "cancelled") return;
         handle.current = result.handle;
+        if (!current()) {
+          session.notify("保存した後に変更がありました。今の内容をもう一度保存してください。");
+          return;
+        }
         session.saved(written.revision);
-        session.notify(result.status === "downloaded" ? `「${to.name}」としてダウンロードしました。` : `「${result.name}」に保存しました。`);
+        session.notify(result.status === "downloaded" ? `「${to.name}」のダウンロードを開始しました。` : `「${result.name}」に保存しました。`);
       } catch (err) {
         session.notify(`保存できませんでした：${err instanceof Error ? err.message : String(err)}`);
       } finally {
+        if (writing.current === worker) writing.current = null;
         setSaving(false);
       }
     },
-    [worker, saveName, session],
+    [worker, saveName, session, source, files, writing, rerouted],
   );
 
   // 文書全体のキー：保存、取り消し、やり直し（ほかの入力欄にフォーカスがあるときの取り消しは、その欄のもの）
