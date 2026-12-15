@@ -8,6 +8,7 @@ import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffec
 import type { Opened, Reader } from "./pdfjs";
 import { papers, type Layout, type PaperSource, type Slot, type ViewPage } from "./papers";
 export type { ViewPage } from "./papers";
+import { observeColumn } from "./column";
 import { timedAsync } from "../perf";
 
 type PdfJs = typeof import("./pdfjs");
@@ -97,23 +98,19 @@ const CurrentEdition = createContext<Edition | null>(null);
 const Dormant = createContext<Edition | null>(null);
 
 class PaperWindow {
-  private readonly watchers = new Map<Element, (visible: boolean) => void>();
-  private observer?: IntersectionObserver;
+  private near = new Set<number>();
+  private readonly watchers = new Map<number, (visible: boolean) => void>();
 
-  watch(element: Element, update: (visible: boolean) => void) {
-    this.observer ??= new IntersectionObserver(entries => {
-      for (const e of entries) this.watchers.get(e.target)?.(e.isIntersecting);
-    }, { rootMargin: "100% 0px" });
-    this.watchers.set(element, update);
-    this.observer.observe(element);
-    return () => {
-      this.watchers.delete(element);
-      this.observer?.unobserve(element);
-      if (!this.watchers.size) {
-        this.observer?.disconnect();
-        this.observer = undefined;
-      }
-    };
+  readonly set = (next: Set<number>) => {
+    for (const i of this.near) if (!next.has(i)) this.watchers.get(i)?.(false);
+    for (const i of next) if (!this.near.has(i)) this.watchers.get(i)?.(true);
+    this.near = next;
+  };
+
+  watch(i: number, update: (visible: boolean) => void) {
+    this.watchers.set(i, update);
+    if (this.near.has(i)) update(true);
+    return () => { this.watchers.delete(i); };
   }
 }
 
@@ -209,6 +206,9 @@ export const PdfView = memo(function PdfView({ data, password, pages, source, re
   }, []);
 
   const windowOfPages = useMemo(() => new PaperWindow(), []);
+  useLayoutEffect(() => {
+    if (slots && width > 0 && scale > 0) return observeColumn(box.current!, false, windowOfPages.set);
+  }, [slots, width, scale, windowOfPages]);
   const edition = useMemo<Edition | null>(() => ready && {
     zoom, pdfjs: ready.pdfjs, book: ready.book, revision: ready.revision, overlay,
   }, [ready, overlay, zoom]);
@@ -255,7 +255,7 @@ const PageSlot = memo(function PageSlot({ windowOfPages, slot, number, scale, ac
   const cssHeight = slot.height * scale;
   const { index } = slot;
 
-  useEffect(() => windowOfPages.watch(holder.current!, setNear), [windowOfPages]);
+  useLayoutEffect(() => windowOfPages.watch(number - 1, setNear), [windowOfPages, number]);
 
   useEffect(() => {
     const el = holder.current!;

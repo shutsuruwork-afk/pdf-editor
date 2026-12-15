@@ -1,6 +1,7 @@
 // The paper and the rail share one reader and the same displayed revision.
 // Reuse the paper canvas when possible; only offscreen thumbnails need rendering.
 import { memo,useCallback,useEffect,useLayoutEffect,useMemo,useRef,useState } from "react";
+import { observeColumn } from "../view/column";
 import type { ShownDocument } from "../view/PdfView";
 
 const WIDTH=104;
@@ -20,20 +21,7 @@ export const PageRail=memo(function PageRail({doc,current,onGo,busy=false}:RailP
   const pages=doc?.pages??EMPTY;
   const [near,setNear]=useState(new Set<number>());
   const [focus,setFocus]=useState<number|null>(null);
-  useEffect(()=>{
-    const el=rail.current!;
-    const visible=new Set<number>();
-    const io=new IntersectionObserver(entries=>{
-      for(const e of entries){
-        const n=Number((e.target as HTMLElement).dataset.paperNumber);
-        if(e.isIntersecting&&e.intersectionRect.height>0&&e.intersectionRect.width>0)visible.add(n);
-        else visible.delete(n);
-      }
-      setNear(new Set(visible));
-    },{root:el,rootMargin:"150px 0px"});
-    for(const item of el.children)io.observe(item);
-    return ()=>io.disconnect();
-  },[pages.length]);
+  useLayoutEffect(()=>observeColumn(rail.current!,true,setNear),[pages]);
   useLayoutEffect(()=>{
     if(focus!==null)return;
     const el=rail.current!,item=el.children[current];
@@ -41,6 +29,27 @@ export const PageRail=memo(function PageRail({doc,current,onGo,busy=false}:RailP
     const a=el.getBoundingClientRect(),b=item.getBoundingClientRect();
     el.scrollTop+=Math.min(0,b.top-a.top-6)+Math.max(0,b.bottom-a.bottom+6);
   },[current,focus]);
+
+  // React owns the permanent buttons; only the visible previews own a
+  // canvas. Never leave a previous revision behind a new page number.
+  const shown=doc?.revision??null;
+  const previews=useMemo(()=>new Map<number,HTMLCanvasElement>(),[pages,shown]);
+  useLayoutEffect(()=>()=>{
+    for(const canvas of previews.values())canvas.remove();
+    previews.clear();
+  },[previews]);
+  useLayoutEffect(()=>{
+    const el=rail.current!;
+    for(const [n,canvas] of previews)if(!near.has(n)){canvas.remove();previews.delete(n);}
+    if(shown!==null)for(const n of near){
+      if(previews.has(n))continue;
+      const slot=el.children[n]?.querySelector(".page-rail-preview");
+      if(!slot)continue;
+      const canvas=document.createElement("canvas");
+      canvas.setAttribute("aria-hidden","true");
+      slot.append(canvas);previews.set(n,canvas);
+    }
+  },[previews,near,shown]);
 
   useEffect(()=>{
     const el=rail.current;
@@ -108,10 +117,9 @@ export const PageRail=memo(function PageRail({doc,current,onGo,busy=false}:RailP
     setFocus(n);
     (rail.current?.children[n] as HTMLElement|undefined)?.focus();
   },[]);
-  const shown=doc?.revision??null;
   const buttons=useMemo(()=>pages.map((p,i)=><PageButton key={i} index={i} count={pages.length} width={p.width} height={p.height}
-    current={i===current} tabbable={i===(focus??current)} revision={near.has(i)?shown:null}
-    onGo={onGo} focusAt={focusAt}/>),[pages,current,focus,near,shown,onGo,focusAt]);
+    current={i===current} tabbable={i===(focus??current)}
+    onGo={onGo} focusAt={focusAt}/>),[pages,current,focus,onGo,focusAt]);
   return <nav className="page-rail" ref={rail} aria-label="ページ一覧"
     onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget))setFocus(null);}}>
     {buttons}
@@ -120,9 +128,9 @@ export const PageRail=memo(function PageRail({doc,current,onGo,busy=false}:RailP
 
 // Moving between pages changes the current button and its predecessor.
 // A thumbnail belongs to one displayed revision, including when revisiting it.
-const PageButton=memo(function PageButton({index:i,count,width,height,current,tabbable,revision,onGo,focusAt}:{
+const PageButton=memo(function PageButton({index:i,count,width,height,current,tabbable,onGo,focusAt}:{
   index:number;count:number;width:number;height:number;current:boolean;tabbable:boolean;
-  revision:number|null;onGo:RailProps["onGo"];focusAt:(n:number)=>void;
+  onGo:RailProps["onGo"];focusAt:(n:number)=>void;
 }){
   return <button type="button" data-paper-number={i} data-thumb={i+1}
     aria-current={current?"page":undefined} aria-label={`${i+1} ページへ移る`} tabIndex={tabbable?0:-1}
@@ -133,9 +141,7 @@ const PageButton=memo(function PageButton({index:i,count,width,height,current,ta
       e.preventDefault();
       focusAt(Math.max(0,Math.min(count-1,next)));
     }}>
-    <span className="page-rail-preview" style={{width:Math.min(WIDTH,130*width/height),aspectRatio:String(width/height)}}>
-      {revision!==null&&<canvas key={revision} aria-hidden="true"/>}
-    </span>
+    <span className="page-rail-preview" style={{width:Math.min(WIDTH,130*width/height),aspectRatio:String(width/height)}}/>
     <span aria-hidden="true">{i+1}</span>
   </button>;
 });
