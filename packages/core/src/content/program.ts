@@ -2,13 +2,15 @@
 // 編集器が同じ内容を抽出・図形の追跡・書き戻しで読むので、直近の1ページ分だけ、
 // バイトを照らし合わせて字句解析を共有する。命令の実行や資源の解決は別。
 import { isWhitespace } from "../lexer";
-import { parseContent, type ContentOp } from "./parse";
+import { appendContent, parseContent, type ContentOp } from "./parse";
 
 interface Program {
   readonly bytes: Uint8Array;
   readonly ops: ContentOp[];
-  /** 先頭から、状態を持たない数値だけの命令。BI は EI の判定に後続のバイトも使うので含めない。 */
+  /** 先頭から、後続のバイトを参照しない命令。BI は EI の判定に後続のバイトも使うので含めない。 */
   readonly prefix: number;
+  /** 最後のインライン画像より後ろ。画像データに前の版のバイト列を抱え込まない。 */
+  readonly suffix: number;
 }
 
 const programs = new WeakMap<object, Program | null>();
@@ -42,24 +44,36 @@ export function pageProgram(owner: object, data: Uint8Array): ContentOp[] {
   }
   // インライン画像のデータも参照するので、解析するのは所有している写し。
   const bytes = new Uint8Array(data);
-  const tail = parseContent(bytes.subarray(offset));
-  if (!previous || !count) {
-    remember(owner, bytes, tail, 0);
-    return tail;
+  const ops = previous && count ? previous.ops.slice(0, count) : [];
+  if (previous && previous.ops.length - count > 8) {
+    // 末尾が同じバイト列でも、その初めが文字列内、配列内、コメント内などかもしれない。
+    // 変更部分を必ず読み、両方が命令を読み終わった位置を見つけて初めて、そこから先を渡せる。
+    const old = previous.ops;
+    const delta = bytes.length - previous.bytes.length;
+    let start = bytes.length;
+    while (start > offset && start - delta > offset && bytes[start - 1] === previous.bytes[start - delta - 1]) start--;
+    let k = Math.max(count, previous.suffix - 1);
+    appendContent(bytes, offset, ops, (at) => {
+      if (at < start) return false;
+      while (k < old.length && old[k]!.end + delta < at) k++;
+      if (k >= old.length || old[k]!.end + delta !== at) return false;
+      // 同じ位置でも後続の命令オブジェクトは作り直す。同一性は先頭からの一致の証拠にしている。
+      for (k++; k < old.length; k++) {
+        const op = old[k]!;
+        ops.push({ operator: op.operator, operands: op.operands, start: op.start + delta, end: op.end + delta });
+      }
+      return true;
+    });
+  } else appendContent(bytes, offset, ops);
+  if (ops.length > 65_536) programs.set(owner, null);
+  else {
+    let prefix = count;
+    while (prefix < ops.length && ops[prefix]!.operator !== "BI") prefix++;
+    let suffix = prefix < ops.length ? ops.length : 0;
+    while (suffix && ops[suffix - 1]!.operator !== "BI") suffix--;
+    programs.set(owner, { bytes, ops, prefix, suffix });
   }
-  const ops = previous.ops.slice(0, count);
-  for (const op of tail) ops.push({ ...op, start: offset + op.start, end: offset + op.end });
-  remember(owner, bytes, ops, count);
   return ops;
-}
-
-function remember(owner: object, bytes: Uint8Array, ops: ContentOp[], prefix: number): void {
-  if (ops.length > 65_536) {
-    programs.set(owner, null);
-    return;
-  }
-  while (prefix < ops.length && ops[prefix]!.operator !== "BI" && ops[prefix]!.operands.every((x) => typeof x === "number")) prefix++;
-  programs.set(owner, { bytes, ops, prefix });
 }
 
 export function tracked(owner: object): boolean {

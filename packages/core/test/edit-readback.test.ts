@@ -31,6 +31,35 @@ describe("編集のたびに実際の命令を読む", () => {
     }
   });
 
+  it("末尾が揃っても文字列・画像の中なら命令扱いしない。後ろの命令は今回の位置で読む", () => {
+    const reader = editingReader({});
+    const end = "1 2 Td /F1 12 Tf (end) Tj ET\n".repeat(4);
+    for (const part of ["BT (abc) Tj", "BT (abc", "BT %", "BT () Tj", "BI /W 1 /H 1 ID ! EI Q", "BI /W 1 /H 1 ID ", "Q"]) {
+      const bytes = enc(part + " " + end);
+      expect(pageProgram(reader, bytes)).toStrictEqual(parseContent(bytes));
+    }
+    // 字句解析が再び揃う前の区間だけ変わった。末尾の命令の同一性を、先頭からの一致の根拠にしない。
+    const first = pageProgram(reader, enc("Q " + end));
+    const next = pageProgram(reader, enc("q " + end));
+    expect(next.at(-1)).not.toBe(first.at(-1));
+    expect(next.at(-1)!.operands).toBe(first.at(-1)!.operands);
+  });
+
+  it("描く命令の増減をまたいでも、同じ後続の字は同じ位置を使い、出所は更新する", () => {
+    const doc = PdfDocument.load(build(words + "\n" + tail));
+    const page = doc.getPages()[0]!.dict;
+    const reader = editingReader(new TextExtractor(doc));
+    let old = reader.page(page);
+    for (const part of ["(e) Tj (f) Tj", "(e) Tj", ""]) {
+      doc.setObject(new PdfRef(4, 0), new PdfStream(new PdfDict(), enc(words.replace(" ET", " " + part + " ET") + "\n" + tail), 0));
+      const now = reader.page(page);
+      expect(values(now)).toStrictEqual(values(new TextExtractor(doc).page(page)));
+      expect(now.chars.at(-1)!.matrix).toBe(old.chars.at(-1)!.matrix);
+      expect(now.chars.at(-1)!.source.op).not.toBe(old.chars.at(-1)!.source.op);
+      old = now;
+    }
+  });
+
   it("位置・間隔・文字列の境界が変わる版と、描画状態だけ変わる版の両方を最初から読んだ結果に合わせる", () => {
     const doc = PdfDocument.load(build(""));
     const page = doc.getPages()[0]!.dict;

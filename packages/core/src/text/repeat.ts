@@ -41,6 +41,7 @@ function drawingEnd(ops: readonly ContentOp[]): number {
 
 export class Repetition {
   private readonly before: Sample | undefined;
+  private shift = 0;
   private readonly current: Sample = { shows: [], chars: [] };
   readonly drawingEnd: number;
 
@@ -67,14 +68,33 @@ export class Repetition {
     const index = this.current.shows.length;
     this.current.shows.push({ run, items });
     if (!before) return null;
-    const old = before.shows[index];
-    if (!old) return null;
+    // 一つの文字列が複数に割れたり消えたりしても、次の命令で再び対応を取る。
+    // 対応は計算を試す順序だけに使い、毎回同じ条件を全て照らし合わせる。
+    const near = index + this.shift;
+    const a = before.shows[near];
+    if (a && this.same(a, run, items)) return { run: a.run, chars: before.chars };
+    for (let step = 1; step <= 3; step++) {
+      const left = before.shows[near - step];
+      if (left && this.same(left, run, items)) {
+        this.shift -= step;
+        return { run: left.run, chars: before.chars };
+      }
+      const right = before.shows[near + step];
+      if (right && this.same(right, run, items)) {
+        this.shift += step;
+        return { run: right.run, chars: before.chars };
+      }
+    }
+    return null;
+  }
+
+  private same(old: Shown, run: TextRun, items: ShowItems): boolean {
     const r = old.run;
     if (r.font !== run.font || !Object.is(r.fontSize, run.fontSize) || !Object.is(r.charSpacing, run.charSpacing) ||
         !Object.is(r.wordSpacing, run.wordSpacing) || !Object.is(r.hScale, run.hScale) || !Object.is(r.rise, run.rise) ||
-        !Object.is(r.start[0], run.start[0]) || !Object.is(r.start[1], run.start[1])) return null;
-    for (let i = 0; i < 6; i++) if (!Object.is(r.matrix[i], run.matrix[i])) return null;
-    return sameItems(old.items, items) ? { run: r, chars: before.chars } : null;
+        !Object.is(r.start[0], run.start[0]) || !Object.is(r.start[1], run.start[1])) return false;
+    for (let i = 0; i < 6; i++) if (!Object.is(r.matrix[i], run.matrix[i])) return false;
+    return sameItems(old.items, items);
   }
 
   finish(chars: readonly TextChar[]): void {
