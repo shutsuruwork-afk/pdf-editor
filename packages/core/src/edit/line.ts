@@ -577,14 +577,13 @@ export function runLeads<T>(items: readonly T[], letter: (x: T) => boolean, know
     const found: number[] = [];
     for (let k = i; k < j; k++) if (known(items[k]!) !== undefined) found.push(k);
     if (found.length > 0) {
+      // 隣り合う2字 [k-1,k] に最も近い手本。区間が右に進めば、最も近い手本も右へしか進まない。
+      // 手本の番号は整数なので、区間への距離の順は、中点 k-1/2 への距離の順と同じ。次の手本の方が近いのは、
+      // 二つの手本の中点が区間の中点より厳密に左のときだけ。等距離で先に見つけた手本を変えない。
+      let best = 0;
       for (let k = i + 1; k < j; k++) {
-        let best = found[0]!;
-        let distance = Infinity;
-        for (const q of found) {
-          const d = q <= k - 1 ? k - 1 - q : q - k;
-          if (d < distance) [best, distance] = [q, d];
-        }
-        out.set(items[k]!, known(items[best]!)!);
+        while (best + 1 < found.length && found[best]! + found[best + 1]! < 2 * k - 1) best++;
+        out.set(items[k]!, known(items[found[best]!]!)!);
       }
     }
     i = j;
