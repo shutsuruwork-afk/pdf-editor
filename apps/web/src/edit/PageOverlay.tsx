@@ -9,13 +9,11 @@ import { drawEcho, paintEcho, warmColors } from "./echo";
 import { timed } from "../perf";
 import { PageView, type SessionClient } from "./client";
 import { ordered } from "./lines";
+import { paperPress } from "./paper-press";
 import type { Snapshot } from "./session";
 
 /** 行の枠から、これだけ離れたところまでを行の上とみなす（CSS px） */
 const REACH = 5;
-/** 続けて押したとみなす間隔（ms）と距離（CSS px） */
-const MULTI_CLICK_MS = 450;
-const MULTI_CLICK_DISTANCE = 5;
 /** 手の空いたときに先に読む仕事の、1回の長さ（ms）。速い機械の値：遅い機械では数倍になっても1こま（16ms）に収まる */
 const WARM_SLICE = 4;
 
@@ -64,7 +62,6 @@ export function PageOverlay({ session, page, geometry }: Props) {
   const [hover, setHover] = useState<{ line: number; locked: boolean } | null>(null);
   const [composing, setComposing] = useState(false);
   const [focused, setFocused] = useState(false);
-  const clicks = useRef({ time: 0, x: 0, y: 0, count: 0 });
   const dragging = useRef(false);
 
   const [a, b, c, d, e, f] = geometry.toView;
@@ -196,21 +193,24 @@ export function PageOverlay({ session, page, geometry }: Props) {
 
   const hovered = hover && !dragging.current ? (editor?.lines[hover.line] ?? null) : null;
 
-  function onPointerDown(ev: React.PointerEvent) {
+  function onPointerDown(ev: React.PointerEvent<HTMLDivElement>) {
     if (ev.button !== 0) return;
-    const now = ev.timeStamp;
-    const k = clicks.current;
-    const again = now - k.time < MULTI_CLICK_MS && Math.hypot(ev.clientX - k.x, ev.clientY - k.y) < MULTI_CLICK_DISTANCE;
-    clicks.current = { time: now, x: ev.clientX, y: ev.clientY, count: again ? k.count + 1 : 1 };
-    const count = clicks.current.count;
+    const start = ev.nativeEvent;
+    paperPress(ev.currentTarget, start, session, page, (drag, count) => press(start, drag, count));
+  }
+
+  function press(ev: PointerEvent, drag: PointerEvent | null, count: number) {
     const selects = session.press(page, pointOf(ev), REACH / unit, ev.shiftKey ? "extend" : count === 2 ? "word" : count >= 3 ? "paragraph" : "caret");
-    if (selects) {
+    if (ev.pointerType === "touch") {
+      if (selects && count === 1 && drag) session.drag(page, pointOf(drag));
+    } else if (selects) {
       dragging.current = count === 1;
       root.current!.setPointerCapture(ev.pointerId);
     }
   }
 
   function onPointerMove(ev: React.PointerEvent) {
+    if (ev.pointerType === "touch") return;
     const point = pointOf(ev);
     if (dragging.current) return session.drag(page, point);
     const at = session.hit(page, point, REACH / unit);
@@ -218,6 +218,7 @@ export function PageOverlay({ session, page, geometry }: Props) {
   }
 
   function onPointerUp(ev: React.PointerEvent) {
+    if (ev.pointerType === "touch") return;
     dragging.current = false;
     if (root.current!.hasPointerCapture(ev.pointerId)) root.current!.releasePointerCapture(ev.pointerId);
   }
