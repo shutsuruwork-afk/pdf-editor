@@ -1,6 +1,6 @@
 import { checkDocument } from "../add/permissions";
 import { CannotAdd } from "../add/primitives";
-import { PdfDocument, type ChangeMark, type PageEntry } from "../document";
+import { PdfDocument, type ChangeMark } from "../document";
 import { DocumentEditor } from "../edit/editor";
 import { embeddingPermission, forbidsEditing } from "../font/license";
 import { loadPredefined, predefinedResources } from "../font/predefined";
@@ -98,40 +98,18 @@ export function checkShared(doc:PdfDocument,requested:ReadonlySet<number>,prior?
   ok(!doc.recovered,"damaged");
 }
 
-// Looking up a single page by walking the whole tree, once per page, made
-// a document search quadratic. Share only the ordered list, never the result
-// of a drawing check. A detached preview can also change the PDF independently
-// of editor.revision: compare the actual object bindings, not the edit count.
-const drawingTree=new WeakMap<PdfDocument,{mark:ChangeMark|null,pages:PageEntry[]}>();
-function drawingPages(doc:PdfDocument) {
-  const mark=doc.hasChanges ? doc.changeMark() : null;
-  const known=drawingTree.get(doc);
-  if(known) {
-    const prior=known.mark;
-    if(!mark && !prior)return known.pages;
-    if(mark && prior && mark.next===prior.next && mark.changes.size===prior.changes.size) {
-      let same=true;
-      for(const [id,value] of mark.changes) if(prior.changes.get(id)!==value){same=false;break;}
-      if(same)return known.pages;
-    }
-  }
-  const pages=doc.getPages();
-  drawingTree.set(doc,{mark,pages});
-  return pages;
-}
-
 // Reject impossible mesh records before a preview asks a graphics library
 // to read them (§8.7.4.5–8). With zero bits a record would not advance.
 // Traverse only the page's resources and appearance streams, including those
 // inherited through the page tree. A refusal cannot opt into a weaker proof.
 export function checkDrawing(editor:DocumentEditor,n:number):void {
   const {doc}=editor;
-  const page=drawingPages(doc)[n-1]!;
+  const page=doc.getPageDictionary(n-1)!;
   const [l,b,r,t]=editor.page(n-1).bounds;
-  const raw=doc.resolve(page.dict.get("UserUnit"));
+  const raw=doc.resolve(page.get("UserUnit"));
   const unit=raw===undefined || raw===null ? 1 : raw;
   ok(typeof unit==="number" && unit>0 && (r-l)*(t-b)*unit*unit<=96_000_000,"limit");
-  const stack=[inherited(doc,page.dict,"Resources"),page.dict.get("Annots")];
+  const stack=[inherited(doc,page,"Resources"),page.get("Annots")];
   const seen=new Set<PdfObject>();
   let budget=1_000_000;
   while(stack.length) {

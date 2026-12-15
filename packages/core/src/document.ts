@@ -67,6 +67,8 @@ export class PdfDocument {
   private readonly streamOwner = new WeakMap<PdfStream, [number, number]>();
 
   private readonly cache = new Map<number, PdfObject>();
+  /** 現在のページ木から得た順序。辞書の値も含むので、間接参照の置換・追加・復元で捨てる。 */
+  private pageDictionaries: { root: PdfObject | undefined; recovered: boolean; pages: readonly PdfDict[] } | undefined;
   /** 編集で作ったストリームの、展開したデータ（setDecoded） */
   private readonly decoded = new WeakMap<PdfStream, Uint8Array>();
   /**
@@ -134,6 +136,7 @@ export class PdfDocument {
   // --- 暗号化 ---------------------------------------------------------------
 
   private setupSecurity(): void {
+    this.pageDictionaries = undefined;
     this.security = null;
     this.needsPassword = false;
     this.securityError = null;
@@ -464,6 +467,7 @@ export class PdfDocument {
 
   /** xref を使わず、ファイル全体から「n g obj」と trailer を探して組み立て直す。 */
   private recover(): void {
+    this.pageDictionaries = undefined;
     this.recovered = true;
     this.nextNumber = 0; // 番号の割り当ては、見つけ直したオブジェクトも見て決め直す
     this.entries.clear();
@@ -543,6 +547,7 @@ export class PdfDocument {
     if (this.encryptionObjects.has(ref.num)) throw new PdfError("the encryption dictionary cannot be changed");
     const gen = this.currentGeneration(ref.num);
     if (gen === null || gen !== ref.gen) throw new PdfError(`object ${ref.num} ${ref.gen} does not exist`);
+    this.pageDictionaries = undefined;
     this.changes.set(ref.num, { gen, value });
   }
 
@@ -557,15 +562,23 @@ export class PdfDocument {
 
   /** 変更の記録を、印 mark の時に戻す */
   restoreChanges(mark: ChangeMark): void {
-    this.changes.clear();
-    for (const [num, change] of mark.changes) this.changes.set(num, change);
-    this.nextNumber = mark.next;
+    this.pageDictionaries = undefined;
+    try {
+      this.changes.clear();
+      for (const [num, change] of mark.changes) this.changes.set(num, change);
+      this.nextNumber = mark.next;
+    } finally {
+      // 呼び出し側の変更記録をたどっている途中で読んだ並びは、次の読み取りに使わない。
+      this.pageDictionaries = undefined;
+    }
   }
 
   /** 新しい間接オブジェクトを作り、その参照を返す。 */
   createObject(value: PdfObject): PdfRef {
     if (this.nextNumber === 0) this.nextNumber = this.firstUnusedNumber();
     const num = this.nextNumber++;
+    // 欠けていた間接参照が、今作った値を指すこともある。
+    this.pageDictionaries = undefined;
     this.changes.set(num, { gen: 0, value });
     return new PdfRef(num, 0);
   }
@@ -866,6 +879,17 @@ export class PdfDocument {
   }
 
   // --- ページ ---------------------------------------------------------------
+
+  /** 現在のページ番号（0 始まり）の辞書。読むだけ。検査の結果や編集者の版は覚えない。 */
+  getPageDictionary(index: number): PdfDict | undefined {
+    const root = this.trailer.get("Root"), recovered = this.recovered;
+    const known = this.pageDictionaries;
+    if (known && known.root === root && known.recovered === recovered) return known.pages[index];
+    const pages = this.getPages().map(({ dict }) => dict);
+    // 木を辿る途中で xref が復元された結果は残さない。復元済みの順序を読んでも、各ページの検査は省かない。
+    if (this.recovered === recovered) this.pageDictionaries = { root, recovered, pages };
+    return pages[index];
+  }
 
   /** ページ木を順に辿ってページを並べる（§7.7.3）。循環や壊れた節は飛ばす。 */
   getPages(): PageEntry[] {
