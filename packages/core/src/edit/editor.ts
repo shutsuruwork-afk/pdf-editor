@@ -1832,8 +1832,6 @@ export class PageEditor {
     const [pa, pb] = [this.paragraphOf(first), this.paragraphOf(last)];
     const touched: EditableLine[] = [];
     for (let p = Math.min(pa, pb); p <= Math.max(pa, pb); p++) for (const i of this.paragraphs[p]!) touched.push(this.lines[i]!);
-    const edited = new Set<number>();
-    for (const l of touched) for (const e of l.elements) if (e.kind === "cell") for (const i of e.chars) edited.add(i);
     const stale = (k: LineKey) => touched.some((l) => matches(l, k));
     // 後ろへ送った行：覚えた組みの行の高さと、覚えた読み替えの行の場所を、送った分だけ動かす
     const normal = this.lines[first]!.normal;
@@ -1890,6 +1888,14 @@ export class PageEditor {
       const stalled = waits && !flow ? this.stalledAfter(plan, rows, moved, Math.max(pa, pb)) : undefined;
       if (waits) fresh[fresh.length - 1] = { ...fresh[fresh.length - 1]!, waits: true, ...(stalled ? { stalled } : {}) };
     }
+    const pins = current.pins.filter((p) => !(stale(p.a) && stale(p.b))).map((p) => (sent.length > 0 ? { ...p, a: rekey(p.a), b: rekey(p.b) } : p));
+    // 前の組みがなく、または唯一の組みを今回の行で置き換えると分かれば、引き継ぐ字はない。
+    // 最初の字だけで証明できないときは、従来どおり重ね書きも含めて照らす。
+    const key = remembered[0]?.rows[0]?.[0];
+    if (remembered.length === 0 || (remembered.length === 1 && key !== undefined &&
+        touched.some((l) => l.elements.some((e) => e.kind === "cell" && e.chars.includes(key))))) return { pins, composed: fresh };
+    const edited = new Set<number>();
+    for (const l of touched) for (const e of l.elements) if (e.kind === "cell") for (const i of e.chars) edited.add(i);
     // 編集した範囲の最初の段落の前・最後の段落の後ろに続いていた、覚えた段落（編集していないもの）
     const gone = (c: Composed) => c.rows.some((row) => row.some((i) => edited.has(i)));
     const taken = new Set<number>();
@@ -1904,7 +1910,7 @@ export class PageEditor {
     const rest = carried(remembered.map((c, g) => (taken.has(g) ? null : c)), edited, moved, false, true, grown);
     const joined = [...carried(head.map((g) => remembered[g]!), edited, moved, true, true, grown), ...fresh, ...carried(tail.map((g) => remembered[g]!), edited, moved, true, true, grown)];
     return {
-      pins: current.pins.filter((p) => !(stale(p.a) && stale(p.b))).map((p) => (sent.length > 0 ? { ...p, a: rekey(p.a), b: rekey(p.b) } : p)),
+      pins,
       composed: [...rest, ...joined.map((c, i) => (i === 0 ? { ...c, follows: false } : { ...c, follows: true }))],
     };
   }
@@ -1927,7 +1933,9 @@ export class PageEditor {
     const stored = g === undefined ? undefined : this.editor.reading(this.index).composed[g]?.[which];
     if (!stored) return undefined;
     const next = renumberFlow(stored, (c) => (moved ? (moved[c] ?? -1) : c));
-    return { ...next, own: [...new Set([...next.own, ...rows.flat()])] };
+    const own = new Set(next.own);
+    for (const row of rows) for (const c of row) own.add(c);
+    return { ...next, own: [...own] };
   }
 
   /** この編集で読んだ流れ m を、覚える形にする：行は、その行の字（書き戻した後の番号）で持つ。rows は、組んだ行の字 */

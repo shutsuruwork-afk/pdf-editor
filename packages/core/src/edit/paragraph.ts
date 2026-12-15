@@ -743,6 +743,8 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
   const askew = (v: Vector) => v[0] * d[0] + v[1] * d[1] <= 0 || Math.abs(v[0] * d[1] - v[1] * d[0]) > 2e-4;
   if (group.some((g) => askew(g.line.direction))) return failed("direction");
   const executions = new Set<number>();
+  // 直す行から命令を読む順は、後で書き戻す順と同じ。実行を確かめるついでに集める。
+  const runs = new Set<TextRun>();
   // 切り抜きは、字を動かすところまで進めないと分からない。行列を逆にできない場合も通常の経路に残す。
   let measure = options.measure === true && options.flow === false && options.decor === false;
   let previousRun: TextRun | undefined;
@@ -750,6 +752,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     const run = chars[i]!.run;
     if (run === previousRun) continue;
     previousRun = run;
+    runs.add(run);
     executions.add(run.execution);
     if (measure) {
       const m = run.matrix;
@@ -927,25 +930,32 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
       // 元の場所（anchors）はこれまでどおりセルの先頭の字からだけ読む。
       const end = base[gi0 + lines.length - 1]! + lines[lines.length - 1]!.line.elements.length;
       if (memo.prefer.length || memo.origins?.length || memo.anchors?.length) {
-        const cellAt = new Map<number, number>();
+        // 段落がページに占める割合が大きいときだけ、字の番号を直接引く。0 は未登録。
+        // 小さな段落をいくつも直しても、段落ごとにページの大きさを掛けない。
+        const packed = 4 * (end - base[gi0]!) >= chars.length ? new Int32Array(chars.length) : null;
+        const sparse = new Map<number, number>();
+        const cellAt = (c: number) => packed ? (packed[c] ? packed[c]! - 1 : undefined) : sparse.get(c);
         for (let i = base[gi0]!; i < end; i++) {
           const x = stream[i]!;
-          if (x.kind === "old" && x.e.kind === "cell") {
-            for (const c of x.e.chars) if (!cellAt.has(c)) cellAt.set(c, i);
+          if (x.kind !== "old" || x.e.kind !== "cell") continue;
+          for (const c of x.e.chars) {
+            if (packed) {
+              if (packed[c] === 0) packed[c] = i + 1;
+            } else if (!sparse.has(c)) sparse.set(c, i);
           }
         }
         for (const c of memo.prefer) {
-          let at = cellAt.get(c);
+          let at = cellAt(c);
           if (at === undefined) continue;
           while (stream[at + 1] && isGap(stream[at + 1]!)) at++;
           preferred.add(stream[at]!);
         }
         for (const [c, b] of memo.origins ?? []) {
-          const at = cellAt.get(c);
+          const at = cellAt(c);
           if (at !== undefined) originsByItem[at] = b;
         }
         for (const a of memo.anchors ?? []) {
-          const at = cellAt.get(a[0]);
+          const at = cellAt(a[0]);
           if (at === undefined) continue;
           const x = stream[at]!;
           if (x.kind === "old" && x.e.kind === "cell" && x.e.chars[0] === a[0]) anchorsByItem[at] = [a[1], a[2], a[3], a[4]];
@@ -1241,8 +1251,10 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
 
   // 組む
   const rows: Row[] = [];
-  /** 要素 → 置いた行 */
-  const rowOf = new Map<Item, Row>();
+  // 元の要素は stream で一意なので、同じ番号で置き先を引く。追加分だけを別に持つ。
+  const oldRows: Row[] = [];
+  const freshRows = new Map<Item, Row>();
+  const rowOf = (x: Item): Row | undefined => x.kind === "old" ? oldRows[base[x.line]! + x.k] : freshRows.get(x);
   let previous = shapes[0]!;
   let used = 0;
   const composedShapes: ParagraphShape[] = [];
@@ -1264,7 +1276,10 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
       const room = available(slot, first, shape);
       const row = compose(placed, slot, first, final, room, shape, ctx, q, b < units.length && (units[b - 1]!.forced || (ctx.justify && units[b - 1]!.preferred)));
       rows.push(row);
-      for (const item of placed) rowOf.set(item, row);
+      for (const item of placed) {
+        if (item.kind === "old") oldRows[base[item.line]! + item.k] = row;
+        else freshRows.set(item, row);
+      }
     };
     if (units.length === 0) return emit(0, 0, true);
     for (let u = 0; u < units.length; ) {
@@ -1441,7 +1456,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     const before = next[caretAt - 1];
     const after = next[caretAt];
     const at = (item: Item, end: boolean): { point: Vector; line: number; index: number } | null => {
-      const row = rowOf.get(item);
+      const row = rowOf(item);
       const s = row?.at.get(item);
       if (!row || s === undefined) return null;
       const k = row.items.indexOf(item);
@@ -1835,7 +1850,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
   const gone = new Set<number>();
   for (const item of stream) {
     if (item.kind !== "old" || item.e.kind !== "cell") continue;
-    const row = rowOf.get(item);
+    const row = rowOf(item);
     if (!row) {
       for (const i of item.e.chars) gone.add(i);
       continue;
@@ -1911,8 +1926,6 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
       });
     }
   }
-  const runs = new Set<TextRun>();
-  for (const item of stream) if (item.kind === "old" && item.e.kind === "cell") for (const i of item.e.chars) runs.add(chars[i]!.run);
   for (const i of carry.keys()) runs.add(chars[i]!.run);
   const patches = new Map<TextRun, PlacedGlyph[]>();
   const placedOld = new Map<number, PlacedGlyph>();
@@ -1957,19 +1970,20 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
   if (clipped) return failed("clip");
 
   // 組んだ行（字のある行と、空の段落の行）
-  const composed: ComposedLine[] = rows.map((r) => ({
-    direction: d,
-    baseline: r.slot.baseline,
-    start: r.start,
-    end: r.end,
-    paragraph: r.paragraph,
-    added: unsettled(r),
-    empty: !r.items.some(isInk),
-    chosen: r.chosen,
-    stretch: r.stretch,
-    chars: r.items.flatMap((x) => (x.kind === "old" && x.e.kind === "cell" ? x.e.chars : [])),
-    placed: r.items.flatMap((x) => (x.kind === "new" ? (placedAll.get(x) ?? []) : [])),
-  }));
+  const composed: ComposedLine[] = rows.map((r) => {
+    const old: number[] = [];
+    const placed: PlacedGlyph[] = [];
+    let empty = true;
+    for (const x of r.items) {
+      if (empty && isInk(x)) empty = false;
+      if (x.kind === "old" && x.e.kind === "cell") for (const c of x.e.chars) old.push(c);
+      if (x.kind === "new") for (const g of placedAll.get(x) ?? []) placed.push(g);
+    }
+    return {
+      direction: d, baseline: r.slot.baseline, start: r.start, end: r.end, paragraph: r.paragraph,
+      added: unsettled(r), empty, chosen: r.chosen, stretch: r.stretch, chars: old, placed,
+    };
+  });
   // 終わりに続く空の段落
   let open = 0;
   while (open < rows.length && rows[rows.length - 1 - open]!.items.length === 0) open++;
@@ -2027,6 +2041,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
   // 行の中にある、組みが選んだ切れ目（今の編集で溶けたものと、前から覚えているもの）：すぐ前の字で覚える。
   // 行の終わりに来たものは、行の切れ目が持つ（chosen）
   const prefer = composedShapes.map((_, q) => {
+    if (dissolved.size === 0 && preferred.size === 0) return [];
     const cells = new Set<Cell>();
     for (const row of rows) {
       if (row.paragraph !== q) continue;
