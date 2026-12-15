@@ -353,6 +353,10 @@ scope.onmessage = (event: MessageEvent<ToWorker>) => {
       return;
     }
     case "render": {
+      if (m.forSave) {
+        if (!session) return fail(m.id, new Error("まだ編集の準備ができていません。"));
+        if (session.busy || calls.length) return reply(m.id, { waitingForInput: true });
+      }
       try {
         const data = rewrite();
         reply(m.id, { data, revision: session?.getSnapshot().revision ?? 0 }, [data.buffer]);

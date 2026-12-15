@@ -329,12 +329,19 @@ function Workspace({ worker, info, password, name, source, rerouted, onDirty, on
   const handle = useRef<Source>(target.handle);
   const saveName = target.name;
   const [saving, setSaving] = useState(false);
+  const [waitingSave, setWaitingSave] = useState(false);
   const save = useCallback(
     async (choose = false) => {
       if (!session) return;
       setSaving(true);
+      setWaitingSave(false);
       try {
-        const written = await worker.render();
+        const written = await worker.renderForSave();
+        if ("waitingForInput" in written) {
+          setWaitingSave(true);
+          return;
+        }
+        setWaitingSave(false);
         // 署名のある文書を直したら、署名した元のファイルには上書きしない（最初の保存は別名）
         const to = signedSaveTarget(saveName, handle.current, source, !!session.getSnapshot().signature);
         const result = await saveFile(written.data, to.name, to.handle, choose);
@@ -461,7 +468,12 @@ function Workspace({ worker, info, password, name, source, rerouted, onDirty, on
             <button type="button" className="quiet" onMouseDown={keepFocus} onClick={() => session.declineSignature()}>やめる</button>
           </div>
         )}
-        {notice && (
+        {waitingSave ? (
+          <p className="notice" role="status">
+            入力の処理中だったため、まだ保存していません。入力を確認して、もう一度保存してください。
+            {notice && ` ${notice.text}`}
+          </p>
+        ) : notice && (
           <p className={notice.tone === "info" ? "notice info" : "notice"} role="status">
             {notice.text}
           </p>

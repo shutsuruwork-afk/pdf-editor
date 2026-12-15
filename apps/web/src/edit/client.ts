@@ -5,7 +5,7 @@ import { linePoint, locateLine, nearestStop, neighbourLine, paragraphIndex, text
 import { ordered } from "./lines";
 import { navDrag, navLine, navMove, navParagraph, navPress, navToEdge, type Nav } from "./navigate";
 import { predictTyping, standIn, type Prediction } from "./predict";
-import type { DocInfo, FromWorker, LocalFontInfo, SentView, SessionCall, ToWorker } from "./protocol";
+import type { DocInfo, FromWorker, LocalFontInfo, SentView, SessionCall, ToWorker, RenderedForSave, RenderedPdf } from "./protocol";
 import type { Snapshot } from "./session";
 
 /**
@@ -146,8 +146,12 @@ export class DocWorker {
   }
 
   /** 描く・保存するバイト列（前の版を残さない書き直し）と、その版 */
-  render(): Promise<{ data: Uint8Array; revision: number }> {
+  render(): Promise<RenderedPdf> {
     return this.ask((id) => ({ type: "render", id }));
+  }
+
+  renderForSave(): Promise<RenderedForSave> {
+    return this.ask((id) => ({ type: "render", id, forSave: true }));
   }
 
   /** 編集を始める */

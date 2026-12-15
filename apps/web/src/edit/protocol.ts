@@ -48,6 +48,14 @@ export type SessionCall =
   | { readonly method: "rendered"; readonly args: [page: number, revision: number] }
   | { readonly method: "unshown"; readonly args: [revision: number] };
 
+export interface RenderedPdf {
+  readonly data: Uint8Array;
+  readonly revision: number;
+}
+
+/** 保存に使う書き出しは、先に届いた入力が処理中なら前の版を返さない。 */
+export type RenderedForSave = RenderedPdf | { readonly waitingForInput: true };
+
 /** 画面 → worker。id のあるものには、同じ id で答える */
 export type ToWorker =
   | { readonly type: "load"; readonly id: number; readonly data: Uint8Array; readonly localFonts: boolean }
@@ -55,7 +63,7 @@ export type ToWorker =
   /** 編集を始める（字を読む表を読み込み、EditSession を作る） */
   | { readonly type: "start"; readonly id: number; readonly similar: boolean }
   /** 描く・保存するバイト列（前の版を残さない書き直し） */
-  | { readonly type: "render"; readonly id: number }
+  | { readonly type: "render"; readonly id: number; readonly forSave?: true }
   /** ページの写しを頼む（full：前の写しとの違いでなく、すべての行を） */
   | { readonly type: "page"; readonly index: number; readonly full?: boolean }
   | { readonly type: "mathCopy"; readonly id: number; readonly revision: number; readonly page: number; readonly range: import("@pdf-editor/core").MathSelection }
