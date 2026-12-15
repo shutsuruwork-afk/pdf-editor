@@ -1,0 +1,59 @@
+import type { Box, TextChar, TextRun } from "../text/extract";
+import { glyphBox } from "./flow";
+import type { RunPatches } from "./patch";
+
+type Pen = readonly [number, number];
+
+// Only the page edge is tested here. The existing paragraph planner accounts
+// for text, image, and annotation collisions and the existing rewrite verifier
+// must still check the final operators. No clipping is inferred from a font's
+// ascent, descent, character spacing, or word spacing.
+function inkBox(run: TextRun, glyph: TextChar["glyph"]) {
+  if (run.font.vertical || /^(?:\s|\p{Cf})+$/u.test(glyph.unicode)) return null;
+  const known = glyphBox(run.font, glyph);
+  if (known !== undefined) return known;
+  // An unembedded standard face has no authoritative outline. Its nominal
+  // writing cell is still available, but may include side bearings.
+  // Use the interior of that cell, not the spacing after the character.
+  if (!run.font.standardGlyphName?.(glyph) || !(glyph.width > 0)) return null;
+  const w = glyph.width / 1000;
+  return [0.12 * w, 0, 0.82 * w, 0.62] as const;
+}
+
+function losses(box: Box, run: TextRun, placement: TextRun, pen: Pen, glyph: TextChar["glyph"]) {
+  const b = inkBox(run, glyph);
+  if (!b) return null;
+  const [a,b0,c,d] = run.matrix;
+  const [pa,pb,pc,pd,pe,pf] = placement.matrix;
+  const x = pa * pen[0] + pc * pen[1] + pe + c * run.rise;
+  const y = pb * pen[0] + pd * pen[1] + pf + d * run.rise;
+  const ax = a * run.fontSize * run.hScale, ay = b0 * run.fontSize * run.hScale;
+  const bx = c * run.fontSize, by = d * run.fontSize;
+  const dx0 = Math.min(b[0] * ax, b[2] * ax) + Math.min(b[1] * bx, b[3] * bx);
+  const dx1 = Math.max(b[0] * ax, b[2] * ax) + Math.max(b[1] * bx, b[3] * bx);
+  const dy0 = Math.min(b[0] * ay, b[2] * ay) + Math.min(b[1] * by, b[3] * by);
+  const dy1 = Math.max(b[0] * ay, b[2] * ay) + Math.max(b[1] * by, b[3] * by);
+  return [box[0] - (x + dx0), box[1] - (y + dy0), x + dx1 - box[2], y + dy1 - box[3]];
+}
+
+/** Does the planned edit push the supported ink farther out of the page? */
+export function crossesPageEdge(box: Box, chars: readonly TextChar[], patches: RunPatches): boolean {
+  for (const [run, glyphs] of patches) for (const placed of glyphs) {
+    if (!placed.edited && !placed.carried) continue;
+    const style = placed.style ?? run;
+    const painted = style.renderMode & 3;
+    const fill = (painted === 0 || painted === 2) && style.fillAlpha > 0;
+    const stroke = (painted === 1 || painted === 2) && style.strokeAlpha > 0;
+    if ((!fill && !stroke) || chars[run.first]?.hidden) continue;
+    const before = placed.source === undefined ? undefined : chars[placed.source];
+    if (before && before.run === style && style === run && before.glyph.code === placed.glyph.code &&
+        before.pen[0] === placed.pen[0] && before.pen[1] === placed.pen[1]) continue;
+    const proposed = losses(box, style, run, placed.pen, placed.glyph);
+    if (!proposed?.some(n => n > 1e-5)) continue;
+    const previous = before ? losses(box, before.run, before.run, before.pen, before.glyph) : null;
+    // A received PDF can already hang punctuation over an edge. Allow the
+    // original glyph to remain, but don't deepen its loss or hide new ink.
+    if (proposed.some((n, i) => n > Math.max(0, previous?.[i] ?? 0) + 1e-5)) return true;
+  }
+  return false;
+}

@@ -30,6 +30,7 @@ import { GlyphSources, familyOf } from "./sources";
 import { extendFont, type FontAddition } from "./supplement";
 import type { PdfFont } from "../font/font";
 import { editableLine, elementText, inferAnchor, lineText, planLineEdit, withGaps, withHeld, type Anchor, type EditableLine, type HeldGap, type LineChange } from "./line";
+import { crossesPageEdge } from "./page-edge";
 import { clipped, flowBelow, glyphBox, graphicMarks, jointShifts, lineMarks, pinnedGraphics, pinnedLines, type FlowOrigin, type FlowProp, type FlowRef, type FlowStop, type PageMarks } from "./flow";
 import { carrierShift, moveGraphics, readGraphics, redrawPath, stretchPath, type PageGraphics } from "./graphics";
 import { attachedDecor, flowMatches, jointHome, jointOf, lacksRoom, offsetOf, pageText, planParagraphEdit, positionAt, textBetween, waitingExtent, widestPlan, type FlowEntry, type WaitingParagraph, type ComposedLine, type Composition, type DecorMemory, type FlowMemory, type MovedBlock, type ParagraphPlan, type PlannedDecor, type Position, type ReflowProblem } from "./paragraph";
@@ -963,6 +964,7 @@ export class PageEditor {
   readonly paragraphs: readonly (readonly number[])[];
   /** ページの範囲（CropBox、なければ MediaBox。ユーザー空間の [x0, y0, x1, y1]） */
   readonly bounds: readonly [number, number, number, number];
+  private physicalBounds?: Box;
   private words: Set<string> | null = null;
   private charLine: Map<number, number> | null = null;
   private fixed: Set<number> | null = null;
@@ -1212,6 +1214,14 @@ export class PageEditor {
     return linePoint(line, s, t);
   }
 
+  /** 表示する範囲には MediaBox の外を含めない。組版推定の既存 bounds は変えない。 */
+  private visiblePage(): Box {
+    if (this.physicalBounds) return this.physicalBounds;
+    const media = pageRectangle(this.editor.doc, this.entry.dict, "MediaBox") ?? [0, 0, 612, 792];
+    const visible = clipped(this.bounds, media);
+    return this.physicalBounds = visible && visible[0] < visible[2] && visible[1] < visible[3] ? visible : media;
+  }
+
   /**
    * 行の要素の範囲を文字列で置き換え、文書に書き戻す。書き戻した後、この PageEditor は古い：
    * DocumentEditor.page() で取り直すこと。
@@ -1238,7 +1248,7 @@ export class PageEditor {
         }
         if (!result.changed) {
           editor.discardLast();
-          return { ...result, rejected: plan.rejected };
+          return result.refused === "room" ? result : { ...result, rejected: plan.rejected };
         }
         editor.joinLast();
         return { ...result, supplied: supplied.supplied, ...(supplied.similar.length > 0 ? { similar: supplied.similar } : {}) };
@@ -1267,6 +1277,10 @@ export class PageEditor {
       return { changed: false, rejected: plan.rejected, caret, index };
     };
 
+    if (crossesPageEdge(this.visiblePage(), text.chars, plan.patches)) {
+      const here = PageEditor.point(line, line.stops[change.from] ?? 0, line.baseline);
+      return { changed: false, rejected: [], caret: here, index: change.from, outside: true, refused: "room" };
+    }
     const written = this.write(plan.patches);
     if (!written) return unwritten();
     // 覚えた組みの字の番号を、書き換えた後のものに付け直す。1行だけを伸び縮みさせた行は、組み直したときの形では
@@ -1323,8 +1337,9 @@ export class PageEditor {
     // unsent は、後ろを送らずに組み直す（送れなかった理由として返す）
     // plain は、字に付いた飾りを作り直さない（作り直す書き戻しが、決めたとおりにならなかった後のやり直し）
     let widen = false;
+    let pageEnd: number | undefined;
     const planned = (extra: { flow?: boolean; decor?: boolean } = {}) =>
-      planParagraphEdit(this, from, to, text, editor.encoders, options.erase ?? 0, { ...(options.unsent ? { flow: false } : options.rows !== undefined ? { rows: options.rows } : {}), ...(options.plain ? { decor: false } : {}), ...(widen ? { widen: true } : {}), ...(options.follow ? { follow: true } : {}), ...extra });
+      planParagraphEdit(this, from, to, text, editor.encoders, options.erase ?? 0, { ...(options.unsent ? { flow: false } : options.rows !== undefined ? { rows: options.rows } : {}), ...(options.plain ? { decor: false } : {}), ...(widen ? { widen: true } : {}), ...(options.follow ? { follow: true } : {}), ...(pageEnd === undefined ? {} : { pageEnd }), ...extra });
     // 足した行がほかのものに重なる（後ろを送れない）なら、広げて組み直したものを試す（widestPlan）
     const chosen = widestPlan((wide) => ((widen = wide), planned()));
     let plan = chosen.plan;
@@ -1384,6 +1399,19 @@ export class PageEditor {
       const wanted = [...plan.missing.keys()].filter((f) => f.trueType || f.cff || f.type1).map((f) => familyOf(f.name));
       return { changed: false, rejected: plan.rejected, caret: here, index: from.index, position: from, ...(wanted.length > 0 ? { wantedFonts: [...new Set(wanted)] } : {}) };
     }
+    const existingRefusal = noRoom();
+    if (existingRefusal) return existingRefusal;
+    const edge = (candidate: ParagraphPlan) => crossesPageEdge(this.visiblePage(), this.text.chars, candidate.patches);
+    const refuseEdge = (): EditResult => ({ changed: false, rejected: [], caret: here, index: from.index, position: from, outside: true, refused: "room" });
+    if (edge(plan)) {
+      // A lone start-aligned line may have no inferred wrap width. Try the
+      // actual paper edge only when the original plan would lose ink.
+      if (options.follow || origin.direction[0] < 0.999999 || Math.abs(origin.direction[1]) > 1e-6) return refuseEdge();
+      pageEnd = this.visiblePage()[2];
+      const wrapped = planned();
+      if (wrapped.problem || wrapped.rejected.length || edge(wrapped)) return refuseEdge();
+      plan = wrapped;
+    }
     const crowded = noRoom();
     if (crowded) return crowded;
     let written: ReturnType<PageEditor["write"]>;
@@ -1401,6 +1429,7 @@ export class PageEditor {
         plan = planned({ decor: false });
         const plain = noRoom();
         if (plain) return plain;
+        if (edge(plan)) return refuseEdge();
         try {
           written = attempt();
           done = true;
@@ -1414,6 +1443,7 @@ export class PageEditor {
         unsent = true;
         const still = noRoom();
         if (still) return still;
+        if (edge(plan)) return refuseEdge();
         written = plan.patches.size > 0 ? this.write(plan.patches) : null;
       }
     }
@@ -2107,18 +2137,20 @@ function contentStream(dict: PdfDict, data: Uint8Array): PdfStream {
   return new PdfStream(new PdfDict(map), deflate(data, { fast: true }), 0);
 }
 
+/** ページの四辺。組版の範囲とは別に、実際に紙に出る範囲を読む。 */
+function pageRectangle(doc: PdfDocument, page: PdfDict, key: "CropBox" | "MediaBox"): Box | null {
+  const v = doc.resolve(inherited(doc, page, key));
+  if (!Array.isArray(v) || v.length < 4) return null;
+  const n = v.slice(0, 4).map((x) => doc.resolve(x));
+  if (!n.every((x): x is number => typeof x === "number" && Number.isFinite(x))) return null;
+  const [a, b, c, d] = n as [number, number, number, number];
+  if (a === c || b === d) return null;
+  return [Math.min(a, c), Math.min(b, d), Math.max(a, c), Math.max(b, d)];
+}
+
 /** ページの範囲：CropBox、なければ MediaBox（§7.7.3.3。親から受け継ぐ）。どちらもなければ US Letter */
-function pageBounds(doc: PdfDocument, page: PdfDict): [number, number, number, number] {
-  for (const key of ["CropBox", "MediaBox"]) {
-    const v = doc.resolve(inherited(doc, page, key));
-    if (!Array.isArray(v) || v.length < 4) continue;
-    const n = v.slice(0, 4).map((x) => doc.resolve(x));
-    if (!n.every((x): x is number => typeof x === "number" && Number.isFinite(x))) continue;
-    const [a, b, c, d] = n as [number, number, number, number];
-    if (a === c || b === d) continue;
-    return [Math.min(a, c), Math.min(b, d), Math.max(a, c), Math.max(b, d)];
-  }
-  return [0, 0, 612, 792];
+function pageBounds(doc: PdfDocument, page: PdfDict): Box {
+  return pageRectangle(doc, page, "CropBox") ?? pageRectangle(doc, page, "MediaBox") ?? [0, 0, 612, 792];
 }
 
 const keyOf = (l: EditableLine): LineKey => ({ direction: l.direction, baseline: l.baseline, start: l.stops[0] ?? 0, end: l.stops[l.stops.length - 1] ?? 0 });
