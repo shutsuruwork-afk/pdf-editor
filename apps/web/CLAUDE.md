@@ -58,6 +58,8 @@
   が `scripts/fonts.mts` の置き場所から読み、土台と部分に分けて（core の `subsetTrueType`。輪郭と送り幅は元のまま）
   配信先の `fonts/<置き場>/base.ttf`・`<番号>.ttf` に置く。置き場と部分の一覧は `fonts/parts.json`（ライセンスの
   OFL.txt も置く）。
+- 字形を取り寄せている間（`EditSession.busy`）に届いた操作は、worker が溜めて、やり直しの後に届いた順に行う
+  （先に行うと版が進み、やり直しが捨てられて、打った字が消える）。その操作の答えも、やり直しの後に送る。
 
 ## 即時の映し
 - 打った字は、pdf.js の描き直しを待たずに見せる（`src/edit/echo.ts`。経緯は `docs/decisions.md`）：ページの画の写し

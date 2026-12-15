@@ -293,6 +293,16 @@ export class EditSession {
   private held: (() => void) | null = null;
   /** 署名の中身の一致を確かめた（verifySignatures） */
   private verified = false;
+  /**
+   * 書体にない字で断られた編集の、字形を取り寄せて、やり直す（か、入れられないと知らせる）まで。その間に次の操作を
+   * 行うと、やり直す前に版が進み、打った字が消える：worker は、その間に届いた操作を、これが済んでから届いた順に行う
+   */
+  private supplying: Promise<void> | null = null;
+
+  /** 字形を取り寄せている途中なら、やり直し（知らせ）までを待つもの */
+  get busy(): Promise<void> | null {
+    return this.supplying;
+  }
 
   constructor(readonly doc: PdfDocument) {
     this.editor = new DocumentEditor(doc);
@@ -389,11 +399,12 @@ export class EditSession {
       const names = (result.wantedFonts ?? []).filter((n) => !this.asked.has(n));
       if (names.length > 0 && hasLocalFonts()) {
         for (const n of names) this.asked.add(n);
-        void this.addLocalFonts(names).then(
-          (added) => (added > 0 ? again(false) : this.similar ? again(true) : give()),
-          () => (this.similar ? again(true) : give()),
+        return this.wait(
+          this.addLocalFonts(names).then(
+            (added) => (added > 0 ? again(false) : this.similar ? again(true) : give()),
+            () => (this.similar ? again(true) : give()),
+          ),
         );
-        return;
       }
       // なければ、似た書体から
       if (this.similar && (result.wantedFonts || type3)) return retry(true);
@@ -402,13 +413,22 @@ export class EditSession {
     // 似た書体：候補の書体をまだ読んでいなければ、読んでからもう一度
     const ids = (result.wantedSimilar ?? []).filter((id) => !this.loaded.has(id));
     if (ids.length > 0) {
-      void this.loadSimilar(ids).then(
-        (ok) => (ok ? again(true) : give()),
-        () => give(),
+      return this.wait(
+        this.loadSimilar(ids).then(
+          (ok) => (ok ? again(true) : give()),
+          () => give(),
+        ),
       );
-      return;
     }
     give();
+  }
+
+  /** 取り寄せて、やり直す（知らせる）までを busy にする。やり直しがまた取り寄せ始めたら、そちらを待つ */
+  private wait(work: Promise<void>): void {
+    const done: Promise<void> = work.finally(() => {
+      if (this.supplying === done) this.supplying = null;
+    });
+    this.supplying = done;
   }
 
   /** ページの字と行。読めないページは null */

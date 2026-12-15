@@ -274,6 +274,41 @@ function prepareWhenIdle(): void {
   setTimeout(step, IDLE);
 }
 
+/**
+ * 画面が送った EditSession の操作（届いた順）。書体にない字の字形を取り寄せている間（EditSession.busy）は行わずに
+ * 溜め、やり直しが済んでから順に行う：先に後の字を入れると、取り寄せた後のやり直しが、版が進んだために捨てられ、
+ * 打った字が黙って消える。待っている操作の答え（snapshot・ack）は、やり直しの後に送る
+ */
+const calls: Extract<ToWorker, { type: "call" }>[] = [];
+
+function runCalls(): void {
+  if (!session) {
+    // 編集の状態がない（まだ始めていない）：行うものはない。答えだけ返す
+    for (const m of calls.splice(0)) post({ type: "ack", seq: (seq = m.seq) });
+    return;
+  }
+  const s = session;
+  while (calls.length > 0 && !s.busy) {
+    const m = calls.shift()!;
+    seq = m.seq;
+    published = false;
+    (s[m.method] as (...args: unknown[]) => void).apply(s, m.args);
+    if (s.busy) return void waitFor(s);
+    if (!published) post({ type: "ack", seq });
+  }
+}
+
+/** 取り寄せが済む（やり直す・知らせる）のを待って、その操作の答えを送り、溜めた操作を続ける */
+function waitFor(s: EditSession): void {
+  const settle = () => {
+    if (session !== s) return;
+    if (s.busy) return waitFor(s);
+    if (!published) post({ type: "ack", seq });
+    runCalls();
+  };
+  void s.busy!.then(settle, settle);
+}
+
 const reply = (id: number, value: unknown, transfer: Transferable[] = []) => post({ type: "reply", id, value }, transfer);
 const fail = (id: number, e: unknown) => post({ type: "reply", id, value: null, error: e instanceof Error ? e.message : String(e) });
 
@@ -356,10 +391,8 @@ scope.onmessage = (event: MessageEvent<ToWorker>) => {
       return;
     }
     case "call": {
-      seq = m.seq;
-      published = false;
-      if (session) (session[m.method] as (...args: unknown[]) => void).apply(session, m.args);
-      if (!published) post({ type: "ack", seq });
+      calls.push(m);
+      runCalls();
       return;
     }
     case "localFonts":
