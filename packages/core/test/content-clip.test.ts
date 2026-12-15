@@ -2,13 +2,13 @@ import {expect,it} from "vitest";
 import {DocumentEditor,PdfDocument} from "../src";
 import {PdfBuilder,enc} from "./helpers/build";
 
-function sample(clip: string, words = "a bc d", at = 142) {
+function sample(clip: string, words = "a bc d", at = 142, graphics = "", textStyle = "") {
   const b=new PdfBuilder();
   b.obj(1,"<< /Type /Catalog /Pages 2 0 R >>");
   b.obj(2,"<< /Type /Pages /Count 1 /Kids [3 0 R] /MediaBox [0 0 612 792] /Resources << /Font << /F 4 0 R >> >> >>");
   b.obj(3,"<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>");
   b.obj(4,"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>");
-  b.stream(5,"",enc("q "+clip+" W n BT /F 16 Tf "+at+" 680 Td ("+words+") Tj ET Q"));
+  b.stream(5,"",enc("q "+clip+" W n "+graphics+" BT /F 16 Tf "+textStyle+" "+at+" 680 Td ("+words+") Tj ET Q"));
   b.xrefTable("<< /Root 1 0 R /Size 6 >>");
   return PdfDocument.load(b.bytes());
 }
@@ -49,4 +49,11 @@ it("does not move or refuse an ordinary edit within the existing content rectang
   const e=new DocumentEditor(d), p=e.page(0), at={line:0,index:p.lines[0]!.elements.length};
   expect(p.edit(at,at,"V")).toMatchObject({changed:true,added:0});
   expect(e.page(0).fullText().text).toBe("abcdeV");
+});
+
+it("does not assert that a stroke or an uncertain substitute outline is wholly clipped",()=>{
+  for (const doc of [sample("110 675 76 22 re","abcde"), sample("110 675 76 22 re","abcde",142,"20 w","1 Tr")]){
+    const e=new DocumentEditor(doc), p=e.page(0), index=p.lines[0]!.elements.length;
+    expect(p.replace(0,{from:index,to:index,text:"V"})).toMatchObject({changed:true});
+  }
 });

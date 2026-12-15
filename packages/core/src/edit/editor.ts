@@ -1386,7 +1386,9 @@ export class PageEditor {
       let clip: Box | undefined;
       for (const n of origin.line.chars) {
         const run = this.text.chars[n]!.run;
-        if (!run.clip || !run.clipExact || clip?.some((v, k) => v !== run.clip![k])) return undefined;
+        const painted = run.renderMode & 3;
+        if (((painted === 1 || painted === 2) && run.strokeAlpha > 0) ||
+            !run.clip || !run.clipExact || clip?.some((v, k) => v !== run.clip![k])) return undefined;
         clip = run.clip;
       }
       const page = this.visiblePage();
