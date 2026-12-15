@@ -105,7 +105,7 @@
 |---|---|---|
 | Ctrl+S は保存中でも保存を呼ぶ（ボタンは押せなくなる） | `apps/web/src/App.tsx` のキーの処理 | 1 |
 | ダウンロードを始めただけで保存済みになる | `apps/web/src/save.ts` → `session.saved` | 1 |
-| 受け取った PDF の編集と画面に、署名の確かめがない | `core/src/edit/`・`apps/web/src/` | 1 |
+| 受け取った PDF の編集と画面に、署名の確かめがない（済み 2026-12-15：`signature.ts`・`signature-check.ts`、画面は確かめてから直し別名で保存） | `core/src/edit/`・`apps/web/src/` | 1 |
 | 削除した文字の検査が保存につながっていない | `docs/privacy.md` の接続の境界 | 1 |
 | MCP は組み直しの波及・総ページ数の変化で下見、作る画面は警告がなければ直接反映 | `scripts/bridge/workspace.mjs`、`apps/web/src/studio/studio.ts` | 1 |
 | 検索は部品ごとに最初の一致の位置と数だけ | `core/src/authoring/fields.ts` | 3 |

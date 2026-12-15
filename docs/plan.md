@@ -57,8 +57,8 @@
    （WebAssembly）を実測で比べて決める。
 2. （済み 2026-12-07）同梱の書体を、土台（手本の英字・数字）と 128 字ごとの部分に分け、要る分だけを読む。
 3. 実際の描画で確かめるビューアを増やす：PDFium（Chrome）を gate に。PDFium の規則の写し（FreeType の顔の作り方を
-   含む）は、実際の描画とコーパスですべて合った（2026-12-07。`docs/fonts.md`）。gate に入れるのは監査役の承認待ち
-   （pypdfium2 を requirements に足す。pdf-editor#7）。字を足すとき・既存の字で打つときの確かめにも PDFium を加えた
+   含む）は、実際の描画とコーパスですべて合った（2026-12-07。`docs/fonts.md`）。gate に入れた
+   （`viewers-pdfium.external.gate.test.ts`。pypdfium2 は監査役の承認 pdf-editor#7、2026-12-08）。字を足すとき・既存の字で打つときの確かめにも PDFium を加えた
    （基準表は変わらない）。Acrobat（Edge の内蔵ビューアも同じエンジン）と Apple（Safari・プレビュー）を
    CI で確かめる道：Apple の描画（Quartz）は、macOS の CI（gate の外。このリポジトリは公開なので無料）で調べるように
    した。4 つの規則がそろうコードは Apple も同じに描く（`docs/fonts.md`）。Acrobat は、Adobe の PDF Services API
@@ -71,7 +71,7 @@
    （TeX の CM・Helvetica・cm-super の書体、Word と macOS で書き出したもの）。論文で見つかった段落の組み直しの失敗
    3 つ（pdf-editor#14）は、打つ順で組みが変わる2つを直し、柱と本文をつなぐ1つは、字の大きさの違う段落はつながない
    ことにして、その3つの論文も足した（2026-12-09）。残り：民間の Office の書類。
-5. TeX の書体の同梱（CMU。承認待ち：`docs/fonts.md`）と、和文の書体の同梱（2026-12-08。`docs/decisions.md`）、
+5. TeX の書体の同梱（CMU。済み：監査役の承認 pdf-editor#8、2026-12-08）と、和文の書体の同梱（2026-12-08。`docs/decisions.md`）、
    Phase 3 の残り。
 
 並行して（Phase 4）：ページの流れの帳簿（2026-12-11。同じページのいくつかの段落を直しても、配置が、直した順に
