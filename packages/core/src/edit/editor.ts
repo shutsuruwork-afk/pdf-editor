@@ -31,7 +31,7 @@ import { GlyphSources, familyOf, type SimilarJob } from "./sources";
 import { extendFont, type FontAddition } from "./supplement";
 import type { PdfFont } from "../font/font";
 import { measuredLines } from "./measured";
-import { elementText, inferAnchor, lineText, planLineEdit, withGaps, withHeld, type Anchor, type EditableLine, type HeldGap, type LineChange } from "./line";
+import { charOverrun, elementText, inferAnchor, lineText, planLineEdit, withGaps, withHeld, type Anchor, type EditableLine, type HeldGap, type LineChange } from "./line";
 import { clipped, flowBelow, glyphBox, graphicMarks, jointShifts, lineMarks, pinnedGraphics, pinnedLines, type FlowOrigin, type FlowProp, type FlowRef, type FlowStop, type PageMarks } from "./flow";
 import { pageGraphics } from "./picture";
 import { carrierShift, moveGraphics, readGraphics, redrawPath, stretchPath, type PageGraphics } from "./graphics";
@@ -129,9 +129,11 @@ export interface EditResult {
    * 断った理由（何も変えていない）。段落として編集できない（行をまたぐ編集・改行を断ったとき）か、"room"：行が
    * 増えて、足した行が収まらない（overlap・outside・held に、収まらない様子）。ページをまたぐ流れができるまで、
    * 送ると物がページの外へ出る編集・足した行がほかのものに重なる編集は、断って理由を出す（ユーザーの決定、
-   * 2026-12-11。docs/decisions.md の「収まらない編集は断る」）
+   * 2026-12-11。docs/decisions.md の「収まらない編集は断る」）。"hidden" は、行の中の編集で入れた字・動かした字が、
+   * 切り抜き（行を囲むフォームの /BBox など）の外へ出て紙面に見えない：見えない字を文書に残さないよう、書き戻さずに
+   * 断った（docs/decisions.md の「見えなくなる字は入れない」）
    */
-  readonly refused?: ReflowProblem | "room";
+  readonly refused?: ReflowProblem | "room" | "hidden";
 }
 
 /** 字と一緒に動かした飾り（図形・見える注釈）の、編集の前後の範囲と見た目 */
@@ -641,6 +643,16 @@ export class DocumentEditor {
     for (let i = step.reading.length - 1; i >= 0; i--) this.readings.set(step.reading[i]!.page, step.reading[i]!.before);
     this.revert(step.changes);
     this.restoreMark(step.marks.before);
+  }
+
+  /**
+   * apply した置き換えを、なかったことにする：戻して、文書の変更の記録（作ったオブジェクトも）と版も、置き換えの前に
+   * 戻す（書き戻して読み直した確かめで断った編集。途中の版は、外から見えていない）
+   */
+  abandon(changes: readonly Change[], revision: number): void {
+    this.revert(changes);
+    this.restoreMark(this.mark);
+    this.revision = revision;
   }
 
   /** 文書の変更の記録を、印の時に戻し、次の編集の前の印にする */
@@ -1380,8 +1392,15 @@ export class PageEditor {
       return { changed: false, rejected: plan.rejected, caret, index };
     };
 
+    const revision = editor.revision;
     const written = this.write(plan.patches);
     if (!written) return unwritten();
+    // 入れた字・動かした字が切り抜きの外へ出て見えないなら、履歴にも文書にも残さずに断る（読み直した字で確かめる：
+    // 段落の組み直しは置く前に確かめるが、組み直せずにここへ来た行は、まだ誰も確かめていない）
+    if (hidesText(text, editor.written(this.index).text, line, written.placedAt)) {
+      editor.abandon(written.changes, revision);
+      return { changed: false, rejected: plan.rejected, caret, index, refused: "hidden" };
+    }
     // 覚えた組みの字の番号を、書き換えた後のものに付け直す。1行だけを伸び縮みさせた行は、組み直したときの形では
     // ない：その段落の組みは忘れる（次は、行から読む）
     const current = editor.reading(this.index);
@@ -2212,6 +2231,28 @@ export class PageEditor {
       throw e;
     }
   }
+}
+
+/**
+ * 行の中の編集で書き戻した字（入れた字・動かした字）のうち、切り抜きの外へはみ出して見えなくなるものがあるか。
+ * after は書き戻して読み直したページ、placedAt は置いた字の読み直した番号。元からある字は、元のはみ出しまで許す。
+ * 入れた字（と動かした字）は、行の元の字のいちばん大きいはみ出しまで許す（縁から少しはみ出して描かれた行：段落の
+ * 組み直しと同じ許し方）。切り抜きは囲む矩形で測る：矩形の外は、どの描き方でも見えない（矩形の形でない切り抜きの
+ * 中は、見えるとは限らない。そこまでは確かめない）
+ */
+function hidesText(before: PageText, after: PageText, line: EditableLine, placedAt: ReadonlyMap<PlacedGlyph, number>): boolean {
+  const own = line.elements.flatMap((e) => (e.kind === "cell" ? e.chars : []));
+  const slack = Math.max(0, ...own.map((i) => charOverrun(before.chars[i]!)));
+  for (const [g, at] of placedAt) {
+    if (!g.edited) continue;
+    const c = after.chars[at];
+    const clip = c?.run.clip;
+    if (!c || !clip) continue;
+    const allowed = Math.max(slack, g.source !== undefined ? charOverrun(before.chars[g.source]!) : 0);
+    const tolerance = 1e-6 * Math.max(1, Math.abs(clip[2] - clip[0]), Math.abs(clip[3] - clip[1]));
+    if (charOverrun(c) > allowed + tolerance) return true;
+  }
+  return false;
 }
 
 /**

@@ -7,7 +7,7 @@
 
 import { isFallbackFont, type FontGlyph, type PdfFont } from "../font/font";
 import { bidiClass, bidiClassIndex } from "../text/bidi";
-import { glyphAdvance, type PageText, type TextChar, type TextRun } from "../text/extract";
+import { glyphAdvance, type Box, type PageText, type TextChar, type TextRun } from "../text/extract";
 import { drawsNothing, type TextLayout, type TextLine, type Vector } from "../text/layout";
 import { codeBytes, type EncodedGlyph, type FontEncoders } from "./encode";
 import { EditError, type PlacedGlyph } from "./patch";
@@ -167,6 +167,30 @@ function invisible(c: TextChar): boolean {
   const strokes = c.renderMode === 1 || c.renderMode === 2 || c.renderMode === 5 || c.renderMode === 6;
   const fills = c.renderMode !== 1 && c.renderMode !== 5;
   return !(fills && c.fillAlpha > 0) && !(strokes && c.strokeAlpha > 0);
+}
+
+/**
+ * 字の枠の角（ユーザー空間）：横書きは、送りの幅 × 書体の下の端〜上の端。縦書きは、字の幅（中心から左右に半分）×
+ * 送りの長さ。切り抜きで字が見えるかを確かめるのに使う（段落の組み直し・行の中の編集で同じ測り方）
+ */
+export function charCorners(c: TextChar): [number, number][] {
+  const m = c.matrix;
+  return (c.font.vertical ? [[-0.5, 0], [0.5, 0]] : [[0, c.font.descent], [0, c.font.ascent]]).flatMap(([x, y]) => {
+    const px = x! * m[0] + y! * m[2] + m[4];
+    const py = x! * m[1] + y! * m[3] + m[5];
+    return [[px, py], [px + c.advance[0], py + c.advance[1]]] as [number, number][];
+  });
+}
+
+/** 点の、矩形 clip からのはみ出し（中なら 0） */
+export function clipOverrun(clip: Box, px: number, py: number): number {
+  return Math.max(0, clip[0] - px, px - clip[2], clip[1] - py, py - clip[3]);
+}
+
+/** 字の枠の、その字の切り抜き（囲む矩形）からのはみ出し。切り抜いていなければ 0 */
+export function charOverrun(c: TextChar): number {
+  const clip = c.run.clip;
+  return clip ? Math.max(...charCorners(c).map(([x, y]) => clipOverrun(clip, x, y))) : 0;
 }
 
 /** run のペンの進む向き（ユーザー空間。単位にしていない）：横書きは行列の x 軸、縦書きは y 軸 */
