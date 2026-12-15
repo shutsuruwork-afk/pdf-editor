@@ -25,7 +25,7 @@ import { glyphAdvance, type Box, type PageShape, type PageText, type TextChar, t
 import { drawsNothing, type TextLayout, type Vector } from "../text/layout";
 import { findDecorations, redecorate, type DecorCandidate, type DecorChange, type DecorRect, type Decoration } from "./decor";
 import { codeBytes, type FontEncoders } from "./encode";
-import { flowBelow, jointExceeds, jointShifts, type Flow, type FlowAnnotation, type FlowHome, type FlowOrigin, type FlowProp, type FlowRef, type FlowStop, type JointFlow, type JointShifts } from "./flow";
+import { flowBelow, glyphBox, jointExceeds, jointShifts, type Flow, type FlowAnnotation, type FlowHome, type FlowOrigin, type FlowProp, type FlowRef, type FlowStop, type JointFlow, type JointShifts } from "./flow";
 import { subpaths, type PageGraphics } from "./graphics";
 import { chooseModel } from "./script";
 import { UNSPACED, elementText, encodeIn, inferAnchor, penScale, runLeads, steadyLead, usualLead, wordLeads, type EditableLine, type LineCell, type LineElement } from "./line";
@@ -712,7 +712,7 @@ export const lacksRoom = (plan: ParagraphPlan): boolean => !plan.problem && (pla
  * 行の切れ目・選んだ行の切れ目。何でもない行の切れ目（空白のすぐ後ろで折り返した所・和文の字の間）は、文の中に
  * ないものなので、越えて、その先の1つを消す（行の頭での後退は、前の行の終わりの字を消す）。
  */
-export function planParagraphEdit(page: ParagraphPage, from: Position, to: Position, text: string, encoders: FontEncoders, erase: -1 | 0 | 1 = 0, options: { flow?: boolean; rows?: number; decor?: boolean; widen?: boolean; follow?: boolean; pageEnd?: number } = {}): ParagraphPlan {
+export function planParagraphEdit(page: ParagraphPage, from: Position, to: Position, text: string, encoders: FontEncoders, erase: -1 | 0 | 1 = 0, options: { flow?: boolean; rows?: number; decor?: boolean; widen?: boolean; follow?: boolean; pageEnd?: number; contentSpan?: readonly [number, number] } = {}): ParagraphPlan {
   const { chars } = page.text;
   if (from.line > to.line || (from.line === to.line && from.index > to.index)) [from, to] = [to, from];
   const paragraphOf = (line: number) => page.paragraphs.findIndex((p) => p.includes(line));
@@ -809,14 +809,21 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
   const startOf = (slot: Slot, first: boolean, shape: Shape) => (slot.wasFirst === first && slot.indent === shape.indent ? slot.start : bodyStart(slot) + (first ? shape.indent : 0));
   /** 行に使える幅。限りが分からなければ null */
   const available = (slot: Slot, first: boolean, shape: Shape): number | null => {
-    if (shape.align === "end" || shape.align === "center") return shape.measure;
+    const content = options.contentSpan;
+    const limit = (inferred: number | null, hard: number | null) =>
+      inferred === null ? hard : hard === null ? inferred : Math.min(inferred, hard);
+    if (shape.align === "end") return limit(shape.measure, content ? slot.end - content[0] : null);
+    if (shape.align === "center") {
+      const middle = (slot.start + slot.end) / 2;
+      return limit(shape.measure, content ? 2 * Math.min(middle - content[0], content[1] - middle) : null);
+    }
     const start = startOf(slot, first, shape);
-    const maxOnPaper = options.pageEnd === undefined || shape.align !== "start" ? null : options.pageEnd - start;
+    const edge = content ? Math.min(options.pageEnd ?? Infinity, content[1]) : options.pageEnd;
+    const maxOnPaper = edge === undefined || shape.align !== "start" ? null : edge - start;
     if (shape.measure === null) return maxOnPaper;
     const room = bodyStart(slot) + shape.measure - start;
     const over = shape.overrun?.find(([b]) => Math.abs(b - slot.baseline) <= 0.25 * Math.abs(shape.pitch));
-    const known = over ? Math.max(room, over[1] - start) : room;
-    return maxOnPaper === null ? known : Math.min(maxOnPaper, known);
+    return limit(over ? Math.max(room, over[1] - start) : room, maxOnPaper);
   };
 
   const words = new Map<LineElement, number>();
@@ -1859,8 +1866,13 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
       const across = row.slot.baseline - group[model.line]!.line.baseline;
       model.e.chars.forEach((i, k) => {
         const c = chars[i]!;
-        visible(c, along, across);
-        const placed: PlacedGlyph = { ...item.glyphs[k]!, pen: shift(c, along, across), edited: true };
+        const drawn = item.glyphs[k]!;
+        // In a rectangular clip retry, a proven blank does not paint the
+        // outline of its template letter (including trailing word spacing).
+        const blank = options.contentSpan !== undefined && /^\s+$/u.test(drawn.glyph.unicode) &&
+          (glyphBox(c.font, drawn.glyph) === null || (!c.font.embedded && !!c.font.standard14 && drawn.glyph.space));
+        if (!blank) visible(c, along, across);
+        const placed: PlacedGlyph = { ...drawn, pen: shift(c, along, across), edited: true };
         if (k === 0) placedNew.set(item, placed);
         (placedAll.get(item) ?? placedAll.set(item, []).get(item)!).push(placed);
         const list = inserts.get(i) ?? inserts.set(i, { before: [], after: [] }).get(i)!;

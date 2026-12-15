@@ -30,7 +30,7 @@ import { GlyphSources, familyOf } from "./sources";
 import { extendFont, type FontAddition } from "./supplement";
 import type { PdfFont } from "../font/font";
 import { editableLine, elementText, inferAnchor, lineText, planLineEdit, withGaps, withHeld, type Anchor, type EditableLine, type HeldGap, type LineChange } from "./line";
-import { crossesPageEdge } from "./page-edge";
+import { crossesPageEdge, hiddenByContentClip } from "./page-edge";
 import { clipped, flowBelow, glyphBox, graphicMarks, jointShifts, lineMarks, pinnedGraphics, pinnedLines, type FlowOrigin, type FlowProp, type FlowRef, type FlowStop, type PageMarks } from "./flow";
 import { carrierShift, moveGraphics, readGraphics, redrawPath, stretchPath, type PageGraphics } from "./graphics";
 import { attachedDecor, flowMatches, jointHome, jointOf, lacksRoom, offsetOf, pageText, planParagraphEdit, positionAt, textBetween, waitingExtent, widestPlan, type FlowEntry, type WaitingParagraph, type ComposedLine, type Composition, type DecorMemory, type FlowMemory, type MovedBlock, type ParagraphPlan, type PlannedDecor, type Position, type ReflowProblem } from "./paragraph";
@@ -85,6 +85,8 @@ export interface EditResult {
    */
   readonly overlap?: boolean;
   readonly outside?: boolean;
+  /** 内容の切り抜きで、新しく入れた字・移した字が見えなくなる。 */
+  readonly clipped?: boolean;
   /**
    * 後ろに続くもの（同じ流れの、段落より下の行）を送った長さ（行送りの向き。下へが正。送っていなければ 0。層ごとに
    * 違うときは、いちばん大きいもの）。足した行の後ろを送りきれなかったときは、held に、流れを止めたもの（送れた分
@@ -1293,9 +1295,11 @@ export class PageEditor {
       return { changed: false, rejected: plan.rejected, caret, index };
     };
 
-    if (crossesPageEdge(this.visiblePage(), text.chars, plan.patches)) {
+    const offPaper = crossesPageEdge(this.visiblePage(), text.chars, plan.patches);
+    const cut = !offPaper && hiddenByContentClip(text.chars, plan.patches);
+    if (offPaper || cut) {
       const here = PageEditor.point(line, line.stops[change.from] ?? 0, line.baseline);
-      return { changed: false, rejected: [], caret: here, index: change.from, outside: true, refused: "room" };
+      return { changed: false, rejected: [], caret: here, index: change.from, ...(offPaper ? { outside: true } : { clipped: true }), refused: "room" };
     }
     const written = this.write(plan.patches);
     if (!written) return unwritten();
@@ -1354,8 +1358,9 @@ export class PageEditor {
     // plain は、字に付いた飾りを作り直さない（作り直す書き戻しが、決めたとおりにならなかった後のやり直し）
     let widen = false;
     let pageEnd: number | undefined;
+    let contentSpan: readonly [number, number] | undefined;
     const planned = (extra: { flow?: boolean; decor?: boolean } = {}) =>
-      planParagraphEdit(this, from, to, text, editor.encoders, options.erase ?? 0, { ...(options.unsent ? { flow: false } : options.rows !== undefined ? { rows: options.rows } : {}), ...(options.plain ? { decor: false } : {}), ...(widen ? { widen: true } : {}), ...(options.follow ? { follow: true } : {}), ...(pageEnd === undefined ? {} : { pageEnd }), ...extra });
+      planParagraphEdit(this, from, to, text, editor.encoders, options.erase ?? 0, { ...(options.unsent ? { flow: false } : options.rows !== undefined ? { rows: options.rows } : {}), ...(options.plain ? { decor: false } : {}), ...(widen ? { widen: true } : {}), ...(options.follow ? { follow: true } : {}), ...(pageEnd === undefined ? {} : { pageEnd }), ...(contentSpan === undefined ? {} : { contentSpan }), ...extra });
     // 足した行がほかのものに重なる（後ろを送れない）なら、広げて組み直したものを試す（widestPlan）
     const chosen = widestPlan((wide) => ((widen = wide), planned()));
     let plan = chosen.plan;
@@ -1375,6 +1380,31 @@ export class PageEditor {
     };
     // 落ち着かせるのは、行を残したときと同じ流れが読めたときだけ（今の配置から読み直した流れでは、動かさない）
     if (options.follow && (plan.problem || plan.rejected.length > 0 || !plan.flow?.resumed)) return { changed: false, rejected: [], caret: here, index: from.index, position: from };
+    const horizontal = origin.direction[0] >= 0.999999 && Math.abs(origin.direction[1]) <= 1e-6;
+    const oneContentSpan = (): readonly [number, number] | undefined => {
+      if (!horizontal || options.follow || from.line !== to.line || /[\r\n]/.test(text)) return undefined;
+      let clip: Box | undefined;
+      for (const n of origin.line.chars) {
+        const run = this.text.chars[n]!.run;
+        if (!run.clip || !run.clipExact || clip?.some((v, k) => v !== run.clip![k])) return undefined;
+        clip = run.clip;
+      }
+      const page = this.visiblePage();
+      const common = clip && clipped(clip, page);
+      return common && common[2] > common[0] ? [common[0], common[2]] : undefined;
+    };
+    if (plan.problem === "clip" && !options.erase) {
+      const span = oneContentSpan();
+      if (span && !origin.locked) {
+        const anchor = inferAnchor(this.layout, origin.line, this.bounds);
+        const oneLine = planLineEdit(this.text.chars, origin, { from: Math.min(from.index, to.index), to: Math.max(from.index, to.index), text }, editor.encoders, anchor);
+        if (hiddenByContentClip(this.text.chars, oneLine.patches)) {
+          contentSpan = span;
+          const wrapped = planned();
+          if (!wrapped.problem && !wrapped.rejected.length) plan = wrapped;
+        }
+      }
+    }
     if (plan.problem) {
       // 段落として組み直せない：1行の中の編集なら、行を伸び縮みさせて直す
       let [a, b] = [Math.min(from.index, to.index), Math.max(from.index, to.index)];
@@ -1418,15 +1448,30 @@ export class PageEditor {
     }
     const existingRefusal = noRoom();
     if (existingRefusal) return existingRefusal;
-    const edge = (candidate: ParagraphPlan) => crossesPageEdge(this.visiblePage(), this.text.chars, candidate.patches);
-    const refuseEdge = (): EditResult => ({ changed: false, rejected: [], caret: here, index: from.index, position: from, outside: true, refused: "room" });
-    if (edge(plan)) {
-      // A lone start-aligned line may have no inferred wrap width. Try the
-      // actual paper edge only when the original plan would lose ink.
-      if (options.follow || origin.direction[0] < 0.999999 || Math.abs(origin.direction[1]) > 1e-6) return refuseEdge();
-      pageEnd = this.visiblePage()[2];
+    const loss = (candidate: ParagraphPlan) => {
+      const page = this.visiblePage();
+      if (crossesPageEdge(page, this.text.chars, candidate.patches)) return { outside: true as const, end: page[2] };
+      const cut = hiddenByContentClip(this.text.chars, candidate.patches, contentSpan !== undefined);
+      if (cut) return { clipped: true as const, end: cut.rectangular ? Math.min(page[2], cut.box[2]) : undefined };
+      return null;
+    };
+    const refuseLoss = ({ end, ...reason }: NonNullable<ReturnType<typeof loss>>): EditResult =>
+      ({ changed: false, rejected: [], caret: here, index: from.index, position: from, ...reason, refused: "room" });
+    const firstLoss = loss(plan);
+    if (firstLoss) {
+      // Try a wrap only with a proved horizontal limit. A curved clipping
+      // path's bounding box tells us where not to write, not where ink fits.
+      if (options.follow || !horizontal || firstLoss.end === undefined) return refuseLoss(firstLoss);
+      if ("clipped" in firstLoss) {
+        const span = contentSpan ?? oneContentSpan();
+        if (!span) return refuseLoss(firstLoss);
+        contentSpan = span;
+      }
+      pageEnd = firstLoss.end;
       const wrapped = planned();
-      if (wrapped.problem || wrapped.rejected.length || edge(wrapped)) return refuseEdge();
+      if (wrapped.problem || wrapped.rejected.length) return refuseLoss(firstLoss);
+      const afterWrap = loss(wrapped);
+      if (afterWrap) return refuseLoss(afterWrap);
       plan = wrapped;
     }
     const crowded = noRoom();
@@ -1446,7 +1491,8 @@ export class PageEditor {
         plan = planned({ decor: false });
         const plain = noRoom();
         if (plain) return plain;
-        if (edge(plan)) return refuseEdge();
+        const clipped = loss(plan);
+        if (clipped) return refuseLoss(clipped);
         try {
           written = attempt();
           done = true;
@@ -1460,7 +1506,8 @@ export class PageEditor {
         unsent = true;
         const still = noRoom();
         if (still) return still;
-        if (edge(plan)) return refuseEdge();
+        const clipped = loss(plan);
+        if (clipped) return refuseLoss(clipped);
         written = plan.patches.size > 0 ? this.write(plan.patches) : null;
       }
     }

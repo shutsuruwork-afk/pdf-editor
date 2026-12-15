@@ -203,7 +203,7 @@ const HELD: Record<NonNullable<EditResult["held"]>, string> = {
 const refused = (result: EditResult): string => {
   if (result.refused !== "room") return `${REFUSED[result.refused!]}、改行や行をまたぐ編集はできません（行の中の文字は書き換えられます）。`;
   if (result.overlap) return `行が増えると、下にある文字や図に重なるため、編集しませんでした${result.held ? `（${HELD[result.held]}）` : ""}。`;
-  return "文字がページの外にはみ出すため、編集しませんでした。";
+  return result.clipped ? "文書の表示範囲から文字がはみ出して見えなくなるため、編集しませんでした。" : "文字がページの外にはみ出すため、編集しませんでした。";
 };
 
 /** 字に付いた飾りを、字と一緒に動かしきれなかったときの知らせ（EditResult.left） */

@@ -63,3 +63,45 @@ export function crossesPageEdge(box: Box, chars: readonly TextChar[], patches: R
   }
   return false;
 }
+
+type ContentClip = { readonly box: Box; readonly rectangular: boolean };
+
+/**
+ * A clip's bounding rectangle cannot prove that ink inside it is visible,
+ * but ink outside its envelope cannot be visible. Do not count original
+ * characters that were already outside, or nondrawing input such as spaces.
+ */
+export function hiddenByContentClip(chars: readonly TextChar[], patches: RunPatches, proveWrap = false): ContentClip | null {
+  const fullyOut = (clip: Box, style: TextRun, run: TextRun, pen: Pen, glyph: TextChar["glyph"]) => {
+    const d = losses(clip, style, run, pen, glyph);
+    if (!d) return false;
+    const w = clip[2] - clip[0], h = clip[3] - clip[1];
+    return d[0]! < -w - edgeEpsilon || d[1]! < -h - edgeEpsilon ||
+      d[2]! < -w - edgeEpsilon || d[3]! < -h - edgeEpsilon;
+  };
+  for (const [run, glyphs] of patches) {
+    const clip = run.clip;
+    if (!clip || chars[run.first]?.hidden) continue;
+    for (const p of glyphs) {
+      if (!p.edited && !p.carried) continue;
+      const style = p.style ?? run;
+      const painted = style.renderMode & 3;
+      const fill = (painted === 0 || painted === 2) && style.fillAlpha > 0;
+      const stroke = (painted === 1 || painted === 2) && style.strokeAlpha > 0;
+      if (!fill && !stroke) continue;
+      const before = p.source === undefined ? undefined : chars[p.source];
+      if (before?.run === style && style === run && before.glyph.code === p.glyph.code &&
+          before.pen[0] === p.pen[0] && before.pen[1] === p.pen[1]) continue;
+      if (proveWrap && run.clipExact) {
+        const proposed = losses(clip, style, run, p.pen, p.glyph);
+        const previous = before?.run.clip && before.run.clipExact ? losses(before.run.clip, before.run, before.run, before.pen, before.glyph) : null;
+        if (!proposed?.some((n, i) => n > Math.max(0, previous?.[i] ?? 0) + edgeEpsilon)) continue;
+      } else {
+        if (!fullyOut(clip, style, run, p.pen, p.glyph)) continue;
+        if (before?.run.clip && fullyOut(before.run.clip, before.run, before.run, before.pen, before.glyph)) continue;
+      }
+      return { box: clip, rectangular: run.clipExact };
+    }
+  }
+  return null;
+}
