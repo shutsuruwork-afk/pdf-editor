@@ -569,6 +569,9 @@ class Run {
 
     // 作っている経路（§8.5.2）。グラフィックス状態には入らない（q・Q で変わらない）。点は、作った時点の CTM で
     // ページのユーザー空間へ移して持つ。closing は、閉じずに終わった部分を閉じる辺（塗るときだけ使う）
+    // 経路の印を使うのは切り抜き（W・W*）だけ。ページ全体に無ければ、点ごとの印の計算をしない。
+    // 繰り返し呼ばれるフォームでは先読みせず、元の命令数の上限を保つ。
+    const mayClip = depth !== 0 || ops.length > this.extractor.maxOperations || ops.some(({ operator }) => operator === "W" || operator === "W*");
     let path = { lines: [] as number[], closing: [] as number[], curves: 0, box: [Infinity, Infinity, -Infinity, -Infinity], sx: 0, sy: 0, x: 0, y: 0, started: false, open: false, clip: false, evenOdd: false, hash: newHash() };
     // 今のテキストオブジェクトで、切り抜きに加わる字（描画モード 4〜7）を描いた
     let clipping = false;
@@ -579,13 +582,17 @@ class Run {
       if (x > b[2]!) b[2] = x;
       if (y > b[3]!) b[3] = y;
     };
+    /** 経路のユーザー空間の座標をページへ。矩形の各隅も同じ式で、被演算子の配列を作り直さずに移す。 */
+    const toPage = (x: number, y: number): [number, number] => {
+      const m = s.ctm;
+      return [x * m[0] + y * m[2] + m[4], x * m[1] + y * m[3] + m[5]];
+    };
     /** 経路の命令の被演算子の点（k 番目から）を、ページのユーザー空間へ。数でなければ null */
     const point = (a: readonly PdfObject[], k: number): [number, number] | null => {
       const x = a[k];
       const y = a[k + 1];
       if (typeof x !== "number" || typeof y !== "number" || !Number.isFinite(x) || !Number.isFinite(y)) return null;
-      const m = s.ctm;
-      return [x * m[0] + y * m[2] + m[4], x * m[1] + y * m[3] + m[5]];
+      return toPage(x, y);
     };
     /** 今の部分を終える */
     const endSubpath = () => {
@@ -594,13 +601,14 @@ class Run {
     };
     const moveTo = (p: readonly [number, number]) => {
       endSubpath();
-      [path.sx, path.sy] = [path.x, path.y] = p;
+      path.sx = path.x = p[0];
+      path.sy = path.y = p[1];
       path.started = true;
-      mix(path.hash, 1, p[0], p[1]);
+      if (mayClip) mix(path.hash, 1, p[0], p[1]);
     };
     const lineTo = (p: readonly [number, number]) => {
       if (!path.started) return;
-      mix(path.hash, 2, p[0], p[1]);
+      if (mayClip) mix(path.hash, 2, p[0], p[1]);
       if (this.edges < MAX_EDGES) {
         path.lines.push(path.x, path.y, p[0], p[1]);
         this.edges++;
@@ -610,13 +618,14 @@ class Run {
       }
       grow(path.x, path.y);
       grow(p[0], p[1]);
-      [path.x, path.y] = p;
+      path.x = p[0];
+      path.y = p[1];
       path.open = true;
     };
     const curveTo = (...points: (readonly [number, number] | null)[]) => {
       const end = points[points.length - 1];
       if (!path.started || !end || points.some((p) => !p)) return;
-      for (const p of points) mix(path.hash, 3, p![0], p![1]);
+      if (mayClip) for (const p of points) mix(path.hash, 3, p![0], p![1]);
       path.curves++;
       grow(path.x, path.y);
       for (const p of points) grow(p![0], p![1]);
@@ -624,7 +633,7 @@ class Run {
       path.open = true;
     };
     const closePath = () => {
-      mix(path.hash, 4, 0, 0);
+      if (mayClip) mix(path.hash, 4, 0, 0);
       if (!path.open) return;
       if (path.x !== path.sx || path.y !== path.sy) lineTo([path.sx, path.sy]);
       path.open = false;
@@ -820,13 +829,19 @@ class Run {
           break;
         case "re": {
           // §8.5.2.1：x y m、(x+w) y l、(x+w) (y+h) l、x (y+h) l、h
-          const [x, y, w, h] = [a[0], a[1], a[2], a[3]];
-          if (typeof x !== "number" || typeof y !== "number" || typeof w !== "number" || typeof h !== "number" || ![x, y, w, h].every(Number.isFinite)) break;
-          const corner = (px: number, py: number) => point([px, py], 0)!;
-          moveTo(corner(x, y));
-          lineTo(corner(x + w, y));
-          lineTo(corner(x + w, y + h));
-          lineTo(corner(x, y + h));
+          const x = a[0], y = a[1], w = a[2], h = a[3];
+          if (typeof x !== "number" || typeof y !== "number" || typeof w !== "number" || typeof h !== "number") break;
+          if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(w) || !Number.isFinite(h)) break;
+          const right = x + w, top = y + h;
+          if (!Number.isFinite(right) || !Number.isFinite(top)) {
+            this.problems.push("rectangle corner is out of range");
+            this.stopped = true;
+            break;
+          }
+          moveTo(toPage(x, y));
+          lineTo(toPage(right, y));
+          lineTo(toPage(right, top));
+          lineTo(toPage(x, top));
           lineTo([path.sx, path.sy]);
           path.open = false;
           break;

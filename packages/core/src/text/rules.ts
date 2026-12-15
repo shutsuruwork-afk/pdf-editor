@@ -278,7 +278,12 @@ export function pageRules(shapes: readonly PageShape[], options: RuleOptions = {
 
 const rememberedRules: { shapes: readonly PageShape[]; axis: readonly [number, number] | null; bounds: Box | null; rules: Rule[] }[] = [];
 
-const sameVector = (a: readonly number[] | null, b: readonly number[] | null) => a === b || (!!a && !!b && a.length === b.length && a.every((v, i) => v === b[i]));
+function sameVector(a: readonly number[] | null, b: readonly number[] | null): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let k = 0; k < a.length; k++) if (a[k] !== b[k]) return false;
+  return true;
+}
 const sameBox = sameVector;
 
 /** 罫線を求めるのに使う図形の項目（pageRules が読むもの）が、すべて同じか */
