@@ -1490,7 +1490,18 @@ export class PageEditor {
     }
     // 組んだ行の字の、書き戻した後の番号（元からある字は付け直し、新しい字は書き戻して読んだ番号）
     const moved = written ? charsAfter(this.text, plan.patches, written.placedAt, written.gone) : null;
-    const rows = plan.lines.map((l) => [...l.chars.map((i) => (moved ? moved[i]! : i)), ...l.placed.map((g) => written?.placedAt.get(g) ?? -1)].filter((i) => i >= 0));
+    const rows = plan.lines.map((l) => {
+      const out: number[] = [];
+      for (const i of l.chars) {
+        const next = moved ? moved[i]! : i;
+        if (next >= 0) out.push(next);
+      }
+      if (written) for (const g of l.placed) {
+        const i = written.placedAt.get(g);
+        if (i !== undefined && i >= 0) out.push(i);
+      }
+      return out;
+    });
     // 文書に書けない隙間（キャレットのある行の終わりの隙間・並んだ隙間）を、隣の字の書き戻した後の番号につけて覚える
     const charOf = (ref: { readonly placed?: PlacedGlyph; readonly char?: number }): number =>
       (ref.placed && written ? written.placedAt.get(ref.placed) : ref.char !== undefined ? (moved ? moved[ref.char] : ref.char) : undefined) ?? -1;
@@ -1510,7 +1521,14 @@ export class PageEditor {
     const stopped = options.unsent ?? (unsent ? "unwritable" : plan.stop);
     // 覚える読み方：組んだ行と段落・その形
     const prefer = plan.prefer.map((refs) => refs.map(charOf).filter((i) => i >= 0));
-    const origins = plan.origins.map((list) => list.map((o) => [charOf(o.ref), o.baseline] as const).filter(([i]) => i >= 0));
+    const origins = plan.origins.map((list) => {
+      const out: [number, number][] = [];
+      for (const { ref, baseline } of list) {
+        const i = charOf(ref);
+        if (i >= 0) out.push([i, baseline]);
+      }
+      return out;
+    });
     const anchors = plan.anchors.map((list) => {
       const out: [number, number, number, number, number][] = [];
       for (const { ref, at } of list) {

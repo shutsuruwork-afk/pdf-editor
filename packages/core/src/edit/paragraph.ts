@@ -778,9 +778,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     g.line.elements.forEach((e, k) => stream.push({ kind: "old", e, line: gi, k }));
   });
   softAfter[group.length - 1] = null;
-  stream.forEach((item, i) => {
-    if (item.kind === "soft") soften(stream, i);
-  });
+  for (let i = 1; i < group.length; i++) if (softAfter[i - 1]) soften(stream, base[i]! - 1);
   const offsetOf = (p: Position): number => {
     const gi = group.findIndex((g) => g.index === p.line);
     if (gi < 0 || !Number.isInteger(p.index) || p.index < 0 || p.index > group[gi]!.line.elements.length) throw new EditError("the range to replace is outside the paragraph");
@@ -1410,15 +1408,20 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     return out;
   })();
   /** 元の行ごとの、残る字（消さない字）の、最初と最後（要素の番号。なければ -1） */
-  const erased = new Set<Item>(removed);
-  const inkEdges = group.map((g, gi): [number, number] => {
-    const inks = g.line.elements.map((_, k) => (isInk(stream[base[gi]! + k]) && !erased.has(stream[base[gi]! + k]!) ? k : -1)).filter((k) => k >= 0);
-    return [inks[0] ?? -1, inks[inks.length - 1] ?? -1];
-  });
+  const inkEdges = decorations.length ? group.map((g, gi): [number, number] => {
+    const ink = (i: number) => (i < lo || i >= hi) && isInk(stream[i]);
+    const first = base[gi]!;
+    const end = first + g.line.elements.length;
+    let start = first, last = end - 1;
+    while (start < end && !ink(start)) start++;
+    if (start === end) return [-1, -1];
+    while (last > start && !ink(last)) last--;
+    return [start - first, last - first];
+  }) : [];
   /** 覚えた「覆っていない字」（ページの chars の番号）の、項目 */
   const itemOfChar = new Map<number, Item>();
   if (attached.beyond.size > 0) group.forEach((g, gi) => g.line.elements.forEach((e, k) => e.kind === "cell" && e.chars.forEach((c) => itemOfChar.set(c, stream[base[gi]! + k]!))));
-  const redone = planDecor(
+  const redone = decorations.length ? planDecor(
     page,
     decorations,
     options.decor !== false,
@@ -1449,7 +1452,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
         beyond: decorations.map((dec) => (attached.beyond.get(dec) ?? []).flatMap((c) => itemOfChar.get(c) ?? [])),
       },
     ),
-  );
+  ) : { plan: NO_DECOR, shapes: [], annotations: [], beyond: [] };
 
   function caretOf(): { point: Vector; line: number; index: number } {
     // 入れた文字列の終わり：前の要素の終わり。前が段落・行の切れ目なら、後ろの要素の行の始まり
@@ -1937,7 +1940,6 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
   for (const run of runs) {
     if (!touched.has(run)) continue;
     const glyphs: PlacedGlyph[] = [];
-    const own = new Map<number, PlacedGlyph>();
     for (let i = run.first; i < run.first + run.count; i++) {
       const c = chars[i]!;
       const added = inserts.get(i);
@@ -1949,23 +1951,22 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
         if (lifted !== undefined && !move) {
           // 後ろに続く行の字：行ごと運ぶ（行の中の字の並びは、元のまま。切り抜きの中に収まることは、流れの推定が見た）
           const placed: PlacedGlyph = { bytes, glyph: c.glyph, pen: lift(c, c.pen, lifted), edited: false, carried: true, source: i };
-          own.set(i, placed);
+          placedOld.set(i, placed);
           glyphs.push(placed);
         } else if (move) {
           visible(c, move.along, move.across);
           const placed: PlacedGlyph = { bytes, glyph: c.glyph, pen: shift(c, move.along, move.across), edited: true, source: i };
-          own.set(i, placed);
+          placedOld.set(i, placed);
           glyphs.push(placed);
         } else {
           const placed: PlacedGlyph = { bytes, glyph: c.glyph, pen: c.pen, edited: false, source: i };
-          own.set(i, placed);
+          placedOld.set(i, placed);
           glyphs.push(placed);
         }
       }
       if (added) glyphs.push(...added.after);
     }
     patches.set(run, glyphs);
-    for (const [i, placed] of own) placedOld.set(i, placed);
   }
   if (clipped) return failed("clip");
 
