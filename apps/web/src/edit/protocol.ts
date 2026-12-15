@@ -40,6 +40,8 @@ export type SessionCall =
   | { readonly method: "selectParagraph"; readonly args: [] }
   | { readonly method: "insert"; readonly args: [text: string] }
   | { readonly method: "remove"; readonly args: [step: 1 | -1, unit: "element" | "word"] }
+  | { readonly method: "acceptSignature"; readonly args: [] }
+  | { readonly method: "declineSignature"; readonly args: [] }
   | { readonly method: "undo"; readonly args: [] }
   | { readonly method: "redo"; readonly args: [] }
   | { readonly method: "saved"; readonly args: [revision: number] }

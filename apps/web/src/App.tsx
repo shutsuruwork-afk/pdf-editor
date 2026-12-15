@@ -6,7 +6,10 @@ import { DocWorker, type SessionClient } from "./edit/client";
 import { PageOverlay } from "./edit/PageOverlay";
 import type { DocInfo } from "./edit/protocol";
 import type { Snapshot } from "./edit/session";
-import { rerouteFor, saveTarget, type Reroute } from "./reroute";
+
+/** 署名のある文書を編集しようとしたときに確かめること（edit/session.ts の signature） */
+const SIGNATURE_ASK = "この文書には電子署名か時刻印があります。編集して保存すると、署名は検証できなくなります。元のファイルには上書きせず、別の名前で保存します。";
+import { rerouteFor, saveTarget, signedSaveTarget, type Reroute } from "./reroute";
 import { canChooseDestination, canPickFile, pickFile, saveFile, type SaveHandle } from "./save";
 import { PdfView, type PageGeometry, type ShownDocument } from "./view/PdfView";
 import { PageRail, useCurrentPage, useWide } from "./shell/PageRail";
@@ -332,11 +335,13 @@ function Workspace({ worker, info, password, name, source, rerouted, onDirty, on
       setSaving(true);
       try {
         const written = await worker.render();
-        const result = await saveFile(written.data, saveName, handle.current, choose);
+        // 署名のある文書を直したら、署名した元のファイルには上書きしない（最初の保存は別名）
+        const to = signedSaveTarget(saveName, handle.current, source, !!session.getSnapshot().signature);
+        const result = await saveFile(written.data, to.name, to.handle, choose);
         if (result.status === "cancelled") return;
         handle.current = result.handle;
         session.saved(written.revision);
-        session.notify(result.status === "downloaded" ? `「${saveName}」としてダウンロードしました。` : `「${result.name}」に保存しました。`);
+        session.notify(result.status === "downloaded" ? `「${to.name}」としてダウンロードしました。` : `「${result.name}」に保存しました。`);
       } catch (err) {
         session.notify(`保存できませんでした：${err instanceof Error ? err.message : String(err)}`);
       } finally {
@@ -402,6 +407,8 @@ function Workspace({ worker, info, password, name, source, rerouted, onDirty, on
     ? `文字を読む準備ができなかったため、編集できません（${unavailable}）`
     : !session
       ? "編集の準備をしています…"
+      : snap.signature?.locked
+        ? "署名した人が変更を禁じているため、表示のみです"
       : snap.dirty
         ? "保存していない変更があります"
         : "文字をクリックすると、その行を書き換えられます";
@@ -444,6 +451,13 @@ function Workspace({ worker, info, password, name, source, rerouted, onDirty, on
               : <>作成画面では開けなかったため、通常の編集画面で開きました。元のファイルには上書きせず、保存は別の名前で行います。理由：{rerouted.message}</>}
             <button type="button" className="quiet" onMouseDown={keepFocus} onClick={() => setRerouteSeen(true)}>閉じる</button>
           </p>
+        )}
+        {snap.signature?.asking && session && (
+          <div className="notice signature" role="alertdialog" aria-label="電子署名の確認">
+            <p>{SIGNATURE_ASK}</p>
+            <button type="button" className="primary" onMouseDown={keepFocus} onClick={() => session.acceptSignature()}>確認して編集する</button>
+            <button type="button" className="quiet" onMouseDown={keepFocus} onClick={() => session.declineSignature()}>やめる</button>
+          </div>
         )}
         {notice && (
           <p className={notice.tone === "info" ? "notice info" : "notice"} role="status">

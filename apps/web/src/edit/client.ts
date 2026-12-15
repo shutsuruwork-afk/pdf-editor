@@ -463,7 +463,9 @@ export class SessionClient {
     const chars = [...text];
     // 和文の入力は、IME で確定した語（「東京都」）が1つの文字列で届く。1字ずつの打鍵と同じに映す（貼り付けた長い文字列は
     // 映さない：行に収まらず、予測しないことが多い）
-    const predictable = chars.length > 0 && chars.length <= MAX_PREDICTED && !/[\r\n]/.test(text);
+    // 署名のある文書で、まだ確かめていない：worker は字を入れずに確かめを求めるので、映さない
+    const held = !!this.real.signature && !this.real.signature.accepted;
+    const predictable = !held && chars.length > 0 && chars.length <= MAX_PREDICTED && !/[\r\n]/.test(text);
     if (predictable && this.done >= this.unpredictable && (this.typed.length > 0 ? this.prediction !== null : this.done === this.sent)) {
       // 送り：見本の字の。見本になければ仮の字の（predict.ts の standIn。キャレットの行の向き）
       const palette = this.palette.palette;
@@ -502,6 +504,15 @@ export class SessionClient {
 
   remove(step: 1 | -1, unit: "element" | "word" = "element"): void {
     this.call({ method: "remove", args: [step, unit] });
+  }
+
+  /** 署名が無効になると確かめて、編集を始める */
+  acceptSignature(): void {
+    this.call({ method: "acceptSignature", args: [] });
+  }
+
+  declineSignature(): void {
+    this.call({ method: "declineSignature", args: [] });
   }
 
   undo(): void {

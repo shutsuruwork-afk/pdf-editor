@@ -1,7 +1,7 @@
 // 編集の状態：どの行のどこにキャレット（選択）があるか、取り消しの履歴、利用者への知らせ。
 // 文字の書き換えそのもの（どの命令をどう書き直すか・段落をどう組み直すか）は core の DocumentEditor が行う。
 // ここは操作を編集に結ぶだけ。
-import { DocumentEditor, EditError, PLAIN_MARGIN, PageEditor, PdfError, textSpacePath, type EditResult, type EditableLine, type LineLock, type PageText, type PdfDocument, type Position, type ReflowProblem, type SimilarSignature, type Vector } from "@pdf-editor/core";
+import { DocumentEditor, EditError, docMdpLevel, isSigned, PLAIN_MARGIN, PageEditor, PdfError, textSpacePath, type EditResult, type EditableLine, type LineLock, type PageText, type PdfDocument, type Position, type ReflowProblem, type SimilarSignature, type Vector } from "@pdf-editor/core";
 import { exactColor } from "./color";
 import { lineKey, lineQuad, lineString, ordered, samePosition } from "./lines";
 import { navDrag, navLine, navMove, navParagraph, navPress, navToEdge, wordEdge, type Nav } from "./navigate";
@@ -128,7 +128,16 @@ export interface Snapshot {
    * 状態にはない
    */
   readonly predicted?: number;
+  /**
+   * 電子署名か時刻印のある文書（なければ undefined）。直して保存すると、署名は検証できなくなる（docs/decisions.md 2026-12-15）。
+   * locked：署名した人が変更を禁じた（表示のみ）。asking：編集しようとしたので、署名が無効になると確かめるのを待っている。
+   * accepted：確かめて、編集を始めた（保存は元のファイルに上書きせず、別名にする）
+   */
+  readonly signature?: { readonly locked: boolean; readonly asking: boolean; readonly accepted: boolean };
 }
+
+/** 署名した人が変更を禁じた文書（DocMDP の段階 1） */
+export const SIGNATURE_LOCKED = "署名した人が変更を禁じているため、表示のみです。";
 
 /** 字のない所のキャレットで、次に打つ字をどこへ入れるか */
 type Pending =
@@ -271,6 +280,8 @@ export class EditSession {
   private run: { kind: "type" | "erase"; at: Selection; space: boolean } | null = null;
   /** 字のない所にキャレットがある（snapshot.ghost に描いている）とき、次に打つ字の入れ方 */
   private pending: Pending | null = null;
+  /** 署名が無効になると確かめるのを待っている操作（確かめたら、そのまま行う） */
+  private held: (() => void) | null = null;
 
   constructor(readonly doc: PdfDocument) {
     this.editor = new DocumentEditor(doc);
@@ -279,12 +290,16 @@ export class EditSession {
     // 変更を禁じた文書・編集を禁じた書体を含む文書は、開いたときに知らせる（字を押してから知るのでなく）。書体の
     // ときは、その書体の字の行だけを直せない（ユーザーの判断。docs/decisions.md 2026-12-08）
     const font = this.editor.license;
+    // 署名・時刻印のある文書は、編集しようとしたときに確かめる（決め方は core の isSigned。書き足し・個人情報の消去と同じ規則）
+    const signature = isSigned(doc) ? { locked: docMdpLevel(doc) === 1, asking: false, accepted: false } : undefined;
     const notice = !doc.mayModify
       ? this.say(LOCKED.restricted)
+      : signature?.locked
+      ? this.say(SIGNATURE_LOCKED)
       : font
         ? this.say(`この文書には、ライセンスで編集を禁じた書体（${font.name || "名前のない書体"}）があります。その書体の字の行は直せません。`, "info")
         : null;
-    this.snapshot = { revision: 0, selection: null, ghost: null, notice, canUndo: false, canRedo: false, dirty: false, echo: null };
+    this.snapshot = { revision: 0, selection: null, ghost: null, notice, canUndo: false, canRedo: false, dirty: false, echo: null, ...(signature ? { signature } : {}) };
   }
 
   readonly subscribe = (listener: () => void): (() => void) => {
@@ -462,6 +477,7 @@ export class EditSession {
 
   /** 文字列を入れる（選択があれば置き換える）。改行は、段落の切れ目 */
   insert(text: string): void {
+    if (this.heldBySignature(() => this.insert(text))) return;
     const clean = text.replace(/\r\n?|[\u2028\u2029]/g, "\n").replace(/[\t\v\f]/g, " ");
     if (clean === "") return;
     const pending = this.pending;
@@ -480,6 +496,7 @@ export class EditSession {
    * 行の切れ目を、段落の端では段落の切れ目を消す（隣の段落とつながる）
    */
   remove(step: 1 | -1, unit: "element" | "word" = "element"): void {
+    if (this.heldBySignature(() => this.remove(step, unit))) return;
     const pending = this.pending;
     if (pending) {
       // 空の段落で後退：空の段落を1つ減らす。なくなれば、キャレットは最後の字の終わりへ戻る
@@ -714,6 +731,41 @@ export class EditSession {
     this.undone.length = 0;
     this.pending = next;
     this.set({ selection: next ? null : selection, ghost, notice: this.told(result), dirty: true });
+  }
+
+  /**
+   * 署名のある文書を、確かめる前に変えようとした：変えずに確かめを求める（変更を禁じた文書なら、そう知らせる）。
+   * 確かめたら（acceptSignature）、その操作を行う
+   */
+  private heldBySignature(op: () => void): boolean {
+    const s = this.snapshot.signature;
+    if (!s || s.accepted) return false;
+    // キャレットも選択もなければ、何も変わらない
+    if (!this.snapshot.selection && !this.pending) return false;
+    if (s.locked) {
+      this.set({ notice: this.say(SIGNATURE_LOCKED) });
+      return true;
+    }
+    this.held = op;
+    this.set({ signature: { ...s, asking: true }, notice: null });
+    return true;
+  }
+
+  /** 署名が無効になると確かめた：編集を始め、待っていた操作を行う */
+  acceptSignature(): void {
+    const s = this.snapshot.signature;
+    if (!s || s.locked || s.accepted) return;
+    this.set({ signature: { ...s, asking: false, accepted: true } });
+    const op = this.held;
+    this.held = null;
+    op?.();
+  }
+
+  /** 確かめずにやめた：待っていた操作は行わない */
+  declineSignature(): void {
+    const s = this.snapshot.signature;
+    this.held = null;
+    if (s?.asking) this.set({ signature: { ...s, asking: false } });
   }
 
   undo(): void {

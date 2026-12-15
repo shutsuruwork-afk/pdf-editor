@@ -33,6 +33,26 @@ export function marksSignature(doc: PdfDocument, d: PdfDict): boolean {
   return false;
 }
 
+/**
+ * 作成者の署名（/Perms /DocMDP）が、署名のあとに認めた変更の段階（§12.8.2.2）。1：変更不可、2：フォームの記入と署名
+ * だけ、3：それに注釈も。DocMDP の署名がなければ null。/P を省いたら 2。本文の変更は、どの段階でも認められない。
+ */
+export function docMdpLevel(doc: PdfDocument): 1 | 2 | 3 | null {
+  const perms = doc.resolve(doc.catalog?.get("Perms"));
+  if (!(perms instanceof PdfDict)) return null;
+  const sig = doc.resolve(perms.get("DocMDP"));
+  if (!(sig instanceof PdfDict)) return null;
+  const refs = doc.resolve(sig.get("Reference"));
+  for (const r of Array.isArray(refs) ? refs : []) {
+    const ref = doc.resolve(r);
+    if (!(ref instanceof PdfDict) || !is(doc, ref.get("TransformMethod"), "DocMDP")) continue;
+    const params = doc.resolve(ref.get("TransformParams"));
+    const p = params instanceof PdfDict ? doc.resolve(params.get("P")) : undefined;
+    return p === 1 || p === 3 ? p : 2;
+  }
+  return 2;
+}
+
 /** 文書に署名か時刻印がある。ページ外の入力欄・/Perms も、文書全体で調べる。 */
 export function isSigned(doc: PdfDocument): boolean {
   if (signedPermissions(doc)) return true;

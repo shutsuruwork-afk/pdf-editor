@@ -17,4 +17,4 @@ export * from "./math";
 export * from "./edit";
 export * from "./add";
 export * from "./authoring";
-export { isSigned } from "./signature";
+export { docMdpLevel, isSigned } from "./signature";

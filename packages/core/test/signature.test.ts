@@ -1,6 +1,6 @@
 // 署名・時刻印があるかの決め方（src/signature.ts）。書き足し・個人情報の消去・通常の編集が同じ規則を使う。
 import { describe, expect, it } from "vitest";
-import { PdfDocument, isSigned } from "../src";
+import { PdfDocument, docMdpLevel, isSigned } from "../src";
 import { PdfBuilder } from "./helpers/build";
 
 function doc(catalogExtra: string, objects: Record<number, string> = {}): PdfDocument {
@@ -29,5 +29,23 @@ describe("isSigned", () => {
   });
   it("does not take another kind of field's value for a signature", () => {
     expect(isSigned(doc("/AcroForm << /Fields [10 0 R] >>", { 10: "<< /FT /Tx /T (t) /V (hello) >>" }))).toBe(false);
+  });
+});
+
+describe("docMdpLevel", () => {
+  const certified = (params: string) => doc("/Perms << /DocMDP 10 0 R >>", {
+    10: "<< /Type /Sig /Filter /Adobe.PPKLite /Reference [11 0 R] >>",
+    11: `<< /Type /SigRef /TransformMethod /DocMDP ${params} >>`,
+  });
+  it("reads the level the certifying signature allows", () => {
+    expect(docMdpLevel(certified("/TransformParams << /P 1 >>"))).toBe(1);
+    expect(docMdpLevel(certified("/TransformParams << /P 3 >>"))).toBe(3);
+    expect(docMdpLevel(certified("/TransformParams << /P 2 >>"))).toBe(2);
+  });
+  it("takes 2 when /P is left out, and null without a certifying signature", () => {
+    expect(docMdpLevel(certified("/TransformParams << >>"))).toBe(2);
+    expect(docMdpLevel(certified(""))).toBe(2);
+    expect(docMdpLevel(doc(""))).toBe(null);
+    expect(docMdpLevel(doc("/AcroForm << /Fields [10 0 R] >>", { 10: "<< /FT /Sig /T (s) /V 11 0 R >>", 11: "<< /Filter /Adobe.PPKLite >>" }))).toBe(null);
   });
 });

@@ -10,3 +10,10 @@ export const rerouteFor = (issue: { code: string; message: string }): Reroute =>
 /** 最初の保存先と名前。作成画面が断ったPDFは、元のファイルを保存先にしない（最初の保存は別名で、別の名前を勧める） */
 export const saveTarget = (name: string, source: SaveHandle | null, rerouted: Reroute | null | undefined): { handle: SaveHandle | null; name: string } =>
   rerouted ? { handle: null, name: plainCopyName(name) } : { handle: source, name };
+
+/**
+ * 署名のある文書を直したものの保存先。署名した元のファイルには上書きしない：保存先が開いたファイルのままなら、別名
+ * （元とは別の名前）にする。一度別名で保存したら、そのファイルに保存する
+ */
+export const signedSaveTarget = (name: string, current: SaveHandle | null, original: SaveHandle | null, signed: boolean): { handle: SaveHandle | null; name: string } =>
+  signed && current === original ? { handle: null, name: name.endsWith("_通常PDF.pdf") ? name : plainCopyName(name) } : { handle: current, name };

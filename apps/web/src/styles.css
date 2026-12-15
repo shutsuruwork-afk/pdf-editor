@@ -306,6 +306,21 @@ main [data-page] {
   top: calc(100% + 3.2em);
 }
 
+/* 署名のある文書を編集しようとした：確かめるまで残す（押すまで字は入らない） */
+.toolbar .notice.signature {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  z-index: 2;
+}
+.toolbar .notice.signature p {
+  margin: 0;
+  flex: 1;
+}
+.toolbar .notice.signature button {
+  flex: none;
+}
+
 /* ページの上の編集の層 */
 .line-hover {
   fill: rgba(26, 102, 217, 0.06);
