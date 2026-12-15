@@ -36,7 +36,7 @@ it("only prepares empty workers, once per choice; an old cancellation cannot clo
   cancel();
   expect(ports[0]!.terminate).toHaveBeenCalledOnce();
   expect(readers[0]!.close).toHaveBeenCalledOnce();
-  const doc = opening.take();
+  const doc = opening.take()!;
   opening.cancel();
   vi.runAllTimers();
   expect(ports).toHaveLength(2);
@@ -44,8 +44,8 @@ it("only prepares empty workers, once per choice; an old cancellation cannot clo
   expect(ports[1]!.postMessage).not.toHaveBeenCalled();
   expect(readers[1]!.close).not.toHaveBeenCalled();
   const retry = vi.fn();
-  expect(doc.firstReader.take(retry)).toBe(readers[1]);
-  expect(doc.firstReader.take(vi.fn())).toBeUndefined();
+  expect(doc.firstReader!.take(retry)).toBe(readers[1]);
+  expect(doc.firstReader!.take(vi.fn())).toBeUndefined();
   readers[1]!.fail();
   expect(retry).toHaveBeenCalledOnce();
   doc.terminate();
@@ -67,9 +67,8 @@ it("stops an unused pair on cancel, expiry, failure, or leaving the picker", asy
     if (cause === "closed") opening.cancel();
     expect(port.terminate).toHaveBeenCalledOnce();
     expect(readers.at(-1)!.close).toHaveBeenCalledOnce();
-    const next = opening.take();
-    expect(ports.at(-1)).not.toBe(port);
-    next.terminate();
+    expect(opening.take()).toBeUndefined();
+    expect(ports.at(-1)).toBe(port);
     await vi.dynamicImportSettled();
   }
 });
@@ -83,4 +82,12 @@ it("never keeps a late or failed reader", async () => {
   await vi.dynamicImportSettled();
   readers[0]!.fail();
   expect(failed.take(vi.fn())).toBeUndefined();
+});
+
+it("does not start workers for a cold upload or an expired choice", async () => {
+  const opening = new Opening();
+  expect(opening.take()).toBeUndefined();
+  await vi.dynamicImportSettled();
+  expect(ports).toHaveLength(0);
+  expect(readers).toHaveLength(0);
 });

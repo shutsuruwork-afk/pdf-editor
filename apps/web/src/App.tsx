@@ -53,7 +53,7 @@ export function App() {
     if (dirty.current && !window.confirm("保存していない変更があります。変更を捨てて、別のファイルを開きますか？")) return;
     // ファイルはブラウザ内だけで読む。外部には送らない。
     const ticket = ++request.current;
-    // この試行が所有する空のワーカーを先に受け取り、ファイルを読む間に起動できるようにする。
+    // 選択中に起動できた空のワーカーだけ受け取る。直接ドロップは読み終えてから従来どおり起動する。
     let data: Uint8Array;
     let worker: DocWorker | undefined;
     try {
@@ -65,7 +65,7 @@ export function App() {
       return;
     }
     if (ticket!==request.current) {
-      worker.terminate();
+      worker?.terminate();
       return;
     }
     dirty.current = false;
@@ -74,6 +74,7 @@ export function App() {
     setWrongPassword(false);
     setOpened(null);
     current.current?.terminate();
+    worker ??= new DocWorker();
     inputs.current.set(worker, f);
     if (reroute !== undefined) plain.current.add(worker);
     setRerouted(reroute ?? null);
@@ -82,10 +83,8 @@ export function App() {
       const info = await worker.load(data);
       if (ticket!==request.current) return;
       setFile({ name: f.name, size: f.size, info, worker });
-      if (info.securityError) worker.firstReader?.close();
-      else if (!info.needsPassword) setOpened({ worker, info, password: "", id: ++opens, source: handle });
+      if (!info.securityError && !info.needsPassword) setOpened({ worker, info, password: "", id: ++opens, source: handle });
     } catch (err) {
-      worker.firstReader?.close();
       if (ticket!==request.current) return;
       // 読めない文書（core の PdfError。worker が答えた理由）
       setFile({ name: f.name, size: f.size, error: err instanceof Error ? err.message : String(err) });
@@ -245,7 +244,7 @@ async function render(worker: DocWorker): Promise<View> {
   try {
     return await worker.render();
   } catch (err) {
-    worker.firstReader.close();
+    worker.firstReader?.close();
     // 書き出せない文書（カタログがないなど）は、描くものもない
     return { error: err instanceof Error ? err.message : String(err) };
   }

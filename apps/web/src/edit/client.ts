@@ -1,4 +1,4 @@
-import { FirstReader } from "../view/first-reader";
+import type { FirstReader } from "../view/first-reader";
 // 画面の流れの、文書と編集の窓口。文書は worker（worker.ts）が持ち、ここは操作を送り、編集の状態（Snapshot）と
 // ページの写し（PageView）を受け取って、画面に渡す。点から行を探す・選んだ文字列を写すなど、すぐ答えの要るものは、
 // 写しで答える（core の同じ関数。答えは worker と変わらない）。
@@ -111,7 +111,7 @@ export class DocWorker {
   /** パソコンのフォント（問い合わせで見つかったもの。worker が中身を取り寄せる） */
   private localFonts: { blob(): Promise<Blob> }[] = [];
 
-  constructor(private readonly worker = editWorker(), readonly firstReader = new FirstReader()) {
+  constructor(private readonly worker = editWorker(), readonly firstReader?: FirstReader) {
     this.worker.onmessage = (e: MessageEvent<FromWorker>) => this.receive(e.data);
     // worker の中の思わぬ誤りは、画面の流れの誤りとして見せる（黙って止まらない）
     this.worker.onerror = (e) => {
@@ -135,7 +135,7 @@ export class DocWorker {
   }
 
   terminate(): void {
-    this.firstReader.close();
+    this.firstReader?.close();
     this.worker.terminate();
     for (const { reject } of this.replies.values()) reject(new Error("文書が変わりました。"));
     this.replies.clear();
@@ -145,10 +145,10 @@ export class DocWorker {
     const localFonts = typeof (globalThis as { queryLocalFonts?: unknown }).queryLocalFonts === "function";
     try {
       const info = await this.ask<DocInfo>((id) => ({ type: "load", id, data, localFonts }), [data.buffer]);
-      if (info.needsPassword || info.securityError) this.firstReader.close();
+      if (info.needsPassword || info.securityError) this.firstReader?.close();
       return info;
     } catch (err) {
-      this.firstReader.close();
+      this.firstReader?.close();
       throw err;
     }
   }

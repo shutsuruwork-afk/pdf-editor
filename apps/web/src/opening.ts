@@ -47,5 +47,5 @@ export class Opening {
 
   cancel() { this.pending?.cancel(); }
 
-  take() { return this.pending?.take() ?? new DocWorker(); }
+  take() { return this.pending?.take(); }
 }
