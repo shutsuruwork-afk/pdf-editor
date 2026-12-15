@@ -219,40 +219,46 @@ export function editableLine(text: Pick<PageText, "chars" | "executions" | "comp
   const d = line.direction;
   const n: Vector = [d[1], -d[0]];
   const gaps = new Set(line.gaps);
-  const inLine = new Set(line.chars);
+  const inLine = layout.duplicates.size ? new Set(line.chars) : null;
   // 重ね書きは、先に描いた字（同じ行にあるもの）のセルにまとめる
   const copies = new Map<number, number[]>();
   const primary = (i: number): number => {
     let p = i;
     for (let k = 0; k < 8; k++) {
       const q = layout.duplicates.get(p);
-      if (q === undefined || !inLine.has(q)) break;
+      if (q === undefined || !inLine?.has(q)) break;
       p = q;
     }
     return p;
   };
-  for (const i of line.chars) {
-    const p = primary(i);
-    if (p === i) continue;
-    const list = copies.get(p);
-    if (list) list.push(i);
-    else copies.set(p, [i]);
-  }
-  // どの行にも入らなかった重ね書きは、先の字のセルに
-  const stray = strayCopies(layout);
-  for (const i of line.chars) {
-    const far = stray.get(i);
-    if (!far) continue;
-    const p = primary(i);
-    const list = copies.get(p);
-    if (list) list.push(...far);
-    else copies.set(p, [...far]);
+  if (inLine) {
+    for (const i of line.chars) {
+      const p = primary(i);
+      if (p === i) continue;
+      const list = copies.get(p);
+      if (list) list.push(i);
+      else copies.set(p, [i]);
+    }
+    // どの行にも入らなかった重ね書きは、先の字のセルに
+    const stray = strayCopies(layout);
+    for (const i of line.chars) {
+      const far = stray.get(i);
+      if (!far) continue;
+      const p = primary(i);
+      const list = copies.get(p);
+      if (list) list.push(...far);
+      else copies.set(p, [...far]);
+    }
   }
 
+  // 同じ順序で作るものを一緒に集める。重ね書きの字も鍵と高さの判断に使うが、
+  // ベースラインの票は、セルの先頭の字だけ。
+  const members: TextChar[] = [];
+  const origins: number[] = [];
   const elements: LineElement[] = [];
   let end: number | null = null;
   for (const i of line.chars) {
-    if (primary(i) !== i) continue;
+    if (inLine && primary(i) !== i) continue;
     const c = chars[i]!;
     const start = c.matrix[4] * d[0] + c.matrix[5] * d[1];
     const advance = dot(c.advance, d);
@@ -261,18 +267,20 @@ export function editableLine(text: Pick<PageText, "chars" | "executions" | "comp
       elements.push({ kind: "gap", start: end, width: lead });
       lead = 0;
     }
-    elements.push({ kind: "cell", chars: [i, ...(copies.get(i) ?? [])], text: c.text, start, advance, lead, blank: drawsNothing(c) });
+    const others = inLine ? copies.get(i) : undefined;
+    const indices = others ? [i, ...others] : [i];
+    elements.push({ kind: "cell", chars: indices, text: c.text, start, advance, lead, blank: drawsNothing(c) });
+    for (const index of indices) members.push(chars[index]!);
+    origins.push(c.matrix[4] * n[0] + c.matrix[5] * n[1]);
     end = start + advance;
   }
 
-  const cells = elements.filter((e): e is LineCell => e.kind === "cell");
-  const members = cells.flatMap((e) => e.chars.map((i) => chars[i]!));
   let locked: LineLock | null = null;
-  const executions = new Set(members.map((c) => c.run.execution));
+  const execution = members[0]?.run.execution;
   if (!complete) locked = "incomplete";
   else if (members.some((c) => c.source.fromAnnotation)) locked = "annotation";
-  else if (executions.size > 1) locked = "container";
-  else if ([...executions].some(guessed)) locked = "damaged";
+  else if (members.some((c) => c.run.execution !== execution)) locked = "container";
+  else if (execution !== undefined && guessed(execution)) locked = "damaged";
   else if (members.length > 0 && members.every(invisible)) locked = "invisible";
   else if (line.rtl || members.some((c) => rightToLeft(c.text))) locked = "bidi";
   else if (members.some((c) => !measurable(c))) locked = "metrics";
@@ -288,10 +296,6 @@ export function editableLine(text: Pick<PageText, "chars" | "executions" | "comp
   else if (crowded(elements)) locked = "metrics";
 
   // ベースライン：字の原点の、行送りの向きの座標の中央値
-  const origins = cells.map((e) => {
-    const c = chars[e.chars[0]!]!;
-    return c.matrix[4] * n[0] + c.matrix[5] * n[1];
-  });
   origins.sort((a, b) => a - b);
   const baseline = origins[origins.length >> 1] ?? line.position;
   // 上端・下端：字の枠（layoutText と同じ。横書きは書体の上下の範囲、縦書きは原点（上の中央）の左右に半分ずつ）を
@@ -316,6 +320,10 @@ export function editableLine(text: Pick<PageText, "chars" | "executions" | "comp
  * 新しい字を置くと、隣の字に重なる（読み直すと、重ね書きに読める：重ね書きは、送りの半分より近い字）
  */
 function crowded(elements: readonly LineElement[]): boolean {
+  // 中央値は最も詰めた字間より小さくならない。それでも重ならなければ、語を選んで並べる必要はない。
+  let least = 0;
+  for (const e of elements) if (e.kind === "cell" && e.lead < least) least = e.lead;
+  if (least === 0 || !elements.some((e) => e.kind === "cell" && e.advance > 0 && e.advance + least < 0.5 * e.advance)) return false;
   const usual = usualLead(elements);
   // 空白の字は何も描かないので、詰まっても重ならない（字詰めの強い行に打った空白で、行に鍵をかけていた：
   // text_layer_kerning の "AVAV" の後ろの空白。送り 11pt に、行のふつうの字間 −8pt）
@@ -338,6 +346,7 @@ function measurable(c: TextChar): boolean {
  * 分け（withHeld の before と同じ）、ほかの字の前に読めた隙間は、字間に戻す。行の終わりの隙間は、そのまま
  */
 export function withGaps(line: EditableLine, gaps: readonly { readonly char: number; readonly widths: readonly number[] }[]): EditableLine {
+  if (gaps.length === 0 && !line.elements.some((e) => e.kind === "gap")) return line;
   const own = gaps.filter((g) => line.elements.some((e) => e.kind === "cell" && e.chars.includes(g.char)));
   const held = own.length > 0 ? withHeld(line, own.map((g) => ({ ...g, side: "before" as const }))) : line;
   const kept = new Set(own.map((g) => g.char));
