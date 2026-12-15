@@ -4,6 +4,15 @@
 import type { PaperFrame, CaretPalette, EditableLine, PageViewData, RemovalAudit } from "@pdf-editor/core";
 import type { SnapshotUpdate } from "./snapshot-update";
 
+/** 保存と同じ書き直しで描く版。書き直す途中に xref の復旧が必要になれば
+ * 開いた直後のページ木と同じとは限らず、寸法は全紙を測り直す。 */
+export interface DisplayBytes {
+  readonly data: Uint8Array;
+  readonly revision: number;
+  readonly writeMs?: number;
+  readonly sameTree?: boolean;
+}
+
 /** 開いた文書のこと（App の見出しに出す） */
 export interface DocInfo {
   readonly version: string | null;

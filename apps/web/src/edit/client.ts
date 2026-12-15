@@ -1,13 +1,13 @@
-import { FirstReader } from "../view/first-reader";
 // 画面の流れの、文書と編集の窓口。文書は worker（worker.ts）が持ち、ここは操作を送り、編集の状態（Snapshot）と
 // ページの写し（PageView）を受け取って、画面に渡す。点から行を探す・選んだ文字列を写すなど、すぐ答えの要るものは、
 // 写しで答える（core の同じ関数。答えは worker と変わらない）。
+import { FirstReader } from "../view/first-reader";
 import { linePoint, locateLine, nearestStop, neighbourLine, paragraphIndex, textBetween, unpackOutline, type EditableLine, type LineLock, type PageViewData, type PathSegment, type Position, type Vector, type ViewChar } from "@pdf-editor/core";
 import { ordered } from "./lines";
 import { navDrag, navLine, navMove, navParagraph, navPress, navToEdge, type Nav } from "./navigate";
 import { unpackSnapshot } from "./snapshot-update";
 import { predictTyping, standIn, type Prediction } from "./predict";
-import type { DocInfo, FromWorker, LocalFontInfo, PreparedSave, SentView, SessionCall, ToWorker } from "./protocol";
+import type { DisplayBytes, DocInfo, FromWorker, LocalFontInfo, PreparedSave, SentView, SessionCall, ToWorker } from "./protocol";
 import type { Snapshot } from "./session";
 
 /**
@@ -193,7 +193,7 @@ export class DocWorker {
   }
 
   /** 描く・保存するバイト列（前の版を残さない書き直し）と、その版 */
-  render(): Promise<{ data: Uint8Array; revision: number; writeMs: number }> {
+  render(): Promise<DisplayBytes & { writeMs: number }> {
     return this.ask((id) => ({ type: "render", id }));
   }
 

@@ -134,7 +134,7 @@ export const PdfView = memo(function PdfView({ feed, firstReader, password, page
     scope.reader = undefined;
   }, [scope]);
 
-  useEffect(() => feed.watch(({data, revision}) => {
+  useEffect(() => feed.watch(({data, revision, sameTree}) => {
     let cancelled = false;
     let opened: Opened | null = null;
     // 同じ文書の次の版なら、読み込めるまで前の版を見せておく
@@ -152,7 +152,7 @@ export const PdfView = memo(function PdfView({ feed, firstReader, password, page
           if (cancelled) return;
           scope.layout = undefined;
           setRetry(n => n + 1);
-        }, revision === 0 && retry === 0);
+        }, sameTree === true && revision === 0 && retry === 0);
       });
       if (cancelled) return;
       scope.layout = book.reusable;

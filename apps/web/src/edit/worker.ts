@@ -424,7 +424,8 @@ scope.onmessage = (event: MessageEvent<ToWorker>) => {
         const started = performance.now();
         const data = rewrite();
         const writeMs = performance.now() - started;
-        reply(m.id, { data, writeMs, revision: session?.getSnapshot().revision ?? 0 }, [data.buffer]);
+        const revision = session?.getSnapshot().revision ?? 0;
+        reply(m.id, { data, writeMs, revision, sameTree: revision === 0 && !doc!.recovered }, [data.buffer]);
       } catch (e) {
         // 書き出せない文書（カタログがないなど）は、描くものもない
         if (!(e instanceof PdfError)) throw e;

@@ -1,11 +1,11 @@
 // 画面に描くためだけの、同じ文書の最新の書き出し。操作や保存の状態は持たない。
 // 確定の返事 → 書き出し → 解析の間に、React が前の画面を描き終えるのを待たない。
 // 画面への差し替えは、照合・描画まで済んだ後に、これまで通り PdfView が行う。
+import type { DisplayBytes as Written } from "../edit/protocol";
 import type { SessionClient } from "../edit/client";
 import { RedrawPace } from "./redraw-pace";
 
-type Written = { readonly data: Uint8Array; readonly revision: number; readonly writeMs?: number };
-type Result = Written | { readonly error: string };
+export type PaperResult = Written | { readonly error: string };
 type Session = Pick<SessionClient, "subscribe" | "getSnapshot" | "displayFor">;
 
 export class PaperFeed {
@@ -16,7 +16,7 @@ export class PaperFeed {
 
   constructor(private readonly report: (failure: string | null) => void) {}
 
-  accept(result: Result, requested: number) {
+  accept(result: PaperResult, requested: number) {
     if ("error" in result) {
       if (requested > this.revision && requested > this.failure) {
         this.failure = requested;
@@ -35,7 +35,7 @@ export class PaperFeed {
 
   private get revision() { return this.latest?.revision ?? -1; }
 
-  follow(session: Session, render: () => Promise<Result>) {
+  follow(session: Session, render: () => Promise<PaperResult>) {
     const pace = new RedrawPace();
     let timer: ReturnType<typeof setTimeout> | undefined;
     let last: { revision: number; predicted: boolean; echoing: boolean } | undefined;

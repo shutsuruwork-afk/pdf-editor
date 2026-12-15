@@ -17,7 +17,7 @@ import type { DocInfo } from "./edit/protocol";
 import type { Selection, Snapshot } from "./edit/session";
 import { canChooseDestination, canPickFile, pickFile, SaveTargets, type SaveHandle } from "./save";
 import { PdfView, type PageBox, type PageGeometry, type PaperZoom, type ShownDocument } from "./view/PdfView";
-import { PaperFeed } from "./view/paper-feed";
+import { PaperFeed, type PaperResult as View } from "./view/paper-feed";
 import { PageRail, useCurrentPage, useWide } from "./shell/PageRail";
 
 // 文書は、画面の流れでは持たない：読み込み・解析・編集・書き出しは worker（edit/worker.ts。画面を固まらせない）
@@ -247,8 +247,6 @@ const SIMILAR_KEY = "pdf-editor.similar";
 const IDLE: Snapshot = { revision: 0, selection: null, ghost: null, notice: null, canUndo: false, canRedo: false, dirty: false, echo: null };
 const noSubscription = () => () => {};
 const idle = () => IDLE;
-
-type View = { data: Uint8Array; revision: number; writeMs?: number } | { error: string };
 
 /** 画面に描くバイト列：保存と同じ、前の版を残さない書き直し（見えているもの＝保存されるもの）。worker が書き出す */
 async function render(worker: DocWorker): Promise<View> {

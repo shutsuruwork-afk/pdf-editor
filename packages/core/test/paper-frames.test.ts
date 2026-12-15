@@ -34,6 +34,25 @@ describe("a paper's frame is shared, never its objects or content", () => {
     expect(paperFrames(PdfDocument.load(b.bytes())).map(s => s.frame)).toEqual([0, 0, 2, 2]);
   });
 
+  it("does not reuse the initial measurements when writing exposes a damaged xref", () => {
+    const b = new PdfBuilder();
+    b.obj(1, "<< /Type /Catalog /Pages 2 0 R >>")
+      .obj(2, "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 400 600] >>");
+    for (const n of [3, 4]) b.obj(n, "<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>");
+    b.stream(5, "", new Uint8Array());
+    // 正しい位置が分からない中身。復旧で、同じ番号の後ろの紙を採ることになる。
+    b.write("4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1000 600] /Contents 5 0 R >>\nendobj\n");
+    b.offsets.set(5, 2);
+    b.xrefTable("<< /Size 6 /Root 1 0 R >>");
+    const d = PdfDocument.load(b.bytes());
+    expect(paperFrames(d).map(s => s.frame)).toEqual([0, 0]);
+    expect(d.recovered).toBe(false);
+    const written = PdfDocument.load(d.rewrite());
+    expect(d.recovered).toBe(true);
+    expect(paperFrames(d).every(s => s.frame === undefined)).toBe(true);
+    expect(written.getPages()[1]!.dict.get("MediaBox")).toEqual([0, 0, 1000, 600]);
+  });
+
   it("leaves all papers for inspection on unknown input", () => {
     const recovered = document(["", ""]);
     recovered.recovered = true;
