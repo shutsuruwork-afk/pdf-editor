@@ -3,6 +3,10 @@ import { glyphBox } from "./flow";
 import type { RunPatches } from "./patch";
 
 type Pen = readonly [number, number];
+// 0.01pt: the last thousandth of a 10pt glyph is not a visibly cut letter
+// (hinting and viewer rounding differ by more). It is not an allowed
+// overflow for the whole writing column or a replacement for glyph bounds.
+const edgeEpsilon = 0.01;
 
 // Only the page edge is tested here. The existing paragraph planner accounts
 // for text, image, and annotation collisions and the existing rewrite verifier
@@ -49,11 +53,11 @@ export function crossesPageEdge(box: Box, chars: readonly TextChar[], patches: R
     if (before && before.run === style && style === run && before.glyph.code === placed.glyph.code &&
         before.pen[0] === placed.pen[0] && before.pen[1] === placed.pen[1]) continue;
     const proposed = losses(box, style, run, placed.pen, placed.glyph);
-    if (!proposed?.some(n => n > 1e-5)) continue;
+    if (!proposed?.some(n => n > edgeEpsilon)) continue;
     const previous = before ? losses(box, before.run, before.run, before.pen, before.glyph) : null;
     // A received PDF can already hang punctuation over an edge. Allow the
     // original glyph to remain, but don't deepen its loss or hide new ink.
-    if (proposed.some((n, i) => n > Math.max(0, previous?.[i] ?? 0) + 1e-5)) return true;
+    if (proposed.some((n, i) => n > Math.max(0, previous?.[i] ?? 0) + edgeEpsilon)) return true;
   }
   return false;
 }

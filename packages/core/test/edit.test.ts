@@ -860,6 +860,31 @@ describe("typing a character the line's font lacks, taking its glyph from the sa
     expect(lines(e)).toEqual(["ABÇÇ", "AÇ"]);
   });
 
+  it("does not discard redo or advance the revision when the supplemented glyph will be cut by the paper", () => {
+    const place = content.replace("100 700", "595 700");
+    const fixed = { randomBytes: (n: number) => new Uint8Array(n).fill(17) };
+    for (const how of ["line", "paragraph"]) {
+      const e = open(place, doc(), resources);
+      const font = e.doc.getObject(10, 0);
+      const before = e.doc.rewrite(fixed);
+      const second = lineOf(e.page(0), "AÇ");
+      expect(e.page(0).replace(second, {from: 1, to: 2, text: "A"}).changed).toBe(true);
+      const savedRedo = e.doc.rewrite(fixed);
+      expect(e.undo()).toBe(true);
+      const revision = e.revision;
+      const p = e.page(0);
+      const line = lineOf(p, "AB");
+      const r = how === "line" ? p.replace(line, {from: 2, to: 2, text: "Ç"}) :
+        p.edit({line, index: 2}, {line, index: 2}, "Ç");
+      expect(r).toMatchObject({changed: false, refused: "room", outside: true});
+      expect(e.revision).toBe(revision);
+      expect(e.doc.getObject(10, 0)).toBe(font);
+      expect(e.doc.rewrite(fixed)).toEqual(before);
+      expect(e.redo()).toBe(true);
+      expect(e.doc.rewrite(fixed)).toEqual(savedRedo);
+    }
+  });
+
   it("does not take a glyph from a font of the same name and version whose common glyphs differ, nor from another version", () => {
     for (const [a, revision] of [[A, 0x00020000], [empty, 0x00020000]] as const) {
       const e = open(content, doc(a, revision), resources);

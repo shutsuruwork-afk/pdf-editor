@@ -584,6 +584,21 @@ export class DocumentEditor {
     this.mark = mark;
   }
 
+  /** 足したグリフが続く本文編集に使えず、元の版・やり直し・覚えた隙間を戻すための印。 */
+  beforeSupplement(): () => void {
+    const revision = this.revision;
+    const redo = this.undone.slice();
+    const pending = this.pending;
+    const unwritten = this.unwritten;
+    return () => {
+      this.retract(revision);
+      this.pending = pending;
+      this.unwritten = unwritten;
+      this.undone.length = 0;
+      for (const step of redo) this.undone.push(step);
+    };
+  }
+
   /**
    * 直前の編集を、なかったことにする：やり直しに残さずに戻し、版も編集の前（revision）に戻す。1つの編集の中で、
    * 書いて読み直してから、書き方を変えてやり直すときに使う（途中の版は、外から見えていない）
@@ -1237,17 +1252,18 @@ export class PageEditor {
     const plan = planLineEdit(text.chars, line, change, editor.encoders, anchor);
     // 書体にない字：同じ書体の別の埋め込みから字形を足し、足したフォントで書き換え直す（1つの取り消しの単位に）
     if (plan.rejected.length > 0 && plan.missing.size > 0 && options.supplement !== false) {
+      const restore = editor.beforeSupplement();
       const supplied = editor.supplement(plan.missing, { similar: options.similar === true });
       if (supplied) {
         let result: EditResult;
         try {
           result = editor.page(this.index).replace(lineIndex, change, { anchor, supplement: false });
         } catch (e) {
-          editor.discardLast();
+          restore();
           throw e;
         }
         if (!result.changed) {
-          editor.discardLast();
+          restore();
           return result.refused === "room" ? result : { ...result, rejected: plan.rejected };
         }
         editor.joinLast();
@@ -1376,17 +1392,18 @@ export class PageEditor {
     }
     // 書体にない字：字形を足して、やり直す（replace と同じ。1つの取り消しの単位に）
     if (plan.rejected.length > 0 && plan.missing.size > 0 && options.supplement !== false) {
+      const restore = editor.beforeSupplement();
       const supplied = editor.supplement(plan.missing, { similar: options.similar === true });
       if (supplied) {
         let result: EditResult;
         try {
           result = editor.page(this.index).edit(from, to, text, { supplement: false, ...(options.unsent ? { unsent: options.unsent } : {}), ...(options.rows !== undefined ? { rows: options.rows, again: options.again ?? 0 } : {}), ...(options.plain ? { plain: true } : {}) });
         } catch (e) {
-          editor.discardLast();
+          restore();
           throw e;
         }
         if (!result.changed) {
-          editor.discardLast();
+          restore();
           // 字形は足せたが、足した行が収まらない：字は書ける。断る理由は、収まらないこと
           return result.refused === "room" ? result : { ...result, rejected: plan.rejected };
         }
