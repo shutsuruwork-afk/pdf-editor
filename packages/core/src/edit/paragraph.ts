@@ -904,22 +904,35 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
         const soft = softAfter[gi0 + k];
         if (soft) soft[shape.align === "justify" ? "preferred" : "forced"] = memo.chosen[k] === true;
       });
-      // 行の中にある、組みが選んだ切れ目：すぐ前の字の後ろ（隙間で空けていれば、続く隙間の後ろ）
-      for (const c of memo.prefer) {
-        let at = stream.findIndex((x, i) => i >= base[gi0]! && x.kind === "old" && x.e.kind === "cell" && x.e.chars.includes(c) && group[x.line]!.para === p);
-        if (at < 0) continue;
-        while (stream[at + 1] && isGap(stream[at + 1]!)) at++;
-        preferred.add(stream[at]!);
-      }
-      for (const [c, b] of memo.origins ?? []) {
-        const at = stream.findIndex((x, i) => i >= base[gi0]! && x.kind === "old" && x.e.kind === "cell" && x.e.chars.includes(c) && group[x.line]!.para === p);
-        if (at >= 0) origin.set(stream[at]!, b);
+      // この段落の字から要素を引く。別の行へ動いた字が多くても、字ごとに段落を先頭から探し直さない。
+      // 重ね書きには1つの要素から複数の字がある。元の行（origins）や切れ目はどの字からでも、
+      // 元の場所（anchors）はこれまでどおりセルの先頭の字からだけ読む。
+      const end = base[gi0 + lines.length - 1]! + lines[lines.length - 1]!.line.elements.length;
+      if (memo.prefer.length || memo.origins?.length) {
+        const cellAt = new Map<number, number>();
+        for (let i = base[gi0]!; i < end; i++) {
+          const x = stream[i]!;
+          if (x.kind === "old" && x.e.kind === "cell") {
+            for (const c of x.e.chars) if (!cellAt.has(c)) cellAt.set(c, i);
+          }
+        }
+        for (const c of memo.prefer) {
+          let at = cellAt.get(c);
+          if (at === undefined) continue;
+          while (stream[at + 1] && isGap(stream[at + 1]!)) at++;
+          preferred.add(stream[at]!);
+        }
+        for (const [c, b] of memo.origins ?? []) {
+          const at = cellAt.get(c);
+          if (at !== undefined) origin.set(stream[at]!, b);
+        }
       }
       if (memo.anchors && memo.anchors.length > 0) {
-        const byChar = new Map(memo.anchors.map(([c, ...a]) => [c, a as unknown as Anchor] as const));
-        for (let i = base[gi0]!; i < stream.length; i++) {
+        const byChar = new Map<number, Anchor>();
+        for (const [c, a, b, k, lead] of memo.anchors) byChar.set(c, [a, b, k, lead]);
+        for (let i = base[gi0]!; i < end; i++) {
           const x = stream[i]!;
-          if (x.kind !== "old" || x.e.kind !== "cell" || group[x.line]!.para !== p) continue;
+          if (x.kind !== "old" || x.e.kind !== "cell") continue;
           const a = byChar.get(x.e.chars[0]!);
           if (a) anchors.set(x, a);
         }
@@ -1870,28 +1883,29 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
   for (const i of carry.keys()) runs.add(chars[i]!.run);
   const patches = new Map<TextRun, PlacedGlyph[]>();
   const placedOld = new Map<number, PlacedGlyph>();
+  // 字の並びを作ってから捨てるのでなく、実際に変わる命令だけを元の順で書く。
+  const touched = new Set<TextRun>();
+  for (const list of [moves.keys(), carry.keys(), inserts.keys(), gone.keys()]) {
+    for (const i of list) touched.add(chars[i]!.run);
+  }
   for (const run of runs) {
+    if (!touched.has(run)) continue;
     const glyphs: PlacedGlyph[] = [];
     const own = new Map<number, PlacedGlyph>();
-    let touched = false;
     for (let i = run.first; i < run.first + run.count; i++) {
       const c = chars[i]!;
       const added = inserts.get(i);
-      if (added && added.before.length + added.after.length > 0) touched = true;
       if (added) glyphs.push(...added.before);
-      if (gone.has(i)) touched = true;
-      else {
+      if (!gone.has(i)) {
         const move = moves.get(i);
         const lifted = carry.get(i);
         const bytes = codeBytes(c.glyph.code, c.glyph.length);
         if (lifted !== undefined && !move) {
           // 後ろに続く行の字：行ごと運ぶ（行の中の字の並びは、元のまま。切り抜きの中に収まることは、流れの推定が見た）
-          touched = true;
           const placed: PlacedGlyph = { bytes, glyph: c.glyph, pen: lift(c, c.pen, lifted), edited: false, carried: true, source: i };
           own.set(i, placed);
           glyphs.push(placed);
         } else if (move) {
-          touched = true;
           visible(c, move.along, move.across);
           const placed: PlacedGlyph = { bytes, glyph: c.glyph, pen: shift(c, move.along, move.across), edited: true, source: i };
           own.set(i, placed);
@@ -1904,7 +1918,6 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
       }
       if (added) glyphs.push(...added.after);
     }
-    if (!touched) continue;
     patches.set(run, glyphs);
     for (const [i, placed] of own) placedOld.set(i, placed);
   }
