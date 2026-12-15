@@ -2,13 +2,14 @@
 // 文字はページの画（pdf.js が描いたもの）そのもので、ここには置かない（打った直後だけ、描き直しが届くまで、
 // 編集した行を描いて見せる：echo.ts）。入力は、キャレットの位置に置いた見えない
 // textarea で受ける（IME の候補の窓がキャレットのそばに出る。変換中の文字列は、その textarea を見せて表示する）。
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { EditableLine, Vector } from "@pdf-editor/core";
 import type { PageGeometry } from "../view/PdfView";
 import { drawEcho, paintEcho, warmColors } from "./echo";
 import { timed } from "../perf";
 import { PageView, type SessionClient } from "./client";
 import { ordered } from "./lines";
+import { nativeDeletion } from "./native-deletion";
 
 /** 行の枠から、これだけ離れたところまでを行の上とみなす（CSS px） */
 const REACH = 5;
@@ -28,6 +29,22 @@ export function PageOverlay({ session, page, geometry }: Props) {
   const snap = useSyncExternalStore(session.subscribe, session.getSnapshot);
   const root = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
+  // 変換中でも beforeinput.isComposing が false になる入力機器がある。変換の始まりと終わりをその場で覚える。
+  const nativeComposing = useRef(false);
+  const onNativeBeforeInput = useCallback((ev: InputEvent) => {
+    const deletion = nativeDeletion(ev, nativeComposing.current);
+    if (!deletion) return;
+    ev.preventDefault();
+    session.remove(...deletion);
+  }, [session]);
+  const bindInput = useCallback((el: HTMLTextAreaElement | null) => {
+    const previous = input.current;
+    if (previous === el) return;
+    previous?.removeEventListener("beforeinput", onNativeBeforeInput);
+    nativeComposing.current = false;
+    input.current = el;
+    el?.addEventListener("beforeinput", onNativeBeforeInput);
+  }, [onNativeBeforeInput]);
   const [hover, setHover] = useState<{ line: number; locked: boolean } | null>(null);
   const [composing, setComposing] = useState(false);
   const [focused, setFocused] = useState(false);
@@ -321,7 +338,7 @@ export function PageOverlay({ session, page, geometry }: Props) {
       </svg>
       {active && caret && (
         <textarea
-          ref={input}
+          ref={bindInput}
           className={composing ? "edit-input composing" : "edit-input"}
           aria-label="選んだ段落の文字を編集"
           autoCapitalize="off"
@@ -342,8 +359,12 @@ export function PageOverlay({ session, page, geometry }: Props) {
             // 変換中の文字列は、確定してから入れる
             if (!(ev.nativeEvent as InputEvent).isComposing && !composing) commit();
           }}
-          onCompositionStart={() => setComposing(true)}
+          onCompositionStart={() => {
+            nativeComposing.current = true;
+            setComposing(true);
+          }}
           onCompositionEnd={() => {
+            nativeComposing.current = false;
             setComposing(false);
             commit();
           }}
@@ -365,6 +386,7 @@ export function PageOverlay({ session, page, geometry }: Props) {
           onFocus={() => setFocused(true)}
           onBlur={() => {
             setFocused(false);
+            nativeComposing.current = false;
             setComposing(false);
           }}
         />
