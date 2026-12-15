@@ -191,6 +191,6 @@
 - `src/add/`：書き足し（字・画像・手書き・注釈。元の文字の編集とは別の操作。docs/add.md）。
 - `src/privacy/`：個人情報の消去（削除後に読み直して確かめる書き直し。docs/privacy.md）。
 - `src/math/`：数式のコピー（選択を読むだけで、文書を変えない。docs/math-copy.md）。
-- `src/signature.ts`：署名・時刻印があるかの決め方。書き足し・消去が同じ規則を使う（画面での扱いは architecture.md の方針どおり別に入れる）。
+- `src/signature.ts`：署名・時刻印があるかの決め方と、作成者の署名（DocMDP）が認める変更の段階。書き足し・消去・画面が同じ規則を使う。
 - 二つの編集エンジン（`src/edit/` と `src/authoring/`）をどうまとめるかは製品の設計で決める（docs/design/）。
   ここで勝手に寄せない。
