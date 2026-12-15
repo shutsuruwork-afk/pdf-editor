@@ -9,6 +9,7 @@ import type { Opened, Reader } from "./pdfjs";
 import { papers, type Layout, type PaperSource, type Slot, type ViewPage } from "./papers";
 export type { ViewPage } from "./papers";
 import { observeColumn } from "./column";
+import { RecentPapers } from "./recent-papers";
 import { timedAsync } from "../perf";
 
 type PdfJs = typeof import("./pdfjs");
@@ -28,6 +29,8 @@ const MAX_SCALE = 96 / 72;
 /** 1枚の canvas の画素数の上限（ブラウザの制限とメモリを考えて） */
 const MAX_CANVAS_PIXELS = 2 ** 24;
 const GAP = 16;
+const recent = new WeakMap<PaperSource, RecentPapers<HTMLCanvasElement>>();
+const lost = new WeakSet<HTMLCanvasElement>();
 
 type State =
   | { status: "loading" }
@@ -250,7 +253,7 @@ const PageSlot = memo(function PageSlot({ windowOfPages, slot, number, scale, ac
   /** 今見えている画の版 */
   const [rendered, setRendered] = useState<number | null>(null);
   /** 今見えている画を描いた文書と倍率 */
-  const drawn = useRef<{ book: PaperSource; scale: number; zoom: PaperZoom } | null>(null);
+  const drawn = useRef<{ book: PaperSource; scale: number; ratio: number; zoom: PaperZoom } | null>(null);
   const cssWidth = slot.width * scale;
   const cssHeight = slot.height * scale;
   const { index } = slot;
@@ -261,7 +264,13 @@ const PageSlot = memo(function PageSlot({ windowOfPages, slot, number, scale, ac
     const el = holder.current!;
     const focused = focus.current === number - 1;
     if (!near || index === null || !book || !pdfjs || revision === undefined || zoom === undefined) {
+      const last = drawn.current, previous = el.firstElementChild;
       if (el.firstChild) el.replaceChildren();
+      if (!near && last && previous instanceof HTMLCanvasElement) {
+        let cache = recent.get(last.book);
+        if (!cache) recent.set(last.book, cache = new RecentPapers());
+        cache.put(number, previous, last.scale, last.ratio);
+      }
       drawn.current = null;
       setStatus("pending");
       setRendered(null);
@@ -294,19 +303,28 @@ const PageSlot = memo(function PageSlot({ windowOfPages, slot, number, scale, ac
           return;
         }
         const ratio = Math.min(window.devicePixelRatio || 1, Math.sqrt(MAX_CANVAS_PIXELS / (cssWidth * cssHeight)));
-        const viewport = page.getViewport({ scale: scale * ratio });
-        const canvas = document.createElement("canvas");
-        canvas.width = Math.round(viewport.width);
-        canvas.height = Math.round(viewport.height);
-        canvas.style.cssText = "display:block;width:100%;height:100%";
-        const task = page.render({ canvas, viewport });
-        cancel = () => task.cancel();
-        await task.promise;
-        if (stopped) return;
-        performance.measure("page-render", { start: started, end: performance.now() });
+        // Even on a hit, book.page above rechecks the identity and geometry.
+        let canvas = recent.get(book)?.take(number, scale, ratio);
+        const context = canvas?.getContext("2d");
+        if (canvas && context && !lost.has(canvas) && !context.isContextLost?.()) {
+          performance.measure("paper-return", { start: started, end: performance.now() });
+        } else {
+          const viewport = page.getViewport({ scale: scale * ratio });
+          canvas = document.createElement("canvas");
+          // A restored context may have already lost its pixels while detached.
+          canvas.addEventListener("contextlost", event => lost.add(event.target as HTMLCanvasElement), { once: true });
+          canvas.width = Math.round(viewport.width);
+          canvas.height = Math.round(viewport.height);
+          canvas.style.cssText = "display:block;width:100%;height:100%";
+          const task = page.render({ canvas, viewport });
+          cancel = () => task.cancel();
+          await task.promise;
+          if (stopped) return;
+          performance.measure("page-render", { start: started, end: performance.now() });
+        }
         canvas.dataset.paperRevision = String(revision);
         el.replaceChildren(canvas);
-        drawn.current = { book, scale, zoom };
+        drawn.current = { book, scale, ratio, zoom };
         setStatus("rendered");
         setRendered(revision);
         if (focused) first.done(revision);
