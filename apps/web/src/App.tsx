@@ -16,6 +16,7 @@ import type { DocInfo } from "./edit/protocol";
 import type { Selection, Snapshot } from "./edit/session";
 import { canChooseDestination, canPickFile, pickFile, SaveTargets, type SaveHandle } from "./save";
 import { PdfView, type PageBox, type PageGeometry, type PaperZoom, type ShownDocument } from "./view/PdfView";
+import { RedrawPace } from "./view/redraw-pace";
 import { PageRail, useCurrentPage, useWide } from "./shell/PageRail";
 
 // 文書は、画面の流れでは持たない：読み込み・解析・編集・書き出しは worker（edit/worker.ts。画面を固まらせない）
@@ -221,9 +222,6 @@ function StatusLine({ children }: { children?: React.ReactNode }) {
 
 const SIMILAR_KEY = "pdf-editor.similar";
 
-/** 即時の映しがあるときに、最後の編集から描き直しまで待つ時間（ms） */
-const ECHO_WAIT = 350;
-
 const IDLE: Snapshot = { revision: 0, selection: null, ghost: null, notice: null, canUndo: false, canRedo: false, dirty: false, echo: null };
 const noSubscription = () => () => {};
 const idle = () => IDLE;
@@ -278,6 +276,7 @@ function Workspace({ worker, info, password, name, source, onDirty, onBack, onCh
   // （小さな文書では毎回すぐ、大きな文書では打ち終えてから）。描くのは、届いた中でいちばん新しい版
   const [latest, setLatest] = useState<View | null>(null);
   const cost = useRef(0);
+  const pace = useRef(new RedrawPace());
   const shown = useRef(-1);
   const show = useCallback((v: View) => {
     const revision = "error" in v ? 0 : v.revision;
@@ -294,24 +293,21 @@ function Workspace({ worker, info, password, name, source, onDirty, onBack, onCh
   const echoing = snap.echo !== null && !snap.echo.history;
   const predicted = snap.predicted ?? 0;
   useEffect(() => {
-    if (snap.revision === 0) return;
+    // A prediction is never the PDF source. Start only with the accepted
+    // revision, and do not redraw it again when an unaccepted key disappears.
+    if (predicted || snap.revision === 0 || snap.revision <= shown.current) return;
     const ready = session?.displayFor(snap.revision);
-    if (ready && !echoing) {
-      show(ready);
-      return;
-    }
-    const timer = setTimeout(
-      () => {
-        if (ready) return show(ready);
-        const started = performance.now();
-        void render(worker).then((v) => {
-          cost.current = performance.now() - started;
-          show(v);
-        });
-      },
-      // 打った字をすぐ映しているあいだは、打つ手が止まるまで描き直しを待つ（打つたびに描き直さない）
-      echoing ? Math.max(ECHO_WAIT, cost.current) : Math.min(250, cost.current),
-    );
+    const delay = pace.current.delay(snap.revision, performance.now(), echoing, ready ? 0 : cost.current);
+    const update = () => {
+      if (ready) return show(ready);
+      const started = performance.now();
+      void render(worker).then((v) => {
+        cost.current = performance.now() - started;
+        show(v);
+      });
+    };
+    if (!delay) return update();
+    const timer = setTimeout(update, delay);
     return () => clearTimeout(timer);
   }, [worker, session, show, snap.revision, echoing, predicted]);
   const view = latest;
