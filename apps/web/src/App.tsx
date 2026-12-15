@@ -54,6 +54,9 @@ export function App() {
     const held=current.current?.saveGuard();
     // ファイルはブラウザ内だけで読む。外部には送らない。
     const ticket = ++request.current;
+    // 開くと決まってから文書の解析と並行して表示用モジュールを読む。
+    // ファイルやパスワードは渡さない。読み込みの成否は PdfView が扱う。
+    if (!prepared) void import("./view/pdfjs").catch(() => {});
     let data:Uint8Array,targets:SaveTargets;
     try {
       data=prepared?.data??new Uint8Array(await f.arrayBuffer());
@@ -87,6 +90,7 @@ export function App() {
   }
 
   async function blank() {
+    void import("./view/pdfjs").catch(() => {});
     const ticket=++request.current;
     const worker=new DocWorker();
     try {
