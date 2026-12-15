@@ -1582,20 +1582,17 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
       return best;
     };
     const tierOf = (flow: Flow) =>
-      flow.tiers.map((tier) => ({
-        floor: tier.floor,
-        props: tier.props,
-        slack: tier.slack,
-        bottom: tier.bottom,
-        up: tier.up,
-        down: tier.down,
-        lines: [...tier.lines, ...tier.borne],
-        borne: tier.borne,
-        shapes: tier.graphics.flatMap((g) => graphics?.carriers[g]?.shapes ?? []),
-        images: tier.graphics.flatMap((g) => graphics?.carriers[g]?.images ?? []),
-        annotations: tier.annotations,
-        stretched: tier.stretched,
-      }));
+      flow.tiers.map((tier) => {
+        const shapes: number[] = [], images: number[] = [];
+        for (const g of tier.graphics) {
+          const c = graphics?.carriers[g];
+          if (!c) continue;
+          for (const i of c.shapes) shapes.push(i);
+          for (const i of c.images) images.push(i);
+        }
+        const { floor, props, slack, bottom, up, down, borne, annotations, stretched } = tier;
+        return { floor, props, slack, bottom, up, down, lines: [...tier.lines, ...borne], borne, shapes, images, annotations, stretched };
+      });
     /**
      * 流れを読んで、送る長さを決める。others は、まとめて決める、ほかの段落の流れ。memory は、この段落の覚え。
      * 読めなければ（覚えと合わない・まとめて決められない）null
@@ -1641,6 +1638,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
       const jointAt = (baseline: number): JointFlow[] => [...others.map((e) => jointOf(e.memory)), { cut: flow.cut, bottom: baseline - frame + drop, own: [...own], tiers, limit: flow.limit, stop: flow.stop, limitOf: flow.limitOf }];
       let settled = after;
       let settledRows = 0;
+      let accepted: JointShifts | null = null;
       let stopped: FlowStop | null = null;
       let capped = false;
       if (after > home0 + tiny) {
@@ -1656,6 +1654,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
             const shifts = jointShifts(flows);
             if (!shifts) return null;
             exceeded = jointExceeds(flows, shifts, tiny);
+            if (!exceeded) accepted = shifts;
           } else capped = true;
           if (exceeded) {
             stopped = exceeded;
@@ -1666,14 +1665,14 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
         }
       }
       // 元の下の端に戻れば、この段落の流れは、帳簿から外れる（ものは、残った流れが決める）
-      const flows = jointAt(settled);
-      const mineAt = flows.length - 1;
-      let shifts = jointShifts(flows);
+      const mineAt = others.length;
+      // 最後に収まった行で求めた送りは、確定する位置で求める送りそのもの。
+      let shifts = accepted ?? jointShifts(jointAt(settled));
       if (!shifts) return null;
       const targets = shifts.by[mineAt]!;
       const atHome = Math.abs(settled - home0) <= tiny && (others.length > 0 || targets.every((t) => !(Math.abs(t) > tiny)));
       if (atHome && others.length > 0) {
-        shifts = jointShifts(flows.slice(0, mineAt));
+        shifts = jointShifts(others.map((e) => jointOf(e.memory)));
         if (!shifts) return null;
       }
       // この段落そのものは、この編集で送られない（段落の行は、組み直す行）：送られるなら、まとめては決められない
@@ -1757,13 +1756,25 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
         const borne = tier.borne.filter((i) => bearer(i) === g);
         return borne.length > 0 ? delta(was.lines, now.lines, borne[0]!) : seen;
       };
-      const each = [...[...tier.lines, ...tier.borne].map((i) => delta(was.lines, now.lines, i)), ...tier.annotations.map((i) => delta(was.annotations, now.annotations, i)), ...tier.graphics.map(carrierBy), ...tier.stretched.map((x) => stretchBy(x.shape))];
-      const shift = each.length > 0 ? each[0]! : 0;
-      if (each.some((by) => Math.abs(by - shift) > tiny)) scattered = true;
+      // 代表の送りと、ひとまとまりのまま送れるかを、一度の照合で決める。
+      let first: number | undefined;
+      const check = (by: number) => {
+        first ??= by;
+        if (Math.abs(by - first) > tiny) scattered = true;
+      };
+      for (const i of tier.lines) check(delta(was.lines, now.lines, i));
+      for (const i of tier.borne) check(delta(was.lines, now.lines, i));
+      for (const i of tier.annotations) check(delta(was.annotations, now.annotations, i));
+      for (const g of tier.graphics) {
+        const by = carrierBy(g);
+        check(by);
+        sendCarrier(g, by);
+      }
+      for (const x of tier.stretched) check(stretchBy(x.shape));
+      const shift = first ?? 0;
       if (shift !== 0 && tier.lines.length + tier.annotations.length + tier.graphics.length + tier.stretched.length > 0 && Math.abs(shift) > Math.abs(sent)) sent = shift;
       for (const i of tier.lines) sendLine(i, false);
       for (const i of tier.annotations) sendAnnotation(i);
-      for (const g of tier.graphics) sendCarrier(g, carrierBy(g));
       for (const x of tier.stretched) sendStretched(x.shape, x.level);
       for (const i of tier.borne) sendLine(i, true);
       if (shift === 0) return;

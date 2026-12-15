@@ -1169,26 +1169,29 @@ export function flowBelow(
         unit.add(x);
         members.push(x);
         if (x.parts) hasParts = true;
-        [grown[0], grown[1]] = [Math.min(grown[0], x.s0), Math.max(grown[1], x.s1)];
-        [u0, u1] = [Math.min(u0, x.t0), Math.max(u1, x.t1)];
+        grown[0] = Math.min(grown[0], x.s0);
+        grown[1] = Math.max(grown[1], x.s1);
+        u0 = Math.min(u0, x.t0);
+        u1 = Math.max(u1, x.t1);
         more = true;
       }
     }
     // 広げる先の、まとまりの外のもの：どれも、まとまりより上で終わっている（縦に重なれば、まとまりに入っている）
     const reaches = (x: Span) => (grown[0] < hull[0] - tol && overlapsRange(x, grown[0], hull[0])) || (grown[1] > hull[1] + tol && overlapsRange(x, hull[1], grown[1]));
-    const fresh = [...beside, ...skipped].filter((x) => x.ink && !unit.has(x) && !apart.has(x) && reaches(x));
+    const adjacent = [...beside, ...skipped];
+    const fresh = adjacent.filter((x) => x.ink && !unit.has(x) && !apart.has(x) && reaches(x));
     // 列に掛からずに入ったもの（横に並ぶ項目・横に並ぶ段）が、動かない字のすぐ下に続いている（1em より近い）：
     // その字の段の続きとも読める
     const stacked = (u: Thing) =>
       !overlapsRange(u, hull[0], hull[1]) &&
-      [...beside, ...skipped].some((y) => y.kind === "text" && !unit.has(y) && y.s0 < u.s1 - tol && y.s1 > u.s0 + tol && u.t0 - y.t1 > -tol && u.t0 - y.t1 < (u.first?.size ?? size));
+      adjacent.some((y) => y.kind === "text" && !unit.has(y) && y.s0 < u.s1 - tol && y.s1 > u.s0 + tol && u.t0 - y.t1 > -tol && u.t0 - y.t1 < (u.first?.size ?? size));
     let reason: FlowStop | null = null;
     if (members.some((u) => u.pinned)) reason = "pinned";
     else if (members.some((u) => !u.movable)) reason = members.every((u) => u.movable || u.kind === "annotation") ? "annotation" : "fixed";
     // 切れ目より下にないもの（段落の横から続く段・切れ目をまたぐ罫線や枠）と一緒のまとまり・別の段の続きとも
     // 読めるもの
     else if (members.some((u) => sideways.has(u))) reason = members.some((u) => sideways.has(u) && u.kind === "text") ? "held" : members.some((u) => sideways.has(u) && drawn(u)) ? "fixed" : "annotation";
-    else if (members.some(stacked)) reason = "held";
+    else if (adjacent.some((y) => y.kind === "text") && members.some(stacked)) reason = "held";
     if (reason) {
       // 流れのものは、列に掛かる o の上の端より先へ行けない
       [limit, stop, limitOf] = [o.t0, reason, refOf(o)];
@@ -1205,12 +1208,16 @@ export function flowBelow(
     }
     // 広げた先に、上で終わる動かないものがある：ここからは、その下の端にも支えられた、新しい層
     if (fresh.length > 0 || held > -Infinity) tiers.push({ floor: Math.max(held, ...fresh.map((x) => x.t1)), props: propsOf(fresh), slack: held, things: [], riders: [], cells: [] });
+    const cell = { s0: Infinity, s1: -Infinity, t0: Infinity, t1: -Infinity };
     for (const u of members) {
       moved.add(u);
       skipped.delete(u);
       tiers[tiers.length - 1]!.things.push(u);
+      cell.s0 = Math.min(cell.s0, u.s0);
+      cell.s1 = Math.max(cell.s1, u.s1);
+      cell.t0 = Math.min(cell.t0, u.t0 + (u.at ?? 0));
+      cell.t1 = Math.max(cell.t1, u.t1 + (u.at ?? 0));
     }
-    const cell = { s0: Math.min(...members.map((u) => u.s0)), s1: Math.max(...members.map((u) => u.s1)), t0: Math.min(...members.map((u) => u.t0 + (u.at ?? 0))), t1: Math.max(...members.map((u) => u.t1 + (u.at ?? 0))) };
     let bands: readonly FlowBand[] | null | undefined;
     tiers[tiers.length - 1]!.cells.push(members.some((u) => u.stretch) ? { ...cell, bands: () => (bands === undefined ? (bands = bandsAbove(cell, unit)) : bands) } : cell);
     hull = grown;
@@ -1228,20 +1235,28 @@ export function flowBelow(
   }
   return {
     cut: origin.bottom,
-    tiers: tiers.map((tier) => ({
-      floor: tier.floor,
-      props: tier.props,
-      slack: tier.slack,
-      lines: [...tier.things, ...tier.riders].flatMap((x) => x.lines),
-      annotations: [...tier.things, ...tier.riders].flatMap((x) => x.annotations),
-      graphics: [...tier.things, ...tier.riders].flatMap((x) => x.graphics),
-      borne: [...tier.things, ...tier.riders].flatMap((x) => x.borne),
-      stretched: tier.things.flatMap((x) => (x.stretch ? [{ shape: x.stretch.shape, level: x.stretch.level }] : [])),
-      bottom: Math.max(-Infinity, ...tier.things.map((x) => x.t1)),
-      cells: tier.cells,
-      down: Math.min(Infinity, ...[...tier.things, ...tier.riders].map((x) => x.clipDown)),
-      up: Math.min(Infinity, ...[...tier.things, ...tier.riders].map((x) => x.clipUp)),
-    })),
+    tiers: tiers.map(({ floor, props, slack, things, riders, cells }) => {
+      // 層は絵の数だけ大きくなりうる。一覧ごとに全員を並べ直さず、同じ順で一度に集める。
+      // 一緒に動く、見えないもの（riders）は、層の下端には数えない。
+      const lines: number[] = [], annotations: number[] = [], graphics: number[] = [], borne: number[] = [];
+      const stretched: { shape: number; level: number }[] = [];
+      let bottom = -Infinity, down = Infinity, up = Infinity;
+      const carry = (x: Thing) => {
+        for (const i of x.lines) lines.push(i);
+        for (const i of x.annotations) annotations.push(i);
+        for (const i of x.graphics) graphics.push(i);
+        for (const i of x.borne) borne.push(i);
+        down = Math.min(down, x.clipDown);
+        up = Math.min(up, x.clipUp);
+      };
+      for (const x of things) {
+        carry(x);
+        bottom = Math.max(bottom, x.t1);
+        if (x.stretch) stretched.push({ shape: x.stretch.shape, level: x.stretch.level });
+      }
+      for (const x of riders) carry(x);
+      return { floor, props, slack, lines, annotations, graphics, borne, stretched, bottom, cells, down, up };
+    }),
     column: hull,
     limit,
     stop,
