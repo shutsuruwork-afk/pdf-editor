@@ -3,8 +3,8 @@
 import { memo,useCallback,useEffect,useLayoutEffect,useMemo,useRef,useState } from "react";
 import { observeColumn } from "../view/column";
 import type { ShownDocument } from "../view/PdfView";
+import { THUMB_WIDTH as WIDTH, thumbnail, thumbnailScale } from "../view/thumbnail";
 
-const WIDTH=104;
 // Drawing an off-screen extra copy must never compete with a burst of typing.
 // On-screen pages are already pixels: copy once the very same revision is ready.
 const IDLE_DELAY=350;
@@ -56,17 +56,25 @@ export const PageRail=memo(function PageRail({doc,current,onGo,busy=false}:RailP
     if(!el||!doc||busy||near.size===0)return;
     const revision=String(doc.revision);
     let stopped=false,cancel=()=>{},timer=0,idle=0;
+    const pending=new Set<HTMLCanvasElement>();
     const draw=async(copyOnly=false)=>{
       let waitingForPaper=false;
       for(const n of near){
         if(stopped)return;
         const target=el.children[n]?.querySelector("canvas");
         const info=doc.pages[n];
-        if(!target||!info||target.dataset.thumbRevision===revision)continue;
+        if(!target||!info||target.dataset.thumbRevision===revision||pending.has(target))continue;
         const paper=doc.paper(n);
         const canvas=paper?.querySelector<HTMLCanvasElement>('[role="img"] > canvas');
         if(canvas&&canvas.width>0&&canvas.dataset.paperRevision===revision&&paper?.dataset.renderedRevision===revision){
-          if(copy(canvas,target)){target.dataset.thumbRevision=revision;delete target.dataset.thumbError;}
+          pending.add(target);
+          try{
+            const copied=await thumbnail(canvas,target,()=>!stopped);
+            if(stopped)return;
+            if(copied){target.dataset.thumbRevision=revision;delete target.dataset.thumbError;}
+            else if(!canvas.width||!canvas.height)waitingForPaper=true;
+            else target.dataset.thumbError="true";
+          }finally{pending.delete(target);}
           continue;
         }
         if(copyOnly)continue;
@@ -81,14 +89,14 @@ export const PageRail=memo(function PageRail({doc,current,onGo,busy=false}:RailP
         try{
           const p=await doc.page(n);
           if(stopped||!p)return;
-          const view=p.getViewport({scale:Math.min(WIDTH*ratio()/info.width,248/info.height,1)});
+          const view=p.getViewport({scale:thumbnailScale(info.width,info.height)});
           spare.width=Math.max(1,Math.round(view.width));
           spare.height=Math.max(1,Math.round(view.height));
           const job=p.render({canvas:spare,viewport:view});
           cancel=()=>job.cancel();
           await job.promise;
           if(stopped)return;
-          if(copy(spare,target)){target.dataset.thumbRevision=revision;delete target.dataset.thumbError;}
+          if(await thumbnail(spare,target,()=>!stopped)&&!stopped){target.dataset.thumbRevision=revision;delete target.dataset.thumbError;}
         }catch{
           if(!stopped){target.dataset.thumbError="true";delete target.dataset.thumbRevision;}
         }finally{
@@ -145,17 +153,6 @@ const PageButton=memo(function PageButton({index:i,count,width,height,current,ta
     <span aria-hidden="true">{i+1}</span>
   </button>;
 });
-
-const ratio=()=>Math.min(window.devicePixelRatio||1,2);
-function copy(from:HTMLCanvasElement,to:HTMLCanvasElement){
-  const k=Math.min(WIDTH*ratio()/from.width,248/from.height,1);
-  to.width=Math.max(1,Math.round(k*from.width));to.height=Math.max(1,Math.round(k*from.height));
-  const g=to.getContext("2d");
-  if(!g)return false;
-  g.imageSmoothingQuality="high";g.fillStyle="#fff";g.fillRect(0,0,to.width,to.height);
-  g.drawImage(from,0,0,to.width,to.height);
-  return true;
-}
 
 /** 今読んでいるページ（0 から）：画面の上から 3 分の 1 の高さにあるページ */
 export function useCurrentPage(count: number, doc: ShownDocument | null): number {
