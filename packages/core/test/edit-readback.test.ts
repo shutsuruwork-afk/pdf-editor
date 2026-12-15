@@ -90,6 +90,21 @@ describe("編集のたびに実際の命令を読む", () => {
     }
   });
 
+  it("先に描いた字の追加・移動・削除で重ね書きが生じたり消えたりする", () => {
+    const doc = PdfDocument.load(build(""));
+    const page = doc.getPages()[0]!.dict;
+    const reader = editingReader(new TextExtractor(doc));
+    const label = (at: number) => `BT /F1 12 Tf ${at} 330 Td (Home) Tj ET\n`;
+    for (const [a, b, size] of [[170, 50, 0], [50, 50, 4], [50, 190, 0], [190, 190.1, 4], [50, 190, 0]] as const) {
+      const bytes = enc(label(a) + words + "\n" + label(b) + tail);
+      doc.setObject(new PdfRef(4, 0), new PdfStream(new PdfDict(), bytes, 0));
+      const next = reader.page(page);
+      const layout = layoutText(next.chars);
+      expect(layout.duplicates.size).toBe(size);
+      expect(layout).toStrictEqual(layoutText(new TextExtractor(doc).page(page).chars));
+    }
+  });
+
   it("前からの命令数も上限に数え、打ち切ったページを完全なものにしない", () => {
     const doc = PdfDocument.load(build(art + words));
     const reader = editingReader(new TextExtractor(doc, { maxOperations: 86 }));

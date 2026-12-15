@@ -1076,7 +1076,11 @@ export class PageEditor {
       const locked = !doc.mayModify ? "restricted" : found.line.chars.some((c) => forbidsEditing(this.text.chars[c]!.font.permission)) ? "license" : null;
       const line: EditableLine = locked ? { ...found, locked } : found;
       if (held.size === 0 || line.locked) return line;
-      const own = line.elements.flatMap((e) => (e.kind === "cell" ? e.chars.flatMap((c) => held.get(c) ?? []) : []));
+      const own: HeldGap[] = [];
+      for (const e of line.elements) if (e.kind === "cell") for (const c of e.chars) {
+        const found = held.get(c);
+        if (found) for (const gap of found) own.push(gap);
+      }
       return own.length > 0 ? withHeld(line, own) : line;
     });
     const grouped = regroup(inferred, lines, reading.pins);
