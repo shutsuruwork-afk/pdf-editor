@@ -150,8 +150,8 @@ export class DocWorker {
     return this.ask((id) => ({ type: "render", id }));
   }
 
-  renderForSave(): Promise<RenderedForSave> {
-    return this.ask((id) => ({ type: "render", id, forSave: true }));
+  renderForSave(copySignedOriginal = false): Promise<RenderedForSave> {
+    return this.ask((id) => ({ type: "render", id, forSave: true, ...(copySignedOriginal && { copySignedOriginal: true }) }));
   }
 
   /** 編集を始める */

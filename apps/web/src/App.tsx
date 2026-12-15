@@ -4,13 +4,13 @@ import { Entrance, StudioDoor } from "./studio/Door";
 import type { StudioInput } from "./studio/protocol";
 import { DocWorker, type SessionClient } from "./edit/client";
 import { PageOverlay } from "./edit/PageOverlay";
-import type { DocInfo } from "./edit/protocol";
+import { canCopySignedOriginal, type DocInfo } from "./edit/protocol";
 import type { Snapshot } from "./edit/session";
 
 /** 署名のある文書を編集しようとしたときに確かめること（edit/session.ts の signature） */
 const SIGNATURE_ASK = "この文書には電子署名か時刻印があります。編集して保存すると、署名は検証できなくなります。元のファイルには上書きせず、別の名前で保存します。";
-import { rerouteFor, saveTarget, signedSaveTarget, type Reroute } from "./reroute";
-import { canChooseDestination, canPickFile, pickFile, saveFile, type SaveHandle } from "./save";
+import { rerouteFor, saveTarget, signedOriginalCopyName, signedSaveTarget, type Reroute } from "./reroute";
+import { canChooseDestination, canPickFile, downloadPdf, pickFile, saveFile, type SaveHandle } from "./save";
 import { PdfView, type PageGeometry, type ShownDocument } from "./view/PdfView";
 import { PageRail, useCurrentPage, useWide } from "./shell/PageRail";
 
@@ -328,6 +328,7 @@ function Workspace({ worker, info, password, name, source, rerouted, onDirty, on
   const target = saveTarget(name, source, rerouted);
   const handle = useRef<Source>(target.handle);
   const saveName = target.name;
+  const originalCopy = canCopySignedOriginal(snap);
   const [saving, setSaving] = useState(false);
   const [waitingSave, setWaitingSave] = useState(false);
   const save = useCallback(
@@ -336,12 +337,18 @@ function Workspace({ worker, info, password, name, source, rerouted, onDirty, on
       setSaving(true);
       setWaitingSave(false);
       try {
-        const written = await worker.renderForSave();
+        const written = await worker.renderForSave(originalCopy);
         if ("waitingForInput" in written) {
           setWaitingSave(true);
           return;
         }
         setWaitingSave(false);
+        if (written.originalCopy) {
+          const copy = signedOriginalCopyName(name);
+          downloadPdf(written.data, copy);
+          session.notify(`署名の状態を変えず、原本のコピー「${copy}」のダウンロードを開始しました。`);
+          return;
+        }
         // 署名のある文書を直したら、署名した元のファイルには上書きしない（最初の保存は別名）
         const to = signedSaveTarget(saveName, handle.current, source, !!session.getSnapshot().signature);
         const result = await saveFile(written.data, to.name, to.handle, choose);
@@ -355,7 +362,7 @@ function Workspace({ worker, info, password, name, source, rerouted, onDirty, on
         setSaving(false);
       }
     },
-    [worker, saveName, session],
+    [worker, saveName, session, originalCopy, name],
   );
 
   // 文書全体のキー：保存、取り消し、やり直し（ほかの入力欄にフォーカスがあるときの取り消しは、その欄のもの）
@@ -444,13 +451,14 @@ function Workspace({ worker, info, password, name, source, rerouted, onDirty, on
             別の PDF
           </button>
           {picker}
-          {canChooseDestination() && (
+          {canChooseDestination() && !originalCopy && (
             <button type="button" onMouseDown={keepFocus} onClick={() => void save(true)} disabled={!session || saving}>
               別名で保存
             </button>
           )}
-          <button type="button" className="primary" onMouseDown={keepFocus} onClick={() => void save()} disabled={!session || saving} title="保存（Ctrl+S）">
-            保存
+          <button type="button" className="primary" onMouseDown={keepFocus} onClick={() => void save()} disabled={!session || saving}
+            title={originalCopy ? "原本のコピーをダウンロード（Ctrl+S）" : "保存（Ctrl+S）"}>
+            {originalCopy ? "原本のコピーをダウンロード" : "保存"}
           </button>
         </div>
         {rerouted && !rerouteSeen && (

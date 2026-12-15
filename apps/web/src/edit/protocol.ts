@@ -53,8 +53,13 @@ export interface RenderedPdf {
   readonly revision: number;
 }
 
+/** 原本のコピーと、編集結果の書き出しは別。版のない下見や既に直した紙は、原本のコピーに戻さない。 */
+export function canCopySignedOriginal(snapshot: Snapshot): boolean {
+  return snapshot.revision === 0 && !snapshot.dirty && !!snapshot.signature;
+}
+
 /** 保存に使う書き出しは、先に届いた入力が処理中なら前の版を返さない。 */
-export type RenderedForSave = RenderedPdf | { readonly waitingForInput: true };
+export type RenderedForSave = (RenderedPdf & { readonly originalCopy?: true }) | { readonly waitingForInput: true };
 
 /** 画面 → worker。id のあるものには、同じ id で答える */
 export type ToWorker =
@@ -63,7 +68,7 @@ export type ToWorker =
   /** 編集を始める（字を読む表を読み込み、EditSession を作る） */
   | { readonly type: "start"; readonly id: number; readonly similar: boolean }
   /** 描く・保存するバイト列（前の版を残さない書き直し） */
-  | { readonly type: "render"; readonly id: number; readonly forSave?: true }
+  | { readonly type: "render"; readonly id: number; readonly forSave?: true; readonly copySignedOriginal?: true }
   /** ページの写しを頼む（full：前の写しとの違いでなく、すべての行を） */
   | { readonly type: "page"; readonly index: number; readonly full?: boolean }
   | { readonly type: "mathCopy"; readonly id: number; readonly revision: number; readonly page: number; readonly range: import("@pdf-editor/core").MathSelection }

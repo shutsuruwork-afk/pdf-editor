@@ -5,6 +5,8 @@ import type { SaveHandle } from "./save";
 export type Reroute = { message: string; readOnly: boolean };
 /** 作成画面が断ったPDFを通常の画面で直したものの、保存の名前の候補（元のファイルとは別の名前） */
 export const plainCopyName = (name: string) => name.replace(/(\.pdf)?$/i, "_通常PDF.pdf");
+/** 署名のある元のバイト列をそのまま受け取る操作。書き直した通常PDFとは名前も分ける。 */
+export const signedOriginalCopyName = (name: string) => name.replace(/(\.pdf)?$/i, "_原本コピー.pdf");
 /** 作成画面の断りから、通常の画面での開き方を決める */
 export const rerouteFor = (issue: { code: string; message: string }): Reroute => ({ message: issue.message, readOnly: issue.code === "newer" });
 /** 最初の保存先と名前。作成画面が断ったPDFは、元のファイルを保存先にしない（最初の保存は別名で、別の名前を勧める） */

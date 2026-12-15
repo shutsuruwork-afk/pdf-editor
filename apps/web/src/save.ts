@@ -81,6 +81,12 @@ export async function saveFile(data: Uint8Array, name: string, handle: SaveHandl
     await write(chosen, data);
     return { status: "saved", handle: chosen, name: chosen.name };
   }
+  downloadPdf(data, name);
+  return { status: "downloaded", handle: null };
+}
+
+/** 元のファイルへ書く権限を使わず、ダウンロードとして新しい控えを渡す。 */
+export function downloadPdf(data: Uint8Array, name: string): void {
   const url = URL.createObjectURL(new Blob([data as Uint8Array<ArrayBuffer>], { type: "application/pdf" }));
   const link = document.createElement("a");
   link.href = url;
@@ -90,5 +96,4 @@ export async function saveFile(data: Uint8Array, name: string, handle: SaveHandl
   link.click();
   link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
-  return { status: "downloaded", handle: null };
 }

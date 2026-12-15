@@ -5,7 +5,7 @@
 import { DocumentEditor, OutlineTable, PdfDocument, PdfError, caretPalette, loadPredefined, pageView, predefinedResources, sameViewLine, type CaretPalette, type EditableLine, type PageViewData } from "@pdf-editor/core";
 import { setOnMeasure, timed } from "../perf";
 import { lineKey, samePosition } from "./lines";
-import type { DocInfo, FromWorker, LocalFontInfo, SentView, ToWorker } from "./protocol";
+import { canCopySignedOriginal, type DocInfo, type FromWorker, type LocalFontInfo, type SentView, type ToWorker } from "./protocol";
 import { EditSession } from "./session";
 import { copyMath } from "@pdf-editor/core";
 
@@ -356,6 +356,14 @@ scope.onmessage = (event: MessageEvent<ToWorker>) => {
       if (m.forSave) {
         if (!session) return fail(m.id, new Error("まだ編集の準備ができていません。"));
         if (session.busy || calls.length) return reply(m.id, { waitingForInput: true });
+        const snapshot = session.getSnapshot();
+        if (m.copySignedOriginal) {
+          if (!canCopySignedOriginal(snapshot)) return fail(m.id, new Error("原本をコピーできる状態が変わりました。"));
+          // 署名が覆う範囲・署名後の追記を、元のバイト列のまま渡す。編集器の元データは移さない。
+          const data = doc!.data.slice();
+          return reply(m.id, { data, revision: 0, originalCopy: true }, [data.buffer]);
+        }
+        if (canCopySignedOriginal(snapshot)) return fail(m.id, new Error("署名のある原本は、原本のコピーをダウンロードしてください。"));
       }
       try {
         const data = rewrite();
