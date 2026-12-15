@@ -21,6 +21,41 @@ export function codeBytes(code: number, length: number): Uint8Array {
   return out;
 }
 
+/** PDF のコードをひとつの字として読めるもの。visit の bytes は共有されるので要るときは写す。 */
+export function someFontGlyph(
+  font: PdfFont, visit: (glyph: FontGlyph, bytes: Uint8Array) => boolean, forWriting = true,
+): boolean {
+  const consider = (bytes: Uint8Array) => {
+    const glyphs = font.decode(bytes);
+    const g = glyphs[0];
+    return glyphs.length === 1 && !!g && g.length === bytes.length && visit(g, bytes);
+  };
+  const one = new Uint8Array(1);
+  for (let c = 0; c < 256; c++) {
+    one[0] = c;
+    if (consider(one)) return true;
+  }
+  if (font.kind !== "Type0") return false;
+  const two = new Uint8Array(2);
+  for (let c = 0; c < 0x10000; c++) {
+    two[0] = c >> 8;
+    two[1] = c & 0xff;
+    if (consider(two)) return true;
+  }
+  const custom = font.cidCodes;
+  if (custom?.codespace.some((r) => r.length > 2)) {
+    const known = custom.cids.entries();
+    if (known) {
+      const codes = Array.from(known, ([code]) => code).sort((a, b) => a - b);
+      for (const code of codes) for (const n of custom.lengths(code)) if (n > 2) {
+        const bytes = codeBytes(code, n);
+        if ((!forWriting || viewerCode(custom, bytes)) && consider(bytes)) return true;
+      }
+    }
+  }
+  return false;
+}
+
 export class FontEncoder {
   /** 文書で実際に使われていた字（確かに描ける） */
   private readonly observed = new Map<string, EncodedGlyph>();
@@ -54,42 +89,16 @@ export class FontEncoder {
     if (this.table) return this.table;
     const table = new Map<string, EncodedGlyph>();
     const font = this.font;
-    const consider = (bytes: Uint8Array) => {
-      const glyphs = font.decode(bytes);
-      const g = glyphs[0];
-      if (glyphs.length !== 1 || !g || g.length !== bytes.length || g.unicode === "" || table.has(g.unicode)) return;
+    someFontGlyph(font, (g, bytes) => {
+      if (g.unicode === "" || table.has(g.unicode)) return false;
       // 字幅が書かれていて、表示するソフトもこちらと同じ字形を描くコードだけ
-      if (!font.widthDeclared(g) || !font.drawnAlike(g)) return;
+      if (!font.widthDeclared(g) || !font.drawnAlike(g)) return false;
       const presence = font.presence(g);
       if (presence === "present" || presence === "external" || (presence === "empty" && WHITESPACE.test(g.unicode))) {
         table.set(g.unicode, { bytes: bytes.slice(), glyph: g });
       }
-    };
-    const one = new Uint8Array(1);
-    for (let c = 0; c < 256; c++) {
-      one[0] = c;
-      consider(one);
-    }
-    if (font.kind === "Type0") {
-      const two = new Uint8Array(2);
-      for (let c = 0; c < 0x10000; c++) {
-        two[0] = c >> 8;
-        two[1] = c & 0xff;
-        consider(two);
-      }
-      // 可変長では 3・4 バイトも。全範囲を走査せず、対応の書かれたコードについてだけ試す。
-      const custom = font.cidCodes;
-      if (custom?.codespace.some((r) => r.length > 2)) {
-        const known = custom.cids.entries();
-        if (known) {
-          const codes = Array.from(known, ([code]) => code).sort((a, b) => a - b);
-          for (const code of codes) for (const n of custom.lengths(code)) if (n > 2) {
-            const bytes = codeBytes(code, n);
-            if (viewerCode(custom, bytes)) consider(bytes);
-          }
-        }
-      }
-    }
+      return false;
+    });
     this.table = table;
     return table;
   }

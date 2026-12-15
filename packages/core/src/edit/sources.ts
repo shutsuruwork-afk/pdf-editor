@@ -27,8 +27,8 @@ import { PdfError } from "../errors";
 import { parseCff, type Cff } from "../font/cff";
 import { accentsOf, composeAccented, letterParts } from "../font/compose";
 import type { FontGlyph, FontLoader, PdfFont } from "../font/font";
-import { glyphNameOf } from "../font/glyphs";
-import { programPermission } from "../font/license";
+import { glyphNameOf, glyphUnicode } from "../font/glyphs";
+import { forbidsEditing, programPermission } from "../font/license";
 import { cffGlyphOutline, outlineDistance, trueTypeGlyphOutline, type GlyphOutline } from "../font/outline";
 import { cffPresence, glyfPresence, type1Presence } from "../font/presence";
 import type { Type1Program } from "../font/type1";
@@ -38,7 +38,7 @@ import { parseSfnt, sfntFontCount, sfntNames, type Sfnt } from "../font/sfnt";
 import { trueTypeOutline } from "../font/truetype-write";
 import { runType2 } from "../font/type2";
 import { PdfDict, PdfName, PdfRef, type PdfObject } from "../objects";
-import type { FontEncoders } from "./encode";
+import { someFontGlyph, type FontEncoders } from "./encode";
 import { glyphOutline, type SourceGlyph } from "./supplement";
 
 /**
@@ -144,6 +144,10 @@ export class GlyphSources {
   private readonly memory: SourcesMemory;
   private readonly verdicts = new Map<Sfnt | Cff | Type1Program, Map<Sfnt | Cff | Type1Program, boolean>>();
   private readonly faces = new WeakMap<PdfFont, Face | null>();
+  /** フォント自身が同じ一字を指す、代表名以外の確かな名前。必要になるまで読まない。 */
+  private readonly glyphAliases = new WeakMap<PdfFont, ReadonlyMap<string, number>>();
+  /** Unicode cmap の逆引きは、有効な別名を見つけたときにだけ必要。 */
+  private readonly aliasMappings = new WeakMap<Sfnt, ReadonlyMap<number, number | null> | null>();
   private readonly dictionaries = new Map<string, { readonly name: string; readonly program: string | null }>();
   private readonly externals: External[] = [];
 
@@ -228,6 +232,8 @@ export class GlyphSources {
       const gid = unicodeGlyph(target.cff.openType, ch);
       if (present(face, gid)) return sourceOf(face, gid, "document", true);
     }
+    const alias = this.ownGlyphAlias(target, face, ch);
+    if (alias > 0) return sourceOf(face, alias, "document", true);
     const family = familyOf(target.name);
     const characters = () => this.encoders.of(target).characters();
     const mine = this.dictionaryOf(fontRef);
@@ -261,6 +267,68 @@ export class GlyphSources {
       return sourceOf(e.face, gid, e.kind);
     }
     return null;
+  }
+
+  /** 字形も字の意味も、今のフォントが持っている。似た字を推定・置換する入口ではない。 */
+  private ownGlyphAlias(font: PdfFont, face: Face, ch: string): number {
+    if (!font.embedded || font.vertical || forbidsEditing(font.permission)) return 0;
+    const names = face.sfnt?.glyphNames ?? face.cff?.glyphNames ?? face.type1?.names;
+    if (!names) return 0;
+    let aliases = this.glyphAliases.get(font);
+    if (!aliases) {
+      const found = new Map<string, number>();
+      this.glyphAliases.set(font, found);
+      const seq = face.type1 ? 1 : 0;
+      for (let i = 0; i < names.length; i++) {
+        const n = names[i]!;
+        // foo.sc、foo.vert などの代替字形や foo_bar の合字は、正規の一字とみなさない。
+        if (!/^[A-Za-z][A-Za-z0-9]*$/.test(n)) continue;
+        const text = glyphUnicode(n), gid = i + seq;
+        if (!/^[\p{Letter}\p{Number}\p{Punctuation}\p{Symbol}]$/u.test(text) || text.normalize("NFC") !== text || gid === 0) continue;
+        const previous = found.get(text);
+        if (previous !== undefined && previous !== gid) found.set(text, 0);
+        else if (previous === undefined) found.set(text, gid);
+      }
+      aliases = found;
+    }
+    const gid = aliases.get(ch) ?? 0;
+    if (!present(face, gid)) return 0;
+    // Unicode cmap は名前より優先する。別の字を指す、いくつかの符号に着く、上限内で照合できない場合は断る。
+    const sfnt = face.sfnt ?? font.cff?.openType;
+    if (sfnt) {
+      const cmap = this.aliasCmap(sfnt);
+      const mapped = cmap?.get(gid);
+      if (!cmap || (mapped !== undefined && mapped !== ch.codePointAt(0))) return 0;
+    }
+    // PDF の符号（まだ字幅がなくて書けないものも）が、同じ字形を別の字に結んでいれば断る。
+    const custom = font.cidCodes;
+    if (custom?.codespace.some((r) => r.length > 2) && !custom.cids.entries()) return 0;
+    const conflicting = someFontGlyph(font, (g) => {
+      if (!g.unicode || g.unicode === ch) return false;
+      const assigned = font.trueType?.glyph(g) ?? font.cff?.glyph(g) ??
+        (face.type1?.names.indexOf(font.type1?.glyph(g) ?? "") ?? -1) + 1;
+      return assigned === gid;
+    }, false);
+    if (conflicting) return 0;
+    return gid;
+  }
+
+  private aliasCmap(sfnt: Sfnt): ReadonlyMap<number, number | null> | null {
+    const remembered = this.aliasMappings.get(sfnt);
+    if (remembered !== undefined) return remembered;
+    const reverse = new Map<number, number | null>();
+    let examined = 0;
+    for (const c of sfnt.cmaps) {
+      if (!(c.platform === 0 || (c.platform === 3 && (c.encoding === 1 || c.encoding === 10)))) continue;
+      for (const [cp, gid] of c.entries()) {
+        if (++examined > 131072) { this.aliasMappings.set(sfnt, null); return null; }
+        const previous = reverse.get(gid);
+        if (previous === undefined) reverse.set(gid, cp);
+        else if (previous !== cp) reverse.set(gid, null);
+      }
+    }
+    this.aliasMappings.set(sfnt, reverse);
+    return reverse;
   }
 
   /**
