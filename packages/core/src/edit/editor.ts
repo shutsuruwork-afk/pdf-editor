@@ -33,7 +33,7 @@ import { editableLine, elementText, inferAnchor, lineText, planLineEdit, withGap
 import { clipped, flowBelow, glyphBox, graphicMarks, jointShifts, lineMarks, pinnedGraphics, pinnedLines, type FlowOrigin, type FlowProp, type FlowRef, type FlowStop, type PageMarks } from "./flow";
 import { carrierShift, moveGraphics, readGraphics, redrawPath, stretchPath, type PageGraphics } from "./graphics";
 import { attachedDecor, flowMatches, jointHome, jointOf, lacksRoom, offsetOf, pageText, planParagraphEdit, positionAt, textBetween, waitingExtent, widestPlan, type FlowEntry, type WaitingParagraph, type ComposedLine, type Composition, type DecorMemory, type FlowMemory, type MovedBlock, type ParagraphPlan, type PlannedDecor, type Position, type ReflowProblem } from "./paragraph";
-import { EditError, originalGlyphs, patchContent, type PlacedGlyph } from "./patch";
+import { EditError, patchContent, type PlacedGlyph } from "./patch";
 import { linePoint, locateLine, nearestStop, neighbourLine, paragraphIndex } from "./view";
 
 /** オブジェクトの置き換え（取り消しの単位） */
@@ -1028,7 +1028,7 @@ export class PageEditor {
   /** ページの範囲（CropBox、なければ MediaBox。ユーザー空間の [x0, y0, x1, y1]） */
   readonly bounds: readonly [number, number, number, number];
   private words: Set<string> | null = null;
-  private charLine: Map<number, number> | null = null;
+  private charLine: Int32Array | null = null;
   private fixed: Set<number> | null = null;
   private displaced: { lines: Map<number, number>; shapes: Map<number, [number, number]>; images: Map<number, [number, number]> } | null = null;
   private ledger: FlowEntry[] | null = null;
@@ -1504,7 +1504,14 @@ export class PageEditor {
     // 覚える読み方：組んだ行と段落・その形
     const prefer = plan.prefer.map((refs) => refs.map(charOf).filter((i) => i >= 0));
     const origins = plan.origins.map((list) => list.map((o) => [charOf(o.ref), o.baseline] as const).filter(([i]) => i >= 0));
-    const anchors = plan.anchors.map((list) => list.map((o) => [charOf(o.ref), ...o.at] as const).filter(([i]) => i >= 0));
+    const anchors = plan.anchors.map((list) => {
+      const out: [number, number, number, number, number][] = [];
+      for (const { ref, at } of list) {
+        const i = charOf(ref);
+        if (i >= 0) out.push([i, at[0], at[1], at[2], at[3]]);
+      }
+      return out;
+    });
     // 覚える飾り：字に付いているものと、覆えなかった字（書き戻した後の番号）
     const decor: DecorMemory = {
       shapes: plan.decor.kept.shapes,
@@ -1731,12 +1738,13 @@ export class PageEditor {
   /** 字（chars の番号）のある行（lines の番号）。どの行にもなければ -1 */
   lineOf(char: number): number {
     if (!this.charLine) {
-      this.charLine = new Map();
+      const indices = new Int32Array(this.text.chars.length); // 0 はどの行にもない。字の番号はすべてページの chars の添字
       this.lines.forEach((l, i) => {
-        for (const e of l.elements) if (e.kind === "cell") for (const c of e.chars) this.charLine!.set(c, i);
+        for (const e of l.elements) if (e.kind === "cell") for (const c of e.chars) indices[c] = i + 1;
       });
+      this.charLine = indices;
     }
-    return this.charLine.get(char) ?? -1;
+    return (this.charLine[char] ?? 0) - 1;
   }
 
   /** 組み直した結果の段落（行の並び）が、今の読み方の段落と同じか。rows は、組んだ行ごとの字（今のページの番号） */
@@ -1821,7 +1829,8 @@ export class PageEditor {
     const [pa, pb] = [this.paragraphOf(first), this.paragraphOf(last)];
     const touched: EditableLine[] = [];
     for (let p = Math.min(pa, pb); p <= Math.max(pa, pb); p++) for (const i of this.paragraphs[p]!) touched.push(this.lines[i]!);
-    const edited = new Set(touched.flatMap((l) => l.elements.flatMap((e) => (e.kind === "cell" ? e.chars : []))));
+    const edited = new Set<number>();
+    for (const l of touched) for (const e of l.elements) if (e.kind === "cell") for (const i of e.chars) edited.add(i);
     const stale = (k: LineKey) => touched.some((l) => matches(l, k));
     // 後ろへ送った行：覚えた組みの行の高さと、覚えた読み替えの行の場所を、送った分だけ動かす
     const normal = this.lines[first]!.normal;
@@ -1837,6 +1846,7 @@ export class PageEditor {
     const sentLines = new Set(sent);
     const kept = plan.flow ? plan.flow.others : null;
     const remembered = current.composed.map((c, g): Composed => {
+      if (!sent.length && !kept) return c;
       const offs = c.rows.map((row) => {
         const l = row.length > 0 ? this.lineOf(row[0]!) : -1;
         return sentLines.has(l) ? shiftOf(l) : 0;
@@ -1859,8 +1869,9 @@ export class PageEditor {
     plan.shapes.forEach((shape, q) => {
       const own = plan.lines.map((l, i) => ({ l, chars: rows[i]! })).filter((x) => x.l.paragraph === q && !x.l.empty && x.chars.length > 0);
       if (own.length === 0) return;
-      const chars = new Set(own.flatMap((x) => x.chars));
-      const gaps = held.filter((g) => g.side === "before" && chars.has(g.char)).map((g) => ({ char: g.char, widths: g.widths }));
+      // 隙間を覚えるときだけ、その字がこの段落にあるかを調べる。
+      const chars = held.length ? new Set(own.flatMap((x) => x.chars)) : null;
+      const gaps = held.filter((g) => g.side === "before" && chars?.has(g.char)).map((g) => ({ char: g.char, widths: g.widths }));
       fresh.push({ rows: own.map((x) => x.chars), shape, chosen: own.map((x) => x.l.chosen), stretch: own.map((x) => x.l.stretch), added: own.map((x) => x.l.added), prefer: prefer[q] ?? [], origins: origins[q] ?? [], anchors: anchors[q] ?? [], baselines: own.map((x) => x.l.baseline), gaps, follows: fresh.length > 0, decor });
     });
     // 覚えた流れ：この編集で読んだもの。読まなかった編集では、編集した範囲の最後の段落の、前の覚えを持ち越す。
@@ -2557,53 +2568,58 @@ export function verifyWritten(
   for (let r = 0; r < before.runs.length; r++) {
     const run = before.runs[r]!;
     if (dropped(run.annotation)) continue;
-    const glyphs = patches.get(run) ?? originalGlyphs(run, before.chars);
+    // 直していない命令は元の字そのものと照合する。置くためのバイト列を作るのも、
+    // 書いた後の番号を返すのも、変更した命令（patches）の字についてだけでよい。
+    const glyphs = patches.get(run);
+    const count = glyphs?.length ?? run.count;
+    const where = (k: number) => `operation ${r}, glyph ${k}`;
     const hidden = run.count > 0 ? before.chars[run.first]!.hidden : null;
     const scale = Math.max(Math.abs(run.matrix[0]) + Math.abs(run.matrix[2]), Math.abs(run.matrix[1]) + Math.abs(run.matrix[3]));
     /** 一緒に送ったフォームの中の字：切り抜きの場所が動くので、文脈の印は変わる（比べない） */
     const inForm = borne.executions.get(run.execution);
     const fit = fitOf(run.annotation) ?? shift(inForm);
-    for (let k = 0; k < glyphs.length; k++, at++) {
-      const want = glyphs[k]!;
+    for (let k = 0; k < count; k++, at++) {
+      const placed = glyphs?.[k];
+      const want = placed ?? before.chars[run.first + k]!;
+      const moved = placed?.edited || placed?.carried;
       const c = after.chars[at];
-      const where = `operation ${r}, glyph ${k}`;
-      if (!c) return `${where}: missing (${after.chars.length} glyphs on the page)`;
-      placedAt.set(want, at);
-      const style = want.style ?? run;
+      if (!c) return `${where(k)}: missing (${after.chars.length} glyphs on the page)`;
+      if (placed) placedAt.set(placed, at);
+      const style = placed?.style ?? run;
       const got = c.run;
-      if (c.glyph.code !== want.glyph.code || c.glyph.length !== want.glyph.length) return `${where}: another character code`;
+      if (c.glyph.code !== want.glyph.code || c.glyph.length !== want.glyph.length) return `${where(k)}: another character code`;
       // 状態：書体・大きさ・横の倍率・描画モード・色は style のもの。字間・語間と、戻せない状態は置いた実行のもの。
       // 立ち上がりは、動かした字（横書き）では、別のベースラインに置くのにも使う：位置で確かめる
       const sameFont = got.font === style.font || (isFallbackFont(got.font) && isFallbackFont(style.font));
       const lift = got.rise - style.rise;
       if (
-        !sameFont || got.fontSize !== style.fontSize || got.scaling !== style.scaling || (lift !== 0 && ((!want.edited && !want.carried) || style.font.vertical)) || got.renderMode !== style.renderMode ||
+        !sameFont || got.fontSize !== style.fontSize || got.scaling !== style.scaling || (lift !== 0 && (!moved || style.font.vertical)) || got.renderMode !== style.renderMode ||
         !sameColor(got.fill, style.fill) || !sameColor(got.stroke, style.stroke) || got.fillAlpha !== style.fillAlpha || got.strokeAlpha !== style.strokeAlpha ||
         got.charSpacing !== run.charSpacing || got.wordSpacing !== run.wordSpacing || (inForm === undefined && got.context !== run.context) || got.execution !== executionAfter[run.execution] ||
         (hidden !== null && c.hidden !== hidden)
       )
-        return `${where}: the text state changed`;
+        return `${where(k)}: the text state changed`;
       const unit = Math.abs(style.font.vertical ? style.fontSize : style.fontSize * style.hScale);
       if (fit) {
         // 送った注釈の外観・送ったフォームの字：その中では元のまま、ページの上では送った分だけ先
-        if (!got.matrix.every((v, i) => near(v, run.matrix[i]!, i < 4 ? 0 : fit[i - 2]!, fit[i % 2]!))) return `${where}: ${inForm ? "a form" : "the appearance of an annotation"} is not where it was sent`;
+        if (!got.matrix.every((v, i) => near(v, run.matrix[i]!, i < 4 ? 0 : fit[i - 2]!, fit[i % 2]!))) return `${where(k)}: ${inForm ? "a form" : "the appearance of an annotation"} is not where it was sent`;
         for (const axis of [0, 1] as const) {
-          if (!(Math.abs(c.pen[axis] - want.pen[axis]) <= 1e-9 * Math.max(1, Math.abs(want.pen[axis])))) return `${where}: at ${c.pen[axis]}, expected ${want.pen[axis]}`;
+          if (!(Math.abs(c.pen[axis] - want.pen[axis]) <= 1e-9 * Math.max(1, Math.abs(want.pen[axis])))) return `${where(k)}: at ${c.pen[axis]}, expected ${want.pen[axis]}`;
         }
         continue;
       }
       if (style === run && got.matrix.every((v, i) => v === run.matrix[i])) {
         // 置いた実行の行の上：ペンの位置で比べる（立ち上がりで置いた字は、ペンから、その分だけ上）
         for (const axis of [0, 1] as const) {
-          const tolerance = want.edited || want.carried ? 1e-7 * unit + 1e-9 : 1e-9 * Math.max(1, Math.abs(want.pen[axis]));
+          const tolerance = moved ? 1e-7 * unit + 1e-9 : 1e-9 * Math.max(1, Math.abs(want.pen[axis]));
           const at = c.pen[axis] + (axis === 1 ? lift : 0);
-          if (!(Math.abs(at - want.pen[axis]) <= tolerance)) return `${where}: at ${at}, expected ${want.pen[axis]}`;
+          if (!(Math.abs(at - want.pen[axis]) <= tolerance)) return `${where(k)}: at ${at}, expected ${want.pen[axis]}`;
         }
         continue;
       }
       // 別の行・別の状態で描いた字：ユーザー空間の字の行列で比べる。行の行列 × CTM の向きと拡大は style のもの、
       // 原点は want.pen を置いた実行の空間から移した点（立ち上がりの分だけ、字の縦の向きにずれる）
-      if (!want.edited && !want.carried) return `${where}: a glyph that was not edited is drawn elsewhere`;
+      if (!moved) return `${where(k)}: a glyph that was not edited is drawn elsewhere`;
       const m = style.matrix;
       const h = run.matrix;
       const size = style.fontSize;
@@ -2615,7 +2631,7 @@ export function verifyWritten(
       const linear = 1e-9 * Math.max(...expected.slice(0, 4).map(Math.abs));
       const position = (1e-7 * unit + 1e-9 * Math.max(1, Math.abs(want.pen[0]), Math.abs(want.pen[1]))) * Math.max(scale, 1e-300);
       for (let i = 0; i < 6; i++) {
-        if (!(Math.abs(c.matrix[i]! - expected[i]!) <= (i < 4 ? linear : position))) return `${where}: matrix ${c.matrix.join(" ")}, expected ${expected.join(" ")}`;
+        if (!(Math.abs(c.matrix[i]! - expected[i]!) <= (i < 4 ? linear : position))) return `${where(k)}: matrix ${c.matrix.join(" ")}, expected ${expected.join(" ")}`;
       }
     }
   }
