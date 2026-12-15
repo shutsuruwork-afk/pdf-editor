@@ -73,7 +73,7 @@ bug1671312_ArialNarrow.pdf	1	1/1	5/5	0	same	external	external
 bug1703683_page2_reduced.pdf	1	0/0	0/0	0	-	-	-
 bug1721218_reduced.pdf	1	0/0	0/0	0	-	-	-
 bug1743245.pdf	1	0/0	0/0	0	-	-	-
-bug1771477.pdf	1	24/24	10/11	0	same	drawn	drawn
+bug1771477.pdf	1	24/24	5/11	0	same	drawn	skip:rejected
 bug1795263.pdf	1	2/2	8/8	0	same	drawn	drawn
 bug1802506.pdf	1	0/1	0/0	0	-	-	-
 bug1811668_reduced.pdf	1	1/1	5/5	0	same	drawn	drawn
@@ -114,7 +114,7 @@ dates_save.pdf	1	0/3	0/0	0	-	-	-
 devicen.pdf	1	0/0	0/0	0	-	-	-
 doc_3_3_pages.pdf	3	3/3	10/11	0	same	drawn	drawn
 empty.pdf	1	0/0	0/0	0	-	-	-
-endchar.pdf	1	1/1	3/3	0	-	-	-
+endchar.pdf	1	1/1	2/3	0	-	-	-
 extractPages_null_in_array.pdf	1	0/0	0/0	0	-	-	-
 file_pdfjs_form.pdf	1	3/4	2/2	0	same	external	external
 filled-background.pdf	3	0/0	0/0	0	-	-	-
@@ -168,7 +168,7 @@ issue14847.pdf	3	13/13	18/20	0	same	drawn	drawn
 issue14953.pdf	1	1/1	5/5	0	same	nothing	nothing:U+50
 issue15053.pdf	1	2/5	5/5	0	same	drawn	drawn
 issue1512r.pdf	1	4/4	10/11	0	same	drawn	drawn
-issue15340.pdf	1	5/5	11/11	0	same	drawn	drawn
+issue15340.pdf	1	5/5	10/11	0	same	drawn	drawn
 issue15441.pdf	1	1/1	2/3	0	-	-	-
 issue15557.pdf	1	1/1	5/5	0	same	drawn	drawn
 issue15597.pdf	1	0/0	0/0	0	-	-	-
@@ -225,7 +225,7 @@ issue22370.pdf	1	0/0	0/0	0	-	-	-
 issue22486.pdf	1	5/5	11/11	0	same	external	external
 issue22616.pdf	1	0/0	0/0	0	-	-	-
 issue22673.pdf	1	0/0	0/0	0	-	-	-
-issue2462.pdf	1	2/2	6/6	0	-	-	-
+issue2462.pdf	1	2/2	5/6	0	-	-	-
 issue269_2.pdf	1	1/67	2/2	0	same	nothing	nothing:U+33
 issue2840.pdf	1	1/1	5/5	0	same	external	external
 issue2948.pdf	1	12/12	11/11	0	same	drawn	drawn

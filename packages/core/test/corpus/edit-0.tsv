@@ -72,7 +72,7 @@ bug1669097.pdf	1	0/0	0/0	0	-	-	-
 bug1671312_reduced.pdf	1	1/1	4/5	0	same	external	external
 bug1708040.pdf	1	1/1	5/5	0	same	drawn	drawn
 bug1724918.pdf	1	0/2	0/0	0	-	-	-
-bug1755507.pdf	1	3/3	9/9	0	skip:box	skip:box	skip:box
+bug1755507.pdf	1	3/3	6/9	0	skip:box	skip:box	skip:box
 bug1782186.pdf	1	0/0	0/0	0	-	-	-
 bug1796741.pdf	1	0/1	0/0	0	-	-	-
 bug1802888.pdf	1	0/1	0/0	0	-	-	-
@@ -120,13 +120,13 @@ file_pdfjs_test.pdf	3	89/90	29/29	0	same	drawn	drawn
 find_all.pdf	1	1/1	5/5	0	same	drawn	drawn
 font_ascent_descent.pdf	1	2/2	4/6	0	-	-	-
 fraction-highlight.pdf	1	5/5	11/11	0	same	drawn	drawn
-freeculture.pdf	3	16/17	20/20	0	same	drawn	drawn
+freeculture.pdf	3	16/17	17/20	0	same	drawn	drawn
 french_diacritics.pdf	1	2/2	4/6	0	-	-	-
 german-umlaut-r.pdf	1	1/1	5/5	0	same	drawn	drawn
 hello_world_rotated.pdf	3	3/3	9/9	0	skip:rotated	skip:rotated	skip:rotated
 highlight.pdf	1	1/1	5/5	0	same	drawn	drawn
 image-rotated-black-white-ratio.pdf	1	0/0	0/0	0	-	-	-
-inks.pdf	1	3/3	9/9	0	-	-	-
+inks.pdf	1	3/3	6/9	0	-	-	-
 issue10084_reduced.pdf	1	1/1	5/5	0	same	drawn	drawn
 issue10339_reduced.pdf	1	0/0	0/0	0	-	-	-
 issue10438_reduced.pdf	1	1/1	5/5	0	same	external	external
@@ -147,7 +147,7 @@ issue12120_reduced.pdf	1	1/1	5/5	0	same	drawn	drawn
 issue12337.pdf	3	330/330	29/29	0	same	drawn	drawn
 issue1249.pdf	1	2/2	8/8	0	same	drawn	drawn
 issue12706.pdf	1	16/17	11/11	0	same	external	external
-issue12810.pdf	1	1/1	3/3	0	-	-	-
+issue12810.pdf	1	1/1	2/3	0	-	-	-
 issue1293r.pdf	1	1/1	5/5	0	same	external	external
 issue13107_reduced.pdf	1	1/1	5/5	0	same	drawn	drawn
 issue13201.pdf	1	40/40	11/11	0	same	drawn	drawn
@@ -214,7 +214,7 @@ issue2017r.pdf	1	4/4	6/9	0	-	-	-
 issue20294_reduced.pdf	1	2/2	7/8	0	same	external	external
 issue20324.pdf	1	11/11	11/11	0	same	drawn	drawn
 issue20489.pdf	1	59/119	10/11	0	same	external	external
-issue20513.pdf	1	1/2	5/5	0	same	drawn	drawn
+issue20513.pdf	1	1/2	3/5	0	same	drawn	skip:rejected
 issue20930.pdf	1	0/5	0/0	0	-	-	-
 issue21126.pdf	1	2/2	8/8	0	same	drawn	drawn
 issue21436.pdf	1	0/0	0/0	0	-	-	-

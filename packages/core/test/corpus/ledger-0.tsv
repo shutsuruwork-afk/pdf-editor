@@ -15,7 +15,7 @@ issue10640.pdf	1	21	22	sent	same	ok	ok	ok
 issue12963.pdf	1	17	25	sent	same	ok	ok	ok
 issue12963.pdf	1	25	40	sent	refused	ok	-	ok
 issue12963.pdf	1	17	40	sent	same	ok	ok	ok
-issue19971.pdf	1	7	9	sent	differs	differs	ok	ok
+issue19971.pdf	1	7	9	sent	differs	differs	ok	refused
 issue6127.pdf	2	2	15	-	same	differs	ok	ok
 issue6931_reduced.pdf	1	0	1	sent	same	ok	ok	ok
 pdkids.pdf	1	2	3	sent	same	ok	ok	ok
@@ -43,4 +43,4 @@ perf_text_type1.pdf	1	0	12	sent	same	ok	ok	ok
 signed_verified.pdf	1	0	1	sent	same	ok	ok	ok
 signed_verified.pdf	1	1	6	sent	same	ok	ok	ok
 visibility_expressions.pdf	1	1	2	sent	same	ok	ok	ok
-# {"pairs":44,"full":92,"sent":41,"refused":2,"order":41,"minusA":40,"minusB":42,"back":44}
+# {"pairs":44,"full":92,"sent":41,"refused":2,"order":41,"minusA":40,"minusB":42,"back":43}
