@@ -702,6 +702,13 @@ export function widestPlan(plan: (widen: boolean) => ParagraphPlan): { readonly 
  */
 export const lacksRoom = (plan: ParagraphPlan): boolean => !plan.problem && (plan.overlap || plan.outside);
 
+type PlanOptions = { flow?: boolean; rows?: number; decor?: boolean; widen?: boolean; follow?: boolean };
+
+/** 入力の前に、何字まで同じ行で収まるか測るための値。書き戻せる計画ではない。 */
+type Measure = Pick<ParagraphPlan, "problem" | "rejected" | "added" | "caretAt"> & {
+  readonly lines: readonly Pick<ComposedLine, "baseline" | "start" | "end">[];
+};
+
 /**
  * 段落の要素の列の範囲 [from, to) を text で置き換え、組み直す。from・to は、同じ段落でなくてもよい（間の段落も、
  * 1つの列として扱う）。段落の切れ目だけを消したとき（段落の最初の行の頭での後退・最後の行の終わりでの削除）は、
@@ -712,7 +719,9 @@ export const lacksRoom = (plan: ParagraphPlan): boolean => !plan.problem && (pla
  * 行の切れ目・選んだ行の切れ目。何でもない行の切れ目（空白のすぐ後ろで折り返した所・和文の字の間）は、文の中に
  * ないものなので、越えて、その先の1つを消す（行の頭での後退は、前の行の終わりの字を消す）。
  */
-export function planParagraphEdit(page: ParagraphPage, from: Position, to: Position, text: string, encoders: FontEncoders, erase: -1 | 0 | 1 = 0, options: { flow?: boolean; rows?: number; decor?: boolean; widen?: boolean; follow?: boolean } = {}): ParagraphPlan {
+export function planParagraphEdit(page: ParagraphPage, from: Position, to: Position, text: string, encoders: FontEncoders, erase: 0, options: { flow: false; decor: false; measure: true }): Measure;
+export function planParagraphEdit(page: ParagraphPage, from: Position, to: Position, text: string, encoders: FontEncoders, erase?: -1 | 0 | 1, options?: PlanOptions & { measure?: false }): ParagraphPlan;
+export function planParagraphEdit(page: ParagraphPage, from: Position, to: Position, text: string, encoders: FontEncoders, erase: -1 | 0 | 1 = 0, options: PlanOptions & { measure?: boolean } = {}): ParagraphPlan | Measure {
   const { chars } = page.text;
   if (from.line > to.line || (from.line === to.line && from.index > to.index)) [from, to] = [to, from];
   const paragraphOf = (line: number) => page.paragraphs.findIndex((p) => p.includes(line));
@@ -734,13 +743,22 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
   const askew = (v: Vector) => v[0] * d[0] + v[1] * d[1] <= 0 || Math.abs(v[0] * d[1] - v[1] * d[0]) > 2e-4;
   if (group.some((g) => askew(g.line.direction))) return failed("direction");
   const executions = new Set<number>();
-  for (const g of group) for (const e of g.line.elements) if (e.kind === "cell") for (const i of e.chars) executions.add(chars[i]!.run.execution);
+  // 切り抜きは、字を動かすところまで進めないと分からない。行列を逆にできない場合も通常の経路に残す。
+  let measure = options.measure === true && options.flow === false && options.decor === false;
+  let previousRun: TextRun | undefined;
+  for (const g of group) for (const e of g.line.elements) if (e.kind === "cell") for (const i of e.chars) {
+    const run = chars[i]!.run;
+    if (run === previousRun) continue;
+    previousRun = run;
+    executions.add(run.execution);
+    if (measure) {
+      const m = run.matrix;
+      const det = m[0] * m[3] - m[1] * m[2];
+      if (run.clip || det === 0 || !Number.isFinite(det)) measure = false;
+    }
+  }
   if (executions.size > 1) return failed("container");
   const point = (s: number, t: number): Vector => [s * d[0] + t * n[0], s * d[1] + t * n[1]];
-  // 字に付いた飾り（decor.ts）：組む前の配置から読む
-  /** 段落の字に付いたもの（図形・注釈）：流れのものでも、流れを止めるものでもない */
-  const attached = attachedDecor(page, group.map((g) => g.index), [...executions][0]!, d, n);
-  const decorations = attached.decorations;
 
   // 要素の列
   const stream: Item[] = [];
@@ -1337,6 +1355,22 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     return { slot, paragraph, first, items, at, start, end: start + width, kept: false, chosen, stretch: scale };
   }
 
+  // 入力前の試し組みは、編集そのものと同じ場所で行を割る。幅の比較に必要な値が揃ったら、
+  // 捨てるだけの飾り・字の書き換え命令・次の編集のための覚えを作らない。実際の編集と、
+  // 幅を超えた編集を断るかの検査（caretRoom の full）は、この先の完全な計画を使う。
+  const addedRowsCount = rows.filter((r) => r.slot.own === null).length;
+  if (measure) {
+    const { line, index } = caretOf();
+    return {
+      problem: null, rejected, added: addedRowsCount, caretAt: { line, index },
+      lines: rows.map((r) => ({ baseline: r.slot.baseline, start: r.start, end: r.end })),
+    };
+  }
+
+  // 字に付いた飾り（decor.ts）：組む前の配置から読む
+  /** 段落の字に付いたもの（図形・注釈）：流れのものでも、流れを止めるものでもない */
+  const attached = attachedDecor(page, group.map((g) => g.index), [...executions][0]!, d, n);
+  const decorations = attached.decorations;
   // 字に付いた飾りを、組んだ後の字の所へ作り直す
   const typed = new Set<Item>(fresh.filter((x) => x.kind === "new" || x.kind === "gap"));
   /** 元の行の終わりの隙間（字のない空白）：文書にはない（編集器が覚えているだけ：line.ts の withHeld） */
@@ -1403,7 +1437,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     ),
   );
 
-  const caretOf = (): { point: Vector; line: number; index: number } => {
+  function caretOf(): { point: Vector; line: number; index: number } {
     // 入れた文字列の終わり：前の要素の終わり。前が段落・行の切れ目なら、後ろの要素の行の始まり
     const before = next[caretAt - 1];
     const after = next[caretAt];
@@ -1442,7 +1476,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     for (let i = 0; i < caretAt; i++) if (next[i]!.kind === "para") q++;
     const row = (before?.kind === "soft" ? rows.find((r) => r.paragraph === q && after && r.items.includes(after)) : null) ?? rows.find((r) => r.paragraph === q) ?? rows[rows.length - 1]!;
     return { point: point(row.start, row.slot.baseline), line: rows.indexOf(row), index: 0 };
-  };
+  }
   // 後ろに続くものを送る（flow.ts）：段落の下の端が動いた分だけ、同じ流れの後ろに続くものを、互いの間隔を保って
   // 動かす。「落ち着いた行」は、自分の場所のある行（文書の元の行と、後ろを送って場所を空けた行）。足した行のうち、
   // 後ろを送れていないものは落ち着いていない：下のものに重なりうる（覚えの added・結果の overlap）。送る長さは、
@@ -2033,7 +2067,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
   });
   // 覚える飾り：覆えなかった字は、書き戻した後の探し方で
   const decor: PlannedDecor = { ...redone.plan, kept: { shapes: redone.shapes, annotations: redone.annotations, beyond: redone.beyond.map((x) => ({ kind: x.kind, index: x.index, chars: x.items.filter(isCell).map(refOf) })) } };
-  return { problem: null, patches, rejected, missing: new Map(), caret, caretAt: caretRowAt, lines: composed, shapes: composedShapes, prefer, origins, anchors: anchorsOut, open, anchor, added: rows.filter((r) => r.slot.own === null).length, overlap, outside, sent, carried: carriedLines, annotations: carriedAnnotations, graphics: carriedGraphics, borne: borneLines, stretched: stretchedShapes, moved: movedBlocks, stop, decor, flow: flowed, scattered, trailing: last ? trailing : [], last, splits };
+  return { problem: null, patches, rejected, missing: new Map(), caret, caretAt: caretRowAt, lines: composed, shapes: composedShapes, prefer, origins, anchors: anchorsOut, open, anchor, added: addedRowsCount, overlap, outside, sent, carried: carriedLines, annotations: carriedAnnotations, graphics: carriedGraphics, borne: borneLines, stretched: stretchedShapes, moved: movedBlocks, stop, decor, flow: flowed, scattered, trailing: last ? trailing : [], last, splits };
 }
 
 /**

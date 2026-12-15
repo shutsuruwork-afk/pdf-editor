@@ -9,7 +9,7 @@ import type { Matrix } from "../text/extract";
 import type { Vector } from "../text/layout";
 import type { FontEncoders } from "./encode";
 import type { EditableLine } from "./line";
-import { lacksRoom, planParagraphEdit, widestPlan, type ParagraphPage, type ParagraphPlan, type Position } from "./paragraph";
+import { lacksRoom, planParagraphEdit, widestPlan, type ParagraphPage, type Position } from "./paragraph";
 
 /** 写しの字：描くのに要るものだけ */
 export interface ViewChar {
@@ -243,7 +243,7 @@ export function caretRoom(page: ParagraphPage, pos: Position, encoders: FontEnco
   if (!line || line.locked || !(advance > 0)) return null;
   const size = line.line.size;
   const eps = 0.02 * size;
-  const plan = (text: string): ParagraphPlan => planParagraphEdit(page, pos, pos, text, encoders, 0, { flow: false, decor: false });
+  const plan = (text: string) => planParagraphEdit(page, pos, pos, text, encoders, 0, { flow: false, decor: false, measure: true });
   const base = plan("");
   if (base.problem) return { limit: ROOM_PROBES * advance, anchor: "start" };
   const at = base.caretAt.line;
