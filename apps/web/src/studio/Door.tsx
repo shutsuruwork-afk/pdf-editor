@@ -32,6 +32,8 @@ interface DoorProps {
   start: (input: StudioInput) => void;
   choose: () => void;
   drop: (file: File) => void;
+  dragStart: () => void;
+  dragEnd: () => void;
   picker: ReactNode;
 }
 const cards: [Example,string,string][] = [
@@ -40,10 +42,16 @@ const cards: [Example,string,string][] = [
   ["study","観測レポート","数式とデータをまとめる"],
 ];
 
-export function Entrance({start,choose,drop,picker}:DoorProps) {
+export function Entrance({start,choose,drop,dragStart,dragEnd,picker}:DoorProps) {
   const [working,setWorking]=useState(false), [err,setErr]=useState("");
   const [over,setOver]=useState(false);
+  const dragging=useRef(false);
+  const dragTimer=useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const clearDrag = () => clearTimeout(dragTimer.current);
+  useEffect(() => () => clearTimeout(dragTimer.current), []);
+  function finishDrag() { dragging.current=false; clearDrag(); dragEnd(); }
   async function useExample(id: Example) {
+    finishDrag();
     setWorking(true);
     try {
       const art = id === "garden" ? await flowerImage() : undefined;
@@ -51,15 +59,23 @@ export function Entrance({start,choose,drop,picker}:DoorProps) {
     } catch { setErr("図版を用意できませんでした。");setWorking(false); }
   }
   function openDraft() {
+    finishDrag();
     const input = document.createElement("input");
     input.type="file"; input.accept=".json,application/json";
     input.onchange=()=>{ const file=input.files?.[0]; if (file) start({kind:"json",file}); };
     input.click();
   }
   return <div className={"folio-entry" + (over?" over":"")}
-    onDragOver={e=>{e.preventDefault();setOver(true)}}
-    onDragLeave={e=>{ if(!(e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget))) setOver(false); }}
-    onDrop={e=>{e.preventDefault();setOver(false); const f=e.dataTransfer.files[0];if(f&&!working) { if(f.name.toLowerCase().endsWith('.json')) start({kind:'json',file:f}); else drop(f);}}}>
+    onDragOver={e=>{
+      e.preventDefault();setOver(true);
+      if(!working && !dragging.current && Array.from(e.dataTransfer.items).some(i=>i.kind==="file"&&i.type==="application/pdf")) {
+        dragging.current=true;
+        // A brief crossing/drop should not even start empty workers.
+        dragTimer.current=setTimeout(dragStart,80);
+      }
+    }}
+    onDragLeave={e=>{ if(!(e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget))) { setOver(false); finishDrag(); } }}
+    onDrop={e=>{e.preventDefault();setOver(false); clearDrag(); const f=e.dataTransfer.files[0];if(f&&!working) { if(f.name.toLowerCase().endsWith('.json')) start({kind:'json',file:f}); else drop(f);}finishDrag();}}>
     <header><div className="folio-brand"><Mark/>pdf-editor</div>
       <span><Icon name="lock" size={15}/>この端末で処理</span>
     </header>
@@ -69,7 +85,7 @@ export function Entrance({start,choose,drop,picker}:DoorProps) {
         <button type="button" disabled={working} onClick={()=>start({kind:"paper",draft:{blocks:[]}})}>
           <Icon name="new" size={26}/><span><b>白紙から作る</b><small>A4・縦で開始。用紙は後から変更できます</small></span><Icon name="go" size={20}/>
         </button>
-        <button type="button" disabled={working} aria-label="ファイルを選ぶ" onClick={choose}>
+        <button type="button" disabled={working} aria-label="ファイルを選ぶ" onClick={() => { finishDrag(); choose(); }}>
           <Icon name="open" size={26}/><span><b>PDF を開く</b><small>ファイルを選ぶか、ここにドロップ</small></span><Icon name="go" size={20}/>
         </button>
         {picker}

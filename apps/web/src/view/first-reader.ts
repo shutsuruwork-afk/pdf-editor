@@ -19,6 +19,8 @@ export class FirstReader {
     }).catch(() => this.close());
   }
 
+  get isPrepared() { return this.reader?.isPrepared === true; }
+
   take(retry: () => void): Reader | undefined {
     const reader = this.reader;
     this.finished = true;

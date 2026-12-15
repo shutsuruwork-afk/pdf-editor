@@ -318,6 +318,9 @@ scope.onmessage = (event: MessageEvent<ToWorker>) => {
   // 編集・取り消しで覚えたコードが捨てられたら、また手の空いたときに読む
   if (session) prepareWhenIdle();
   switch (m.type) {
+    case "prepareEmpty":
+      post({ type: "emptyReady" });
+      return;
     case "load": {
       if (m.localFonts) installLocalFonts();
       try {

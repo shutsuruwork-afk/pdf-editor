@@ -50,6 +50,7 @@ export type SessionCall =
 
 /** 画面 → worker。id のあるものには、同じ id で答える */
 export type ToWorker =
+  | { readonly type: "prepareEmpty" }
   | { readonly type: "load"; readonly id: number; readonly data: Uint8Array; readonly localFonts: boolean }
   | { readonly type: "unlock"; readonly id: number; readonly password: string }
   /** 編集を始める（字を読む表を読み込み、EditSession を作る） */
@@ -68,6 +69,7 @@ export type ToWorker =
 
 /** worker → 画面 */
 export type FromWorker =
+  | { readonly type: "emptyReady" }
   | { readonly type: "reply"; readonly id: number; readonly value: unknown; readonly error?: string }
   /**
    * 編集の状態が変わった。views は、画面に要るページ（キャレット・映しのあるページ）の、新しくなった写し。stale は、

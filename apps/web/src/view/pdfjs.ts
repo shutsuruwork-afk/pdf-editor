@@ -49,11 +49,14 @@ export class Reader {
   private readonly active = new Set<Opened>();
   private readonly retiring = new Set<Promise<void>>();
   private closed = false;
+  private prepared = false;
+  get isPrepared() { return !this.closed && this.prepared; }
 
   constructor(private readonly retry: () => void) {
     void this.worker.promise.then(() => {
       // ワーカーを起こせず同じ流れで読む pdf.js の代替用ポートは、イベントの種類を区別しない。
       if (this.closed || !(this.worker.port instanceof EventTarget)) return;
+      this.prepared = true;
       this.worker.port.addEventListener("error", this.failed);
       this.worker.port.addEventListener("messageerror", this.failed);
     }, this.failed);

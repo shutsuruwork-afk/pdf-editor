@@ -43,13 +43,14 @@ export function App() {
 
   const input = useRef<HTMLInputElement>(null);
   const opening = useMemo(() => new Opening(), []);
-  useEffect(() => () => opening.cancel(), [opening]);
+  const dragOpening = useMemo(() => new Opening(), []);
+  useEffect(() => () => { opening.cancel(); dragOpening.cancel(); }, [opening, dragOpening]);
   const source = useRef<Source>(null);
   /** 今の文書の worker（別のファイルを開いたら止める） */
   const current = useRef<DocWorker | null>(null);
 
   /** reroute: 作成画面が開き直せなかった理由。あれば、印があっても通常の編集画面で開く */
-  async function load(f: File, handle: Source, reroute?: Reroute) {
+  async function load(f: File, handle: Source, reroute?: Reroute, isDrop = false) {
     if (dirty.current && !window.confirm("保存していない変更があります。変更を捨てて、別のファイルを開きますか？")) return;
     // ファイルはブラウザ内だけで読む。外部には送らない。
     const ticket = ++request.current;
@@ -57,7 +58,7 @@ export function App() {
     let data: Uint8Array;
     let worker: DocWorker | undefined;
     try {
-      worker = opening.take();
+      worker = (isDrop ? dragOpening : opening).take();
       data = new Uint8Array(await f.arrayBuffer());
     } catch {
       worker?.terminate();
@@ -93,6 +94,7 @@ export function App() {
 
   /** ファイルを選ぶ：できれば、保存でそのファイルに上書きできる形で */
   async function choose() {
+    dragOpening.cancel();
     if (!canPickFile()) {
       opening.prepare(input.current);
       input.current?.click();
@@ -141,11 +143,12 @@ export function App() {
     onClose={() => { request.current++; current.current?.terminate(); current.current=null; setStudio(null); setOpened(null); setFile(null); }} />;
   if (!file) return <Entrance start={next => {
     opening.cancel();
+    dragOpening.cancel();
     request.current++;
     current.current?.terminate();
     current.current=null;
     setStudio(next);
-  }} choose={() => void choose()} drop={f => void load(f,null)}
+  }} choose={() => void choose()} drop={f => void load(f,null,undefined,true)} dragStart={() => { opening.cancel(); dragOpening.prepare(null,true); }} dragEnd={() => dragOpening.cancel()}
     picker={<input ref={input} type="file" accept="application/pdf" onChange={onChange} hidden />} />;
 
   /** 最初の画面へ戻る（保存していない変更があれば確かめる） */
@@ -153,6 +156,7 @@ export function App() {
     if (dirty.current && !window.confirm("保存していない変更があります。変更を捨てて、最初の画面へ戻りますか？")) return;
     dirty.current = false;
     opening.cancel();
+    dragOpening.cancel();
     request.current++;
     current.current?.terminate();
     current.current = null;
