@@ -1,5 +1,6 @@
 import { useEffect,useRef,useState } from "react";
 import type { PaperMatches,SearchMatch } from "@pdf-editor/core";
+import { resultCap as cap, searchPages, type MatchesSoFar } from "./search-pages";
 import { Icon,Tool } from "../studio/Icon";
 import type { DocWorker } from "../edit/client";
 import type { PageBox,PageGeometry } from "../view/PdfView";
@@ -7,11 +8,8 @@ import type { PageBox,PageGeometry } from "../view/PdfView";
 export type PageFind = {hit:SearchMatch;query:string;revision:number};
 export type Light = {page:number;revision:number;boxes:readonly PageBox[]};
 export const searchId="desk-find";
-const cap=600;
 
-interface Results {
-  revision:number; query:string; hits:SearchMatch[]; total:number; pages:number; unreadable:number; searching:boolean;
-}
+interface Results extends MatchesSoFar { revision:number; query:string }
 const binding=(h:SearchMatch)=>h.page+":"+h.from+":"+h.to;
 type Picked={hit:SearchMatch;writable:boolean;query:string;revision:number};
 
@@ -44,28 +42,12 @@ export function PaperSearch({pageCount,jump,ready,worker,revision,wide,open,clos
   useEffect(()=>{
     if(!query||!ready||!open||editing)return;
     let active=true;
-    const timer=window.setTimeout(()=>{
-      const r:Results={revision,query,hits:[],total:0,pages:0,unreadable:0,searching:true};
-      let last=performance.now();
-      const render=()=>{last=performance.now();setFound({...r,hits:r.hits.slice()});};
-      render();
-      void(async()=>{
-        for(let page=0;page<pageCount&&active;page++){
-          let response:PaperMatches|undefined;
-          try {response=await worker.ask<PaperMatches>(id=>({type:"findPaper",id,page,revision,query,limit:cap-r.hits.length}));}
-          catch {r.unreadable++;}
-          if(!active)return;
-          r.pages++;
-          if(response){r.total+=response.total;r.hits.push(...response.matches);}
-          if(performance.now()-last>90 || r.pages===1)render();
-          // Release the thread between pages. Both the worker and the input
-          // must be able to switch revision before requesting another page.
-          await new Promise<void>(done=>window.setTimeout(done,0));
-        }
-        if(active){r.searching=false;render();}
-      })();
-    },130);
-    return ()=>{active=false;clearTimeout(timer);};
+    void searchPages(pageCount,
+      (page,limit)=>worker.ask<PaperMatches>(id=>({type:"findPaper",id,page,revision,query,limit})),
+      ()=>active && live.current.open && live.current.revision===revision && live.current.query===query,
+      result=>setFound({...result,revision,query}),
+    );
+    return ()=>{active=false;};
   },[pageCount,query,revision,worker,ready,open,editing]);
   const at=item?hits.findIndex(h=>binding(h)===binding(item.hit)):-1;
   const list=useRef<HTMLDivElement>(null);
