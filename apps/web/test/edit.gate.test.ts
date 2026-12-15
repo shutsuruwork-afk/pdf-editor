@@ -261,6 +261,30 @@ const near = (a: number, b: number, tolerance = 1) => Math.abs(a - b) <= toleran
 const notice = (page: Page) => page.getByRole("status");
 const mod = process.platform === "darwin" ? "Meta" : "Control";
 
+/**
+ * 1ページ（300×200pt）：埋め込みの TrueType の部分集合（A〜H の 8 字。字ごとに比率の違う長方形）18pt の
+ * "ABCDEFGH"（20, 100）。Z・é などはない
+ */
+function letters(): Buffer {
+  const shapes: Record<string, [number, number][]> = { A: [[600, 700]], B: [[450, 700]], C: [[500, 520]], D: [[300, 700], [520, 400]], E: [[560, 300]], F: [[200, 720]], G: [[480, 600], [380, 200]], H: [[620, 690]] };
+  const chars = Object.keys(shapes);
+  const subset = trueTypeFont({
+    glyphs: [empty, ...chars.map((ch) => simple(shapes[ch]!.map(([w, h], i) => square(10, i * 20, w, h))))],
+    advances: [500, ...chars.map((ch) => shapes[ch]![0]![0] + 60)],
+    cmap: [[3, 1, Object.fromEntries(chars.map((ch, i) => [ch.charCodeAt(0), i + 1]))]],
+  });
+  const latin1 = (b: Uint8Array) => String.fromCharCode(...b);
+  return makePdf([
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+    { dict: "", stream: "BT /F1 18 Tf 20 100 Td (ABCDEFGH) Tj ET" },
+    `<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+Test /FirstChar 65 /LastChar 72 /Widths [${chars.map((ch) => shapes[ch]![0]![0] + 60).join(" ")}] /Encoding /WinAnsiEncoding /FontDescriptor 6 0 R >>`,
+    "<< /Type /FontDescriptor /FontName /ABCDEF+Test /Flags 32 /FontBBox [0 -200 700 900] /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 /FontFile2 7 0 R >>",
+    { dict: "", stream: latin1(subset) },
+  ]);
+}
+
 describe("editing text in place in a real browser", () => {
   it("puts the caret where a line is clicked, types into it, and shows exactly what it saves", async () => {
     const s = await openEditor({ init: NO_PICKER });
@@ -493,24 +517,8 @@ describe("editing text in place in a real browser", () => {
   }, 120_000);
 
   it("makes a character the typeface lacks from a similar bundled typeface, says so quietly, and can be turned off", async () => {
-    // 文書の書体は部分集合（A〜H の 8 字。字ごとに比率の違う長方形）で、Z がない。パソコンのフォントは探せない
-    const shapes: Record<string, [number, number][]> = { A: [[600, 700]], B: [[450, 700]], C: [[500, 520]], D: [[300, 700], [520, 400]], E: [[560, 300]], F: [[200, 720]], G: [[480, 600], [380, 200]], H: [[620, 690]] };
-    const chars = Object.keys(shapes);
-    const subset = trueTypeFont({
-      glyphs: [empty, ...chars.map((ch) => simple(shapes[ch]!.map(([w, h], i) => square(10, i * 20, w, h))))],
-      advances: [500, ...chars.map((ch) => shapes[ch]![0]![0] + 60)],
-      cmap: [[3, 1, Object.fromEntries(chars.map((ch, i) => [ch.charCodeAt(0), i + 1]))]],
-    });
-    const latin1 = (b: Uint8Array) => String.fromCharCode(...b);
-    const pdf = makePdf([
-      "<< /Type /Catalog /Pages 2 0 R >>",
-      "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
-      { dict: "", stream: "BT /F1 18 Tf 20 100 Td (ABCDEFGH) Tj ET" },
-      `<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+Test /FirstChar 65 /LastChar 72 /Widths [${chars.map((ch) => shapes[ch]![0]![0] + 60).join(" ")}] /Encoding /WinAnsiEncoding /FontDescriptor 6 0 R >>`,
-      "<< /Type /FontDescriptor /FontName /ABCDEF+Test /Flags 32 /FontBBox [0 -200 700 900] /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 /FontFile2 7 0 R >>",
-      { dict: "", stream: latin1(subset) },
-    ]);
+    // 文書の書体は部分集合（letters()）で、Z がない。パソコンのフォントは探せない
+    const pdf = letters();
     for (const similar of [true, false]) {
       const s = await openApp(app, { width: 900, height: 1000, init: `${NO_PICKER}${similar ? "" : 'localStorage.setItem("pdf-editor.similar", "off");'}` });
       const { page } = s;
@@ -555,6 +563,28 @@ describe("editing text in place in a real browser", () => {
       expect(s.problems).toEqual([]);
       await s.context.close();
     }
+  }, 120_000);
+
+  it("keeps every key typed while the typeface for a missing glyph is still loading, in the order typed", async () => {
+    const s = await openApp(app, { width: 900, height: 1000, init: NO_PICKER });
+    const { page } = s;
+    // 似た書体が届くのを遅らせる：取り寄せている間に、後の字が届く（速く打つ人・遅い回線）
+    await page.context().route("**/fonts/**/*.ttf", async (route) => {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      await route.continue();
+    });
+    await upload(page, "similar.pdf", letters());
+    await waitRendered(page, 1);
+    await page.mouse.click(...(await at(page, 1, 30, 106)));
+    await page.keyboard.press("End");
+    // 書体にない字（Z は土台、é は 1 番の部分を読む）と、ある字を、間をあけずに打つ。前は、取り寄せている間に打った
+    // 字が先に入って版が進み、取り寄せた後のやり直しが捨てられて、Z・é が黙って消えた（"ABCDEFGHAB"）
+    await page.keyboard.type("ZAéB");
+    // 書体を足すたびにも版が進む：Z（土台を足す・打つ）・A・é（部分を足す・打つ）・B
+    await settled(page, 1, 6);
+    expect(await linesOf((await download(page)).data)).toEqual([["ABCDEFGHZAéB"]]);
+    expect(s.problems).toEqual([]);
+    await s.context.close();
   }, 120_000);
 
   it("types spaces in a font that has no space glyph, one key at a time", async () => {

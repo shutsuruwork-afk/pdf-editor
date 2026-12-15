@@ -1678,3 +1678,11 @@
   信用できるか、署名者の鍵による計算（要約値ごと作り替えた偽物は見抜けない）。
   実装：core `signature.ts` の docMdpLevel、`signature-check.ts`、`authoring/pdf.ts` の restore、
   `apps/web/src/edit/session.ts` の signature・verifySignatures、`apps/web/src/reroute.ts` の signedSaveTarget。
+- 2026-12-15：書体にない字の字形を取り寄せている間に届いた操作は、worker が溜め、取り寄せてやり直した後に、届いた順に
+  行う（`apps/web/src/edit/worker.ts` の runCalls・`session.ts` の busy）。前は、取り寄せている間に次の字が入って版が
+  進むと、やり直しが捨てられ、書体にない字が知らせなしに消えた（見積書の単価に「489,000」と 10 ms おきに打つと
+  「4,000」、30 ms おきで「48,000」。50 ms 以上なら入る）。消すより待たせる：後の字は、書体が届くまで映らず（画面は
+  もともと、前の字が映らないうちは後の字を映さない）、届けば打った順に入る。本番の形で、10・30 ms おきに打っても
+  「489,000」になり、落ち着くまで 0.55〜0.77 → 0.78〜0.93 秒。書体を取り寄せない打鍵は変わらない（見えるまでの
+  中央値 59・64 → 62〜73 ms、測り方の揺れの内）。gate（`edit.gate.test.ts`）：書体の届くのを 300 ms 遅らせて
+  「ZAéB」を間をあけずに打ち、保存したものが "ABCDEFGHZAéB"（直す前は、版が進まずに落ちる）。
