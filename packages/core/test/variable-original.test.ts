@@ -129,3 +129,40 @@ describe("authoritatively supplied original variable font", () => {
     expect(editor.revision).toBe(0);
   });
 });
+
+describe("selecting an original font in the shared editor", () => {
+  const position = (revision: number, from = 3, to = 4) =>
+    ({ revision, page: 0, anchor: { line: 0, index: from }, focus: { line: 0, index: to } });
+
+  it("hands the same original to the authorized source and changes nothing until the existing edit runs", () => {
+    const { editor } = editorFor();
+    const source = variable(), before = editor.doc.rewrite(stable);
+    const offer = editor.prepareOriginalFont(position(0, 4, 3))!;
+    expect(offer).not.toBeNull();
+    expect(editor.supplyOriginalFont({ ...offer }, source, sha256(source), 550)).toBe(false);
+    expect(editorFor().editor.supplyOriginalFont(offer, source, sha256(source), 550)).toBe(false);
+    expect(editor.supplyOriginalFont(offer, source, sha256(source), 550)).toBe(true);
+    expect(editor.supplyOriginalFont(offer, source, sha256(source), 550)).toBe(false);
+    expect(editor.doc.rewrite(stable)).toEqual(before);
+    expect(editor.revision).toBe(0);
+    expect(change(editor, "I")).toMatchObject({ changed: true, supplied: ["I"] });
+    expect(editor.undo()).toBe(true);
+    expect(editor.doc.rewrite(stable)).toEqual(before);
+  });
+
+  it("discards a failed or old offer and will not reinterpret a different selection", () => {
+    const { editor } = editorFor(), source = variable();
+    const offer = editor.prepareOriginalFont(position(0, 4, 4))!;
+    expect(offer).not.toBeNull();
+    expect(editor.supplyOriginalFont(offer, source, new Uint8Array(32), 550)).toBe(false);
+    expect(editor.supplyOriginalFont(offer, source, sha256(source), 550)).toBe(false);
+    const old = editor.prepareOriginalFont(position(0))!;
+    expect(change(editor, "G").changed).toBe(true);
+    expect(editor.undo()).toBe(true);
+    expect(editor.supplyOriginalFont(old, source, sha256(source), 550)).toBe(false);
+    expect(editor.prepareOriginalFont(position(0))).toBeNull();
+    expect(editor.prepareOriginalFont(position(editor.revision, 7, 99))).toBeNull();
+    expect(editor.prepareOriginalFont({ ...position(editor.revision), focus: { line: 1, index: 2 } })).toBeNull();
+    expect(editor.prepareOriginalFont(position(editor.revision))).not.toBeNull();
+  });
+});

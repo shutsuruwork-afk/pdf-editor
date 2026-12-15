@@ -5,7 +5,7 @@ import { linePoint, locateLine, nearestStop, neighbourLine, paragraphIndex, text
 import { ordered } from "./lines";
 import { navDrag, navLine, navMove, navParagraph, navPress, navToEdge, type Nav } from "./navigate";
 import { predictTyping, standIn, type Prediction } from "./predict";
-import type { DocInfo, FromWorker, LocalFontInfo, SentView, SessionCall, ToWorker } from "./protocol";
+import type { DocInfo, FontOfferReply, FontSupplyReply, FromWorker, LocalFontInfo, SentView, SessionCall, ToWorker } from "./protocol";
 import type { Snapshot } from "./session";
 
 /**
@@ -148,6 +148,14 @@ export class DocWorker {
   /** 描く・保存するバイト列（前の版を残さない書き直し）と、その版 */
   render(): Promise<{ data: Uint8Array; revision: number }> {
     return this.ask((id) => ({ type: "render", id }));
+  }
+
+  prepareOriginalFont(target: import("@pdf-editor/core").OriginalFontSelection): Promise<FontOfferReply> {
+    return this.ask(id => ({ type: "prepareOriginalFont", id, target }));
+  }
+
+  supplyOriginalFont(ticket: number, bytes: Uint8Array<ArrayBuffer>): Promise<FontSupplyReply> {
+    return this.ask(id => ({ type: "supplyOriginalFont", id, ticket, bytes }), [bytes.buffer]);
   }
 
   /** 編集を始める */

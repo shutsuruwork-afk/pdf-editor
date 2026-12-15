@@ -1,7 +1,7 @@
 // 画面の流れ（main thread）と、文書を持つ流れ（worker.ts）の間のやりとり。文書の読み込み・解析・編集・書き出しは
 // すべて worker で行い、画面の流れは、ページの写し（PageViewData）と編集の状態（Snapshot）を受け取って描くだけ
 // （画面を固まらせない：docs/decisions.md 2026-12-07）。
-import type { CaretPalette, EditableLine, PageViewData } from "@pdf-editor/core";
+import type { CaretPalette, EditableLine, OriginalFontSelection, PageViewData } from "@pdf-editor/core";
 import type { Snapshot } from "./session";
 
 /** 開いた文書のこと（App の見出しに出す） */
@@ -59,12 +59,18 @@ export type ToWorker =
   /** ページの写しを頼む（full：前の写しとの違いでなく、すべての行を） */
   | { readonly type: "page"; readonly index: number; readonly full?: boolean }
   | { readonly type: "mathCopy"; readonly id: number; readonly revision: number; readonly page: number; readonly range: import("@pdf-editor/core").MathSelection }
+  | { readonly type: "prepareOriginalFont"; readonly id: number; readonly target: OriginalFontSelection }
+  | { readonly type: "supplyOriginalFont"; readonly id: number; readonly ticket: number; readonly bytes: Uint8Array }
   | { readonly type: "similar"; readonly value: boolean }
   /** EditSession の操作。seq は送った順の番号（worker は、どこまで行ったかを snapshot・ack で返す） */
   | ({ readonly type: "call"; readonly seq: number } & SessionCall)
   /** パソコンのフォントの問い合わせへの答え（localFonts の要求に） */
   | { readonly type: "localFonts"; readonly id: number; readonly fonts: readonly LocalFontInfo[] | null }
   | { readonly type: "localFontData"; readonly id: number; readonly data: ArrayBuffer | null };
+
+/** 元のファイルを選んで渡す案内の結び先。workerの選択・版の中で一度だけ有効。 */
+export type FontOfferReply = { readonly status: "ready"; readonly ticket: number; readonly name: string } | { readonly status: "stale" | "selection" };
+export type FontSupplyReply = { readonly status: "applied" | "stale" | "unsupported" };
 
 /** worker → 画面 */
 export type FromWorker =

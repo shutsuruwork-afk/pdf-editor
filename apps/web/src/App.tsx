@@ -268,6 +268,44 @@ function Workspace({ worker, info, password, name, source, rerouted, onDirty, on
   }, [worker, readOnly]);
 
   const snap = useSyncExternalStore(session?.subscribe ?? noSubscription, session?.getSnapshot ?? idle);
+  const originalInput = useRef<HTMLInputElement>(null);
+  const originalPick = useRef<Promise<Awaited<ReturnType<DocWorker["prepareOriginalFont"]>> | null> | null>(null);
+  useEffect(() => () => { originalPick.current = null; }, [worker]);
+  const canChooseOriginal = !readOnly && !!session && !!snap.selection && !snap.ghost &&
+    snap.selection.anchor.line === snap.selection.focus.line && !snap.signature?.locked && !snap.signature?.asking;
+  const chooseOriginal = () => {
+    const input = originalInput.current, selection = session?.getSnapshot().selection;
+    if (!input || !session || !selection || !canChooseOriginal) return;
+    // ダイアログを開く前の文書・選択に予約する。ファイルは人が選んだものだけ、この文書の worker へ送る。
+    originalPick.current = worker.prepareOriginalFont({ ...selection, revision: session.getSnapshot().revision }).catch(() => null);
+    input.value = "";
+    input.click();
+  };
+  const useOriginal = async (file: File) => {
+    const pick = originalPick.current;
+    if (!pick || !session) return;
+    const report = (message: string) => {
+      if (originalPick.current === pick) {
+        originalPick.current = null;
+        session.notify(message);
+      }
+    };
+    if (file.size > 16 * 1024 * 1024) return report("16 MBを超える書体ファイルは使えません。");
+    const offer = await pick;
+    if (originalPick.current !== pick) return;
+    if (offer?.status === "selection") return report("元の書体を指定するには、同じ書体の文字を選んでください。");
+    if (offer?.status !== "ready") return report("選んでいた場所が変わりました。もう一度指定してください。");
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      if (originalPick.current !== pick) return;
+      const result = await worker.supplyOriginalFont(offer.ticket, bytes);
+      report(result.status === "applied" ? "元の書体を登録しました。編集し直すと、照合できた字の形を使えます。" :
+        result.status === "stale" ? "選んでいた場所が変わりました。もう一度指定してください。" :
+        "この書体は使えません。PDFを作ったときの可変TrueTypeファイルか確かめてください。");
+    } catch {
+      report("書体ファイルを読み込めませんでした。");
+    }
+  };
   const pages = useMemo(() => info.pages ?? [], [info]);
 
   // 最初の版はすぐに描く。編集のあとは、書き直しにかかる時間だけ打鍵が止まるのを待って描き直す
@@ -493,6 +531,10 @@ function Workspace({ worker, info, password, name, source, rerouted, onDirty, on
           <input type="checkbox" checked={similar} onChange={(e) => setSimilar(e.target.checked)} />
           書体にない字を似た書体で補う
         </label>
+        {canChooseOriginal && <button type="button" className="original-font" onMouseDown={keepFocus} onClick={chooseOriginal}
+          title="PDFを作ったときの可変TrueType（.ttf）ファイルを指定">元の書体を指定</button>}
+        <input ref={originalInput} type="file" accept=".ttf,font/ttf" hidden aria-label="元のTrueType書体ファイル"
+          onChange={e => { const file = e.currentTarget.files?.[0]; if (file) void useOriginal(file); }} />
       </StatusLine>
     </div>
   );

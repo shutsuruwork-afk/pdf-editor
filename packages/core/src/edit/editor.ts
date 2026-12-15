@@ -12,6 +12,7 @@
 
 import { pageContent } from "../content/page";
 import { parseContent } from "../content/parse";
+import { sha256 } from "../crypto";
 import type { ChangeMark, PageEntry, PdfDocument } from "../document";
 import { PdfError } from "../errors";
 import { deflate } from "../filters";
@@ -43,6 +44,22 @@ export interface Change {
   readonly after: PdfObject;
   /** フォントのオブジェクトの置き換え（当てたら、読んだフォントを読み直す） */
   readonly font?: boolean;
+}
+
+/** 選んだ原本ファイルが、後で登録するバイト列と同じかの照合。原本の由来を証明するものではない。 */
+export const originalFontDigest = sha256;
+
+/** 画面・直接の編集の入口で、選んだ書体を原本と結ぶときの位置（文書の版つき）。 */
+export interface OriginalFontSelection {
+  readonly revision: number;
+  readonly page: number;
+  readonly anchor: Position;
+  readonly focus: Position;
+}
+
+/** 書体の公開名以外は渡さない、同じ編集器で一度だけ使える申し出。 */
+export interface OriginalFontOffer {
+  readonly name: string;
 }
 
 export interface EditResult {
@@ -402,6 +419,8 @@ export class DocumentEditor {
   private sources: GlyphSources;
   /** 直前に字形を足せなかった理由（足せたら null） */
   supplementProblem: string | null = null;
+  /** 指定されたフォント参照を画面や提案から直接受け取らない。同じ DocumentEditor にだけ通る。 */
+  private readonly fontOffers = new WeakMap<OriginalFontOffer, { revision: number; ref: PdfRef }>();
   /** 外から渡されたフォント（取り寄せ元を作り直すときに渡し直す） */
   private readonly external: Uint8Array[] = [];
   /** 似た書体の目録と、渡された同梱の書体（取り寄せ元を作り直すときに渡し直す） */
@@ -719,6 +738,56 @@ export class DocumentEditor {
     const n = this.sources.addFont(data, "installed");
     if (n > 0) this.external.push(data);
     return n;
+  }
+
+  /** 人・手元のプログラムが選んだ一つの書体。フォントの番号を画面や未確認の命令から受け取らない。 */
+  prepareOriginalFont(selection: OriginalFontSelection): OriginalFontOffer | null {
+    const { revision, page, anchor, focus } = selection;
+    if (revision !== this.revision || !this.doc.mayModify || !Number.isInteger(page) || page < 0 || page >= this.pages.length ||
+        !Number.isInteger(anchor.line) || anchor.line !== focus.line || !Number.isInteger(anchor.index) || !Number.isInteger(focus.index)) return null;
+    const p = this.page(page);
+    const l = p.lines[anchor.line];
+    if (!l || l.locked) return null;
+    const lo = Math.min(anchor.index, focus.index), hi = Math.max(anchor.index, focus.index);
+    if (lo < 0 || hi > l.elements.length) return null;
+    // キャレットの両隣で書体が違えば推測しない。選択なら、選んだ字の範囲だけを考える。
+    const cells = l.elements;
+    const adjacent = (i: number, d: -1 | 1): number => {
+      for (; i >= 0 && i < cells.length; i += d) {
+        const c = cells[i]!;
+        if (c.kind === "cell" && !c.blank) break;
+      }
+      return i;
+    };
+    const start = lo === hi ? Math.max(0, adjacent(lo - 1, -1)) : lo;
+    const end = lo === hi ? Math.min(cells.length, adjacent(hi, 1) + 1) : hi;
+    let font: PdfFont | undefined;
+    for (let k = start; k < end; k++) {
+      const cell = cells[k]!;
+      if (cell.kind !== "cell" || cell.blank) continue;
+      for (const i of cell.chars) {
+        const ch = p.text.chars[i]!;
+        if (ch.hidden || ch.renderMode === 3 || ch.renderMode === 7 || ch.font.vertical || !ch.font.trueType ||
+            (font && font !== ch.font)) return null;
+        font = ch.font;
+      }
+    }
+    const ref = font ? this.extractor.fonts.refOf(font) : null;
+    if (!font || !ref) return null;
+    const offer = Object.freeze({ name: familyOf(font.name) });
+    this.fontOffers.set(offer, { revision, ref });
+    return offer;
+  }
+
+  /**
+   * 準備した同じ文書・版の書体へ、人か信頼された側が元のファイルを供給する。
+   * ファイルの権限・由来を持たない AI の応答や PDF のメタデータから申し出を作らない。
+   */
+  supplyOriginalFont(offer: OriginalFontOffer, bytes: Uint8Array, trustedSha256: Uint8Array, trustedWeight?: number): boolean {
+    const pending = this.fontOffers.get(offer);
+    this.fontOffers.delete(offer);
+    return !!pending && pending.revision === this.revision && this.doc.mayModify &&
+      this.addOriginalFontSource(pending.ref, bytes, trustedSha256, trustedWeight);
   }
 
   /**

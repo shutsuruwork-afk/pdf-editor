@@ -350,6 +350,16 @@ scope.onmessage = (event: MessageEvent<ToWorker>) => {
       }
       return;
     }
+    case "prepareOriginalFont": {
+      try { reply(m.id, session?.prepareOriginalFont(m.target) ?? { status: "stale" }); }
+      catch (e) { fail(m.id, e); }
+      return;
+    }
+    case "supplyOriginalFont": {
+      try { reply(m.id, session?.supplyOriginalFont(m.ticket, m.bytes) ?? { status: "stale" }); }
+      catch (e) { fail(m.id, e); }
+      return;
+    }
     case "similar": {
       similar = m.value;
       if (session) session.similar = m.value;

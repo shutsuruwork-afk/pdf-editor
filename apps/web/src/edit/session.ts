@@ -1,7 +1,7 @@
 // 編集の状態：どの行のどこにキャレット（選択）があるか、取り消しの履歴、利用者への知らせ。
 // 文字の書き換えそのもの（どの命令をどう書き直すか・段落をどう組み直すか）は core の DocumentEditor が行う。
 // ここは操作を編集に結ぶだけ。
-import { DocumentEditor, EditError, checkSignatures, docMdpLevel, isSigned, PLAIN_MARGIN, PageEditor, PdfError, textSpacePath, type EditResult, type EditableLine, type LineLock, type PageText, type PdfDocument, type Position, type ReflowProblem, type SimilarSignature, type Vector } from "@pdf-editor/core";
+import { DocumentEditor, EditError, checkSignatures, docMdpLevel, isSigned, originalFontDigest, PLAIN_MARGIN, PageEditor, PdfError, textSpacePath, type EditResult, type EditableLine, type LineLock, type OriginalFontOffer, type OriginalFontSelection, type PageText, type PdfDocument, type Position, type ReflowProblem, type SimilarSignature, type Vector } from "@pdf-editor/core";
 import { exactColor } from "./color";
 import { lineKey, lineQuad, lineString, ordered, samePosition } from "./lines";
 import { navDrag, navLine, navMove, navParagraph, navPress, navToEdge, wordEdge, type Nav } from "./navigate";
@@ -10,6 +10,7 @@ import { navDrag, navLine, navMove, navParagraph, navPress, navToEdge, wordEdge,
 export { lineKey, lineQuad, ordered };
 import similarFonts from "./similar-fonts.json";
 import { timed } from "../perf";
+import type { FontOfferReply, FontSupplyReply } from "./protocol";
 
 // Type 3 にも同梱書体から字形を足せる。パソコンで探す書体名（wantedFonts）の有無とは別。
 function hasType3(page: PageEditor | null, line: number): boolean {
@@ -272,6 +273,8 @@ export class EditSession {
   private readonly listeners = new Set<() => void>();
   private readonly done: Step[] = [];
   private readonly undone: Step[] = [];
+  private fontTicket = 0;
+  private originalFont: { ticket: number; target: OriginalFontSelection; selection: Selection; offer: OriginalFontOffer } | null = null;
   private notices = 0;
   /** パソコンのフォントを探した書体の名前（同じ名前で何度も探さない） */
   private readonly asked = new Set<string>();
@@ -830,6 +833,34 @@ export class EditSession {
   /** 版 revision を保存した（そのあとに編集していれば、まだ保存していない変更がある） */
   saved(revision: number): void {
     if (this.editor.revision === revision) this.set({ dirty: false });
+  }
+
+  private fontSelectionStill(target: OriginalFontSelection): boolean {
+    const s = this.snapshot.selection;
+    return this.snapshot.revision === target.revision && !!s && s.page === target.page &&
+      samePosition(s.anchor, target.anchor) && samePosition(s.focus, target.focus) &&
+      !this.snapshot.ghost && !this.snapshot.signature?.locked && !this.snapshot.signature?.asking;
+  }
+
+  prepareOriginalFont(target: OriginalFontSelection): FontOfferReply {
+    this.originalFont = null;
+    const selection = this.snapshot.selection;
+    if (!selection || !this.fontSelectionStill(target)) return { status: "stale" };
+    const offer = this.editor.prepareOriginalFont(target);
+    if (!offer) return { status: "selection" };
+    const ticket = ++this.fontTicket;
+    this.originalFont = { ticket, target, selection, offer };
+    return { status: "ready", ticket, name: offer.name };
+  }
+
+  /** 人が元のものとして選んだバイト列。パソコンの自動検索結果をこの入口へ回さない。 */
+  supplyOriginalFont(ticket: number, data: Uint8Array): FontSupplyReply {
+    const bound = this.originalFont;
+    if (!bound || bound.ticket !== ticket) return { status: "stale" };
+    this.originalFont = null;
+    if (bound.selection !== this.snapshot.selection || !this.fontSelectionStill(bound.target)) return { status: "stale" };
+    if (data.byteLength > 16 * 1024 * 1024 || !this.editor.supplyOriginalFont(bound.offer, data, originalFontDigest(data))) return { status: "unsupported" };
+    return { status: "applied" };
   }
 
   /**

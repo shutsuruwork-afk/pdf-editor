@@ -164,7 +164,8 @@ body {
 }
 
 .statusline a,
-.statusline label {
+.statusline label,
+.statusline .original-font {
   pointer-events: auto;
 }
 
@@ -184,6 +185,16 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+}
+
+.statusline .original-font {
+  font: inherit;
+  color: var(--accent);
+  background: none;
+  border: 0;
+  padding: 2px 0;
+  text-decoration: underline;
+  cursor: pointer;
 }
 
 /* 開く前の案内（パスワード・読めなかった） */
