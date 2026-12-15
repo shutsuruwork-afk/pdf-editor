@@ -99,8 +99,13 @@ export function hiddenByContentClip(chars: readonly TextChar[], patches: RunPatc
     const w = clip[2] - clip[0], h = clip[3] - clip[1];
     const out = (outline?: Box) => {
       const d = losses(clip, style, run, pen, glyph, outline);
-      return d !== null && (d[0]! < -w - edgeEpsilon || d[1]! < -h - edgeEpsilon ||
-        d[2]! < -w - edgeEpsilon || d[3]! < -h - edgeEpsilon);
+      if (d === null) return false;
+      if (d[0]! < -w - edgeEpsilon || d[1]! < -h - edgeEpsilon || d[2]! < -w - edgeEpsilon || d[3]! < -h - edgeEpsilon) return true;
+      return run.clipEnvelope?.some(([nx, ny, upper]) => {
+        const x = nx >= 0 ? clip[0] - d[0]! : clip[2] + d[2]!;
+        const y = ny >= 0 ? clip[1] - d[1]! : clip[3] + d[3]!;
+        return nx * x + ny * y > upper + edgeEpsilon;
+      }) ?? false;
     };
     if (!inkBox(style, glyph)) return false;
     if (!style.font.embedded) {

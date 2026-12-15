@@ -6,6 +6,7 @@
 // （src/text/rules.ts）。
 // 壊れた入力は寛容に読み、読めなかったことは problems に残す。
 
+import { clipEnvelope, withClipEnvelope, type ClipPlane } from "./clip-envelope";
 import type { PdfDocument } from "../document";
 import { PdfError } from "../errors";
 import { PdfDict, PdfName, PdfRef, PdfStream, PdfString, type PdfObject } from "../objects";
@@ -120,6 +121,8 @@ export interface TextRun {
    * そうなら、矩形の中に置いた字は切り抜かれない。そうでなければ、矩形の中でも見えないことがある
    */
   readonly clipExact: boolean;
+  /** 直線で作った切り抜きの外側の証拠。内側にあるだけでは見えるとは限らない。 */
+  readonly clipEnvelope?: readonly ClipPlane[];
   /** ソフトマスク（PageShape.mask と同じ） */
   readonly mask: MaskSource | null;
   /** 実行の始まりと終わりのペンの座標（行の行列からの変位。横書きは x、縦書きは y に進む） */
@@ -364,6 +367,7 @@ interface State {
   clip: Box | null;
   /** 切り抜きが、ちょうど clip の矩形か（TextRun.clipExact） */
   clipExact: boolean;
+  clipEnvelope?: readonly ClipPlane[];
   /** 字の形で切り抜いている（PageShape.throughText） */
   textClip: boolean;
   /** ソフトマスク（PageShape.mask） */
@@ -657,7 +661,14 @@ class Run {
       }
       // W・W*（§8.5.4）：切り抜きは、この経路を描いた後から効く
       if (path.clip && box[0] <= box[2]) s.clip = intersect(s.clip, box);
-      if (path.clip && !(path.curves === 0 && rectangle(path.lines, box))) s.clipExact = false;
+      if (path.clip && !(path.curves === 0 && rectangle(path.lines, box))) {
+        s.clipExact = false;
+        // 途中で採録の上限に達した経路を、全体の証拠にしない。
+        if (path.curves === 0 && this.edges <= MAX_EDGES) {
+          const envelope = withClipEnvelope(s.clipEnvelope, clipEnvelope(path.lines));
+          if (envelope) s.clipEnvelope = envelope;
+        }
+      }
       if (path.clip) s.context = this.context(s.context, `${path.evenOdd ? "W*" : "W"} ${path.hash[0]} ${path.hash[1]} ${box.join(" ")}`);
       if (path.clip) this.clips.push({ execution, op, clip: s.clip, exact: s.clipExact && !s.textClip });
       path = { lines: [], closing: [], curves: 0, box: [Infinity, Infinity, -Infinity, -Infinity], sx: 0, sy: 0, x: 0, y: 0, started: false, open: false, clip: false, evenOdd: false, hash: newHash() };
@@ -712,6 +723,7 @@ class Run {
         context: s.context,
         clip: s.clip,
         clipExact: s.clipExact && !s.textClip,
+        ...(s.clipEnvelope ? { clipEnvelope: s.clipEnvelope } : {}),
         mask: s.mask,
         start: [px, py] as const,
         end: [px, py] as readonly [number, number],
@@ -1105,8 +1117,17 @@ class Run {
       const xs = [bbox[0], bbox[2]].flatMap((x) => [bbox[1], bbox[3]].map((y) => x * c[0] + y * c[2] + c[4]));
       const ys = [bbox[0], bbox[2]].flatMap((x) => [bbox[1], bbox[3]].map((y) => x * c[1] + y * c[3] + c[5]));
       if ([...xs, ...ys].every(Number.isFinite)) inner.clip = intersect(state.clip, [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]);
-      // 回した・傾けたフォームの枠は、軸に平行な矩形ではない
-      if (!((c[1] === 0 && c[2] === 0) || (c[0] === 0 && c[3] === 0))) inner.clipExact = false;
+      // Form の /BBox はフォームの座標で切り抜く（§8.10.2）。回転・傾斜後は四辺を保つ。
+      if (!((c[1] === 0 && c[2] === 0) || (c[0] === 0 && c[3] === 0))) {
+        inner.clipExact = false;
+        const perimeter = [0, 2, 3, 1];
+        const edges = perimeter.flatMap((j, i) => {
+          const k = perimeter[(i + 1) % perimeter.length]!;
+          return [xs[j]!, ys[j]!, xs[k]!, ys[k]!];
+        });
+        const envelope = withClipEnvelope(state.clipEnvelope, clipEnvelope(edges));
+        if (envelope) inner.clipEnvelope = envelope;
+      }
     }
     // 透明グループ（§11.6.6）：中は不透明度 1 から始まり、描いた全体に、呼んだ時点の（塗りの）不透明度が掛かる
     const group = asDict(this.doc.resolve(stream.dict.get("Group")));
