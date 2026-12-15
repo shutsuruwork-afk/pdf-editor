@@ -4,6 +4,7 @@ import { Entrance, StudioDoor } from "./studio/Door";
 import type { StudioInput } from "./studio/protocol";
 import { DocWorker, type SessionClient } from "./edit/client";
 import { PageOverlay } from "./edit/PageOverlay";
+import { paperPress } from "./edit/paper-press";
 import type { DocInfo } from "./edit/protocol";
 import type { Snapshot } from "./edit/session";
 
@@ -473,7 +474,11 @@ function Workspace({ worker, info, password, name, source, rerouted, onDirty, on
           data-revision={snap.revision}
           onPointerDown={(e) => {
             // ページの外を押したら、選択をやめる
-            if (!(e.target as Element).closest("[data-overlay], .toolbar")) session?.clear();
+            if (session && !(e.target as Element).closest("[data-overlay], .toolbar")) {
+              // 指を離した後の擬似マウス操作に、入力欄のフォーカスを奪わせない。
+              if (e.pointerType === "touch") e.preventDefault();
+              paperPress(e.currentTarget, e.nativeEvent, session, null, () => session.clear());
+            }
           }}
         >
           {!view ? null : "error" in view ? (
