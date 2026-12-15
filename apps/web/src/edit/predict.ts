@@ -16,7 +16,7 @@
 // （standIn。echo.ts）。形は、字形を足した後の描き直しで置き換わる。
 // 予測しないとき：見本にない字（全角の字のほか：その書体で書けない字・空白）・選択の範囲を置き換える・キャレットの
 // 行の字が届いていない・ページの画が今の版より古いのに映しがない（drawEcho が確かめる）。
-import type { CaretPalette, EditableLine, LineElement, PaletteChar, Vector, ViewChar } from "@pdf-editor/core";
+import type { EditableLine, LineElement, PaletteChar, Vector, ViewChar } from "@pdf-editor/core";
 import type { PageView } from "./client";
 import { lineKey, lineQuad, samePosition } from "./lines";
 import type { Echo, EchoCover, Snapshot } from "./session";
@@ -40,8 +40,8 @@ const FULL_WIDTH = /^[\u3000-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff01
  * 見本にない字 t の仮の字（横書きの行の、全角の字だけ）。形と位置の手本は、見本の字（キャレットの書体・大きさ・色）。
  * 送りは、その書体の 1 em（字の行列の、行の向きの長さ）
  */
-export function standIn(t: string, palette: CaretPalette, direction: Vector): StandIn | null {
-  if (!FULL_WIDTH.test(t) || Math.abs(direction[1]) > 1e-6 || direction[0] <= 0) return null;
+export function standIn(t: string, palette: TypingPalette, direction: Vector): StandIn | null {
+  if (palette.exactOnly || !FULL_WIDTH.test(t) || Math.abs(direction[1]) > 1e-6 || direction[0] <= 0) return null;
   const template = palette.chars[0]?.[1];
   if (!template) return null;
   const [a, b] = template.matrix;
@@ -193,6 +193,7 @@ export function predictTyping(real: Snapshot, view: PageView, palette: TypingPal
   fresh.delete(oldKey);
   fresh.set(lineKey(predicted), revision);
   const cover: EchoCover = { born: born ?? -1, revision, quad: lineQuad(line), glyphs: glyphsOf(view, cells) };
+  if (palette.exactOnly && !cover.glyphs) return null;
   const predictedEcho: Echo = {
     page: view.index,
     since: echo?.since ?? real.revision,

@@ -109,7 +109,11 @@ export type FromWorker =
   | { readonly type: "localFontData"; readonly id: number; readonly index: number };
 
 /** 図の送りを試さなかった見本は、行内に幅が足りるときにだけ使う。 */
-export type TypingPalette = CaretPalette & { readonly inlineOnly?: true };
+export type TypingPalette = CaretPalette & {
+  readonly inlineOnly?: true;
+  /** 画面のためにだけ輪郭を用意した書体：未確認の字や仮の書体まで予測しない。 */
+  readonly exactOnly?: true;
+};
 
 export interface LocalFontInfo {
   readonly postscriptName: string;

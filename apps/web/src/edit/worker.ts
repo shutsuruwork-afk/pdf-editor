@@ -2,13 +2,14 @@
 // 文書を持つ流れ（Web Worker）。文書の読み込み・字と行の解析・編集・書き出しを、すべてここで行う：どれも、大きな
 // 文書・字や図形の多いページでは 0.1〜0.5 秒かかり、画面の流れで行うと、そのあいだ画面が固まる（入力にも応えない）。
 // 編集の状態（EditSession）も、ここに置く。画面の流れ（client.ts）は、操作を送り、編集の状態とページの写しを受け取る。
-import { DocumentEditor, OutlineTable, PdfDocument, PdfError, createBlankPdf, caretPalette, loadPredefined, pageView, predefinedResources, sameViewLine, type CaretPalette, type EditableLine, type PageViewData, type TextSavePlan } from "@pdf-editor/core";
+import { DocumentEditor, PdfDocument, PdfError, createBlankPdf, caretPalette, loadPredefined, pageView, predefinedResources, sameViewLine, type CaretPalette, type EditableLine, type PageViewData, type TextSavePlan } from "@pdf-editor/core";
 import { setOnMeasure, timed } from "../perf";
 import { lineKey, samePosition } from "./lines";
 import type { DocInfo, FromWorker, LocalFontInfo, PreparedSave, SentView, ToWorker } from "./protocol";
 import { PageMarks } from "./page-marks";
 import { PaperTransfer } from "./paper-transfer";
 import { EditSession } from "./session";
+import { DisplayOutlines } from "./display-outlines";
 import { copyMath,findPaperPage,locatePaperMatch } from "@pdf-editor/core";
 
 // 画面に見せる打鍵の見本だけ。正式な編集は EditSession がページ全体で行う。
@@ -39,7 +40,7 @@ let published = false;
  */
 const sent = new Map<number, { editor: object; view: PageViewData; lines: ReadonlySet<number> }>();
 /** 字形の輪郭の表（画面は、送った輪郭を番号で覚えている：同じ輪郭を送り直さない） */
-const outlines = new OutlineTable();
+const outlines = new DisplayOutlines();
 /** ページごとに、画面に最後に送った写しの行と版（次の写しは、その行との違いで送る） */
 const delivered = new Map<number, { version: number; lines: readonly EditableLine[] }>();
 let versions = 0;
@@ -108,6 +109,9 @@ function viewOf(index: number): PageViewData | null {
   const known = sent.get(index);
   // 同じ編集器の写しに、要る行の字が入っていれば、送り直さない
   if (known && known.editor === page && only.every((l) => known.lines.has(l))) return known.view;
+  if (!session!.getSnapshot().readOnly && known?.editor !== page) {
+    for (const run of page.text.runs) void outlines.prepare(run.font);
+  }
   const view = timed("view", () => pageView(page, only, outlines));
   sent.set(index, { editor: page, view, lines: new Set(only) });
   return view;
@@ -122,7 +126,7 @@ function paletteOf(snapshot: ReturnType<EditSession["getSnapshot"]>): ReturnType
   if (!page) return null;
   const { line, index } = sel.focus;
   if (lastPalette?.editor === page && lastPalette.line === line && lastPalette.index === index) return lastPalette.palette;
-  const palette = timed("palette", () => typingPalette(page, line, index, outlines, session!.editor.encoders));
+  const palette = timed("palette", () => outlines.restrict(typingPalette(page, line, index, outlines, session!.editor.encoders)));
   lastPalette = { editor: page, line, index, palette };
   return palette;
 }
@@ -355,7 +359,7 @@ scope.onmessage = (event: MessageEvent<ToWorker>) => {
       const d = doc!;
       loadPredefined(predefinedResources(d)).then(
         () => {
-          try { session = new EditSession(d); }
+          try { session = new EditSession(d, outlines.forDisplay); }
           catch { return fail(m.id,new Error("この文書の編集条件を確認できませんでした。")); }
           session.similar = similar;
           session.subscribe(publish);

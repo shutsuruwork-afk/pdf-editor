@@ -1,7 +1,7 @@
 // 編集の状態：どの行のどこにキャレット（選択）があるか、取り消しの履歴、利用者への知らせ。
 // 文字の書き換えそのもの（どの命令をどう書き直すか・段落をどう組み直すか）は core の DocumentEditor が行う。
 // ここは操作を編集に結ぶだけ。
-import { changePdfSelection, typedText, DocumentEditor, EditError, prepareTextSave, textEditRestriction, PLAIN_MARGIN, PageEditor, PdfError, textSpacePath, type EditResult, type SelectionFonts, type EditableLine, type LineLock, type PageText, type PdfDocument, type Position, type ReflowProblem, type SimilarSignature, type Vector } from "@pdf-editor/core";
+import { changePdfSelection, typedText, DocumentEditor, EditError, prepareTextSave, textEditRestriction, PLAIN_MARGIN, PageEditor, PdfError, textSpacePath, type EditResult, type SelectionFonts, type EditableLine, type LineLock, type PageText, type PdfDocument, type PdfFont, type Position, type ReflowProblem, type SimilarSignature, type Vector } from "@pdf-editor/core";
 import { recordAddition, recordInput, removals, RemovalMismatch, type InputChange, type InputTrace } from "./removals";
 import { exactColor } from "./color";
 import { lineKey, lineQuad, lineString, ordered, samePosition } from "./lines";
@@ -227,14 +227,14 @@ const SAME_PLACE = 0.01;
  * 行の字形の輪郭（ユーザー空間。輪郭ごとに [x0, y0, 種類, …] の数の並び：種類 1 は線で x y、2 は3次の曲線で x1 y1 x2 y2 x y）。
  * 見えない字は含めない。字形の分からない字があれば null
  */
-export function lineGlyphs(text: PageText, line: EditableLine): number[][] | null {
+export function lineGlyphs(text: PageText, line: EditableLine, display?: (font: PdfFont) => PdfFont): number[][] | null {
   const out: number[][] = [];
   for (const element of line.elements) {
     if (element.kind !== "cell") continue;
     for (const i of element.chars) {
       const ch = text.chars[i]!;
       if (ch.hidden || ch.renderMode === 3 || ch.renderMode === 7) continue;
-      const path = textSpacePath(ch.font, ch.glyph, "glyf");
+      const path = textSpacePath(display?.(ch.font) ?? ch.font, ch.glyph, "glyf");
       if (!path) {
         if (ch.text.trim() === "") continue;
         return null;
@@ -284,7 +284,7 @@ export class EditSession {
   /** 字のない所にキャレットがある（snapshot.ghost に描いている）とき、次に打つ字の入れ方 */
   private pending: Pending | null = null;
 
-  constructor(readonly doc: PdfDocument) {
+  constructor(readonly doc: PdfDocument, private readonly display?: (font: PdfFont) => PdfFont) {
     this.editor = new DocumentEditor(doc);
     this.pageIds = this.pageRefs();
     // 目録の JSON は、書体ごとに持つ字が違う（和文の書体だけがかなを持つ）：字ごとの値の表として渡す
@@ -703,7 +703,11 @@ export class EditSession {
         if (by[0] !== 0 || by[1] !== 0) return null;
         fresh.set(lineKey(lines[j]!), revision);
       }
-      covers.push({ born: born ?? since, revision, quad: lineQuad(x.line), glyphs: lineGlyphs(textBefore, x.line) });
+      const glyphs = lineGlyphs(textBefore, x.line, this.display);
+      // A display-only substitution may only erase exact contours. A missing
+      // glyph in the old line must never erase the entire surrounding box.
+      if (!glyphs && this.display && x.line.line.chars.some(i => textBefore.chars[i]?.font.standardGlyphName)) return null;
+      covers.push({ born: born ?? since, revision, quad: lineQuad(x.line), glyphs });
     }
     if (covers.length > MAX_COVERS) return null;
     lines.forEach((l, j) => {
