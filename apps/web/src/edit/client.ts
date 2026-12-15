@@ -12,6 +12,9 @@ import type { Snapshot } from "./session";
  * ページの写し：行・段落と、映しで描く行の字（描くのに要るものだけ）。行は、ページの字の番号を持たない
  * （PageViewData.lines）：字は cells で、行と要素の番号で引く
  */
+/** 予測して映す、1回に入れる字の数の上限（IME で確定した語。長い貼り付けは映さない） */
+const MAX_PREDICTED = 32;
+
 export class PageView {
   readonly index: number;
   readonly bounds: readonly [number, number, number, number];
@@ -451,18 +454,22 @@ export class SessionClient {
   }
 
   /**
-   * 字を入れる。1字を打ったのなら、worker の答えを待たずに、キャレットの書体の見本で映す（predict.ts。前の打鍵の
-   * 予測があれば、それに続けて）。予測できなければ、映さずに答えを待つ（それより後の打鍵も：前の字が映らないまま
-   * 後の字だけを映さない）
+   * 字を入れる。1字を打った・IME で語を確定した（改行のない、短い文字列）のなら、worker の答えを待たずに、キャレットの
+   * 書体の見本で映す（predict.ts。前の打鍵の予測があれば、それに続けて）。予測できなければ、映さずに答えを待つ（それより
+   * 後の打鍵も：前の字が映らないまま後の字だけを映さない）
    */
   insert(text: string): void {
     const seq = this.sent + 1;
-    const single = [...text].length === 1 && text !== "\n";
-    if (single && this.done >= this.unpredictable && (this.typed.length > 0 ? this.prediction !== null : this.done === this.sent)) {
+    const chars = [...text];
+    // 和文の入力は、IME で確定した語（「東京都」）が1つの文字列で届く。1字ずつの打鍵と同じに映す（貼り付けた長い文字列は
+    // 映さない：行に収まらず、予測しないことが多い）
+    const predictable = chars.length > 0 && chars.length <= MAX_PREDICTED && !/[\r\n]/.test(text);
+    if (predictable && this.done >= this.unpredictable && (this.typed.length > 0 ? this.prediction !== null : this.done === this.sent)) {
       // 送り：見本の字の。見本になければ仮の字の（predict.ts の standIn。キャレットの行の向き）
       const palette = this.palette.palette;
       const direction = palette ? this.views.get(palette.page)?.view.lines[palette.line]?.direction : undefined;
-      const advance = palette?.chars.find(([t]) => t === text)?.[1].advance ?? (palette && direction ? standIn(text, palette, direction)?.advance : undefined) ?? 0;
+      const known = new Map(palette?.chars ?? []);
+      const advance = chars.reduce((sum, ch) => sum + (known.get(ch)?.advance ?? (palette && direction ? standIn(ch, palette, direction)?.advance : undefined) ?? 0), 0);
       this.typed.push({ seq, text, advance });
       if (this.repredict()) this.changed();
       else this.dropPrediction();

@@ -62,7 +62,7 @@ const breakable = (elements: readonly LineElement[], k: number) => isSpace(eleme
 
 /**
  * 届いた編集の状態 real と、そのページの写し view・キャレットの見本 palette に、まだ答えの届いていない打鍵 typed
- * （順に）を当てた状態。used は、見本を作った後に答えの届いた打鍵の送り（見本の、折り返さない幅のうち使った分）。
+ * （順に。1つは1字か、IME で確定した語）を当てた状態。used は、見本を作った後に答えの届いた打鍵の送り（見本の、折り返さない幅のうち使った分）。
  * 予測できなければ null
  */
 export function predictTyping(real: Snapshot, view: PageView, palette: TypingPalette | null, typed: readonly string[], used = 0): Prediction | null {
@@ -75,10 +75,13 @@ export function predictTyping(real: Snapshot, view: PageView, palette: TypingPal
   if (!line || line.locked) return null;
   const templates = new Map(palette.chars);
   const added: PaletteChar[] = [];
+  // 打鍵ごとの文字列（1字か、IME で確定した語）を、字ごとに
   for (const t of typed) {
-    const p = templates.get(t) ?? standIn(t, palette, line.direction);
-    if (!p) return null;
-    added.push(p);
+    for (const ch of t) {
+      const p = templates.get(ch) ?? standIn(ch, palette, line.direction);
+      if (!p) return null;
+      added.push(p);
+    }
   }
   // 行の字（写しに入っていなければ、消す字形も、動かす字も分からない）
   const cells: (readonly ViewChar[])[] = [];
