@@ -834,7 +834,9 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     return over ? Math.max(room, over[1] - startOf(slot, first, shape)) : room;
   };
 
-  const words = group.map((g) => wordLeads(g.line.elements));
+  // 元からの隣どうしを保てるときは語の字間を探さない。調べた行についてだけ、この試し組みで共用。
+  const leads: Map<LineElement, number>[] = [];
+  const words = (x: OldItem) => (leads[x.line] ??= wordLeads(group[x.line]!.line.elements)).get(x.e);
   const context = (shape: Shape): Arrange => ({ justify: shape.align === "justify", space: shape.space, stretch, usual, common, words, anchorOf });
   /** 行の切れ目を、空白として描くときの形（put）と、つなぐときに消すハイフン（drop） */
   const resolve = (items: readonly Item[]): Map<SoftItem, { put: Item[]; drop: Item | null }> => {
@@ -1273,8 +1275,12 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
       if (head.kind === "old" && head.k === 0 && settled(head.line, u === 0, shape)) {
         // 編集の届かない行：元の切れ目のまま
         const soft = softAfter[head.line];
-        const end = soft ? units.findIndex((x, k) => k >= u && x.items[x.items.length - 1] === soft) : -1;
-        m = (end < 0 ? units.length : end + 1) - u;
+        let end = u;
+        while (end < units.length) {
+          const part = units[end++]!.items;
+          if (soft && part[part.length - 1] === soft) break;
+        }
+        m = end - u;
       } else {
         // 入るだけ入れる（少なくとも1つ。1語が限りより長ければ、はみ出す）。作者が折った切れ目では、必ず改行する
         // 字のない行は作らない：字が入るまでは、限りを超えても入れる
@@ -1334,19 +1340,18 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     }
     // 字の間隔：元の行の場所に残る隣どうしは元のまま、ほかは段落のふつうの間隔（arrange）。行ごと別の場所へ動く
     // ときも同じ（1字ずつ打って語が1つずつ動いても、まとめて動いても、同じ組みになる）
-    const natural = arrange(items, ctx, 1, slot.own);
+    const relative = new Map<Item, number>();
+    const natural = arrange(items, ctx, 1, slot.own, relative);
     let scale = 1;
     if (ctx.justify && room !== null && natural.seps > 0) {
       const fill = (room - (natural.width - natural.seps)) / natural.seps;
       scale = final ? Math.min(1, fill) : fill;
     }
-    const set = scale === 1 ? natural : arrange(items, ctx, scale, slot.own);
-    const relative = set.at;
+    const set = scale === 1 ? natural : arrange(items, ctx, scale, slot.own, relative);
     const width = set.width;
     const start = shape.align === "end" ? slot.end - width : shape.align === "center" ? (slot.start + slot.end) / 2 - width / 2 : startOf(slot, first, shape);
-    const at = new Map<Item, number>();
-    for (const [x, v] of relative) at.set(x, start + v);
-    return { slot, paragraph, first, items, at, start, end: start + width, kept: false, chosen, stretch: scale };
+    for (const [x, v] of relative) relative.set(x, start + v);
+    return { slot, paragraph, first, items, at: relative, start, end: start + width, kept: false, chosen, stretch: scale };
   }
 
   // 入力前の試し組みは、編集そのものと同じ場所で行を割る。幅の比較に必要な値が揃ったら、
@@ -2399,7 +2404,7 @@ interface Arrange {
   readonly usual: readonly number[];
   readonly common: readonly number[];
   /** 元の行の語の字 → その語の字間（line.ts の wordLeads） */
-  readonly words: readonly ReadonlyMap<LineElement, number>[];
+  readonly words: (x: OldItem) => number | undefined;
   /** 字の、元の文書の行（ベースラインと始まり）・行の中の要素の番号・字間（Composition.anchors） */
   readonly anchorOf: (x: OldItem) => Anchor;
 }
@@ -2418,16 +2423,17 @@ const isLetter = (i: Item | null): boolean => !!i && isInk(i);
  * 1字ずつ打った語（打った行の字間で書かれてから送られる）とまとめて入れた語で変わる。
  * 返すのは、要素ごとの位置と、字の終わりまでの幅と、そのうち語の間の（ふつうの）幅の合計。
  */
-function arrange(items: readonly Item[], ctx: Arrange, scale: number, own: number | null): { at: Map<Item, number>; width: number; seps: number } {
-  const at = new Map<Item, number>();
+function arrange(items: readonly Item[], ctx: Arrange, scale: number, own: number | null, at?: Map<Item, number>): { width: number; seps: number } {
+  // 折り返す位置を探す間は、幅と語間だけを測る。字の位置（at）を書くのは行が決まってから。
+  // 頭の字下げは幅に入る。途中の区切りは、幅を決めた後で字の位置だけを調整する。
   /** 前の要素（区切りも含む）と、前の語の最後の字 */
   let prev: Item | null = null;
   let word: Cell | null = null;
   let wordEnd = 0;
-  let group: Item[] = [];
+  const group: Item[] = [];
   let seps = 0;
   /** 字の続く所の、新しく隣り合う2字の間に使う語の字間（いちばん近い元の字の語の） */
-  const runs = runLeads(items, (x) => isLetter(x) && !UNSPACED.test(textOf(x)), (x) => (x.kind === "old" ? ctx.words[x.line]!.get(x.e) : undefined));
+  let runs: ReadonlyMap<Item, number> | undefined;
   const lead = (item: Item, before: Item | null): number => {
     // 元の文書の行で隣り合っていた字どうし：描かれていた字間（行ごと別の場所へ動いても：形を保って送る、監査役の
     // pdf-editor#26）。元の文書は、この段落を続けて直す前の文書（Composition.anchors）：途中の編集で行の切れ目に
@@ -2440,6 +2446,7 @@ function arrange(items: readonly Item[], ctx: Arrange, scale: number, own: numbe
       // 語の中：字の続く所の中のいちばん近い元の字の、語の字間（打つ順によらない。元の字詰めは、隣が変われば使わない）。
       // 分からなければ、段落のふつうの字間（監査役の pdf-editor#20：字間を空けて並べた数の多い行で、語の中に入れた字が、
       // 数の間と同じ広さで並んだ）
+      runs ??= runLeads(items, (x) => isLetter(x) && !UNSPACED.test(textOf(x)), (x) => (x.kind === "old" ? ctx.words(x) : undefined));
       return runs.get(item) ?? ctx.common[lineOf(item as Cell)] ?? 0;
     }
     return 0;
@@ -2469,7 +2476,7 @@ function arrange(items: readonly Item[], ctx: Arrange, scale: number, own: numbe
     let before: Item | null = word;
     for (const s of group) {
       const l = lead(s, before);
-      at.set(s, cursor + l);
+      at?.set(s, cursor + l);
       cursor += l + (isGap(s) && share !== null ? weight(s) * share : advanceOf(s));
       before = s;
     }
@@ -2487,20 +2494,20 @@ function arrange(items: readonly Item[], ctx: Arrange, scale: number, own: numbe
     } else if (group.length === 0) position = wordEnd + lead(item, prev);
     else {
       const natural = between(group, word, item as Cell, ctx, own);
-      settle(wordEnd, natural * scale);
+      if (at) settle(wordEnd, natural * scale);
       position = wordEnd + natural * scale;
       seps += natural;
     }
-    at.set(item, position);
+    at?.set(item, position);
     wordEnd = position + advanceOf(item);
     word = item as Cell;
     prev = item;
-    group = [];
+    group.length = 0;
     continue;
   }
   const width = word === null ? 0 : wordEnd;
-  if (group.length > 0) settle(wordEnd);
-  return { at, width, seps };
+  if (at && group.length > 0) settle(wordEnd);
+  return { width, seps };
 }
 
 /** 語 a と語 b の間の区切り（group）の、ふつうの幅 */
