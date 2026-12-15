@@ -146,6 +146,9 @@ interface Glyph {
   /** 横書き用の書体の字は、縦に積んでも行になる（直立した縦書き） */
   readonly vertical: boolean;
   readonly corners: readonly Vector[];
+  /** 一度の推定の中で、断片・欄の境目・行が同じ向きへの射影を使う。鏡に映したときは捨てる。 */
+  axis: Vector | null;
+  range: [number, number] | null;
   readonly center: Vector;
   /** 前に描いた字と同じ字・同じ場所（太字に見せる重ね書き）。行には入るが、文字列と範囲には数えない */
   duplicate: boolean;
@@ -188,10 +191,8 @@ const clockwise = (d: Vector): Vector => [d[1], -d[0]];
 const same = (a: Vector, b: Vector) => dot(a, b) > 0.995;
 /** 向きを 1° ごとにまとめた鍵 */
 const dirKey = (d: Vector) => String(Math.round((Math.atan2(d[1], d[0]) * 180) / Math.PI));
-const unit = (x: number, y: number): Vector => {
-  const l = Math.hypot(x, y);
-  return [x / l, y / l];
-};
+const corner = (m: TextChar["matrix"], x: number, y: number): Vector =>
+  [x * m[0] + y * m[2] + m[4], x * m[1] + y * m[3] + m[5]];
 
 /** 書体ごとの、何も描かない字形（文字コード → そうか） */
 const blanks = new WeakMap<PdfFont, Map<number, boolean>>();
@@ -211,19 +212,15 @@ function glyphOf(c: TextChar, index: number): Glyph | null {
   if (!m.every(Number.isFinite)) return null;
   // 字の大きさ：字の枠の高さ（Type 3 のほかは、字の大きさ 1 がそのまま高さ。Type 3 は書体の上下の範囲から）
   const tall = c.font.vertical ? 1 : c.font.ascent - c.font.descent;
-  const size = Math.hypot(m[2], m[3]) * tall;
+  const yl = Math.hypot(m[2], m[3]);
+  const size = yl * tall;
   const xl = Math.hypot(m[0], m[1]);
   if (!(size > 1e-6) || !(xl > 1e-6)) return null;
   const w = Math.max(0, c.glyph.width * (c.font.fontMatrix[0] ?? 0.001));
   // 字の枠（文字空間）：横書きは原点から送り幅・書体の下端から上端（ふつうはベースラインの下 0.2 から上 0.8）。
   // 縦書きは原点（上の中央）から下へ送りの分
   const [x0, x1, y0, y1] = c.font.vertical ? [-w / 2, w / 2, Math.min(0, (c.glyph.vertical?.w1 ?? -1000) / 1000), 0] : [0, w, c.font.descent, c.font.ascent];
-  const corners: Vector[] = [
-    [x0, y0],
-    [x1, y0],
-    [x0, y1],
-    [x1, y1],
-  ].map(([x, y]) => [x! * m[0] + y! * m[2] + m[4], x! * m[1] + y! * m[3] + m[5]]);
+  const corners = [corner(m, x0, y0), corner(m, x1, y0), corner(m, x0, y1), corner(m, x1, y1)];
   const cx = (x0 + x1) / 2;
   const cy = (y0 + y1) / 2;
   return {
@@ -233,11 +230,13 @@ function glyphOf(c: TextChar, index: number): Glyph | null {
     ink: !WHITESPACE.test(c.text) && !drawsNothing(c),
     cjk: CJK.test(c.text),
     size,
-    x: unit(m[0], m[1]),
-    y: unit(m[2], m[3]),
+    x: [m[0] / xl, m[1] / xl],
+    y: [m[2] / yl, m[3] / yl],
     vertical: c.font.vertical,
     corners,
-    center: [cx * m[0] + cy * m[2] + m[4], cx * m[1] + cy * m[3] + m[5]],
+    axis: null,
+    range: null,
+    center: corner(m, cx, cy),
     duplicate: false,
     duplicateOf: null,
   };
@@ -245,6 +244,7 @@ function glyphOf(c: TextChar, index: number): Glyph | null {
 
 /** 向き d への射影の範囲 */
 function extent(g: Glyph, d: Vector): [number, number] {
+  if (g.axis === d) return g.range!;
   let lo = Infinity;
   let hi = -Infinity;
   for (const p of g.corners) {
@@ -252,7 +252,8 @@ function extent(g: Glyph, d: Vector): [number, number] {
     if (v < lo) lo = v;
     if (v > hi) hi = v;
   }
-  return [lo, hi];
+  g.axis = d;
+  return (g.range = [lo, hi]);
 }
 
 /** 字の進みうる向き：横書き用の書体は字の右（と、直立して積んだ縦書きの下）、縦書き用の書体は字の下 */
@@ -437,6 +438,32 @@ interface Fragment {
   last: Glyph;
 }
 
+/** 重ね書きとして調べる距離の上限（字の大きさに対する割合） */
+const DUPLICATE_DISTANCE = 0.15;
+
+/**
+ * 右へ進み、下へ移る字列で、先の字との間隔が必ず重ね書きの距離以上なら、升目を作る必要はない。
+ * 同じ行のここまでの字とは横、既に終わった行のどの字とも縦で確かめる（ユーザー空間は上が正）。
+ * 揃わないところが一つでもあれば、先頭から普通に調べる。文字の向きやフォントは仮定しない。
+ */
+function separated(glyphs: readonly Glyph[]): boolean {
+  let right = -Infinity;
+  let bottom = Infinity;
+  let above = Infinity;
+  for (const g of glyphs) {
+    const [x, y] = g.center;
+    const distance = DUPLICATE_DISTANCE * g.size;
+    if (!(above - y >= distance)) return false;
+    if (!(x - right >= distance)) {
+      if (!(bottom - y >= distance)) return false;
+      above = bottom;
+    }
+    right = x;
+    bottom = Math.min(bottom, y);
+  }
+  return true;
+}
+
 /**
  * 太字に見せるための重ね書き（同じ字を、ほぼ同じ場所に、同じ大きさで）を見つける。何も描かない字（文字列ごと
  * 重ねて描けば、空白も重なる）は、重ねた先（duplicateOf）だけを残す：行の推定では、もともと字として数えない。
@@ -445,22 +472,26 @@ interface Fragment {
  * 大きさだけで決める（何も描かない字は、重ね書きにしない）
  */
 function markDuplicates(chars: readonly TextChar[], glyphs: readonly Glyph[]): void {
+  if (separated(glyphs)) return;
   // 升目（横・縦の番号）ごとの字。鍵を数にする（文字列の鍵は、字の多いページで、字ごとに9つ作るのが重い）
   const cells = new Map<number, Map<number, Glyph[]>>();
-  const cellAt = (kx: number, ky: number) => cells.get(kx)?.get(ky);
   for (const g of glyphs) {
     const text = chars[g.index]!.text;
     const advance = chars[g.index]!.advance;
     const step = Math.hypot(advance[0], advance[1]);
-    const near = step > 0 || !g.ink ? Math.min(0.15 * g.size, 0.5 * step) : 0.15 * g.size;
+    const near = step > 0 || !g.ink ? Math.min(DUPLICATE_DISTANCE * g.size, 0.5 * step) : DUPLICATE_DISTANCE * g.size;
     if (text === "") continue;
     const cell = g.size * 0.5;
     const kx = Math.floor(g.center[0] / cell);
     const ky = Math.floor(g.center[1] / cell);
     let dup: Glyph | null = null;
-    for (let dx = -1; dx <= 1 && !dup; dx++)
-      for (let dy = -1; dy <= 1 && !dup; dy++)
-        for (const o of cellAt(kx + dx, ky + dy) ?? [])
+    for (let dx = -1; dx <= 1 && !dup; dx++) {
+      const column = cells.get(kx + dx);
+      if (!column) continue;
+      for (let dy = -1; dy <= 1 && !dup; dy++) {
+        const nearCell = column.get(ky + dy);
+        if (!nearCell) continue;
+        for (const o of nearCell)
           if (
             chars[o.index]!.text === text &&
             o.ink === g.ink &&
@@ -472,6 +503,8 @@ function markDuplicates(chars: readonly TextChar[], glyphs: readonly Glyph[]): v
             dup = o;
             break;
           }
+      }
+    }
     if (dup) {
       g.duplicate = g.ink;
       g.duplicateOf = dup.index;
@@ -730,6 +763,8 @@ function mergeRows(frags: Fragment[], chars: readonly TextChar[], ruled: RuledFo
     if (q.start - p.end >= 0.1 * em && ruled(p.dir)?.bars(p.end, q.start, at - 0.5 * em, at + 0.5 * em, em)) return;
     merged.union(pi, qi);
   });
+  // 結合がなければ、向きも字の並びも既に測ったものと同じ。
+  if (lines.every((_, i) => merged.find(i) === i)) return lines;
   const groups = new Map<number, Glyph[]>();
   lines.forEach((l, i) => {
     const r = merged.find(i);
@@ -913,13 +948,13 @@ function splitColumns(lines: Building[], chars: readonly TextChar[]): Building[]
   }
   const cuts: Cut[] = [];
   lines.forEach((l, li) => {
-    const at = new Map(l.glyphs.map((g) => [g, extent(g, l.dir)] as const));
-    const inks = l.glyphs.filter((g) => g.ink && !g.duplicate).sort((x, y) => at.get(x)![0] - at.get(y)![0]);
+    const at = (g: Glyph) => extent(g, l.dir);
+    const inks = l.glyphs.filter((g) => g.ink && !g.duplicate).sort((x, y) => at(x)[0] - at(y)[0]);
     let blanks: Glyph[] | null = null;
     // 字の間の、最も広いものと次に広いもの（隙間ごとに、ほかの字の間で最も広いものを見る）
     let [top, second] = [0, 0];
     for (let k = 1; k < inks.length; k++) {
-      const g = at.get(inks[k]!)![0] - at.get(inks[k - 1]!)![1];
+      const g = at(inks[k]!)[0] - at(inks[k - 1]!)[1];
       if (g > top) [top, second] = [g, top];
       else if (g > second) second = g;
     }
@@ -927,8 +962,8 @@ function splitColumns(lines: Building[], chars: readonly TextChar[]): Building[]
       const [p, q] = [inks[k - 1]!, inks[k]!];
       // 隙間は、小さいほうの字で測る（本文の行の後ろに、大きな字の見出しが続く所：大きい字で測ると語の間に見える）
       const em = Math.min(p.size, q.size);
-      const [a0, a1] = at.get(p)!;
-      const b0 = at.get(q)![0];
+      const [a0, a1] = at(p);
+      const b0 = at(q)[0];
       // CJK の字どうしは、1em まで語の中（字を均等に割り付けた行・字の表）
       const least = (p.cjk && q.cjk ? 1 : 0.6) * em;
       const gap = b0 - a1;
@@ -936,15 +971,15 @@ function splitColumns(lines: Building[], chars: readonly TextChar[]): Building[]
       const changed = chars[p.index]!.font !== chars[q.index]!.font;
       if (gap < least && !changed) continue;
       const next = inks[k + 1];
-      const nextGap = next ? at.get(next)![0] - at.get(q)![1] : 0;
+      const nextGap = next ? at(next)[0] - at(q)[1] : 0;
       const wide = gap >= 3 * Math.max(p.size, q.size) ||
         (changed && gap >= least && fieldGap(inks, chars, k, gap, nextGap, BULLET.test(chars[q.index]!.text)));
       const cut = { line: li, at: b0, after: a1, gap, widest: gap >= top ? second : top, width: a1 - l.start, em, wide };
       if (!wide) {
-        blanks ??= l.glyphs.filter((g) => !g.ink).sort((x, y) => at.get(x)![0] - at.get(y)![0]);
+        blanks ??= l.glyphs.filter((g) => !g.ink).sort((x, y) => at(x)[0] - at(y)[0]);
         let reach = a1;
-        for (let i = lowerBound(blanks, (w) => at.get(w)![0], a0); i < blanks.length && at.get(blanks[i]!)![0] <= b0; i++) {
-          const w1 = at.get(blanks[i]!)![1];
+        for (let i = lowerBound(blanks, (w) => at(w)[0], a0); i < blanks.length && at(blanks[i]!)[0] <= b0; i++) {
+          const w1 = at(blanks[i]!)[1];
           if (w1 > reach && w1 <= b0 + 0.5 * em) reach = w1;
         }
         if (b0 - reach < least) {
@@ -1215,8 +1250,8 @@ interface Scanned {
 
 function scan(b: Building, chars: readonly TextChar[], mirror: boolean): Scanned {
   const d = b.dir;
-  const at = new Map(b.glyphs.map((g) => [g, extent(g, d)] as const));
-  const sorted = [...b.glyphs].sort((p, q) => at.get(p)![0] - at.get(q)![0] || p.order - q.order);
+  const at = (g: Glyph) => extent(g, d);
+  const sorted = [...b.glyphs].sort((p, q) => at(p)[0] - at(q)[0] || p.order - q.order);
   const inks = sorted.filter((g) => g.ink && !g.duplicate);
   // 空白の字のない行では、字の間の隙間から語の区切りを推定する。字間のふつうの隙間（中央値）より 0.1em 以上広く、
   // 0.15em 以上なら区切り。空白の字を字と字の間に書く行では、それより広い隙間（タブなど）だけ。行の端（初めの字の前・
@@ -1225,18 +1260,22 @@ function scan(b: Building, chars: readonly TextChar[], mirror: boolean): Scanned
   let lastInk = -1;
   for (let k = sorted.length - 1; k >= 0 && lastInk < 0; k--) if (sorted[k]!.ink) lastInk = k;
   const explicit = sorted.some((g, k) => !g.ink && k > firstInk && k < lastInk);
-  // 結合する印（幅がなく、台の字の枠の中に置かれる）は、隙間に数えない
-  const letters = inks.filter((g) => g.bidi !== BIDI_NSM);
-  const gaps: number[] = [];
-  for (let i = 1; i < letters.length; i++) {
-    const p = letters[i - 1]!;
-    const q = letters[i]!;
-    if (p.cjk || q.cjk) continue;
-    const gap = (at.get(q)![0] - at.get(p)![1]) / Math.max(p.size, q.size);
-    if (gap >= 0 && gap < 1) gaps.push(gap);
+  // 空白が明記されているとき、境目の判定は隙間の中央値を使わない。
+  let usual = 0;
+  if (!explicit) {
+    // 結合する印（幅がなく、台の字の枠の中に置かれる）は、隙間に数えない
+    const letters = inks.filter((g) => g.bidi !== BIDI_NSM);
+    const gaps: number[] = [];
+    for (let i = 1; i < letters.length; i++) {
+      const p = letters[i - 1]!;
+      const q = letters[i]!;
+      if (p.cjk || q.cjk) continue;
+      const gap = (at(q)[0] - at(p)[1]) / Math.max(p.size, q.size);
+      if (gap >= 0 && gap < 1) gaps.push(gap);
+    }
+    gaps.sort((a, b) => a - b);
+    usual = gaps.length > 0 ? gaps[gaps.length >> 1]! : 0;
   }
-  gaps.sort((a, b) => a - b);
-  const usual = gaps.length > 0 ? gaps[gaps.length >> 1]! : 0;
   const tokens: (Glyph | null)[] = [];
   let spaced = false;
   let prev: Glyph | null = null;
@@ -1255,16 +1294,16 @@ function scan(b: Building, chars: readonly TextChar[], mirror: boolean): Scanned
     // 字の後ろの印は、前の字に付く：語の区切りにしない（印の位置から次の字までを、隙間に数えない）
     if (prev && !spaced && g.bidi === BIDI_NSM) {
       tokens.push(g);
-      reach = Math.max(reach, at.get(g)![1]);
+      reach = Math.max(reach, at(g)[1]);
       continue;
     }
     if (prev) {
       const em = Math.max(prev.size, g.size);
-      const gap = (at.get(g)![0] - reach) / em;
+      const gap = (at(g)[0] - reach) / em;
       const threshold = prev.cjk || g.cjk ? 1 : explicit ? 0.6 : Math.max(0.15, usual + 0.1);
       const space = spaced || gap > threshold;
       if (space || prev.cjk || g.cjk) breakable = true;
-      if (firstWordEnd === null && (space || prev.cjk || g.cjk)) firstWordEnd = at.get(prev)![1];
+      if (firstWordEnd === null && (space || prev.cjk || g.cjk)) firstWordEnd = at(prev)[1];
       if (space) tokens.push(null);
       if (space && prev === inks[0]) apartFromHead = true;
       // 区切りは「この字の前」：見える順（左から右）で、隙間の後ろの字（鏡に映した行では、手前の字）
@@ -1272,7 +1311,7 @@ function scan(b: Building, chars: readonly TextChar[], mirror: boolean): Scanned
     }
     tokens.push(g);
     prev = g;
-    reach = at.get(g)![1];
+    reach = at(g)[1];
     spaced = false;
   }
   if (firstWordEnd === null) firstWordEnd = b.end;
@@ -1286,14 +1325,14 @@ function scan(b: Building, chars: readonly TextChar[], mirror: boolean): Scanned
     if (!LEADER.test(t)) n = 0;
     else if (n > 0 && p && chars[p.index]!.text === t) {
       n++;
-      apart &&= (at.get(g)![0] - at.get(p)![1]) / Math.max(p.size, g.size) >= 0.1;
+      apart &&= (at(g)[0] - at(p)[1]) / Math.max(p.size, g.size) >= 0.1;
     } else [n, apart] = [1, true];
     if (n >= 4 || (n >= 3 && apart)) dotted = i;
   }
   let leader = false;
   if (dotted >= 0) {
     const rest = inks.slice(dotted + 1).filter((r) => !LEADER.test(chars[r.index]!.text));
-    const one = rest.every((r, k) => k === 0 || (at.get(r)![0] - at.get(rest[k - 1]!)![1]) / Math.max(r.size, rest[k - 1]!.size) <= 0.6);
+    const one = rest.every((r, k) => k === 0 || (at(r)[0] - at(rest[k - 1]!)[1]) / Math.max(r.size, rest[k - 1]!.size) <= 0.6);
     // 記入用の点線の直後に付いた上付きの注番号は、項目のページ番号・金額ではない。
     const raised = rest.every((g) => g.size < 0.85 * b.size && dot(g.center, clockwise(d)) < b.position - 0.15 * b.size);
     leader = rest.length === 0 || (one && !raised && rest.some((r) => /\p{Nd}/u.test(chars[r.index]!.text)));
@@ -1686,11 +1725,11 @@ function rightToLeft(layer: readonly Glyph[], chars: readonly TextChar[], gapLim
       else if (word < 0) l++;
       word = 0;
     };
-    const at = new Map(b.glyphs.map((g) => [g, extent(g, b.dir)] as const));
+    const at = (g: Glyph) => extent(g, b.dir);
     let prev: Glyph | null = null;
-    for (const g of [...b.glyphs].sort((p, q) => at.get(p)![0] - at.get(q)![0])) {
+    for (const g of [...b.glyphs].sort((p, q) => at(p)[0] - at(q)[0])) {
       if (g.duplicate) continue;
-      if (!g.ink || (prev && at.get(g)![0] - at.get(prev)![1] > 0.25 * Math.max(prev.size, g.size))) close();
+      if (!g.ink || (prev && at(g)[0] - at(prev)[1] > 0.25 * Math.max(prev.size, g.size))) close();
       if (!g.ink) continue;
       if (rightToLeftChar(g)) word++;
       else if (g.bidi === BIDI_L) word--;
@@ -1762,7 +1801,7 @@ function reflect(rtl: ReadonlyMap<Glyph, Vector>): Glyph[] {
         const t = 2 * dot(p, d);
         return [p[0] - t * d[0], p[1] - t * d[1]];
       };
-      out.push({ ...g, order: orders[k]!, corners: g.corners.map(flip), center: flip(g.center) });
+      out.push({ ...g, order: orders[k]!, corners: g.corners.map(flip), axis: null, range: null, center: flip(g.center) });
     });
     run = [];
     last = null;
