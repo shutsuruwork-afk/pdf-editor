@@ -1,9 +1,10 @@
-import type { DocumentEditor } from "../edit/editor";
+import type { DocumentEditor, PageEditor } from "../edit/editor";
 import { linePoint } from "../edit/view";
 import type { Position } from "../edit/paragraph";
 import type { Box } from "../text/extract";
 import { marker, readPage, selection } from "./page";
-import { requirePdf as ok } from "./types";
+import { checkDrawing } from "./integrity";
+import { requirePdf as ok, type OrdinaryPage } from "./types";
 
 /** Literal matches with the same offsets for the paper and MCP. Unicode
  * folding would change selected offsets and could replace different text. */
@@ -17,13 +18,26 @@ export function* literalPdfMatches(text:string,query:string) {
 export type SearchMatch = {page:number;from:number;to:number;left:string;right:string;box:Box};
 export type PaperMatches = {matches:SearchMatch[];total:number};
 
-function pageText(editor:DocumentEditor,page:number) {
+// Keep only the masked search reading, private to this exact page instance.
+// Text, held gaps and line boundaries all invalidate the instance. Hits own
+// their boxes; activation still re-reads the page and checks the selection.
+const searchReadings=new WeakMap<PageEditor,OrdinaryPage>();
+function pageText(editor:DocumentEditor,page:number,search=false) {
   ok(!editor.doc.isEncrypted||editor.doc.security?.allows(5),"permission");
-  return readPage(editor,page+1);
+  if(!search)return readPage(editor,page+1);
+  const active=editor.peek(page);
+  const reading=active && searchReadings.get(active);
+  if(reading) {
+    checkDrawing(editor,page+1);
+    return reading;
+  }
+  const fresh=readPage(editor,page+1);
+  searchReadings.set(editor.page(page),fresh);
+  return fresh;
 }
 export function findPaperPage(editor:DocumentEditor,page:number,query:string,limit:number):PaperMatches {
   ok(Number.isSafeInteger(page)&&page>=0&&page<editor.pageCount,"scope");
-  const {text,rows}=pageText(editor,page);
+  const {text,rows}=pageText(editor,page,true);
   const matches:SearchMatch[]=[];
   let total=0,line=0;
   for(const {from,to} of literalPdfMatches(text,query)){
@@ -32,7 +46,7 @@ export function findPaperPage(editor:DocumentEditor,page:number,query:string,lim
     while(line+1<rows.length&&rows[line]!.end<=from)line++;
     const row=rows[line];
     if(!row||row.masked)continue;
-    matches.push({page,from,to,box:row.bounds,
+    matches.push({page,from,to,box:[...row.bounds],
       left:text.slice(Math.max(0,from-24),from).replaceAll(marker,"…"),
       right:text.slice(to,to+36).replaceAll(marker,"…")});
   }
