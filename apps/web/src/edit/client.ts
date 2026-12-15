@@ -561,7 +561,7 @@ export class SessionClient {
   }
 
   rendered(page: number, revision: number): void {
-    this.call({ method: "rendered", args: [page, revision] }, "neutral");
+    this.link.send({ type: "rendered", page, revision });
   }
 
   /** 映しを描けなかった。打った字の予測なら、予測をやめて答えを待つ（worker の映しは、そのまま） */

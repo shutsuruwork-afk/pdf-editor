@@ -43,7 +43,6 @@ export type SessionCall =
   | { readonly method: "undo"; readonly args: [] }
   | { readonly method: "redo"; readonly args: [] }
   | { readonly method: "saved"; readonly args: [revision: number, downloadStarted?: boolean] }
-  | { readonly method: "rendered"; readonly args: [page: number, revision: number] }
   | { readonly method: "unshown"; readonly args: [revision: number] };
 
 /** 検査の結果。対象の文字そのものや未確認のバイト列を画面へ渡さない。 */
@@ -72,6 +71,8 @@ export type ToWorker =
   | { readonly type: "page"; readonly index: number; readonly full?: boolean }
   | { readonly type: "mathCopy"; readonly id: number; readonly revision: number; readonly page: number; readonly range: import("@pdf-editor/core").MathSelection }
   | { readonly type: "similar"; readonly value: boolean }
+  /** どの紙が届いたかを、操作と同じ順で伝える。編集の状態や選択を変えないので、番号や返事は要らない。 */
+  | { readonly type: "rendered"; readonly page: number; readonly revision: number }
   /** EditSession の操作。seq は送った順の番号（worker は、どこまで行ったかを snapshot・ack で返す） */
   | ({ readonly type: "call"; readonly seq: number } & SessionCall)
   /** パソコンのフォントの問い合わせへの答え（localFonts の要求に） */
