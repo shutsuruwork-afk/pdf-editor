@@ -1,6 +1,6 @@
 // The paper and the rail share one reader and the same displayed revision.
 // Reuse the paper canvas when possible; only offscreen thumbnails need rendering.
-import { memo,useEffect,useLayoutEffect,useMemo,useRef,useState,type CSSProperties } from "react";
+import { memo,useEffect,useLayoutEffect,useMemo,useRef,useState } from "react";
 import { observeColumn } from "../view/column";
 import type { ShownDocument } from "../view/PdfView";
 import { THUMB_WIDTH as WIDTH, thumbnail, thumbnailScale } from "../view/thumbnail";
@@ -22,6 +22,27 @@ export const PageRail=memo(function PageRail({doc,current,onGo,busy=false}:RailP
   const pages=doc?.pages??EMPTY;
   const [near,setNear]=useState(new Set<number>());
   const [focus,setFocus]=useState<number|null>(null);
+  // すべての行に同じ操作を委ねる。位置だけを持つボタンにも一つずつ名前を残す。
+  useLayoutEffect(()=>{
+    const root=rail.current!;
+    const rows=root.children;
+    while(rows.length>pages.length)root.lastElementChild!.remove();
+    const extra=document.createDocumentFragment();
+    const present=rows.length;
+    for(let i=0;i<pages.length;i++){
+      const p=pages[i]!;
+      const button=i<present?rows[i] as HTMLButtonElement:document.createElement("button");
+      if(i>=present){
+        button.type="button";
+        button.dataset.thumb=String(i+1);
+        button.setAttribute("aria-label",`${i+1} ページへ移る`);
+        button.tabIndex=-1;
+        extra.append(button);
+      }
+      button.style.setProperty("--preview-height",Math.min(WIDTH*p.height/p.width,HEIGHT)+"px");
+    }
+    root.append(extra);
+  },[pages]);
   useLayoutEffect(()=>observeColumn(rail.current!,true,setNear),[pages]);
   useLayoutEffect(()=>{
     if(focus!==null)return;
@@ -143,16 +164,10 @@ export const PageRail=memo(function PageRail({doc,current,onGo,busy=false}:RailP
     };
   },[doc,near,busy]);
 
-  // A page number and its reserved preview use the same metrics before and
-  // after the canvas is attached. No per-button handlers or hidden canvases.
-  const buttons=useMemo(()=>pages.map(({width,height},i)=><button key={i}
-    type="button" data-paper-number={i} data-thumb={i+1} aria-label={`${i+1} ページへ移る`} tabIndex={-1}
-    style={{"--preview-height":Math.min(WIDTH*height/width,HEIGHT)+"px"} as CSSProperties}
-  />),[pages]);
   function at(target:EventTarget){
     if(!(target instanceof Element))return;
-    const button=target.closest<HTMLButtonElement>("button[data-paper-number]");
-    if(button&&button.parentElement===rail.current)return Number(button.dataset.paperNumber);
+    const button=target.closest<HTMLButtonElement>("button[data-thumb]");
+    if(button&&button.parentElement===rail.current)return Number(button.dataset.thumb)-1;
   }
   return <nav className="page-rail" ref={rail} aria-label="ページ一覧"
     onMouseDown={e=>{if(at(e.target)!==undefined)e.preventDefault();}}
@@ -168,9 +183,7 @@ export const PageRail=memo(function PageRail({doc,current,onGo,busy=false}:RailP
       setFocus(n);
       (rail.current?.children[n] as HTMLElement|undefined)?.focus();
     }}
-    onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget))setFocus(null);}}>
-    {buttons}
-  </nav>;
+    onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget))setFocus(null);}} />;
 });
 
 /** 今読んでいるページ（0 から）：画面の上から 3 分の 1 の高さにあるページ */

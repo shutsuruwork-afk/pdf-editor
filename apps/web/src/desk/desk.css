@@ -87,6 +87,7 @@
 .desk .statusline { height:var(--status); flex-wrap:nowrap; white-space:nowrap; overflow:hidden }
 .desk .statusline .state { min-width:0; overflow:hidden; text-overflow:ellipsis }
 .desk .statusline .page-count { flex:none }
+.paper-place { position:relative; background:#fff; box-shadow:0 1px 4px rgb(0 0 0 / .3); flex:none }
 /* Reserve the preview and one label line even when only the button is mounted. */
 .desk .page-rail > button { width:calc(100% - 24px); --preview-gap:4px; gap:var(--preview-gap) }
 @supports (contain-intrinsic-block-size:1lh) {

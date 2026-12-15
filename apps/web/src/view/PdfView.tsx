@@ -106,10 +106,6 @@ type Edition = { zoom: PaperZoom; pdfjs: PdfJs; book: PaperSource; revision: num
 const CurrentEdition = createContext<Edition | null>(null);
 
 // 画面の外は実寸の枠だけ残す。手前の紙と、離れても入力中の紙だけに描画や編集の状態を置く。
-const frameStyle = (width: number, height: number) => ({
-  position: "relative", width, height, background: "#fff", boxShadow: "0 1px 4px rgba(0,0,0,.3)", flex: "none",
-} as const);
-
 // Independent editor overlays subscribe to caret changes without rebuilding the paper.
 export const PdfView = memo(function PdfView({ feed, firstReader, password, pages, overlay, focus = null, onDocument, zoom="auto" }: PdfViewProps) {
   const [state, setState] = useState<State>({ status: "loading" });
@@ -217,7 +213,7 @@ export const PdfView = memo(function PdfView({ feed, firstReader, password, page
   // どこへでもすぐ移れるよう、混在した寸法も省かない。離れた紙をスクロールのたびに作り直さない。
   const places = useMemo(() => scale > 0 && slots?.map((s, i) => (
     <div key={i} data-page={i + 1} data-state={s.index === null ? "missing" : "pending"}
-      role="img" aria-label={`${i + 1} ページ`} style={frameStyle(s.width * scale, s.height * scale)} />
+      role="img" aria-label={`${i + 1} ページ`} className="paper-place" style={{width:s.width*scale,height:s.height*scale}} />
   )), [slots, scale]);
   const frames = useMemo(() => {
     if (!slots || !places) return null;
@@ -379,7 +375,7 @@ const PageSlot = memo(function PageSlot({ paint, slot, number, scale, near, focu
       data-page={number}
       data-state={state}
       data-rendered-revision={rendered ?? undefined}
-      style={frameStyle(cssWidth, cssHeight)}
+      className="paper-place" style={{width:cssWidth,height:cssHeight}}
     >
       <div ref={holder} role="img" aria-label={`${number} ページ`} style={{ width: "100%", height: "100%" }} />
       {(state === "missing" || state === "error") && (
