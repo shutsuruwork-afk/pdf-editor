@@ -307,7 +307,7 @@ function Workspace({ worker, info, password, name, source, onDirty, onBack, onCh
     const delay = pace.current.delay(snap.revision, performance.now(), echoing, ready ? 0 : cost.current);
     const update = () => {
       if (ready) return show(ready);
-      void render(worker).then(show);
+      void pace.current.writeOnce(snap.revision, () => render(worker).then(show));
     };
     if (!delay) return update();
     const timer = setTimeout(update, delay);

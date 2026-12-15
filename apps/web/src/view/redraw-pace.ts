@@ -14,4 +14,15 @@ export class RedrawPace {
     if (writeCost > 50) return Math.max(350, writeCost);
     return burst ? 120 : 0;
   }
+
+  private writing = -1;
+
+  /** A rejected overlay can clear the echo while its real rendering is
+   * already on the way. Do not start that same revision a second time. */
+  async writeOnce(revision: number, write: () => Promise<void>) {
+    if (this.writing >= revision) return;
+    this.writing = revision;
+    try { await write(); }
+    finally { if (this.writing === revision) this.writing = -1; }
+  }
 }

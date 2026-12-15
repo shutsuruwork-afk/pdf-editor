@@ -23,3 +23,21 @@ test("a slow rewrite does not starve typing; failure to draw is never debounced"
   expect(p.delay(1, 105, false, 430)).toBe(0);
   expect(p.delay(2, 110, false, 430)).toBe(0);
 });
+
+test("dropping an echo in flight neither reopens that edition nor blocks a newer one", async () => {
+  const p = new RedrawPace();
+  const writes: number[] = [];
+  let first!: () => void, second!: () => void;
+  const started = p.writeOnce(1, () => new Promise<void>(r => { first = r; writes.push(1); }));
+  await p.writeOnce(1, async () => { writes.push(-1); });
+  const next = p.writeOnce(2, () => new Promise<void>(r => { second = r; writes.push(2); }));
+  first();
+  await started;
+  await p.writeOnce(2, async () => { writes.push(-2); });
+  expect(writes).toEqual([1, 2]);
+  second();
+  await next;
+  await expect(p.writeOnce(3, async () => { throw Error("failed"); })).rejects.toThrow("failed");
+  await p.writeOnce(3, async () => { writes.push(3); });
+  expect(writes).toEqual([1, 2, 3]);
+});
