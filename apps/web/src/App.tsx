@@ -1,3 +1,4 @@
+import { Opening } from "./opening";
 import { flushSync } from "react-dom";
 import { PaperSearch, SearchLight, searchId, type Light, type PageFind } from "./desk/Search";
 import { usePaperMarks } from "./desk/Markup";
@@ -43,6 +44,8 @@ export function App() {
   }, []);
 
   const input = useRef<HTMLInputElement>(null);
+  const opening = useMemo(() => new Opening(), []);
+  useEffect(() => () => opening.cancel(), [opening]);
   const source = useRef<SaveTargets|null>(null);
   /** 今の文書の worker（別のファイルを開いたら止める） */
   const current = useRef<DocWorker | null>(null);
@@ -74,7 +77,7 @@ export function App() {
     setWrongPassword(false);
     setOpened(null);
     current.current?.terminate();
-    const worker = prepared?.worker ?? new DocWorker();
+    const worker = prepared?.worker ?? opening.take();
     inputs.current.set(worker, f);
     current.current = worker;
     try {
@@ -105,19 +108,24 @@ export function App() {
   /** ファイルを選ぶ：できれば、保存でそのファイルに上書きできる形で */
   async function choose() {
     if (!canPickFile()) {
+      opening.prepare(input.current);
       input.current?.click();
       return;
     }
     const prev = request.current;
-    const picked = await pickFile();
-    if (picked && request.current===prev) await load(picked.file, picked.handle);
+    const release = opening.prepare();
+    try {
+      const picked = await pickFile();
+      if (picked && request.current===prev) await load(picked.file, picked.handle);
+    } finally { release(); }
   }
 
   function onChange(e: React.ChangeEvent<HTMLInputElement>) {
     const f = e.target.files?.[0];
     // 同じファイルを選び直しても、もう一度 change が起きるように
     e.target.value = "";
-    if (f) void load(f, null);
+    if (f) void load(f, null).finally(opening.release);
+    else opening.cancel();
   }
 
   async function onUnlock(e: React.FormEvent) {
@@ -237,6 +245,7 @@ async function render(worker: DocWorker): Promise<View> {
   try {
     return await worker.render();
   } catch (err) {
+    worker.firstReader.close();
     // 書き出せない文書（カタログがないなど）は、描くものもない
     return { error: err instanceof Error ? err.message : String(err) };
   }
@@ -503,7 +512,7 @@ function Workspace({ worker, info, password, name, source, onDirty, onBack, onCh
           {error !== null ? (
             <p role="alert">この文書は書き出せないため、表示できません：{error}</p>
           ) : (
-            <PdfView feed={feed} password={password} pages={pages} overlay={session ? overlay : undefined}
+            <PdfView feed={feed} firstReader={worker.firstReader} password={password} pages={pages} overlay={session ? overlay : undefined}
               focus={snap.selection?.page ?? snap.ghost?.page ?? null} onDocument={setOnScreen} zoom={zoom} />
           )}
         </main>

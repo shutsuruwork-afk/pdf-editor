@@ -14,6 +14,7 @@ export type { ViewPage } from "./papers";
 import { observeColumn } from "./column";
 import { RecentPapers } from "./recent-papers";
 import { timedAsync } from "../perf";
+import type { FirstReader } from "./first-reader";
 
 type PdfJs = typeof import("./pdfjs");
 
@@ -50,6 +51,7 @@ export type PaperZoom="auto"|"width"|number;
 export interface PdfViewProps {
   /** 同じ文書の表示用の書き出し（版付き）。文書を替えたら別のもの。 */
   feed: PaperFeed;
+  firstReader?: FirstReader;
   password: string;
   pages: readonly ViewPage[];
   /** ページ（0 から）の上に重ねるもの（キャレットや選択） */
@@ -123,7 +125,7 @@ class PaperWindow {
 }
 
 // Independent editor overlays subscribe to caret changes without rebuilding the paper.
-export const PdfView = memo(function PdfView({ feed, password, pages, overlay, focus = null, onDocument, zoom="auto" }: PdfViewProps) {
+export const PdfView = memo(function PdfView({ feed, firstReader, password, pages, overlay, focus = null, onDocument, zoom="auto" }: PdfViewProps) {
   const [state, setState] = useState<State>({ status: "loading" });
   const first = useRef(new FirstDrawn());
   // 直しているページは、描き方を決めるときに読む（変わっただけでは、描き直さない）
@@ -154,7 +156,8 @@ export const PdfView = memo(function PdfView({ feed, password, pages, overlay, f
     (async () => {
       const pdfjs = scope.pdfjs ??= await import("./pdfjs");
       if (cancelled) return;
-      scope.reader ??= new pdfjs.Reader(() => setRetry((n) => n + 1));
+      const restart = () => setRetry((n) => n + 1);
+      scope.reader ??= firstReader?.take(restart) ?? new pdfjs.Reader(restart);
       opened = scope.reader.open(data, password);
       const o = opened;
       const book = await timedAsync("pdfjs-open", async () => {
@@ -181,7 +184,7 @@ export const PdfView = memo(function PdfView({ feed, password, pages, overlay, f
       // 画面に出したものは、次の版に差し替わってから片づける（下の effect）
       if (shown.current !== opened) void opened?.destroy();
     };
-  }), [feed, password, pages, scope, retry]);
+  }), [feed, firstReader, password, pages, scope, retry]);
 
   useEffect(() => {
     if (!current) return;
