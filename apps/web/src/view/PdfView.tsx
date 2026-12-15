@@ -193,7 +193,7 @@ export const PdfView = memo(function PdfView({ data, password, pages, source, re
   else if (width > 0 && state.slots.length > 0) {
     // All pages use one physical scale; page ratios survive zoom and rotation.
     body = state.slots.map((slot, i) => (
-      <PageSlot key={i} pdfjs={state.pdfjs} pdf={state.pdf} slot={slot} number={i + 1} scale={scale} revision={state.revision} overlay={overlay} focus={focused} first={first.current} />
+      <PageSlot key={i} pdfjs={state.pdfjs} pdf={state.pdf} slot={slot} number={i + 1} scale={scale} revision={state.revision} overlay={overlay} active={focus===i} focus={focused} first={first.current} />
     ));
   }
   return (
@@ -231,10 +231,12 @@ interface PageSlotProps {
   overlay: PdfViewProps["overlay"];
   /** 直しているページ（0 から） */
   focus: { readonly current: number | null };
+  /** Keep the active input mounted outside the visible window. */
+  active: boolean;
   first: FirstDrawn;
 }
 
-function PageSlot({ pdfjs, pdf, slot, number, scale, revision, overlay, focus, first }: PageSlotProps) {
+const PageSlot = memo(function PageSlot({ pdfjs, pdf, slot, number, scale, revision, overlay, active, focus, first }: PageSlotProps) {
   const holder = useRef<HTMLDivElement>(null);
   const [near, setNear] = useState(false);
   const [status, setStatus] = useState<"pending" | "rendered" | "error">("pending");
@@ -325,7 +327,7 @@ function PageSlot({ pdfjs, pdf, slot, number, scale, revision, overlay, focus, f
         </p>
       )}
       {/* Only visible/near paper or the active input needs the editing subscription. */}
-      {index !== null && (near || focus.current === number - 1) &&
+      {index !== null && (near || active) &&
         overlay?.(number - 1, {
           toView: [t[0]! * scale, t[1]! * scale, t[2]! * scale, t[3]! * scale, t[4]! * scale, t[5]! * scale],
           rendered,
@@ -333,4 +335,4 @@ function PageSlot({ pdfjs, pdf, slot, number, scale, revision, overlay, focus, f
         })}
     </div>
   );
-}
+});

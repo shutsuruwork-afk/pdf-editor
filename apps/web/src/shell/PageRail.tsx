@@ -1,15 +1,19 @@
 // The paper and the rail share one reader and the same displayed revision.
 // Reuse the paper canvas when possible; only offscreen thumbnails need rendering.
-import { useEffect,useLayoutEffect,useRef,useState } from "react";
+import { memo,useCallback,useEffect,useLayoutEffect,useRef,useState } from "react";
 import type { ShownDocument } from "../view/PdfView";
 
 const WIDTH=104;
 const IDLE_DELAY=850;
 const EMPTY:ShownDocument["pages"]=[];
 
-export function PageRail({doc,current,onGo,busy=false}:{
+type RailProps={
   doc:ShownDocument|null;current:number;onGo:(page:number)=>void;busy?:boolean;
-}){
+};
+
+// A caret press or a worker acknowledgement does not change the document on
+// the rail. In a long book that used to reconcile every button for every key.
+export const PageRail=memo(function PageRail({doc,current,onGo,busy=false}:RailProps){
   const rail=useRef<HTMLElement>(null);
   const pages=doc?.pages??EMPTY;
   const [near,setNear]=useState(new Set<number>());
@@ -96,25 +100,39 @@ export function PageRail({doc,current,onGo,busy=false}:{
     };
   },[doc,near,busy]);
 
+  const focusAt=useCallback((n:number)=>{
+    setFocus(n);
+    (rail.current?.children[n] as HTMLElement|undefined)?.focus();
+  },[]);
   return <nav className="page-rail" ref={rail} aria-label="ページ一覧"
     onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget))setFocus(null);}}>
-    {pages.map((p,i)=><button type="button" key={i} data-paper-number={i} data-thumb={i+1}
-      aria-current={i===current?"page":undefined} aria-label={`${i+1} ページへ移る`} tabIndex={i===(focus??current)?0:-1}
-      onMouseDown={e=>e.preventDefault()} onClick={()=>onGo(i)} onKeyDown={e=>{
-        if(e.altKey||e.metaKey||e.ctrlKey||e.nativeEvent.isComposing)return;
-        const next=e.key==="Home"?0:e.key==="End"?pages.length-1:e.key==="ArrowUp"?i-1:e.key==="ArrowDown"?i+1:null;
-        if(next===null)return;
-        e.preventDefault();
-        const n=Math.max(0,Math.min(pages.length-1,next));setFocus(n);
-        (rail.current?.children[n] as HTMLElement|undefined)?.focus();
-      }}>
-      <span className="page-rail-preview" style={{width:Math.min(WIDTH,130*p.width/p.height),aspectRatio:String(p.width/p.height)}}>
-        {near.has(i)&&<canvas key={doc?.revision} aria-hidden="true"/>}
-      </span>
-      <span aria-hidden="true">{i+1}</span>
-    </button>)}
+    {pages.map((p,i)=><PageButton key={i} index={i} count={pages.length} width={p.width} height={p.height}
+      current={i===current} tabbable={i===(focus??current)} revision={near.has(i)?doc!.revision:null}
+      onGo={onGo} focusAt={focusAt}/>)}
   </nav>;
-}
+});
+
+// Moving between pages changes the current button and its predecessor.
+// A thumbnail belongs to one displayed revision, including when revisiting it.
+const PageButton=memo(function PageButton({index:i,count,width,height,current,tabbable,revision,onGo,focusAt}:{
+  index:number;count:number;width:number;height:number;current:boolean;tabbable:boolean;
+  revision:number|null;onGo:RailProps["onGo"];focusAt:(n:number)=>void;
+}){
+  return <button type="button" data-paper-number={i} data-thumb={i+1}
+    aria-current={current?"page":undefined} aria-label={`${i+1} ページへ移る`} tabIndex={tabbable?0:-1}
+    onMouseDown={e=>e.preventDefault()} onClick={()=>onGo(i)} onKeyDown={e=>{
+      if(e.altKey||e.metaKey||e.ctrlKey||e.nativeEvent.isComposing)return;
+      const next=e.key==="Home"?0:e.key==="End"?count-1:e.key==="ArrowUp"?i-1:e.key==="ArrowDown"?i+1:null;
+      if(next===null)return;
+      e.preventDefault();
+      focusAt(Math.max(0,Math.min(count-1,next)));
+    }}>
+    <span className="page-rail-preview" style={{width:Math.min(WIDTH,130*width/height),aspectRatio:String(width/height)}}>
+      {revision!==null&&<canvas key={revision} aria-hidden="true"/>}
+    </span>
+    <span aria-hidden="true">{i+1}</span>
+  </button>;
+});
 
 const ratio=()=>Math.min(window.devicePixelRatio||1,2);
 function copy(from:HTMLCanvasElement,to:HTMLCanvasElement){
@@ -128,22 +146,25 @@ function copy(from:HTMLCanvasElement,to:HTMLCanvasElement){
 }
 
 /** 今読んでいるページ（0 から）：画面の上から 3 分の 1 の高さにあるページ */
-export function useCurrentPage(count: number, doc: unknown): number {
+export function useCurrentPage(count: number, doc: ShownDocument | null): number {
   const [current, setCurrent] = useState(0);
   useEffect(() => {
-    if (count === 0) return;
+    if (!doc || count === 0) return;
     let frame = 0;
     const measure = () => {
       frame = 0;
-      const slots = document.querySelectorAll<HTMLElement>("main [data-page]");
-      if (slots.length === 0) return;
+      // Jump and current-page detection use the same ordered paper slots.
+      // Avoid a document-wide selector scan on each scroll frame.
+      if (!doc.paper(0)) return;
       const line = window.innerHeight / 3;
       // ページは上から順に並ぶ：線より上で始まる最後のページ
       let lo = 0;
-      let hi = slots.length - 1;
+      let hi = count - 1;
       while (lo < hi) {
         const mid = (lo + hi + 1) >> 1;
-        if (slots[mid]!.getBoundingClientRect().top <= line) lo = mid;
+        const slot = doc.paper(mid);
+        if (!slot) return;
+        if (slot.getBoundingClientRect().top <= line) lo = mid;
         else hi = mid - 1;
       }
       setCurrent(lo);
