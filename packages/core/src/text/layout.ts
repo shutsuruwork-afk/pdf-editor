@@ -1385,10 +1385,12 @@ function scan(b: Building, chars: readonly TextChar[], mirror: boolean): Scanned
  * から引いた文書（Chromium など）。読む順に並べたとき、開く・閉じるの順に対になる括弧が多いほうに決める（同じなら、
  * 読む順の字そのまま）。
  */
-function bracketsShaped(lines: readonly Scanned[]): boolean {
+function bracketsShaped(lines: readonly (Scanned | Line)[]): boolean {
   let plain = 0;
   let shaped = 0;
-  for (const { seen } of lines) {
+  for (const line of lines) {
+    if (!("seen" in line)) continue;
+    const { seen } = line;
     if (!seen || !seen.codes.some((c) => c >= 0 && bidiMirror(c) !== null)) continue;
     plain += bracketPairs(readSeen(seen, false).logical);
     shaped += bracketPairs(readSeen(seen, true).logical);
@@ -1875,11 +1877,34 @@ export interface LayoutOptions {
 // 行・段落の推定には、周りの行・重ね書き・欄外まで影響するので、毎回すべての字を渡す。
 // その手前、字そのものの外形だけを、前回と実際に同じ行列・字形のときに使い回す。
 // 先頭からの位置と末尾からの位置は候補を見つける手掛かりにすぎない。
-const measured = new WeakMap<object, { chars: readonly TextChar[]; forms: (Glyph | null)[] }>();
+type Reads = Map<readonly number[], { readonly b: Building; readonly line: Line }>;
+const measured = new WeakMap<object, { chars: readonly TextChar[]; forms: (Glyph | null)[]; reads: Reads }>();
 
-function formsOf(chars: readonly TextChar[]): Glyph[] {
-  const owner = measuredBy.get(chars);
-  if (owner) measuredBy.delete(chars);
+// 行が決まってから、その行だけで決まる読み（間の空白・語・行末など）を使い回す。
+// 方向・見出しの印・重ね書きまで、同じ字形が同じ順で並ぶと確かめてから。
+// 鏡の中の行や括弧の向きを周囲から決める行は、この表には入れない。
+function readAgain(last: Reads | undefined, b: Building): Line | null {
+  const head = b.glyphs[0];
+  if (!last || !head) return null;
+  const prior = last.get(head.corners);
+  if (!prior) return null;
+  const { b: a, line } = prior;
+  if (a.glyphs.length !== b.glyphs.length || a.item !== b.item || a.paged !== b.paged || !Object.is(a.prompt, b.prompt) ||
+      !Object.is(a.dir[0], b.dir[0]) || !Object.is(a.dir[1], b.dir[1]) || !Object.is(a.size, b.size) ||
+      !Object.is(a.start, b.start) || !Object.is(a.end, b.end) || !Object.is(a.position, b.position)) return null;
+  const delta = head.index - a.glyphs[0]!.index;
+  for (let k = 0; k < b.glyphs.length; k++) {
+    const x = a.glyphs[k]!, y = b.glyphs[k]!;
+    if (x.corners !== y.corners || x.duplicate !== y.duplicate || x.index + delta !== y.index || x.order + delta !== y.order) return null;
+  }
+  const shift = (i: number) => i + delta;
+  return {
+    ...line, direction: b.dir, chars: line.chars.map(shift), gaps: line.gaps.map(shift),
+    first: shift(line.first), last: shift(line.last), begin: shift(line.begin),
+  };
+}
+
+function formsOf(chars: readonly TextChar[], owner: object | undefined, reads: Reads | undefined): Glyph[] {
   const last = owner && measured.get(owner);
   const forms: (Glyph | null)[] = [];
   const glyphs: Glyph[] = [];
@@ -1893,7 +1918,7 @@ function formsOf(chars: readonly TextChar[]): Glyph[] {
     if (last) {
       const j = c.matrix === last.chars[i]?.matrix ? i : i + delta;
       const previous = last.chars[j];
-      if (previous && c.matrix === previous.matrix && c.font === previous.font && c.glyph === previous.glyph && c.text === previous.text) {
+      if (previous && c.matrix === previous.matrix && c.advance === previous.advance && c.font === previous.font && c.glyph === previous.glyph && c.text === previous.text) {
         const known = last.forms[j];
         // 位置を基にした重ね書きの相手は、この版で改めて決める。前回の行やその番号は持ち越さない。
         if (known) {
@@ -1921,7 +1946,7 @@ function formsOf(chars: readonly TextChar[]): Glyph[] {
     }
   }
   markDuplicates(chars, glyphs, check);
-  if (owner) measured.set(owner, { chars: chars.slice(), forms });
+  if (owner && reads) measured.set(owner, { chars: chars.slice(), forms, reads });
   return glyphs;
 }
 
@@ -1930,7 +1955,11 @@ function formsOf(chars: readonly TextChar[]): Glyph[] {
  * 大きさの分からない字（行列が退化したもの）は、どの行にも入らない。
  */
 export function layoutText(chars: readonly TextChar[], options: LayoutOptions = {}): TextLayout {
-  const glyphs = formsOf(chars);
+  const owner = measuredBy.get(chars);
+  if (owner) measuredBy.delete(chars);
+  const last = owner && measured.get(owner)?.reads;
+  const reads: Reads | undefined = owner ? new Map() : undefined;
+  const glyphs = formsOf(chars, owner, reads);
   // 注釈の外観は、ページの内容とも、注釈どうしでも、別の層。図形も同じ：その層の字には、その層の図形だけが罫線
   // （ページの上に重ねた注釈の枠・印は、ページの文を区切らない）。ただし記入欄（Widget）の図形は書式の一部で、
   // ページの字にも罫線になる
@@ -1986,9 +2015,25 @@ export function layoutText(chars: readonly TextChar[], options: LayoutOptions = 
           { glyphs: reflect(rtl), ruled: ruledIn(true), mirror: true },
         ]
       : [{ glyphs: layer, ruled, mirror: false }];
-    const scanned = worlds.map((w) => mergeLines(fragments(w.glyphs, gapLimit, w.ruled), chars, w.ruled, w.mirror).map((b) => scan(b, chars, w.mirror)));
+    const scanned = worlds.map((w) =>
+      mergeLines(fragments(w.glyphs, gapLimit, w.ruled), chars, w.ruled, w.mirror).map((b) => {
+        const known = !w.mirror && readAgain(last, b);
+        if (!known) return scan(b, chars, w.mirror);
+        reads!.set(b.glyphs[0]!.corners, { b, line: known });
+        return known;
+      }),
+    );
     const shaped = bracketsShaped(scanned.flat());
-    worlds.forEach((w, k) => arrange(scanned[k]!.map((s) => finish(s, chars, shaped)), w.ruled, w.mirror));
+    worlds.forEach((w, k) => {
+      const lines = scanned[k]!.map((s) => {
+        if (!("seen" in s)) return s;
+        const line = finish(s, chars, shaped);
+        const head = s.b.glyphs[0];
+        if (reads && !s.seen && head) reads.set(head.corners, { b: s.b, line });
+        return line;
+      });
+      arrange(lines, w.ruled, w.mirror);
+    });
   }
   /** 行（1つの層の、鏡の中か外）を段落にまとめる */
   function arrange(lines: Line[], ruled: RuledFor, mirror: boolean): void {

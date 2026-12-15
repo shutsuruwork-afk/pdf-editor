@@ -29,7 +29,9 @@ function still(line: TextLine, chars: readonly TextChar[], last: Sample, first: 
         invisibleForEditing(x) !== invisibleForEditing(y)) return null;
   }
   // 重ね書きはないので 1 セル 1 字。
-  const elements = delta === 0 ? found.elements : found.elements.map((e) => e.kind === "gap" ? e : { ...e, chars: [e.chars[0]! + delta] });
+  const elements = delta === 0 ? found.elements : found.elements.map((e) => e.kind === "gap" ? e : {
+    kind: e.kind, chars: [e.chars[0]! + delta], text: e.text, start: e.start, advance: e.advance, lead: e.lead, blank: e.blank,
+  });
   return { ...found, line, elements, direction: line.direction };
 }
 
