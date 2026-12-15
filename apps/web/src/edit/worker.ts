@@ -308,6 +308,8 @@ scope.onmessage = (event: MessageEvent<ToWorker>) => {
           session.similar = similar;
           session.subscribe(publish);
           reply(m.id, session.getSnapshot());
+          // 署名の中身の一致は、最初の状態を返してから確かめる（ファイル全体の要約値を計算するので、待たせない）
+          setTimeout(() => session?.verifySignatures());
           setTimeout(warmUp, WARM_AFTER);
           prepareWhenIdle();
         },

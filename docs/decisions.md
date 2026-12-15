@@ -1664,5 +1664,12 @@
   したら、署名が無効になると警告して、確認を押してから変える。元のファイルには上書きせず、別名（作成PDFと同じ
   「…_通常PDF.pdf」）で保存する。作成者の署名（DocMDP）が変更不可（段階 1）なら表示のみ。許可の範囲の操作（フォームの
   記入・署名・段階 3 の注釈）は増分保存で通す（今の画面にはまだその操作がない。本文の変更はどの段階でも許可の外）。
-  実装：core `signature.ts` の docMdpLevel、`apps/web/src/edit/session.ts` の signature、`apps/web/src/reroute.ts` の
-  signedSaveTarget。
+  作成機能（作成画面・MCP・CLI）は、署名つきの PDF を同じ isSigned で断り（code "signed"）、通常の編集で確かめる道を示す
+  （原稿から作り直せば署名は必ず無効になる）。写しでは、署名と署名の欄に手を付けない（ユーザーが触ろうとしていない
+  ところは変えない）。その代わり、開いたときに署名・時刻印の中身の一致を確かめ（/ByteRange の範囲の要約値を計算し直し、
+  CMS の messageDigest・時刻印の messageImprint と比べる）、署名のあとで書き換えられていれば警告する。ほかのソフトが
+  全体を書き直した文書も、範囲がずれて見つかる。署名した版のあとの追記は、署名した版が保たれていると小さく知らせる。
+  署名がすべて書き換えで無効なら、もう守るものはないので、確かめずに直せ、保存も別名にしない。確かめないこと：証明書が
+  信用できるか、署名者の鍵による計算（要約値ごと作り替えた偽物は見抜けない）。
+  実装：core `signature.ts` の docMdpLevel、`signature-check.ts`、`authoring/pdf.ts` の restore、
+  `apps/web/src/edit/session.ts` の signature・verifySignatures、`apps/web/src/reroute.ts` の signedSaveTarget。

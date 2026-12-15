@@ -409,6 +409,8 @@ function Workspace({ worker, info, password, name, source, rerouted, onDirty, on
       ? "編集の準備をしています…"
       : snap.signature?.locked
         ? "署名した人が変更を禁じているため、表示のみです"
+      : snap.signatureCheck === "broken" && !snap.dirty
+        ? "署名のあとで書き換えられた文書です（署名は有効ではありません）"
       : snap.dirty
         ? "保存していない変更があります"
         : "文字をクリックすると、その行を書き換えられます";

@@ -1,7 +1,7 @@
 // 編集の状態：どの行のどこにキャレット（選択）があるか、取り消しの履歴、利用者への知らせ。
 // 文字の書き換えそのもの（どの命令をどう書き直すか・段落をどう組み直すか）は core の DocumentEditor が行う。
 // ここは操作を編集に結ぶだけ。
-import { DocumentEditor, EditError, docMdpLevel, isSigned, PLAIN_MARGIN, PageEditor, PdfError, textSpacePath, type EditResult, type EditableLine, type LineLock, type PageText, type PdfDocument, type Position, type ReflowProblem, type SimilarSignature, type Vector } from "@pdf-editor/core";
+import { DocumentEditor, EditError, checkSignatures, docMdpLevel, isSigned, PLAIN_MARGIN, PageEditor, PdfError, textSpacePath, type EditResult, type EditableLine, type LineLock, type PageText, type PdfDocument, type Position, type ReflowProblem, type SimilarSignature, type Vector } from "@pdf-editor/core";
 import { exactColor } from "./color";
 import { lineKey, lineQuad, lineString, ordered, samePosition } from "./lines";
 import { navDrag, navLine, navMove, navParagraph, navPress, navToEdge, wordEdge, type Nav } from "./navigate";
@@ -134,10 +134,19 @@ export interface Snapshot {
    * accepted：確かめて、編集を始めた（保存は元のファイルに上書きせず、別名にする）
    */
   readonly signature?: { readonly locked: boolean; readonly asking: boolean; readonly accepted: boolean };
+  /**
+   * 開いたときに確かめた署名・時刻印の状態（core の checkSignatures）。broken：署名のあとでファイルが書き換えられて
+   * いる。added：署名した版のあとに追記がある（署名した版は保たれている）
+   */
+  readonly signatureCheck?: "broken" | "added";
 }
 
 /** 署名した人が変更を禁じた文書（DocMDP の段階 1） */
 export const SIGNATURE_LOCKED = "署名した人が変更を禁じているため、表示のみです。";
+/** 署名のあとで書き換えられた文書 */
+export const SIGNATURE_BROKEN = "この文書は、電子署名（または時刻印）のあとで書き換えられています。署名はもう有効ではありません。";
+/** 署名した版のあとに追記がある文書 */
+export const SIGNATURE_ADDED = "この文書には、署名のあとに追記があります。署名した時点の版は保たれています。";
 
 /** 字のない所のキャレットで、次に打つ字をどこへ入れるか */
 type Pending =
@@ -282,6 +291,8 @@ export class EditSession {
   private pending: Pending | null = null;
   /** 署名が無効になると確かめるのを待っている操作（確かめたら、そのまま行う） */
   private held: (() => void) | null = null;
+  /** 署名の中身の一致を確かめた（verifySignatures） */
+  private verified = false;
 
   constructor(readonly doc: PdfDocument) {
     this.editor = new DocumentEditor(doc);
@@ -290,7 +301,9 @@ export class EditSession {
     // 変更を禁じた文書・編集を禁じた書体を含む文書は、開いたときに知らせる（字を押してから知るのでなく）。書体の
     // ときは、その書体の字の行だけを直せない（ユーザーの判断。docs/decisions.md 2026-12-08）
     const font = this.editor.license;
-    // 署名・時刻印のある文書は、編集しようとしたときに確かめる（決め方は core の isSigned。書き足し・個人情報の消去と同じ規則）
+    // 署名・時刻印のある文書は、編集しようとしたときに確かめる（決め方は core の isSigned。書き足し・個人情報の消去・
+    // 作成機能と同じ規則）。署名した時点のバイト列のままかは、開いたあとで確かめる（verifySignatures。ファイル全体の
+    // 要約値を計算するので、最初の表示を待たせない）
     const signature = isSigned(doc) ? { locked: docMdpLevel(doc) === 1, asking: false, accepted: false } : undefined;
     const notice = !doc.mayModify
       ? this.say(LOCKED.restricted)
@@ -759,6 +772,34 @@ export class EditSession {
     const op = this.held;
     this.held = null;
     op?.();
+  }
+
+  /**
+   * 署名・時刻印が、署名した時点のバイト列のままかを確かめる（core の checkSignatures。開いた直後に一度）。書き換え
+   * られていれば知らせる（ユーザーの判断。docs/decisions.md 2026-12-15）。署名がすべて書き換えで無効なら、もう守る
+   * ものはない：確かめずに直せ、保存も別名にしない（確かめを待っている操作があれば、そのまま行う）
+   */
+  verifySignatures(): void {
+    const s = this.snapshot.signature;
+    if (!s || this.verified) return;
+    this.verified = true;
+    const checks = checkSignatures(this.doc);
+    const broken = checks.some((c) => c.state === "broken");
+    const live = checks.length === 0 || checks.some((c) => c.state !== "broken");
+    if (broken) {
+      if (!live) {
+        const { signature: _, ...rest } = this.snapshot;
+        this.snapshot = rest;
+      }
+      this.set({ signatureCheck: "broken", notice: this.say(SIGNATURE_BROKEN) });
+      if (!live) {
+        const op = this.held;
+        this.held = null;
+        op?.();
+      }
+    } else if (checks.some((c) => c.state === "added")) {
+      this.set({ signatureCheck: "added", ...(this.snapshot.notice ? {} : { notice: this.say(SIGNATURE_ADDED, "info") }) });
+    }
   }
 
   /** 確かめずにやめた：待っていた操作は行わない */

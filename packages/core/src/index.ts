@@ -18,3 +18,4 @@ export * from "./edit";
 export * from "./add";
 export * from "./authoring";
 export { docMdpLevel, isSigned } from "./signature";
+export { checkSignature, checkSignatures, type SignatureCheck, type SignatureState } from "./signature-check";
