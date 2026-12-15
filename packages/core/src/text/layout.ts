@@ -2295,15 +2295,28 @@ export function relineText(
 
   /** 推定が、どれかの行に入れた字 */
   const lined = new Uint8Array(chars.length);
-  for (const line of layout.lines) for (const c of line.chars) lined[c] = 1;
   // 推定の行ごとに、字を、組の行のものと、残りに分ける
   const parts = rows.map(() => [] as { line: TextLine; chars: number[]; gaps: number[] }[]);
   const rest = new Map<TextLine, { chars: number[]; gaps: number[] }>();
   /** 推定の行 → その字のある組の行（字の出てくる順） */
   const touched = new Map<TextLine, number[]>();
   for (const line of layout.lines) {
-    if (line.rtl || !line.chars.some((c) => owner[c])) continue;
+    // すべての字の持ち主が同じなら、この行を字ごとに分解して探し直す必要はない。
+    const owner0 = line.chars.length ? owner[line.chars[0]!] : 0;
+    let mixed = false;
+    for (const c of line.chars) {
+      lined[c] = 1;
+      if (owner[c] !== owner0) mixed = true;
+    }
+    if (line.rtl || (!mixed && !owner0)) continue;
     const gap = new Set(line.gaps);
+    if (!mixed && owner0) {
+      const id = owner0 - 1;
+      const gaps = gap.size ? line.chars.filter((c, i) => i > 0 && gap.has(c)) : [];
+      parts[id]!.push({ line, chars: [...line.chars], gaps });
+      touched.set(line, [id]);
+      continue;
+    }
     const ids: number[] = [];
     const free = { chars: [] as number[], gaps: [] as number[] };
     let before: number | undefined;
