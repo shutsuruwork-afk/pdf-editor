@@ -31,7 +31,7 @@ import { GlyphSources, familyOf } from "./sources";
 import { extendFont, type FontAddition } from "./supplement";
 import type { PdfFont } from "../font/font";
 import { measuredLines } from "./measured";
-import { charOverrun, elementText, inferAnchor, lineText, planLineEdit, withGaps, withHeld, type Anchor, type EditableLine, type HeldGap, type LineChange } from "./line";
+import { charCorners, clipOverrun, elementText, inferAnchor, lineText, planLineEdit, withGaps, withHeld, type Anchor, type EditableLine, type HeldGap, type LineChange } from "./line";
 import { clipped, flowBelow, glyphBox, graphicMarks, jointShifts, lineMarks, pinnedGraphics, pinnedLines, type FlowOrigin, type FlowProp, type FlowRef, type FlowStop, type PageMarks } from "./flow";
 import { pageGraphics } from "./picture";
 import { carrierShift, moveGraphics, readGraphics, redrawPath, stretchPath, type PageGraphics } from "./graphics";
@@ -2193,13 +2193,32 @@ export class PageEditor {
 }
 
 /**
+ * 字のインクの、その字の切り抜き（囲む矩形）からのはみ出し（ユーザー空間の長さ）。インクは字形の輪郭を囲む矩形
+ * （inkBoxes と同じ）：空白など輪郭に何もない字は 0。輪郭の分からない字形・塗りのほかの描き方の字は、字の枠（送り ×
+ * 書体の上下の端）。切り抜いていなければ 0
+ */
+function inkOverrun(c: TextChar): number {
+  const clip = c.run.clip;
+  if (!clip) return 0;
+  const known = glyphBox(c.font, c.glyph);
+  if (known === null) return 0;
+  const m = c.matrix;
+  const corners: [number, number][] =
+    known === undefined || c.renderMode !== 0
+      ? charCorners(c)
+      : [[known[0], known[1]], [known[2], known[1]], [known[0], known[3]], [known[2], known[3]]].map(([x, y]) => [m[0] * x! + m[2] * y! + m[4], m[1] * x! + m[3] * y! + m[5]]);
+  return Math.max(...corners.map(([x, y]) => clipOverrun(clip, x, y)));
+}
+
+/**
  * 行の中の編集で書き戻した字（入れた字・動かした字）のうち、切り抜きの外へはみ出して見えなくなるものがあるか。
- * after は書き戻して読み直したページ、placedAt は置いた字の読み直した番号。元からある字は、元のはみ出しまで許す。
+ * after は書き戻して読み直したページ、placedAt は置いた字の読み直した番号。字のはみ出しは、インクで測る（inkOverrun）。元からある字は、元のはみ出しまで許す。
  * 入れた字（と動かした字）は、行の元の字のいちばん大きいはみ出しまで許す（縁から少しはみ出して描かれた行：段落の
  * 組み直しと同じ許し方）。切り抜きは囲む矩形で測る：矩形の外は、どの描き方でも見えない（矩形の形でない切り抜きの
  * 中は、見えるとは限らない。そこまでは確かめない）
  */
 function hidesText(before: PageText, after: PageText, line: EditableLine, placedAt: ReadonlyMap<PlacedGlyph, number>): boolean {
+  const charOverrun = inkOverrun;
   const own = line.elements.flatMap((e) => (e.kind === "cell" ? e.chars : []));
   const slack = Math.max(0, ...own.map((i) => charOverrun(before.chars[i]!)));
   for (const [g, at] of placedAt) {
@@ -2208,7 +2227,9 @@ function hidesText(before: PageText, after: PageText, line: EditableLine, placed
     const clip = c?.run.clip;
     if (!c || !clip) continue;
     const allowed = Math.max(slack, g.source !== undefined ? charOverrun(before.chars[g.source]!) : 0);
-    const tolerance = 1e-6 * Math.max(1, Math.abs(clip[2] - clip[0]), Math.abs(clip[3] - clip[1]));
+    // 字の大きさの 2% までは許す：インクの枠は曲線の制御点まで囲むので、輪郭より少し大きい（縁に接して描かれた字が、
+    // 0.01pt はみ出すことになる）。それより大きいはみ出しは、紙面で字が欠けて見える
+    const tolerance = Math.max(1e-6 * Math.max(1, Math.abs(clip[2] - clip[0]), Math.abs(clip[3] - clip[1])), 0.02 * Math.hypot(c.matrix[0], c.matrix[1]));
     if (charOverrun(c) > allowed + tolerance) return true;
   }
   return false;
