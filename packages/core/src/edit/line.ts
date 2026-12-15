@@ -501,14 +501,20 @@ export function usualLead(...lines: readonly (readonly LineElement[])[]): number
  */
 export function wordLeads(elements: readonly LineElement[]): Map<LineElement, number> {
   const out = new Map<LineElement, number>();
-  let run: LineCell[] = [];
+  const run: LineCell[] = [];
   const flush = () => {
     if (run.length >= 2) {
-      const leads = run.slice(1).map((e) => e.lead).sort((a, b) => a - b);
-      const middle = leads[leads.length >> 1]!;
+      // 語の中の字間が揃っていれば、その値が中央値。違うときだけ並べて選ぶ。
+      let middle = run[1]!.lead;
+      for (let k = 2; k < run.length; k++) {
+        if (Object.is(run[k]!.lead, middle)) continue;
+        const leads = run.slice(1).map((e) => e.lead).sort((a, b) => a - b);
+        middle = leads[leads.length >> 1]!;
+        break;
+      }
       for (const e of run) out.set(e, middle);
     }
-    run = [];
+    run.length = 0;
   };
   for (const e of elements) {
     if (e.kind === "cell" && spacedLetter(e) && WORD.test(e.text)) run.push(e);

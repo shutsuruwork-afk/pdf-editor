@@ -834,8 +834,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     return over ? Math.max(room, over[1] - startOf(slot, first, shape)) : room;
   };
 
-  const words = new Map<LineElement, number>();
-  for (const g of group) for (const [e, v] of wordLeads(g.line.elements)) words.set(e, v);
+  const words = group.map((g) => wordLeads(g.line.elements));
   const context = (shape: Shape): Arrange => ({ justify: shape.align === "justify", space: shape.space, stretch, usual, common, words, anchorOf });
   /** 行の切れ目を、空白として描くときの形（put）と、つなぐときに消すハイフン（drop） */
   const resolve = (items: readonly Item[]): Map<SoftItem, { put: Item[]; drop: Item | null }> => {
@@ -886,13 +885,12 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
   // 行 i に、次の行の最初の語まで入れたときの幅（reach）が、限りを超えていれば、幅で決まった切れ目
   /** 行の中にある、組みが選んだ切れ目（両端ぞろえ）：この要素の後ろで折った行が、広がりすぎなければ、改行する */
   const preferred = new Set<Item>();
-  /** 覚えた、元の行（Composition.origins）：今の行と違う字の、元の行のベースライン */
-  const origin = new Map<Item, number>();
-  /** 字の元の行のベースライン（覚えていなければ、今の行） */
-  const originOf = (x: OldItem): number => origin.get(x) ?? group[x.line]!.line.baseline;
-  /** 覚えた、字の元の文書での場所（Composition.anchors）。覚えていなければ、今の行のもの */
-  const anchors = new Map<Item, Anchor>();
-  const anchorOf = (x: OldItem): Anchor => anchors.get(x) ?? [group[x.line]!.line.baseline, group[x.line]!.line.stops[0] ?? 0, x.k, x.e.kind === "cell" ? x.e.lead : 0];
+  /** 字の元の行と場所。組む前の行・要素の番号は変わらないので、stream の添字で引ける。
+   * 覚えていなければ、今の行のもの。字の場所は組むときにも次の覚えにも使う。 */
+  const originsByItem: number[] = [];
+  const anchorsByItem: Anchor[] = [];
+  const originOf = (x: OldItem): number => originsByItem[base[x.line]! + x.k] ?? group[x.line]!.line.baseline;
+  const anchorOf = (x: OldItem): Anchor => (anchorsByItem[base[x.line]! + x.k] ??= [group[x.line]!.line.baseline, group[x.line]!.line.stops[0] ?? 0, x.k, x.e.kind === "cell" ? x.e.lead : 0]);
   const slots: Slot[] = [];
   const reach: (number | null)[] = group.map(() => null);
   for (let p = 0; p < count; p++) {
@@ -926,7 +924,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
       // 重ね書きには1つの要素から複数の字がある。元の行（origins）や切れ目はどの字からでも、
       // 元の場所（anchors）はこれまでどおりセルの先頭の字からだけ読む。
       const end = base[gi0 + lines.length - 1]! + lines[lines.length - 1]!.line.elements.length;
-      if (memo.prefer.length || memo.origins?.length) {
+      if (memo.prefer.length || memo.origins?.length || memo.anchors?.length) {
         const cellAt = new Map<number, number>();
         for (let i = base[gi0]!; i < end; i++) {
           const x = stream[i]!;
@@ -942,17 +940,13 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
         }
         for (const [c, b] of memo.origins ?? []) {
           const at = cellAt.get(c);
-          if (at !== undefined) origin.set(stream[at]!, b);
+          if (at !== undefined) originsByItem[at] = b;
         }
-      }
-      if (memo.anchors && memo.anchors.length > 0) {
-        const byChar = new Map<number, Anchor>();
-        for (const [c, a, b, k, lead] of memo.anchors) byChar.set(c, [a, b, k, lead]);
-        for (let i = base[gi0]!; i < end; i++) {
-          const x = stream[i]!;
-          if (x.kind !== "old" || x.e.kind !== "cell") continue;
-          const a = byChar.get(x.e.chars[0]!);
-          if (a) anchors.set(x, a);
+        for (const a of memo.anchors ?? []) {
+          const at = cellAt.get(a[0]);
+          if (at === undefined) continue;
+          const x = stream[at]!;
+          if (x.kind === "old" && x.e.kind === "cell" && x.e.chars[0] === a[0]) anchorsByItem[at] = [a[1], a[2], a[3], a[4]];
         }
       }
       continue;
@@ -2405,7 +2399,7 @@ interface Arrange {
   readonly usual: readonly number[];
   readonly common: readonly number[];
   /** 元の行の語の字 → その語の字間（line.ts の wordLeads） */
-  readonly words: ReadonlyMap<LineElement, number>;
+  readonly words: readonly ReadonlyMap<LineElement, number>[];
   /** 字の、元の文書の行（ベースラインと始まり）・行の中の要素の番号・字間（Composition.anchors） */
   readonly anchorOf: (x: OldItem) => Anchor;
 }
@@ -2433,7 +2427,7 @@ function arrange(items: readonly Item[], ctx: Arrange, scale: number, own: numbe
   let group: Item[] = [];
   let seps = 0;
   /** 字の続く所の、新しく隣り合う2字の間に使う語の字間（いちばん近い元の字の語の） */
-  const runs = runLeads(items, (x) => isLetter(x) && !UNSPACED.test(textOf(x)), (x) => (x.kind === "old" ? ctx.words.get(x.e) : undefined));
+  const runs = runLeads(items, (x) => isLetter(x) && !UNSPACED.test(textOf(x)), (x) => (x.kind === "old" ? ctx.words[x.line]!.get(x.e) : undefined));
   const lead = (item: Item, before: Item | null): number => {
     // 元の文書の行で隣り合っていた字どうし：描かれていた字間（行ごと別の場所へ動いても：形を保って送る、監査役の
     // pdf-editor#26）。元の文書は、この段落を続けて直す前の文書（Composition.anchors）：途中の編集で行の切れ目に

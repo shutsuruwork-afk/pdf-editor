@@ -608,6 +608,8 @@ function onLine(f: Fragment, g: Glyph): boolean {
 
 interface Building {
   glyphs: Glyph[];
+  /** 字の方向の順で、インクがある先の字。断片の端・段の切れ目・項目の印を調べるときに共用。 */
+  readonly ink: readonly Glyph[];
   dir: Vector;
   size: number;
   start: number;
@@ -648,7 +650,8 @@ function measure(glyphs: Glyph[], dir: Vector): Building {
   let size = 0;
   let most = 0;
   for (const [s, c] of counts) if (c > most || (c === most && s > size)) [size, most] = [s, c];
-  return { glyphs, dir, size, start, end, reachStart, reachEnd, position: positions[positions.length >> 1] ?? 0 };
+  const ink = inks.sort((x, y) => extent(x, dir)[0] - extent(y, dir)[0]);
+  return { glyphs, dir, ink, size, start, end, reachStart, reachEnd, position: positions[positions.length >> 1] ?? 0 };
 }
 
 /**
@@ -718,7 +721,7 @@ function mergeRows(frags: Fragment[], chars: readonly TextChar[], ruled: RuledFo
   // 各断片の、始まりと終わりに続くリーダーの字の数。リーダーの字だけの断片は、点線ひと続き（2em まで）の字の数
   const leader = (g: Glyph) => LEADER.test(chars[g.index]!.text);
   const ends = lines.map((l) => {
-    const ink = l.glyphs.filter((g) => g.ink && !g.duplicate).sort((x, y) => extent(x, l.dir)[0] - extent(y, l.dir)[0]);
+    const ink = l.ink;
     let head = 0;
     while (head < ink.length && leader(ink[head]!)) head++;
     let tail = 0;
@@ -800,7 +803,7 @@ function rowPairs(lines: readonly Building[], visit: (p: number, q: number, gap:
  * 括弧が読む順の字のときと、見えている形の字のとき（映し直したもの）の2つ（どちらの文書かは、後で決まる）
  */
 function inkTexts(b: Building, chars: readonly TextChar[], mirror: boolean): string[] {
-  const inks = b.glyphs.filter((g) => g.ink && !g.duplicate).sort((x, y) => extent(x, b.dir)[0] - extent(y, b.dir)[0]);
+  const inks = b.ink;
   if (!mirror) return [inks.map((g) => chars[g.index]!.text).join("")];
   const seen = seenOf(inks, chars, b.dir, true);
   const [plain, shaped] = [readSeen(seen, false).parts.join(""), readSeen(seen, true).parts.join("")];
@@ -949,7 +952,7 @@ function splitColumns(lines: Building[], chars: readonly TextChar[]): Building[]
   const cuts: Cut[] = [];
   lines.forEach((l, li) => {
     const at = (g: Glyph) => extent(g, l.dir);
-    const inks = l.glyphs.filter((g) => g.ink && !g.duplicate).sort((x, y) => at(x)[0] - at(y)[0]);
+    const inks = l.ink;
     let blanks: Glyph[] | null = null;
     // 字の間の、最も広いものと次に広いもの（隙間ごとに、ほかの字の間で最も広いものを見る）
     let [top, second] = [0, 0];
@@ -2158,15 +2161,19 @@ export function relineText(
   follows: readonly boolean[] = [],
 ): { layout: TextLayout; rows: (TextLine | null)[][] } {
   /** 字 → 行（rows の通し番号） */
-  const owner = new Map<number, number>();
+  if (groups.length === 0) return { layout, rows: [] };
+  // 字の番号はこのページの chars の添字。組みの行の番号 + 1 を記し、0 はどの行にもない字。
+  const owner = new Int32Array(chars.length);
+  let any = false;
   const rows: { group: number; chars: number[]; line: TextLine | null }[] = [];
   groups.forEach((group, g) => {
     for (const row of group) {
       const id = rows.length;
       const own: number[] = [];
       for (const c of row) {
-        if (c < 0 || c >= chars.length || owner.has(c)) continue;
-        owner.set(c, id);
+        if (owner[c] !== 0) continue; // 範囲外の番号も除く
+        owner[c] = id + 1;
+        any = true;
         own.push(c);
       }
       rows.push({ group: g, chars: own, line: null });
@@ -2177,7 +2184,7 @@ export function relineText(
     for (const r of rows) out[r.group]!.push(r.line);
     return out;
   };
-  if (owner.size === 0) return { layout, rows: result() };
+  if (!any) return { layout, rows: result() };
 
   const along = (c: number, d: Vector) => chars[c]!.matrix[4] * d[0] + chars[c]!.matrix[5] * d[1];
   const blank = (c: number) => chars[c]!.text !== "" && chars[c]!.text.trim() === "";
@@ -2201,24 +2208,24 @@ export function relineText(
   };
 
   /** 推定が、どれかの行に入れた字 */
-  const lined = new Set<number>();
-  for (const line of layout.lines) for (const c of line.chars) lined.add(c);
+  const lined = new Uint8Array(chars.length);
+  for (const line of layout.lines) for (const c of line.chars) lined[c] = 1;
   // 推定の行ごとに、字を、組の行のものと、残りに分ける
   const parts = rows.map(() => [] as { line: TextLine; chars: number[]; gaps: number[] }[]);
   const rest = new Map<TextLine, { chars: number[]; gaps: number[] }>();
   /** 推定の行 → その字のある組の行（字の出てくる順） */
   const touched = new Map<TextLine, number[]>();
   for (const line of layout.lines) {
-    if (line.rtl || !line.chars.some((c) => owner.has(c))) continue;
+    if (line.rtl || !line.chars.some((c) => owner[c])) continue;
     const gap = new Set(line.gaps);
     const ids: number[] = [];
     const free = { chars: [] as number[], gaps: [] as number[] };
     let before: number | undefined;
     for (const c of line.chars) {
-      const id = owner.get(c);
+      const id = owner[c]! - 1;
       // 語の区切りは、前の字が同じ側に残ったときだけ
-      const kept = gap.has(c) && before !== undefined && owner.get(before) === id;
-      if (id === undefined) {
+      const kept = gap.has(c) && before !== undefined && owner[before] === owner[c];
+      if (id < 0) {
         free.chars.push(c);
         if (kept) free.gaps.push(c);
       } else {
@@ -2281,7 +2288,7 @@ export function relineText(
     if (from.length === 0) return;
     const main = from.reduce((a, b) => (b.chars.length > a.chars.length ? b : a)).line;
     /** 推定が、どの行にも入れなかった字 */
-    const strays = row.chars.filter((c) => !lined.has(c));
+    const strays = row.chars.filter((c) => !lined[c]);
     if (from.length === 1 && strays.length === 0 && !rest.has(main) && touched.get(main)!.length === 1 && main.chars.length === from[0]!.chars.length) {
       // 推定の行が、同じ字だけ：その行のまま
       row.line = main;
