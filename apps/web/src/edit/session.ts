@@ -50,6 +50,8 @@ export interface Notice {
  */
 export interface Echo {
   readonly page: number;
+  /** Undo/Redo: show the returned lines now, but start the PDF render without a typing delay. */
+  readonly history?: true;
   /** 続けて編集し始める前の版。ページの画がこれより古いあいだは、映さない（画と、ここに持つ行の形が合わない） */
   readonly since: number;
   /**
@@ -143,6 +145,8 @@ type Pending =
   | { readonly kind: "emptied"; readonly page: number; readonly from: Position; readonly to: Position };
 
 interface Step {
+  /** A single-page text-only step can re-use the line echo in either direction. */
+  readonly echoPage?: number;
   readonly trace?: InputTrace;
   readonly before: Selection | null;
   readonly after: Selection | null;
@@ -588,7 +592,13 @@ export class EditSession {
     const previous = joins ? this.done.pop() : undefined;
     // 取り消したときのキャレット：編集の前の選択。空の段落に打ったのなら、その手前の字の終わり
     const before = previous ? previous.before : (sel ?? (pending?.kind === "open" ? caretAt(pending.page, pending.anchor) : null));
-    this.done.push({ trace,before,after:selection,ghost,pending:next });
+    // If any part of the undo group moved other content, its reverse is not
+    // just the difference between two sets of lines. Wait for PDF.js instead.
+    const echoPage = before?.page === pageIndex && selection?.page === pageIndex &&
+      (!joins || previous?.echoPage === pageIndex) && !result.scattered && !result.sent && !result.added &&
+      !result.moved?.length && !result.decorated?.length && !result.left && !result.held && !result.supplied?.length
+      ? pageIndex : undefined;
+    this.done.push({ trace,before,after:selection,ghost,pending:next,echoPage });
     this.undone.length = 0;
     this.run = kind !== null && selection ? { kind, at: selection, space } : null;
     this.pending = next;
@@ -800,22 +810,44 @@ export class EditSession {
     this.set({selection:null,ghost:null,dirty:true,echo:null,notice:this.say(text,"info")});
   }
 
+  // Core owns history. Keep no page snapshots in the stack: obtain the
+  // actual before/after lines at traversal time, just as for a typed edit.
+  private historyEcho(step: Step | undefined): (() => Echo | null) | undefined {
+    const page = step?.echoPage;
+    if (page === undefined) return;
+    const before = this.editor.peek(page);
+    if (!before) return;
+    const revision = this.editor.revision;
+    const shapes = before.lines.map(line => ({ key: lineKey(line), line }));
+    const text = before.text;
+    return () => {
+      const after = this.editor.peek(page);
+      if (!after) return null;
+      const echo = timed("echo", () => this.echoed(page, revision, shapes, text, after, [], []));
+      return echo && { ...echo, history: true };
+    };
+  }
+
   undo(): void {
     this.run = null;
+    const preview = this.historyEcho(this.done.at(-1));
     if (!this.editor.undo()) return;
     const step = this.done.pop();
     if (step) this.undone.push(step);
     this.pending = null;
-    this.set({ selection: this.valid(step?.before ?? null), ghost: null, notice: null, dirty: true });
+    const selection = this.valid(step?.before ?? null);
+    this.set({ selection, ghost: null, notice: null, dirty: true, echo: selection && preview ? preview() : null });
   }
 
   redo(): void {
     this.run = null;
+    const preview = this.historyEcho(this.undone.at(-1));
     if (!this.editor.redo()) return;
     const step = this.undone.pop();
     if (step) this.done.push(step);
     this.pending = step?.pending ?? null;
-    this.set({ selection: this.valid(step?.after ?? null), ghost: step?.ghost ?? null, notice: null, dirty: true });
+    const selection = this.valid(step?.after ?? null);
+    this.set({ selection, ghost: step?.ghost ?? null, notice: null, dirty: true, echo: selection && preview ? preview() : null });
   }
 
   private pageRefs() {
