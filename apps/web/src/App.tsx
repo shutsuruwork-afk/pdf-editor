@@ -266,25 +266,6 @@ function Workspace({ worker, info, password, name, source, onDirty, onBack, onCh
     localStorage.setItem(SIMILAR_KEY, similar ? "on" : "off");
   }, [session, similar]);
   const [unavailable, setUnavailable] = useState<string | null>(null);
-  const initialSimilar = useRef(similar);
-  useEffect(() => {
-    let cancelled = false;
-    worker.start(initialSimilar.current).then(
-      (s) => {
-        if (!cancelled) setSession(s);
-      },
-      (err: unknown) => {
-        if (!cancelled) setUnavailable(err instanceof Error ? err.message : String(err));
-      },
-    );
-    return () => {
-      cancelled = true;
-    };
-  }, [worker]);
-
-  const snap = useSyncExternalStore(session?.subscribe ?? noSubscription, session?.getSnapshot ?? idle);
-  const pages = useMemo(() => info.pages ?? [], [info]);
-
   // 最初の版は編集の準備を待たずに開く。以降は確定した編集の知らせから直接、描き直す。
   const [error, setError] = useState<string | null>(null);
   const [onScreen, setOnScreen] = useState<ShownDocument | null>(null);
@@ -298,6 +279,30 @@ function Workspace({ worker, info, password, name, source, onDirty, onBack, onCh
     void render(worker).then(result => { if (!stopped) feed.accept(result, 0); });
     return () => { stopped = true; };
   }, [worker, feed]);
+
+  const initialSimilar = useRef(similar);
+  useEffect(() => {
+    let cancelled = false;
+    worker.start(initialSimilar.current).then(
+      (s) => {
+        if (cancelled) return;
+        setSession(s);
+        // 最初の紙を描く間に、押した位置の字を引けるようにする。編集の許可と
+        // 書体の準備を終えた通常のセッションだけ。PageOverlay と同じ写しを使う。
+        if (info.pages?.length) s.page(0);
+      },
+      (err: unknown) => {
+        if (!cancelled) setUnavailable(err instanceof Error ? err.message : String(err));
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [worker, info.pages]);
+
+  const snap = useSyncExternalStore(session?.subscribe ?? noSubscription, session?.getSnapshot ?? idle);
+  const pages = useMemo(() => info.pages ?? [], [info]);
+
   useEffect(() => session ? feed.follow(session, () => render(worker)) : undefined, [worker, feed, session]);
 
   useEffect(() => {
