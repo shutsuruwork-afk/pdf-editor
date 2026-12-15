@@ -67,8 +67,8 @@ export const PageRail=memo(function PageRail({doc,current,onGo,busy=false}:RailP
         }
         const spare=document.createElement("canvas");
         try{
-          const p=await doc.pdf.getPage(info.index+1);
-          if(stopped)return;
+          const p=await doc.page(n);
+          if(stopped||!p)return;
           const view=p.getViewport({scale:Math.min(WIDTH*ratio()/info.width,248/info.height,1)});
           spare.width=Math.max(1,Math.round(view.width));
           spare.height=Math.max(1,Math.round(view.height));

@@ -5,15 +5,12 @@
 // 新しい版は、直しているページ（focus）を先に描き、見えているほかのページは、その後に描く（pdf.js は1ページずつ描く：
 // 大きな文書で、直したページが、隣のページの描き直しを待っていた）。
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { Opened, PDFDocumentProxy, Reader } from "./pdfjs";
+import type { Opened, Reader } from "./pdfjs";
+import { papers, type Layout, type PaperSource, type Slot, type ViewPage } from "./papers";
+export type { ViewPage } from "./papers";
 import { timedAsync } from "../perf";
 
 type PdfJs = typeof import("./pdfjs");
-
-export interface ViewPage {
-  /** ページのオブジェクト（番号）。pdf.js のページと突き合わせるのに使う。 */
-  readonly ref: { readonly num: number; readonly gen: number } | null;
-}
 
 /** ページの上に重ねるものが使う、座標の対応 */
 export interface PageGeometry {
@@ -25,15 +22,6 @@ export interface PageGeometry {
   readonly canvas: () => HTMLCanvasElement | null;
 }
 
-/** 表示する1ページ。index は pdf.js でのページ番号（0始まり）、null なら pdf.js では描けない。大きさは回転後の pt。 */
-interface Slot {
-  index: number | null;
-  width: number;
-  height: number;
-  /** ユーザー空間 → 倍率 1 の表示（pt、左上が原点） */
-  transform: readonly number[];
-}
-
 /** 拡大の上限：実寸（1pt = 1/72 インチ、CSS では 96/72 px） */
 const MAX_SCALE = 96 / 72;
 /** 1枚の canvas の画素数の上限（ブラウザの制限とメモリを考えて） */
@@ -43,7 +31,7 @@ const GAP = 16;
 type State =
   | { status: "loading" }
   | { status: "error"; message: string }
-  | { status: "ready"; pdfjs: PdfJs; opened: Opened; pdf: PDFDocumentProxy; slots: Slot[]; revision: number; scope: object };
+  | { status: "ready"; pdfjs: PdfJs; opened: Opened; book: PaperSource; revision: number; scope: object };
 
 export type PageBox=readonly [left:number,bottom:number,right:number,top:number];
 export type PaperZoom="auto"|"width"|number;
@@ -67,7 +55,7 @@ export interface PdfViewProps {
 
 /** 画面に出している版の文書。pdf は次の版に差し替わると片づけられる（使うときは失敗を受け止める） */
 export interface ShownDocument {
-  readonly pdf: PDFDocumentProxy;
+  readonly page: PaperSource["page"];
   /** The viewer supplies coordinates and the currently rendered paper, not a second reader. */
   readonly jump:(page:number,target?:PageBox)=>void;
   readonly paper:(page:number)=>HTMLElement|undefined;
@@ -113,7 +101,7 @@ export const PdfView = memo(function PdfView({ data, password, pages, source, re
   const [width, setWidth] = useState(0);
 
   // 文書（と開くための情報）をまたがない。一つの画面を離れたら解析用のワーカーも手放す。
-  const scope = useMemo<{ reader?: Reader }>(() => ({}), [source, password]);
+  const scope = useMemo<{ reader?: Reader; layout?: Layout }>(() => ({}), [source, password]);
   const [retry, setRetry] = useState(0);
   useEffect(() => {
     if (focus !== null) scope.reader?.prepare();
@@ -137,12 +125,17 @@ export const PdfView = memo(function PdfView({ data, password, pages, source, re
       if (source !== undefined) scope.reader ??= new pdfjs.Reader(() => setRetry((n) => n + 1));
       opened = (scope.reader ?? pdfjs).open(data, password);
       const o = opened;
-      const { pdf, slots } = await timedAsync("pdfjs-open", async () => {
+      const book = await timedAsync("pdfjs-open", async () => {
         const pdf = await o.promise;
-        return { pdf, slots: await layout(pdf, pages) };
+        return papers(pdf, pages, scope.layout, () => {
+          if (cancelled) return;
+          scope.layout = undefined;
+          setRetry(n => n + 1);
+        });
       });
       if (cancelled) return;
-      setState({ status: "ready", pdfjs, opened, pdf, slots, revision, scope });
+      if (source !== undefined) scope.layout = book.reusable;
+      setState({ status: "ready", pdfjs, opened, book, revision, scope });
     })().catch((err: unknown) => {
       void opened?.destroy();
       if (!cancelled) setState({ status: "error", message: err instanceof Error ? err.message : String(err) });
@@ -160,13 +153,13 @@ export const PdfView = memo(function PdfView({ data, password, pages, source, re
   }, [current]);
 
   const ready = state.status === "ready" && state.scope === scope ? state : null;
-  const widest=ready?.slots.reduce((max,s)=>Math.max(max,s.width),0)??0;
+  const widest=ready?.book.slots.reduce((max,s)=>Math.max(max,s.width),0)??0;
   const scale=typeof zoom==="number"?MAX_SCALE*zoom:widest?Math.min(zoom==="width"?MAX_SCALE*2.5:MAX_SCALE,width/widest):0;
   const shownLayout=useRef({ready,scale});
   shownLayout.current={ready,scale};
   const paper=useCallback((page:number)=>box.current?.children[page] as HTMLElement|undefined,[]);
   const jump=useCallback((page:number,target?:PageBox)=>{
-    const el=paper(page),{ready,scale}=shownLayout.current,slot=ready?.slots[page];
+    const el=paper(page),{ready,scale}=shownLayout.current,slot=ready?.book.slots[page];
     if(!el||!slot)return;
     if(!target){el.scrollIntoView({block:"start",behavior:"instant"});return;}
     const m=slot.transform;
@@ -176,7 +169,7 @@ export const PdfView = memo(function PdfView({ data, password, pages, source, re
   useEffect(() => {
     if (!onDocument) return;
     if (!ready) return onDocument(null);
-    onDocument({ pdf: ready.pdf, jump,paper,revision: ready.revision, pages: ready.slots.map(({ index, width, height }) => ({ index, width, height })) });
+    onDocument({ page: ready.book.page, jump,paper,revision: ready.revision, pages: ready.book.slots });
   }, [onDocument, ready,jump,paper]);
 
   useLayoutEffect(() => {
@@ -190,10 +183,10 @@ export const PdfView = memo(function PdfView({ data, password, pages, source, re
   let body: React.ReactNode = null;
   if (state.status === "loading" || (state.status === "ready" && state.scope !== scope)) body = <p>表示を準備しています…</p>;
   else if (state.status === "error") body = <p role="alert">ページを表示できませんでした：{state.message}</p>;
-  else if (width > 0 && state.slots.length > 0) {
+  else if (width > 0 && state.book.slots.length > 0) {
     // All pages use one physical scale; page ratios survive zoom and rotation.
-    body = state.slots.map((slot, i) => (
-      <PageSlot key={i} pdfjs={state.pdfjs} pdf={state.pdf} slot={slot} number={i + 1} scale={scale} revision={state.revision} overlay={overlay} active={focus===i} focus={focused} first={first.current} />
+    body = state.book.slots.map((slot, i) => (
+      <PageSlot key={i} pdfjs={state.pdfjs} book={state.book} slot={slot} number={i + 1} scale={scale} revision={state.revision} overlay={overlay} active={focus===i} focus={focused} first={first.current} />
     ));
   }
   return (
@@ -203,27 +196,9 @@ export const PdfView = memo(function PdfView({ data, password, pages, source, re
   );
 });
 
-/** 文書のページを pdf.js のページと、ページのオブジェクトで突き合わせる（ページの数え方が食い違っても取り違えない）。 */
-async function layout(pdf: PDFDocumentProxy, pages: readonly ViewPage[]): Promise<Slot[]> {
-  const loaded = await Promise.all(
-    Array.from({ length: pdf.numPages }, (_, i) => pdf.getPage(i + 1).catch(() => null)),
-  );
-  const byRef = new Map<string, number>();
-  loaded.forEach((p, i) => {
-    if (p?.ref) byRef.set(`${p.ref.num} ${p.ref.gen}`, i);
-  });
-  return pages.map((p, i) => {
-    const index = p.ref ? (byRef.get(`${p.ref.num} ${p.ref.gen}`) ?? null) : loaded[i] ? i : null;
-    const page = index === null ? null : loaded[index];
-    if (!page) return { index: null, width: 612, height: 792, transform: [1, 0, 0, -1, 0, 792] };
-    const viewport = page.getViewport({ scale: 1 });
-    return { index, width: viewport.width, height: viewport.height, transform: viewport.transform as number[] };
-  });
-}
-
 interface PageSlotProps {
   pdfjs: PdfJs;
-  pdf: PDFDocumentProxy;
+  book: PaperSource;
   slot: Slot;
   number: number;
   scale: number;
@@ -236,14 +211,14 @@ interface PageSlotProps {
   first: FirstDrawn;
 }
 
-const PageSlot = memo(function PageSlot({ pdfjs, pdf, slot, number, scale, revision, overlay, active, focus, first }: PageSlotProps) {
+const PageSlot = memo(function PageSlot({ pdfjs, book, slot, number, scale, revision, overlay, active, focus, first }: PageSlotProps) {
   const holder = useRef<HTMLDivElement>(null);
   const [near, setNear] = useState(false);
   const [status, setStatus] = useState<"pending" | "rendered" | "error">("pending");
   /** 今見えている画の版 */
   const [rendered, setRendered] = useState<number | null>(null);
   /** 今見えている画を描いた文書と倍率 */
-  const drawn = useRef<{ pdf: PDFDocumentProxy; scale: number } | null>(null);
+  const drawn = useRef<{ book: PaperSource; scale: number } | null>(null);
   const cssWidth = slot.width * scale;
   const cssHeight = slot.height * scale;
   const { index } = slot;
@@ -271,16 +246,20 @@ const PageSlot = memo(function PageSlot({ pdfjs, pdf, slot, number, scale, revis
     let cancel = () => {};
     // 大きさが変わったときの描き直しは、変化が落ち着くまで少し待つ（それまでは前の画を伸び縮みさせて見せる）。
     // 文書が変わったとき（編集のあと）は、すぐに描く。描き終えるまでは前の版の画が見えている。
-    const resized = drawn.current !== null && drawn.current.pdf === pdf && drawn.current.scale !== scale;
+    const resized = drawn.current !== null && drawn.current.book === book && drawn.current.scale !== scale;
     // 新しい版（前の版の画がある）で、ほかのページを直しているなら、そのページを描き終えるまで待つ
-    const later = !resized && drawn.current !== null && drawn.current.pdf !== pdf && focus.current !== null && !focused;
+    const later = !resized && drawn.current !== null && drawn.current.book !== book && focus.current !== null && !focused;
     const draw = async () => {
       try {
         if (later) await Promise.race([first.wait(revision), new Promise((r) => setTimeout(r, FOCUS_WAIT))]);
         if (stopped) return;
         const started = performance.now();
-        const page = await pdf.getPage(index + 1);
+        const page = await book.page(number - 1);
         if (stopped) return;
+        if (!page) {
+          if (focused) first.done(revision);
+          return;
+        }
         const ratio = Math.min(window.devicePixelRatio || 1, Math.sqrt(MAX_CANVAS_PIXELS / (cssWidth * cssHeight)));
         const viewport = page.getViewport({ scale: scale * ratio });
         const canvas = document.createElement("canvas");
@@ -293,7 +272,7 @@ const PageSlot = memo(function PageSlot({ pdfjs, pdf, slot, number, scale, revis
         if (stopped) return;
         performance.measure("page-render", { start: started, end: performance.now() });
         el.replaceChildren(canvas);
-        drawn.current = { pdf, scale };
+        drawn.current = { book, scale };
         setStatus("rendered");
         setRendered(revision);
         if (focused) first.done(revision);
@@ -309,7 +288,7 @@ const PageSlot = memo(function PageSlot({ pdfjs, pdf, slot, number, scale, revis
       clearTimeout(timer);
       cancel();
     };
-  }, [near, pdfjs, pdf, index, scale, cssWidth, cssHeight, revision, focus, first]);
+  }, [near, pdfjs, book, number, index, scale, cssWidth, cssHeight, revision, focus, first]);
 
   const state = index === null ? "missing" : status;
   const t = slot.transform;
