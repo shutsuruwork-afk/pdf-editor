@@ -59,7 +59,7 @@ export interface ForbiddingFont {
  * 文書を開いたときに知らせるのに使う
  */
 export function forbiddingFont(doc: PdfDocument): ForbiddingFont | null {
-  const programs = new FontProgramCache(doc);
+  const programs = new FontProgramCache(doc, true);
   const seen = new Set<PdfDict>();
   const check = (descriptor: PdfDict): ForbiddingFont | null => {
     if (seen.has(descriptor)) return null;

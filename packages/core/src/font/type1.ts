@@ -24,6 +24,18 @@ const EEXEC_KEY = 55665;
 export const CHARSTRING_KEY = 4330;
 
 export function parseType1(input: Uint8Array): Type1Program {
+  return readType1(input, false);
+}
+
+/** 起動時のライセンス通知専用。平文だけから制限なしと言い切れる Type 1 では、字形を読まない。
+ * 実際に字を読む・編集に使うフォントでは必ず parseType1 の全処理を使う。 */
+export function parseType1ForNotice(input: Uint8Array): Type1Program | null {
+  return readType1(input, true);
+}
+
+function readType1(input: Uint8Array, onlyNotice: false): Type1Program;
+function readType1(input: Uint8Array, onlyNotice: true): Type1Program | null;
+function readType1(input: Uint8Array, onlyNotice: boolean): Type1Program | null {
   const problems: string[] = [];
   const data = input[0] === 0x80 && input[1] === 0x01 ? fromPfb(input) : input;
   const text = latin1(data);
@@ -37,11 +49,20 @@ export function parseType1(input: Uint8Array): Type1Program {
   const fs = /\/FSType\s+(\d+)\s+def\b/.exec(clear)?.[1];
   const fsType = fs !== undefined && Number(fs) <= 0xffff ? Number(fs) : null;
 
+  // /FSType is interpreted only from this very same clear prefix below. Do
+  // not shortcut an ambiguous statement, a different format, or a prefix
+  // without the conventional currentfile eexec boundary and a cipher body.
+  if (onlyNotice && eexec && /^%!(?:PS-AdobeFont-1\.0:|FontType1-1\.0:)/.test(clear) &&
+      /\bcurrentfile[\x09-\x0d ]+$/.test(clear)) {
+    const marks = clear.match(/\/FSType\b/g)?.length ?? 0;
+    const at = privateOffset(data, eexec.index);
+    if ((marks === 0 || (marks === 1 && fsType === 0)) && at + (isHex(data, at) ? 8 : 4) <= data.length) return null;
+  }
+
   let privatePart = "";
   if (!eexec) problems.push("no eexec section");
   else {
-    let at = eexec.index + 5;
-    while (at < data.length && (data[at] === 0x20 || data[at] === 0x0d || data[at] === 0x0a || data[at] === 0x09)) at++;
+    const at = privateOffset(data, eexec.index);
     privatePart = latin1(decrypt(isHex(data, at) ? fromHex(data, at) : data.subarray(at), EEXEC_KEY).subarray(4));
   }
 
@@ -56,6 +77,12 @@ export function parseType1(input: Uint8Array): Type1Program {
   const charStrings = readCharStrings(privatePart, problems);
   const subrs = readSubrs(privatePart);
   return { name, encoding, charStrings, lenIV, subrs, fontMatrix, fsType, problems };
+}
+
+function privateOffset(data: Uint8Array, eexecAt: number): number {
+  let at = eexecAt + 5;
+  while (at < data.length && (data[at] === 0x20 || data[at] === 0x0d || data[at] === 0x0a || data[at] === 0x09)) at++;
+  return at;
 }
 
 /** /Encoding StandardEncoding def、または 256 array … dup <コード> /<名前> put … def。最後の定義 */

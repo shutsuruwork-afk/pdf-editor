@@ -9,7 +9,7 @@ import { parseCff, type Cff } from "./cff";
 import { encodingTable } from "./encodings";
 import { glyphUnicode } from "./glyphs";
 import { parseSfnt, type CmapSubtable, type Sfnt } from "./sfnt";
-import { parseType1, type Type1Program } from "./type1";
+import { parseType1, parseType1ForNotice, type Type1Program } from "./type1";
 
 export type FontProgram =
   | { readonly format: "Type1"; readonly type1: Type1Program }
@@ -20,7 +20,7 @@ export type FontProgram =
 export class FontProgramCache {
   private readonly byRef = new Map<string, { program: FontProgram | null; problems: string[] }>();
 
-  constructor(private readonly doc: PdfDocument) {}
+  constructor(private readonly doc: PdfDocument, private readonly noticeOnly = false) {}
 
   /** フォント記述子の埋め込みプログラム。なければ null、読めなければ null と problems */
   load(descriptor: PdfDict | null, problems: string[]): FontProgram | null {
@@ -30,7 +30,7 @@ export class FontProgramCache {
       if (ref === undefined) continue;
       const cacheKey = ref instanceof PdfRef ? `${ref.num} ${ref.gen}` : null;
       const cached = cacheKey ? this.byRef.get(cacheKey) : undefined;
-      const result = cached ?? readProgram(this.doc, key, this.doc.resolve(ref));
+      const result = cached ?? readProgram(this.doc, key, this.doc.resolve(ref), this.noticeOnly);
       if (cacheKey && !cached) this.byRef.set(cacheKey, result);
       problems.push(...result.problems);
       return result.program;
@@ -39,7 +39,7 @@ export class FontProgramCache {
   }
 }
 
-function readProgram(doc: PdfDocument, key: string, stream: unknown): { program: FontProgram | null; problems: string[] } {
+function readProgram(doc: PdfDocument, key: string, stream: unknown, noticeOnly: boolean): { program: FontProgram | null; problems: string[] } {
   const problems: string[] = [];
   if (!(stream instanceof PdfStream)) return { program: null, problems: [`${key} is not a stream`] };
   let data: Uint8Array;
@@ -69,7 +69,9 @@ function readProgram(doc: PdfDocument, key: string, stream: unknown): { program:
       problems.push(...cff.problems);
       program = { format: "CFF", cff };
     } else {
-      const type1 = parseType1(data);
+      const type1 = noticeOnly && key === "FontFile" && !doc.isEncrypted && !doc.recovered
+        ? parseType1ForNotice(data) : parseType1(data);
+      if (!type1) return { program: null, problems };
       problems.push(...type1.problems);
       program = { format: "Type1", type1 };
     }
