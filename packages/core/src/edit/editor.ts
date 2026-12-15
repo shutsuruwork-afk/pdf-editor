@@ -56,7 +56,7 @@ export interface EditResult {
   readonly index: number;
   /** 書体に字形を足して入れた字（同じ文書の同じ書体か、パソコンの同じ書体か、似た書体から取った） */
   readonly supplied?: readonly string[];
-  /** そのうち、似た書体から形を合わせて作った字（画面は知らせない：docs/decisions.md 2026-12-15）。difference は手本の字との形の違い（em） */
+  /** そのうち、似た書体から形を合わせて作った字（画面は小さく知らせる）。difference は手本の字との形の違い（em） */
   readonly similar?: readonly SimilarUse[];
   /** 似た書体で補えたが、その書体がまだ渡されていない：画面は、この id の同梱の書体を addSimilarFont で渡し、やり直せる */
   readonly wantedSimilar?: readonly string[];

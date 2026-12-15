@@ -53,7 +53,7 @@
 - 同じ書体が見つからなければ、似た書体で補う（`edit(..., { similar: true })`。切り替えは道具の行、既定は補う、
   ブラウザに覚える）。core が `wantedSimilar` を返したら読んで渡し、やり直す：id なら、その書体の土台（手本の英字・
   数字）を `addSimilarFont` で、`<id>#<番号>` なら、選んだ書体の、その字を含む部分（Unicode の 128 字ごと）を
-  `addSimilarPart` で。補っても知らせない（ユーザーの判断。`docs/decisions.md` 2026-12-15）。同梱の書体の目録は
+  `addSimilarPart` で。補ったら小さく知らせる（`Notice.tone = "info"`）。同梱の書体の目録は
   `src/edit/similar-fonts.json`（gate の `similar-fonts` が書体から作ったものと同じか確かめる）。書体は、`vite.config.ts`
   が `scripts/fonts.mts` の置き場所から読み、土台と部分に分けて（core の `subsetTrueType`。輪郭と送り幅は元のまま）
   配信先の `fonts/<置き場>/base.ttf`・`<番号>.ttf` に置く。置き場と部分の一覧は `fonts/parts.json`（ライセンスの

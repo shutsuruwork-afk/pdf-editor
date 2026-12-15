@@ -516,7 +516,7 @@ describe("editing text in place in a real browser", () => {
     }
   }, 120_000);
 
-  it("makes a character the typeface lacks from a similar bundled typeface, without a notice, and can be turned off", async () => {
+  it("makes a character the typeface lacks from a similar bundled typeface, says so quietly, and can be turned off", async () => {
     // 文書の書体は部分集合（letters()）で、Z がない。パソコンのフォントは探せない
     const pdf = letters();
     for (const similar of [true, false]) {
@@ -529,10 +529,10 @@ describe("editing text in place in a real browser", () => {
       await page.keyboard.press("End");
       await page.keyboard.insertText("Z");
       if (similar) {
-        // 要る同梱の書体だけを読み（目録で絞った8つまでの土台：手本の英字・数字。Z も土台にある）、形を合わせて足す。
-        // 補ったことは知らせない（ユーザーの判断。docs/decisions.md 2026-12-15）
+        // 要る同梱の書体だけを読み（目録で絞った8つまでの土台：手本の英字・数字。Z も土台にある）、形を合わせて足し、
+        // 小さく知らせる
+        await page.locator(".notice.info").filter({ hasText: "「Z」は、この書体に字形がないため、似た書体" }).waitFor();
         await settled(page, 1, 2);
-        expect(await notice(page).count()).toBe(0);
         // 書体は、文書を持つ worker（edit/worker.ts）が読む：その worker の resource timing で数える
         const docWorker = page.workers().find((w) => /\/assets\/worker-[^/]*\.js$/.test(w.url()));
         const fonts = await docWorker!.evaluate(() =>
@@ -550,9 +550,8 @@ describe("editing text in place in a real browser", () => {
         expect(await linesOf((await download(page)).data)).toEqual([["ABCDEFGHZ"]]);
         // 土台にない字（é：U+00E9 は 128 字ごとの 1 番の部分）は、選んだ書体の、その部分だけを読む
         await page.keyboard.insertText("é");
+        await page.locator(".notice.info").filter({ hasText: "「é」は、この書体に字形がないため、似た書体" }).waitFor();
         await settled(page, 1, 4);
-        // 保存の知らせ（ダウンロードしました）のほかに、補った知らせは出ない
-        expect(await notice(page).filter({ hasText: "似た書体" }).count()).toBe(0);
         const more = await docWorker!.evaluate(() => performance.getEntriesByType("resource").filter((e) => e.name.endsWith(".ttf")).map((e) => e.name));
         expect(more.filter((name) => !name.endsWith("/base.ttf")).map((name) => name.replace(/^.*\//, ""))).toEqual(["1.ttf"]);
         expect(more.length).toBe(files.length + 1);
