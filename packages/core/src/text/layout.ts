@@ -251,7 +251,7 @@ function glyphOf(c: TextChar, index: number): Glyph | null {
 
 /** 向き d への射影の範囲 */
 function extent(g: Glyph, d: Vector): [number, number] {
-  if (g.axis === d) return g.range!;
+  if (g.axis === d || (g.axis && Object.is(g.axis[0], d[0]) && Object.is(g.axis[1], d[1]))) return g.range!;
   let lo = Infinity;
   let hi = -Infinity;
   for (let k = 0; k < g.corners.length; k += 2) {
@@ -478,11 +478,18 @@ function separated(glyphs: readonly Glyph[]): boolean {
  * 送り1つ分だけ離れているので、重ね書きと取り違えない。送りのない字（位置を1字ずつ決めて描く書体）は、字の
  * 大きさだけで決める（何も描かない字は、重ね書きにしない）
  */
-function markDuplicates(chars: readonly TextChar[], glyphs: readonly Glyph[]): void {
+function markDuplicates(chars: readonly TextChar[], glyphs: readonly Glyph[], check: { left: number; right: number; low: number; high: number; near: number } | null): void {
   if (separated(glyphs)) return;
   // 升目（横・縦の番号）ごとの字。鍵を数にする（文字列の鍵は、字の多いページで、字ごとに9つ作るのが重い）
   const cells = new Map<number, Map<number, Glyph[]>>();
   for (const g of glyphs) {
+    // 前回の升目に入った字の部分列どうしは、新しく重ならない。変わった字を
+    // 全部含む矩形から、どの字の重ね書きの距離よりも遠ければ、升目に入れなくてよい。
+    if (check) {
+      const [x, y] = g.center;
+      if (check.left - x > check.near || x - check.right > check.near ||
+          check.low - y > check.near || y - check.high > check.near) continue;
+    }
     const text = chars[g.index]!.text;
     const advance = chars[g.index]!.advance;
     const step = Math.hypot(advance[0], advance[1]);
@@ -541,22 +548,23 @@ function fragments(glyphs: readonly Glyph[], gapLimit: number, ruled: RuledFor):
   const out: Fragment[] = [];
   let cur: Fragment | null = null;
   let pending: Glyph[] = [];
-  const inks = glyphs.filter((g) => g.ink && !g.duplicate);
-  let k = 0;
-  for (const g of glyphs) {
+  const nextInk = (from: number) => {
+    for (let i = from; i < glyphs.length; i++) if (glyphs[i]!.ink && !glyphs[i]!.duplicate) return glyphs[i];
+    return undefined;
+  };
+  for (let k = 0; k < glyphs.length; k++) {
+    const g = glyphs[k]!;
     if (!g.ink || g.duplicate) {
       pending.push(g);
       continue;
     }
-    const next = inks[k + 1];
-    k++;
     let ok = false;
     // 空白の字と重ね書きの字は、断片の行の高さにあるものだけ断片に入れる（ほかの行の空白を間に挟まない）
     const all = pending;
-    pending = cur ? pending.filter((p) => onLine(cur!, p)) : [];
+    if (pending.length) pending = cur ? pending.filter((p) => onLine(cur!, p)) : [];
     const before = cur?.dir ?? null;
     if (cur) {
-      const spaced = pending.filter((p) => !p.ink);
+      const spaced = pending.length ? pending.filter((p) => !p.ink) : pending;
       if (cur.dir) ok = follows(cur.last, g, cur.dir, spaced, gapLimit);
       else if (follows(cur.last, g, primary(cur.last), spaced, gapLimit)) {
         ok = true;
@@ -564,7 +572,8 @@ function fragments(glyphs: readonly Glyph[], gapLimit: number, ruled: RuledFor):
       } else {
         // 直立した縦書き：2字だけでは、1字の行の下に次の行が来たのと見分けられないので、その次の字も積まれていること
         const up = upright(cur.last);
-        if (up && follows(cur.last, g, up, spaced, gapLimit, true) && next && follows(g, next, up, [], gapLimit, true)) {
+        const next = up && follows(cur.last, g, up, spaced, gapLimit, true) && nextInk(k + 1);
+        if (up && next && follows(g, next, up, [], gapLimit, true)) {
           ok = true;
           cur.dir = up;
         }
@@ -575,18 +584,19 @@ function fragments(glyphs: readonly Glyph[], gapLimit: number, ruled: RuledFor):
       cur.dir = before;
     }
     if (ok && cur) {
-      cur.glyphs.push(...pending, g);
+      for (const p of pending) cur.glyphs.push(p);
+      cur.glyphs.push(g);
       cur.last = g;
     } else {
-      if (cur) cur.glyphs.push(...pending);
+      if (cur) for (const p of pending) cur.glyphs.push(p);
       // 行の始まりの空白：前の断片に入らなかった空白の字のうち、この字の直前まで切れ目なく続くもの
       // （行の字として持つ。持たないと、行の前に取り残されて編集できない）
       cur = { glyphs: [...leading(all.filter((p) => !pending.includes(p)), g), g], dir: null, last: g };
       out.push(cur);
     }
-    pending = [];
+    if (pending.length) pending = [];
   }
-  if (cur) cur.glyphs.push(...pending.filter((p) => onLine(cur!, p)));
+  if (cur) for (const p of pending) if (onLine(cur, p)) cur.glyphs.push(p);
   return out;
 }
 
@@ -635,13 +645,32 @@ interface Building {
 
 function measure(glyphs: Glyph[], dir: Vector): Building {
   const n = clockwise(dir);
-  const inks = glyphs.filter((g) => g.ink && !g.duplicate);
+  const ink: Glyph[] = [];
   let start = Infinity;
   let end = -Infinity;
-  for (const g of inks) {
+  let ordered = true;
+  let right = -Infinity;
+  let position = 0;
+  let level = true;
+  let size = 0;
+  let counts: Map<number, number> | null = null;
+  // すでに進む順に並び、高さも字の大きさも同じなら、並べ直しや分布の集計は要らない。
+  for (const g of glyphs) {
+    if (!g.ink || g.duplicate) continue;
     const [a, b] = extent(g, dir);
     if (a < start) start = a;
     if (b > end) end = b;
+    if (!(a >= right)) ordered = false;
+    right = a;
+    const p = dot(g.center, n);
+    const s = Math.round(g.size * 10) / 10;
+    if (!ink.length) {
+      position = p;
+      size = s;
+    } else if (!Object.is(position, p)) level = false;
+    if (s !== size && !counts) counts = new Map([[size, ink.length]]);
+    if (counts) counts.set(s, (counts.get(s) ?? 0) + 1);
+    ink.push(g);
   }
   let reachStart = start;
   let reachEnd = end;
@@ -651,14 +680,13 @@ function measure(glyphs: Glyph[], dir: Vector): Building {
     if (a < reachStart) reachStart = a;
     if (b > reachEnd) reachEnd = b;
   }
-  const positions = inks.map((g) => dot(g.center, n)).sort((a, b) => a - b);
-  const counts = new Map<number, number>();
-  for (const g of inks) counts.set(Math.round(g.size * 10) / 10, (counts.get(Math.round(g.size * 10) / 10) ?? 0) + 1);
-  let size = 0;
-  let most = 0;
-  for (const [s, c] of counts) if (c > most || (c === most && s > size)) [size, most] = [s, c];
-  const ink = inks.sort((x, y) => extent(x, dir)[0] - extent(y, dir)[0]);
-  return { glyphs, dir, ink, size, start, end, reachStart, reachEnd, position: positions[positions.length >> 1] ?? 0 };
+  if (!level) position = ink.map((g) => dot(g.center, n)).sort((a, b) => a - b)[ink.length >> 1]!;
+  if (counts) {
+    let most = 0;
+    for (const [s, c] of counts) if (c > most || (c === most && s > size)) [size, most] = [s, c];
+  }
+  if (!ordered) ink.sort((x, y) => extent(x, dir)[0] - extent(y, dir)[0]);
+  return { glyphs, dir, ink, size, start, end, reachStart, reachEnd, position };
 }
 
 /**
@@ -1261,7 +1289,8 @@ interface Scanned {
 function scan(b: Building, chars: readonly TextChar[], mirror: boolean): Scanned {
   const d = b.dir;
   const at = (g: Glyph) => extent(g, d);
-  const sorted = [...b.glyphs].sort((p, q) => at(p)[0] - at(q)[0] || p.order - q.order);
+  const compare = (p: Glyph, q: Glyph) => at(p)[0] - at(q)[0] || p.order - q.order;
+  const sorted = b.glyphs.some((g, k) => k > 0 && compare(g, b.glyphs[k - 1]!) < 0) ? [...b.glyphs].sort(compare) : b.glyphs;
   const inks = sorted.filter((g) => g.ink && !g.duplicate);
   // 空白の字のない行では、字の間の隙間から語の区切りを推定する。字間のふつうの隙間（中央値）より 0.1em 以上広く、
   // 0.15em 以上なら区切り。空白の字を字と字の間に書く行では、それより広い隙間（タブなど）だけ。行の端（初めの字の前・
@@ -1855,22 +1884,43 @@ function formsOf(chars: readonly TextChar[]): Glyph[] {
   const forms: (Glyph | null)[] = [];
   const glyphs: Glyph[] = [];
   const delta = last ? last.chars.length - chars.length : 0;
+  let prior = -1;
+  const check = last ? { left: Infinity, right: -Infinity, low: Infinity, high: -Infinity, near: 0 } : null;
   for (let i = 0; i < chars.length; i++) {
     const c = chars[i]!;
     let g: Glyph | null = null;
+    let stable = false;
     if (last) {
       const j = c.matrix === last.chars[i]?.matrix ? i : i + delta;
       const previous = last.chars[j];
       if (previous && c.matrix === previous.matrix && c.font === previous.font && c.glyph === previous.glyph && c.text === previous.text) {
         const known = last.forms[j];
         // 位置を基にした重ね書きの相手は、この版で改めて決める。前回の行やその番号は持ち越さない。
-        if (known) g = { ...known, index: i, order: i, duplicate: false, duplicateOf: null };
+        if (known) {
+          // 以前の判定で重ね書きではなかった字を、同じ順で取り出せたところだけ。
+          // 以前に重ね書きだった字は、相手が消えたかもしれない。
+          stable = known.duplicateOf === null && j > prior;
+          if (stable) prior = j;
+          g = { ...known, index: i, order: i, duplicate: false, duplicateOf: null };
+        }
       }
     }
     g ??= glyphOf(c, i);
     if (owner) forms.push(g);
-    if (g) glyphs.push(g);
+    if (g) {
+      glyphs.push(g);
+      if (check) {
+        check.near = Math.max(check.near, DUPLICATE_DISTANCE * g.size);
+        if (!stable) {
+          check.left = Math.min(check.left, g.center[0]);
+          check.right = Math.max(check.right, g.center[0]);
+          check.low = Math.min(check.low, g.center[1]);
+          check.high = Math.max(check.high, g.center[1]);
+        }
+      }
+    }
   }
+  markDuplicates(chars, glyphs, check);
   if (owner) measured.set(owner, { chars: chars.slice(), forms });
   return glyphs;
 }
@@ -1881,7 +1931,6 @@ function formsOf(chars: readonly TextChar[]): Glyph[] {
  */
 export function layoutText(chars: readonly TextChar[], options: LayoutOptions = {}): TextLayout {
   const glyphs = formsOf(chars);
-  markDuplicates(chars, glyphs);
   // 注釈の外観は、ページの内容とも、注釈どうしでも、別の層。図形も同じ：その層の字には、その層の図形だけが罫線
   // （ページの上に重ねた注釈の枠・印は、ページの文を区切らない）。ただし記入欄（Widget）の図形は書式の一部で、
   // ページの字にも罫線になる
