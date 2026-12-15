@@ -230,6 +230,13 @@ class Inflater {
         throw new BadData();
       }
       x = DIST_EXTRA[ds]!;
+      // RFC 1951 §3.2.5：距離は符号が最長 15 ビット、追加分が最長 13 ビット。
+      // 表を引く前に詰めた 25〜32 ビットでは足りないことがある。残りは少なくとも
+      // 10 ビットなので、先に確かめた 8 バイトのうちもう 1 バイトで必ず足りる。
+      if (cnt < x) {
+        buf |= input[pos++]! << cnt;
+        cnt += 8;
+      }
       const dist = DIST_BASE[ds]! + (buf & ((1 << x) - 1));
       buf >>>= x;
       cnt -= x;

@@ -9,6 +9,7 @@ import { isFallbackFont, type FontGlyph, type PdfFont } from "../font/font";
 import { bidiClass, bidiClassIndex } from "../text/bidi";
 import { glyphAdvance, type PageText, type TextChar, type TextRun } from "../text/extract";
 import { drawsNothing, type TextLayout, type TextLine, type Vector } from "../text/layout";
+import { sameDigitPlace } from "./digit";
 import { codeBytes, type EncodedGlyph, type FontEncoders } from "./encode";
 import { EditError, type PlacedGlyph } from "./patch";
 
@@ -672,6 +673,8 @@ export function planLineEdit(chars: readonly TextChar[], line: EditableLine, cha
   if (rejected.length > 0) return unchanged(change.from, rejected, missing);
 
   const next: Planned[] = [...elements.slice(0, from), ...fresh, ...elements.slice(to)];
+  const digit = to === from + 1 && fresh.length === 1 && model !== null && elements[from] === model
+    && fresh[0]?.kind === "new" && sameDigitPlace(model, fresh[0]);
 
   // 並べ直す：行の始まりから順に。変えなかった隣どうしの間隔（字詰め）は保つ。新しく隣り合う字と字の間は、
   // 行のふつうの間隔（字詰めのない行では 0）
@@ -686,6 +689,10 @@ export function planLineEdit(chars: readonly TextChar[], line: EditableLine, cha
   const origin = elements[0]?.start ?? 0;
   let cursor = origin;
   next.forEach((e, i) => {
+    if (digit) {
+      position.set(e, elements[i]!.start);
+      return;
+    }
     const previous = next[i - 1] ?? null;
     let lead = 0;
     if (e.kind === "cell" && previous && before.get(e) === previous) lead = e.lead;
@@ -700,7 +707,7 @@ export function planLineEdit(chars: readonly TextChar[], line: EditableLine, cha
   const newEnd = lastCell ? position.get(lastCell)! + (lastCell as LineCell | NewCell).advance : origin;
   // 寄せ：元の行の終わり（または中央）を動かさない
   const oldEnd = line.stops[realLength(elements)] ?? origin;
-  const shift = anchor === "end" ? oldEnd - newEnd : anchor === "center" ? (oldEnd - newEnd) / 2 : 0;
+  const shift = digit ? 0 : anchor === "end" ? oldEnd - newEnd : anchor === "center" ? (oldEnd - newEnd) / 2 : 0;
 
   // 命令ごとの字の並び
   const runs = new Set<TextRun>();
