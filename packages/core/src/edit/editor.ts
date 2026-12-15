@@ -608,7 +608,9 @@ export class DocumentEditor {
   /** オブジェクトを置き換える（まだ履歴には入れない） */
   apply(changes: readonly Change[]): void {
     const first = changes[0];
-    this.groupRead = this.previousRead;
+    // まとめられるのは直前の一手だけ。取り消し後に別の編集を始めたら、やり直し側の図形を保持しない。
+    const prior = this.done.at(-1);
+    this.groupRead = prior && this.previousRead?.mark === prior.marks.before ? this.previousRead : undefined;
     this.previousRead = undefined;
     if (first && !first.font) {
       for (const index of this.extracted.keys()) {
