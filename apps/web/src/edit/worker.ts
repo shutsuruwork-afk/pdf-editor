@@ -11,7 +11,8 @@ import { PaperTransfer } from "./paper-transfer";
 import { EditSession, type Snapshot } from "./session";
 import { packSnapshot } from "./snapshot-update";
 import { DisplayOutlines } from "./display-outlines";
-import { copyMath,findPaperPage,locatePaperMatch } from "@pdf-editor/core";
+import { findChunk } from "./find-pages";
+import { copyMath,locatePaperMatch } from "@pdf-editor/core";
 
 // 画面に見せる打鍵の見本だけ。正式な編集は EditSession がページ全体で行う。
 import { typingPalette } from "./typing-palette";
@@ -317,7 +318,7 @@ scope.onmessage = (event: MessageEvent<ToWorker>) => {
       try {
         if(!session||session.getSnapshot().revision!==m.revision)throw Error("文書の版が変わりました。");
         if(m.type==="findPaper") {
-          reply(m.id,findPaperPage(session.editor,m.page,m.query,Math.min(600,Math.max(0,m.limit))));
+          reply(m.id,findChunk(session.editor,m.page,m.query,m.limit));
         } else {
           const found=locatePaperMatch(session.editor,m.hit,m.query,m.select);
           if(m.select && found.selection)session.pickMatch(m.hit.page,found.selection.from,found.selection.to);
