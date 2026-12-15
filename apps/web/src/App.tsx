@@ -339,9 +339,15 @@ function Workspace({ worker, info, password, name, source, rerouted, onDirty, on
         const to = signedSaveTarget(saveName, handle.current, source, !!session.getSnapshot().signature);
         const result = await saveFile(written.data, to.name, to.handle, choose);
         if (result.status === "cancelled") return;
+        if (result.status === "downloaded") {
+          // ブラウザに頼んだだけでは、止められずにファイルが届いたか分からない。
+          // 保存済み・保存先の確定にはせず、未保存の作業を離れるときの警告を残す。
+          session.notify(`ブラウザに「${to.name}」のダウンロードを要求しました。保存完了は確認できていません。`);
+          return;
+        }
         handle.current = result.handle;
         session.saved(written.revision);
-        session.notify(result.status === "downloaded" ? `「${to.name}」としてダウンロードしました。` : `「${result.name}」に保存しました。`);
+        session.notify(`「${result.name}」に保存しました。`);
       } catch (err) {
         session.notify(`保存できませんでした：${err instanceof Error ? err.message : String(err)}`);
       } finally {
