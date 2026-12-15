@@ -88,13 +88,7 @@ export function glyphDeltas(
   original: readonly (readonly [number, number])[] | null,
 ): [number, number][] | null {
   if (coords.every((c) => c === 0)) return null;
-  let byGlyph = tupleCache.get(sfnt);
-  if (!byGlyph) tupleCache.set(sfnt, (byGlyph = new Map()));
-  let tuples = byGlyph.get(gid);
-  if (tuples === undefined) {
-    tuples = glyphTuples(sfnt, gid, coords.length, points, contours, original);
-    byGlyph.set(gid, tuples);
-  }
+  const tuples = cachedGlyphTuples(sfnt, gid, coords.length, points, contours, original);
   if (!tuples) return null;
   const total = points + 4;
   const sum = new Float64Array(total * 2);
@@ -104,6 +98,28 @@ export function glyphDeltas(
     for (let i = 0; i < sum.length; i++) sum[i]! += t.deltas[i]! * scalar;
   }
   return Array.from({ length: total }, (_, i) => [sum[i * 2]!, sum[i * 2 + 1]!]);
+}
+
+function cachedGlyphTuples(
+  sfnt: Sfnt, gid: number, axes: number, points: number,
+  contours: readonly number[] | null, original: readonly (readonly [number, number])[] | null,
+): GlyphTuple[] | null {
+  let byGlyph = tupleCache.get(sfnt);
+  if (!byGlyph) tupleCache.set(sfnt, (byGlyph = new Map()));
+  let tuples = byGlyph.get(gid);
+  if (tuples === undefined) {
+    tuples = glyphTuples(sfnt, gid, axes, points, contours, original);
+    byGlyph.set(gid, tuples);
+  }
+  return tuples;
+}
+
+/** 1 軸の格納点のずれの折れ目。gvar を読む本体と同じ地域・IUP を使う。 */
+export function glyphVariationStops(
+  sfnt: Sfnt, gid: number, contours: readonly number[], original: readonly (readonly [number, number])[],
+): number[] {
+  return (cachedGlyphTuples(sfnt, gid, 1, original.length, contours, original) ?? [])
+    .flatMap(t => [t.peak[0]!, t.start?.[0] ?? 0, t.end?.[0] ?? 0]);
 }
 
 /** 字形 gid の gvar の組をすべて読む（ずれを持たない点は IUP で補う）。gvar がない・字形にずれがなければ null */
@@ -299,6 +315,24 @@ export function advanceDelta(sfnt: Sfnt, gid: number, coords: readonly number[])
   let inner = gid;
   if (mapAt !== 0) [outer, inner] = deltaSetIndex(b, mapAt, gid);
   return itemDelta(b, storeAt, outer, inner, coords);
+}
+
+/**
+ * 1 軸の HVAR の折れ目。選んだグリフが使わない地域も含める（余分な折れ目は結論を変えない）。
+ * 左の余白を別の表で決める書体は、この道では証明しない。
+ */
+export function advanceVariationStops(sfnt: Sfnt): number[] | null {
+  const hvar = sfnt.table("HVAR");
+  if (!hvar) return [];
+  const b = new Bytes(hvar, "HVAR");
+  if (b.u16(0) !== 1 || b.u16(2) !== 0 || b.u32(12) !== 0 || b.u32(16) !== 0) return null;
+  const store = b.u32(4);
+  if (!store || b.u16(store) !== 1) return null;
+  const regions = store + b.u32(store + 2);
+  if (b.u16(regions) !== 1) return null;
+  const n = b.u16(regions + 2);
+  if (n > 256) return null;
+  return Array.from({ length: n * 3 }, (_, i) => f2dot14(b.i16(regions + 4 + i * 2)));
 }
 
 /** DeltaSetIndexMap：字形の番号 → [outer, inner] */

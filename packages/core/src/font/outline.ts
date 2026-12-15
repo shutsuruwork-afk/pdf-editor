@@ -8,7 +8,7 @@
 import { FontFormatError } from "./binary";
 import type { Cff } from "./cff";
 import type { Sfnt } from "./sfnt";
-import { trueTypeOutline } from "./truetype-write";
+import { trueTypeOutline, type FixedTrueTypeGlyph, type Point } from "./truetype-write";
 import { runType2, type PathSegment } from "./type2";
 import { advanceDelta, glyphDeltas, normalizeLocation } from "./variation";
 
@@ -224,6 +224,16 @@ function trueTypeGlyphPoints(sfnt: Sfnt, gid: number, depth: number, coords: rea
       phantom = d.slice(points.length);
     }
   }
+  return { path: pathFromStoredPoints(contours), phantom };
+}
+
+/** 固定した TrueType の格納点から、表示に使う中点と左余白を得る。 */
+export function fixedTrueTypeOutline(g: FixedTrueTypeGlyph): GlyphOutline {
+  return { path: shiftPath(pathFromStoredPoints(g.outline.contours), g.lsb - g.outline.bbox[0]!),
+    advance: g.advance, em: g.unitsPerEm, clockwise: true };
+}
+
+function pathFromStoredPoints(contours: readonly (readonly Point[])[]): OutlineSegment[] {
   const out: OutlineSegment[] = [];
   for (const contour of contours) {
     const n = contour.length;
@@ -247,7 +257,7 @@ function trueTypeGlyphPoints(sfnt: Sfnt, gid: number, depth: number, coords: rea
     // 始まりに戻る曲線（線なら、輪郭は閉じているので書かない）
     if (control) out.push({ op: "quad", x1: control[0], y1: control[1], x: first[0], y: first[1] });
   }
-  return { path: out, phantom };
+  return out;
 }
 
 /** 2次を3次に（同じ曲線） */

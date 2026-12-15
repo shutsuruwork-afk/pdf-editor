@@ -27,6 +27,10 @@ export type GlyphToAdd = (
       /** 形式によらない字形（CFF など、ほかの形式のフォントから）：2次の曲線に近づけ、単位を合わせて書く */
       readonly outline: GlyphOutline;
     }
+  | {
+      /** 原本と観測から一通りに定まった格納点。そのまま書き、中点を整数にし直さない。 */
+      readonly instance: FixedTrueTypeGlyph;
+    }
 ) & {
   /** post に書くグリフ名（post が名前を持つ形式のとき）。なければ書かない */
   readonly name?: string;
@@ -66,6 +70,13 @@ export type Outline =
   | { readonly kind: "empty" }
   | { readonly kind: "simple"; readonly contours: readonly (readonly Point[])[]; readonly bbox: readonly number[]; readonly overlap: boolean }
   | { readonly kind: "composite"; readonly components: readonly Component[]; readonly bbox: readonly number[] };
+
+export interface FixedTrueTypeGlyph {
+  readonly outline: Extract<Outline, { kind: "simple" }>;
+  readonly advance: number;
+  readonly lsb: number;
+  readonly unitsPerEm: number;
+}
 
 // 合成グリフの印（§ glyf）
 const ARG_1_AND_2_ARE_WORDS = 0x0001;
@@ -323,7 +334,7 @@ export function appendTrueTypeGlyphs(data: Uint8Array, glyphs: readonly GlyphToA
   // 書き足す字形（部品を含む）を、取り寄せ元ごとに番号を振る。部品は、それを使う字形より前に。
   // 形式によらない字形（source が null）は、足す先の単位の輪郭にして（scale 1）、送り幅も足す先の単位で持つ
   const unitsPerEm = target.unitsPerEm;
-  const added: { source: Sfnt | null; gid: number; outline: Outline; advance?: number }[] = [];
+  const added: { source: Sfnt | null; gid: number; outline: Outline; advance?: number; lsb?: number }[] = [];
   const newGid = new Map<Sfnt, Map<number, number>>();
   const add = (source: Sfnt, gid: number, depth: number): number => {
     const known = newGid.get(source)?.get(gid);
@@ -338,7 +349,13 @@ export function appendTrueTypeGlyphs(data: Uint8Array, glyphs: readonly GlyphToA
   };
   const gids = glyphs.map((g) => {
     if ("source" in g) return add(g.source, g.gid, 0);
-    added.push({ source: null, gid: -1, ...foreignOutline(g.outline, unitsPerEm) });
+    if ("instance" in g) {
+      const { outline, advance, lsb, unitsPerEm: sourceEm } = g.instance;
+      if (sourceEm !== unitsPerEm || !Number.isInteger(advance) || advance < 0 || advance > 0xffff || !fits16(lsb)) {
+        throw new FontFormatError("TrueType: invalid metrics in fixed variable glyph");
+      }
+      added.push({ source: null, gid: -1, outline, advance, lsb });
+    } else added.push({ source: null, gid: -1, ...foreignOutline(g.outline, unitsPerEm) });
     return n + added.length - 1;
   });
   const total = n + added.length;
@@ -347,7 +364,7 @@ export function appendTrueTypeGlyphs(data: Uint8Array, glyphs: readonly GlyphToA
   const written = added.map((a) => {
     if (!a.source) {
       const out = writeOutline(a.outline, 1, () => 0);
-      return { ...out, advance: a.advance!, lsb: out.bbox ? out.bbox[0]! : 0 };
+      return { ...out, advance: a.advance!, lsb: a.lsb ?? (out.bbox ? out.bbox[0]! : 0) };
     }
     const scale = unitsPerEm / a.source.unitsPerEm;
     const map = newGid.get(a.source)!;

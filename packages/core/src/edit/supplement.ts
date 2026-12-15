@@ -23,10 +23,10 @@ import { FontLoader, simpleTrueTypeInput, type FontGlyph, type PdfFont } from ".
 import { glyphNameOf } from "../font/glyphs";
 import { parseCMap } from "../font/cmap";
 import { parseSfnt, type Sfnt } from "../font/sfnt";
-import { appendTrueTypeGlyphs, type GlyphToAdd } from "../font/truetype-write";
+import { appendTrueTypeGlyphs, type GlyphToAdd, type FixedTrueTypeGlyph } from "../font/truetype-write";
 import { appendCffGlyphs, type CffGlyphToAdd } from "../font/cff-write";
 import { appendOpenTypeGlyphs } from "../font/opentype-write";
-import { cffGlyphOutline, trueTypeGlyphOutline, type GlyphOutline } from "../font/outline";
+import { cffGlyphOutline, fixedTrueTypeOutline, trueTypeGlyphOutline, type GlyphOutline } from "../font/outline";
 import { parseType1, type Type1Program } from "../font/type1";
 import { namedOpenTypeGlyphs, macRomanCode, pdfiumCmap, pdfiumGlyphs, pdfjsCmap, pdfjsGlyphs, popplerCmap, popplerGlyphs, type SimpleTrueType } from "../font/viewers";
 import { type1GlyphOutline } from "../font/type1-charstring";
@@ -50,6 +50,7 @@ export type SourceGlyph =
   | { readonly format: "CFF"; readonly cff: Cff; readonly gid: number; readonly own?: boolean }
   /** Type 1：gid は CharStrings の並びでの番号、name はグリフ名 */
   | { readonly format: "Type1"; readonly program: Type1Program; readonly gid: number; readonly name: string; readonly own?: boolean }
+  | { readonly format: "TrueTypeInstance"; readonly instance: FixedTrueTypeGlyph; readonly own?: undefined }
   | { readonly format: "outline"; readonly outline: GlyphOutline; readonly own?: undefined };
 // own：字形は足す先のフォント自身のプログラムにある（ほかのフォントの辞書と共有しているプログラム）。字形は書き足さず、
 // コード・字幅・Unicode だけを足す
@@ -397,6 +398,8 @@ export function glyphOutline(g: SourceGlyph): GlyphOutline {
   switch (g.format) {
     case "TrueType":
       return trueTypeGlyphOutline(g.sfnt, g.gid);
+    case "TrueTypeInstance":
+      return fixedTrueTypeOutline(g.instance);
     case "CFF":
       return cffGlyphOutline(g.cff, g.gid);
     case "Type1":
@@ -456,7 +459,9 @@ function appendGlyphs(prog: Program, additions: readonly { readonly glyph: Sourc
     }
     if (prog.kind === "TrueType") {
       const glyphs: GlyphToAdd[] = additions.map((a) => ({
-        ...(a.glyph.format === "TrueType" ? { source: a.glyph.sfnt, gid: a.glyph.gid } : { outline: glyphOutline(a.glyph) }),
+        ...(a.glyph.format === "TrueType" ? { source: a.glyph.sfnt, gid: a.glyph.gid }
+          : a.glyph.format === "TrueTypeInstance" ? { instance: a.glyph.instance }
+          : { outline: glyphOutline(a.glyph) }),
         name: a.name,
         ...(a.codes ? { codes: a.codes } : {}),
       }));

@@ -23,19 +23,21 @@
 // （findSimilar。font/similar.ts）。
 
 import type { PdfDocument } from "../document";
+import { sha256 } from "../crypto";
 import { PdfError } from "../errors";
 import { parseCff, type Cff } from "../font/cff";
 import { accentsOf, composeAccented, letterParts } from "../font/compose";
 import type { FontGlyph, FontLoader, PdfFont } from "../font/font";
 import { glyphNameOf } from "../font/glyphs";
-import { programPermission } from "../font/license";
-import { cffGlyphOutline, outlineDistance, trueTypeGlyphOutline, type GlyphOutline } from "../font/outline";
+import { forbidsEditing, programPermission } from "../font/license";
+import { cffGlyphOutline, leftSideBearing, outlineDistance, trueTypeGlyphOutline, type GlyphOutline } from "../font/outline";
 import { cffPresence, glyfPresence, type1Presence } from "../font/presence";
 import type { Type1Program } from "../font/type1";
 import { type1GlyphOutline } from "../font/type1-charstring";
 import { SIMILAR_CANDIDATES, isIdeograph, isKanaSample, isSampleCharacter, matchSimilar, similarScript, rankSimilar, similarGlyph, similarSamples, similarSignature, type SimilarFont, type SimilarMatch, type SimilarSamples, type SimilarScript, type SimilarSignature } from "../font/similar";
 import { parseSfnt, sfntFontCount, sfntNames, type Sfnt } from "../font/sfnt";
-import { trueTypeOutline } from "../font/truetype-write";
+import { glyphData, trueTypeOutline, type FixedTrueTypeGlyph } from "../font/truetype-write";
+import { fitOriginalVariable, type OriginalVariableFit } from "../font/variable-original";
 import { runType2 } from "../font/type2";
 import { PdfDict, PdfName, PdfRef, type PdfObject } from "../objects";
 import type { FontEncoders } from "./encode";
@@ -46,7 +48,7 @@ import { glyphOutline, type SourceGlyph } from "./supplement";
  * パソコンに入っている同じ書体・同梱の似た書体）。似た書体なら、その名前と、手本の字との形の違い（em）
  */
 export type GlyphSource = SourceGlyph & {
-  readonly kind: "document" | "installed" | "composed" | "similar";
+  readonly kind: "document" | "installed" | "original" | "composed" | "similar";
   readonly typeface?: string;
   readonly difference?: number;
   /** 似た書体から取ったのはアクセントだけ（字は元の書体のもの） */
@@ -62,6 +64,7 @@ export type SimilarMemory = Map<string, { readonly samples: SimilarSamples | nul
 export interface SourcesMemory {
   readonly similar: SimilarMemory;
   fonts: PdfRef[] | null;
+  readonly originals: Map<string, OriginalSource>;
 }
 
 /** 形式の違う書体どうしの、形の違い・送り幅の違いの許容（1 em あたり） */
@@ -92,6 +95,19 @@ interface External {
   /** 名前（PostScript・ファミリー・書体の名前を、英数字だけの小文字にしたもの） */
   readonly names: ReadonlySet<string>;
 }
+
+/** 出所を確認して明示された原本。元の埋め込みと、その後に字を足した版にだけ使える。 */
+interface OriginalSource {
+  readonly master: Sfnt;
+  readonly initial: Sfnt;
+  readonly name: string;
+  readonly originalGlyf: Uint8Array;
+  readonly fit: OriginalVariableFit;
+  readonly checked: WeakMap<Sfnt, boolean>;
+  readonly glyphs: Map<number, FixedTrueTypeGlyph | null>;
+}
+
+const fontKey = (ref: PdfRef) => `${ref.num} ${ref.gen}`;
 
 /** 外から渡された TrueType のフォントの、版の印（head の版・作った日時・直した日時と unitsPerEm） */
 const fingerprint = (s: Sfnt): string | null => {
@@ -156,7 +172,7 @@ export class GlyphSources {
     private readonly doc: PdfDocument,
     private readonly loader: FontLoader,
     private readonly encoders: FontEncoders,
-    memory: SourcesMemory = { similar: new Map(), fonts: null },
+    memory: SourcesMemory = { similar: new Map(), fonts: null, originals: new Map() },
   ) {
     this.memory = memory;
     this.matches = memory.similar;
@@ -201,6 +217,81 @@ export class GlyphSources {
       }
     }
     return added;
+  }
+
+  /** 正規の原本を明示する入口。照合値の出所を、PDF の名前やメタデータではなく呼び出し側が確かめる。 */
+  addOriginalFont(fontRef: PdfRef, data: Uint8Array, trustedDigest: Uint8Array, trustedWeight?: number): boolean {
+    if (trustedDigest.length !== 32 || data.length > 16 * 1024 * 1024) return false;
+    const bytes = data.slice();
+    if (!sha256(bytes).every((x, i) => x === trustedDigest[i])) return false;
+    try {
+      if (sfntFontCount(bytes) !== 1 || this.dictionaryOf(fontRef).program === null) return false;
+      const font = this.loader.load(fontRef);
+      const target = this.faceOf(font);
+      if (!target || target.format !== "TrueType" || font.vertical || forbidsEditing(font.permission) || font.permission?.noSubsetting ||
+          font.permission?.bitmapOnly || target.sfnt!.numGlyphs > 4096 || !target.sfnt!.numGlyphs) return false;
+      const original = target.sfnt!;
+      const master = parseSfnt(bytes);
+      const permission = programPermission({ format: "TrueType", sfnt: master, cff: null });
+      if (forbidsEditing(permission) || permission?.noSubsetting || permission?.bitmapOnly) return false;
+      const checkedPairs = new Map<number, number>();
+      let examined = 0;
+      for (const ch of this.encoders.of(font).characters()) {
+        if (++examined > 1024) return false;
+        const targetGid = target.glyph(ch);
+        if (targetGid <= 0) continue;
+        const scalar = ch.codePointAt(0);
+        if (scalar === undefined || ch.length !== (scalar > 0xffff ? 2 : 1)) continue;
+        const originalGid = unicodeGlyph(master, ch);
+        if (!originalGid) return false;
+        const from = trueTypeOutline(master, originalGid), seen = trueTypeOutline(original, targetGid);
+        if (seen.kind === "composite" && from.kind === "composite") continue;
+        if (seen.kind !== "simple" || from.kind !== "simple") return false;
+        const found = checkedPairs.get(targetGid);
+        if (found !== undefined && found !== originalGid) return false;
+        checkedPairs.set(targetGid, originalGid);
+        if (checkedPairs.size > 64) return false;
+      }
+      const fit = fitOriginalVariable(master, original, [...checkedPairs].map(([t, s]) => [s, t]), trustedWeight);
+      const glyf = original.table("glyf");
+      if (!fit || !glyf) return false;
+      const last = glyphData(original, original.numGlyphs - 1);
+      const originalGlyf = glyf.subarray(0, last.byteOffset + last.length - glyf.byteOffset);
+      this.memory.originals.set(fontKey(fontRef), { master, initial: original, originalGlyf,
+        name: font.name, fit, checked: new WeakMap([[original, true]]), glyphs: new Map() });
+      return true;
+    } catch (e) {
+      if (!(e instanceof PdfError)) throw e;
+      return false;
+    }
+  }
+
+  /** 明示した原本の使用をやめる（既に編集して書かれた字には触らない）。 */
+  removeOriginalFont(fontRef: PdfRef): boolean {
+    return this.memory.originals.delete(fontKey(fontRef));
+  }
+
+  private fromOriginal(source: OriginalSource, font: PdfFont, face: Face, ch: string): GlyphSource | null {
+    if (font.name !== source.name || face.format !== "TrueType" || font.vertical) return null;
+    const now = face.sfnt!;
+    let checked = source.checked.get(now);
+    if (checked === undefined) {
+      const glyf = now.table("glyf"), before = source.initial;
+      checked = now.unitsPerEm === before.unitsPerEm && now.numGlyphs >= before.numGlyphs && !!glyf &&
+        glyf.length >= source.originalGlyf.length && source.originalGlyf.every((x, i) => x === glyf[i]);
+      for (let gid = 0; checked && gid < before.numGlyphs; gid++) {
+        const a = glyphData(now, gid), b = glyphData(before, gid);
+        if (a.length !== b.length || a.byteOffset - glyf!.byteOffset !== b.byteOffset - source.originalGlyf.byteOffset ||
+            now.advance(gid) !== before.advance(gid) || leftSideBearing(now, gid) !== leftSideBearing(before, gid)) checked = false;
+      }
+      source.checked.set(now, checked);
+    }
+    if (!checked) return null;
+    const gid = unicodeGlyph(source.master, ch);
+    if (!gid) return null;
+    if (!source.glyphs.has(gid)) source.glyphs.set(gid, source.fit.glyph(gid));
+    const instance = source.glyphs.get(gid);
+    return instance ? { format: "TrueTypeInstance", instance, kind: "original" } : null;
   }
 
   /** フォント fontRef（の書体）の字 ch の字形を、同じ書体の別の埋め込み・外のフォントから探す。なければ null */
@@ -250,7 +341,18 @@ export class GlyphSources {
     }
     // 外のフォント：TrueType どうしは版の印が同じもの、CFF どうしは名前か版の手がかりが同じもの、形式が違えば名前が同じもの
     const key = nameKey(family);
+    const original = this.memory.originals.get(fontKey(fontRef));
+    if (original) {
+      try {
+        const found = this.fromOriginal(original, target, face, ch);
+        if (found) return found;
+      } catch (e) {
+        if (!(e instanceof PdfError)) throw e;
+      }
+    }
     for (const e of this.externals) {
+      // 原本の軸が決まらない字を、同じ欄に対して可変書体の既定値で同一と見なさない。
+      if (original && e.face.sfnt?.table("fvar")) continue;
       const gid = e.face.glyph(ch);
       if (gid <= 0) continue;
       const tt = face.format === "TrueType" && e.face.format === "TrueType";

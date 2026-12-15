@@ -722,6 +722,19 @@ export class DocumentEditor {
   }
 
   /**
+   * 指定した書体に、由来を確認した可変 TrueType 原本を紐付ける。照合値は原本を確認した側から渡す。
+   * 書体名・未確認の PDF のメタデータを原本の根拠にしない。元の太さも確認できるときだけ trustedWeight を添える。
+   * 登録はこの編集セッションの中だけ。
+   */
+  addOriginalFontSource(font: PdfRef, bytes: Uint8Array, trustedSha256: Uint8Array, trustedWeight?: number): boolean {
+    return this.sources.addOriginalFont(font, bytes, trustedSha256, trustedWeight);
+  }
+
+  removeOriginalFontSource(font: PdfRef): boolean {
+    return this.sources.removeOriginalFont(font);
+  }
+
+  /**
    * 手が空いたときの下ごしらえ：まだ読んでいないページを1つ読み、使っているコードを覚える。書体にない字の1字目で、
    * 字形を足すフォントの使っているコードを知るのに、すべてのページを読むのを待たせない（166 ページの文書で 0.8 秒）。
    * 読んだら true。読むページがもうない（読めないページに当たったときも）なら false。結果は codesInUse と同じ
