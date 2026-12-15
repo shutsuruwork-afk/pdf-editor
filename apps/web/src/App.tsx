@@ -104,8 +104,17 @@ export function App() {
       return;
     }
     const prev = request.current;
-    const picked = await pickFile();
-    if (picked && request.current===prev) await load(picked.file, picked.handle);
+    try {
+      const picked = await pickFile();
+      if (picked && request.current===prev) await load(picked.file, picked.handle);
+    } catch (error) {
+      if (request.current!==prev) return;
+      if (error instanceof DOMException && (error.name === "SecurityError" || error.name === "NotAllowedError")) {
+        input.current?.click();
+        return;
+      }
+      window.alert("ファイルを読めませんでした。もう一度選んでください。");
+    }
   }
 
   function onChange(e: React.ChangeEvent<HTMLInputElement>) {
