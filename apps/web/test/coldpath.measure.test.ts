@@ -5,7 +5,7 @@
 // worktree など）と交互に回す（同時に回すと、CPU を奪い合って数字が壊れる）：
 //   COLD_MEASURE=1 npx vitest run test/coldpath.measure.test.ts
 // 環境変数：COLD_FILES（pdf.js のコーパスのファイル名、カンマ区切り）・COLD_PAUSES（開いてから手を動かすまでの ms）・
-// COLD_LACK（3字打ったあとに続けて打つ、書体にない字。見えるまでを測る）・COLD_GAP（押してから打ち始めるまでの ms）・COLD_ROUNDS（回数。中央値を出す）・COLD_CHOOSE（画面が出てからファイルを選ぶまでの ms）・COLD_TRACE（計測の印を出す）
+// COLD_NET（配信元までの通信を遅くする：往復の ms と、Mbps。例 "40,10"。GitHub Pages から読むときを模す）・COLD_LACK（3字打ったあとに続けて打つ、書体にない字。見えるまでを測る）・COLD_GAP（押してから打ち始めるまでの ms）・COLD_ROUNDS（回数。中央値を出す）・COLD_CHOOSE（画面が出てからファイルを選ぶまでの ms）・COLD_TRACE（計測の印を出す）
 import { appendFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, it } from "vitest";
@@ -47,10 +47,9 @@ const until = (page: Page, selector: string, timeout = 60_000) => painted(page, 
 let sentAt = 0;
 const stamp = () => (sentAt = Date.now());
 /** COLD_TRACE があれば、since（画面の時計）からの印を出す */
-async function trace(page: Page, label: string, since: number, only?: string[]) {
+async function trace(page: Page, label: string, since: number) {
   if (!process.env.COLD_TRACE) return;
-  const all: [string, number, number][] = await page.evaluate((t) => performance.getEntriesByType("measure").map((m) => [m.name, m.startTime + performance.timeOrigin - t, m.duration] as [string, number, number]).filter(([, s, d]) => s + d >= 0), since);
-  const list = only ? all.filter(([n]) => only.includes(n)) : all.filter(([n]) => n !== "prepare-similar" && n !== "prepare");
+  const list: [string, number, number][] = await page.evaluate((t) => performance.getEntriesByType("measure").map((m) => [m.name, m.startTime + performance.timeOrigin - t, m.duration] as [string, number, number]).filter(([, s, d]) => s + d >= 0), since);
   process.stderr.write(`${label}: ${list.map(([n, s, d]) => `${n}@${Math.round(s)}+${Math.round(d)}`).join(" ")}\n`);
 }
 const revision = (page: Page) => page.evaluate(() => Number(document.querySelector("main")!.getAttribute("data-revision")));
@@ -123,6 +122,8 @@ const PAUSES = (process.env.COLD_PAUSES ?? "0,1500").split(",").map(Number);
 const ROUNDS = Number(process.env.COLD_ROUNDS ?? 3);
 /** 押してから打ち始めるまで（ms）：速く打つ人でも 0.2 秒ほどはかかる */
 const GAP = Number(process.env.COLD_GAP ?? 200);
+/** 配信元までの通信の遅さ（往復 ms・Mbps）。なければ遅くしない */
+const NET = process.env.COLD_NET ? process.env.COLD_NET.split(",").map(Number) : null;
 /** 続けて打つ、書体にない字（似た書体で補う） */
 const LACK = [...(process.env.COLD_LACK ?? "")];
 
@@ -139,6 +140,10 @@ describe.runIf(!!process.env.COLD_MEASURE)("cold path", () => {
         for (let round = 0; round < ROUNDS; round++) {
           const s = await openApp(app, { width: 1100, height: 900, init: `addEventListener("change", () => { window.__changed = performance.timeOrigin + performance.now(); }, true);` });
           const page = s.page;
+          if (NET) {
+            const cdp = await s.context.newCDPSession(page);
+            await cdp.send("Network.emulateNetworkConditions", { offline: false, latency: NET[0]!, downloadThroughput: (NET[1]! * 1e6) / 8, uploadThroughput: (NET[1]! * 1e6) / 8 });
+          }
           // ファイルを選ぶあいだ（人は、画面が出てからファイルを選ぶまでに少なくとも1秒はかかる）
           await page.waitForTimeout(Number(process.env.COLD_CHOOSE ?? 1000));
           const p1 = until(page, `[data-page="1"][data-state="rendered"]`);
@@ -190,8 +195,6 @@ describe.runIf(!!process.env.COLD_MEASURE)("cold path", () => {
             r.push((await until(page, `main[data-revision="${before + 1}"]`)) - sentAt);
           } else r.push(NaN);
           r.push(...LACK.map((_, i) => lack[i] ?? NaN));
-          // 手が空いたときの下ごしらえ（いつ、どれだけ流れを使ったか）
-          await trace(page, "background (prepare-similar, prepare)", start, ["prepare-similar", "prepare"]);
           runs.push(r);
           await s.context.close();
         }

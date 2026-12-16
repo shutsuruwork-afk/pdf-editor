@@ -875,6 +875,27 @@ export class EditSession {
     return added;
   }
 
+  /** 先読みで読みに行った似た書体（読めなくても、2度は読みに行かない）と、先読みを確かめたキャレットの行 */
+  private readonly readingAhead = new Set<string>();
+  private aheadAt = "";
+
+  /**
+   * キャレットの行の書体に似た書体の候補（同梱の書体の土台）を、先に読んでおく（DocumentEditor.similarWantedAt）。書体に
+   * ない字の1字目で、候補を読みに行く（数百 KB）のを待たせない。読み込みは待たずに返る（流れを止めない）。似た書体で
+   * 補わないときは読まない。文書は変えない
+   */
+  readAhead(): void {
+    const sel = this.snapshot.selection;
+    if (!this.similar || !sel) return;
+    const at = `${sel.page} ${sel.focus.line}`;
+    if (at === this.aheadAt) return;
+    this.aheadAt = at;
+    const ids = this.editor.similarWantedAt(sel.page, sel.focus.line).filter((id) => !this.loaded.has(id) && !this.readingAhead.has(id));
+    if (ids.length === 0) return;
+    for (const id of ids) this.readingAhead.add(id);
+    this.loadSimilar(ids).catch(() => {});
+  }
+
   /** 同梱の似た書体を読み、編集器に渡す（src/edit/similar-fonts.json の id。配信先の fonts/ 以下）。どれか読めれば true */
   private async loadSimilar(ids: readonly string[]): Promise<boolean> {
     // 書体は土台と部分に分けて配ってある（vite.config.ts）：id は土台、"<id>#<番号>" はその書体の部分（core が頼む）
@@ -890,6 +911,11 @@ export class EditSession {
         const res = await fetch(`${import.meta.env.BASE_URL}fonts/${where.dir}/${part === null ? "base" : part}.ttf`);
         if (!res.ok) return;
         const data = new Uint8Array(await res.arrayBuffer());
+        // 読んでいるあいだに、ほかの読み込み（先読みと、打った字の取り寄せ）が先に渡した
+        if (this.loaded.has(key)) {
+          ok = true;
+          return;
+        }
         if (part === null ? this.editor.addSimilarFont(id, entry.name, data, where.parts) : this.editor.addSimilarPart(id, part, data)) {
           this.loaded.add(key);
           ok = true;

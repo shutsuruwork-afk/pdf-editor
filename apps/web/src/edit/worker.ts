@@ -173,6 +173,8 @@ function publish(): void {
   const display = displayOf(snapshot.revision);
   post({ type: "snapshot", snapshot, views: out, stale, seq, display }, display ? [display.buffer] : []);
   post({ type: "palette", seq, palette: paletteOf(snapshot) });
+  // キャレットの行の書体に似た書体を、先に読んでおく（答えを送ってから。読み込みは待たない）
+  session!.readAhead();
 }
 
 // パソコンのフォント（Local Font Access）は画面の流れにしかない：画面に問い合わせる形を、ここの queryLocalFonts に置く
