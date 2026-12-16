@@ -431,14 +431,18 @@ export class SessionClient {
     return { ...at, locked: p.lines[at.line]!.locked };
   }
 
-  /** 押した。このページの行にキャレット（選択）が置かれるか（写しで答える。置くのは worker）を返す */
+  /**
+   * 押した。続くなぞりも受けるかを返す。前の操作が済み、今の写しだけが未着なら、なぞる操作まで worker に渡す。
+   * キャレットを置くのは worker：空白や編集不可の行を押したら選択を作らず、続けてなぞっても何も選ばない。
+   */
   press(page: number, point: Vector, reach: number, mode: "caret" | "extend" | "word" | "paragraph"): boolean {
+    const p = this.current(page);
+    const awaitingView = this.done >= this.unpredicted && p === undefined;
     const at = this.hit(page, point, reach);
-    this.call({ method: "press", args: [page, point, reach, mode] }, () => {
-      const p = this.current(page);
-      return p === undefined ? undefined : navPress(p, page, point, reach, mode, this.snapshot.selection);
-    });
-    return !!at && !at.locked;
+    this.call({ method: "press", args: [page, point, reach, mode] }, () =>
+      p === undefined ? undefined : navPress(p, page, point, reach, mode, this.snapshot.selection),
+    );
+    return (awaitingView && (mode === "caret" || mode === "extend")) || (!!at && !at.locked);
   }
 
   drag(page: number, point: Vector): void {
