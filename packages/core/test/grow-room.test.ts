@@ -75,4 +75,24 @@ describe("a line that grows past what it covered", () => {
     expect(refused).toBe("room");
     expect(typed.page(0).lines.map(lineText)).toContain("Phase 2");
   });
+
+  it("does not refuse to put a word back on the ground it stood on, after typing moved it away", () => {
+    // 語ごとに色の面を敷いた1行（監査役の pdf-editor#50：issue11651）。語を足すと「world」が次の行へ送られ、消して
+    // 戻すと元の面の上へ戻る：元から段落の場所だった面なので、断らない（まとめて入れても通る）
+    const content = "1 0 0 rg 0 270 46.4 30 re f 0 0 1 rg 46.4 270 50.1 30 re f 0 g BT /F1 15 Tf 5 279.18 Td (Hello world) Tj ET";
+    const editor = open(content);
+    const text = " Hello world";
+    let at = { line: 0, index: 5 };
+    for (const ch of text) {
+      const r = editor.page(0).edit(at, at, ch);
+      expect(r.refused).toBeUndefined();
+      at = r.position ?? at;
+    }
+    for (let k = 0; k < text.length; k++) {
+      const r = editor.page(0).erase(at, -1);
+      expect(r.refused).toBeUndefined();
+      at = r.position ?? at;
+    }
+    expect(editor.page(0).lines.map(lineText)).toEqual(["Hello world"]);
+  });
 });
