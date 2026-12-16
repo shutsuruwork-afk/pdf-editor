@@ -59,7 +59,16 @@ export interface ForbiddingFont {
  * 文書を開いたときに知らせるのに使う
  */
 export function forbiddingFont(doc: PdfDocument): ForbiddingFont | null {
+  return inspectFonts(doc).license;
+}
+
+/** 編集器の初期化。利用条件の検査自体は毎回、新しい読み手で行う。 */
+export function inspectFonts(doc: PdfDocument) {
   const programs = new FontProgramCache(doc);
+  return { license: scan(doc, programs), programs };
+}
+
+function scan(doc: PdfDocument, programs: FontProgramCache): ForbiddingFont | null {
   const seen = new Set<PdfDict>();
   const check = (descriptor: PdfDict): ForbiddingFont | null => {
     if (seen.has(descriptor)) return null;
