@@ -105,6 +105,10 @@ export class FontLoader {
     this.programs = new FontProgramCache(doc);
   }
 
+  reuseInspection(source: FontProgramCache): void {
+    this.programs.reuseInspection(source);
+  }
+
   load(font: PdfObject): PdfFont {
     const key = font instanceof PdfRef ? `${font.num} ${font.gen}` : null;
     const cached = key ? this.byRef.get(key) : undefined;

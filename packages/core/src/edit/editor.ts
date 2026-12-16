@@ -17,7 +17,7 @@ import type { ChangeMark, PageEntry, PdfDocument } from "../document";
 import { PdfError } from "../errors";
 import { deflate } from "../filters";
 import { isFallbackFont } from "../font/font";
-import { forbidsEditing, forbiddingFont, type ForbiddingFont } from "../font/license";
+import { forbidsEditing, inspectFonts, type ForbiddingFont } from "../font/license";
 import { parseSfnt } from "../font/sfnt";
 import { SimilarFont, similarFontFrom, similarScript, type SimilarFit, type SimilarScript, type SimilarSignature } from "../font/similar";
 import { PdfDict, PdfName, PdfRef, PdfStream, type PdfObject } from "../objects";
@@ -483,8 +483,10 @@ export class DocumentEditor {
 
   constructor(readonly doc: PdfDocument) {
     this.mark = doc.changeMark();
-    this.license = forbiddingFont(doc);
+    const checked = inspectFonts(doc);
+    this.license = checked.license;
     this.extractor = editingReader(new TextExtractor(doc));
+    this.extractor.fonts.reuseInspection(checked.programs);
     this.sources = new GlyphSources(doc, this.extractor.fonts, this.encoders);
     this.pages = doc.getPages();
   }

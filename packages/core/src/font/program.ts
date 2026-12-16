@@ -16,9 +16,32 @@ export type FontProgram =
   | { readonly format: "CFF"; readonly cff: Cff }
   | { readonly format: "TrueType" | "OpenType"; readonly sfnt: Sfnt; readonly cff: Cff | null };
 
+interface ReadProgram {
+  key: string;
+  stream: unknown;
+  program: FontProgram | null;
+  problems: string[];
+}
+
 /** 文書の中でプログラムを使い回す（同じストリームを指すフォントが多い） */
 export class FontProgramCache {
-  private readonly byRef = new Map<string, { program: FontProgram | null; problems: string[] }>();
+  private readonly byRef = new Map<string, ReadProgram>();
+  private inspected?: Map<string, WeakRef<ReadProgram>>;
+
+  /** 同じ初版の利用条件を検査した読み手から、すでに読んだ書体だけ引き継ぐ。
+   * 使わないページの巨大な書体をこのために持ち続けない。回収されたら普通に読む。 */
+  reuseInspection(source: FontProgramCache): void {
+    if (this.doc !== source.doc || !this.pristine() || typeof WeakRef === "undefined") return;
+    const checked = new Map<string, WeakRef<ReadProgram>>();
+    for (const [ref, read] of source.byRef) {
+      if (read.program && read.stream instanceof PdfStream) checked.set(ref, new WeakRef(read));
+    }
+    this.inspected = checked;
+  }
+
+  private pristine(): boolean {
+    return !this.doc.hasChanges && !this.doc.recovered && !this.doc.isEncrypted;
+  }
 
   constructor(private readonly doc: PdfDocument) {}
 
@@ -29,9 +52,15 @@ export class FontProgramCache {
       const ref = descriptor.get(key);
       if (ref === undefined) continue;
       const cacheKey = ref instanceof PdfRef ? `${ref.num} ${ref.gen}` : null;
-      const cached = cacheKey ? this.byRef.get(cacheKey) : undefined;
-      const result = cached ?? readProgram(this.doc, key, this.doc.resolve(ref));
-      if (cacheKey && !cached) this.byRef.set(cacheKey, result);
+      let result = cacheKey ? this.byRef.get(cacheKey) : undefined;
+      if (!result) {
+        const stream = this.doc.resolve(ref);
+        const prior = cacheKey ? this.inspected?.get(cacheKey)?.deref() : undefined;
+        // 宣言の鍵が違うと警告も違う。同じ番号でも実体を取り替えたら読み直す。
+        result = prior && prior.key === key && prior.stream === stream && this.pristine()
+          ? prior : { key, stream, ...readProgram(this.doc, key, stream) };
+        if (cacheKey) this.byRef.set(cacheKey, result);
+      }
       problems.push(...result.problems);
       return result.program;
     }
