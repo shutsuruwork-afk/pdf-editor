@@ -310,17 +310,25 @@ function prepareWhenIdle(): void {
  * 溜め、やり直しが済んでから順に行う：先に後の字を入れると、取り寄せた後のやり直しが、版が進んだために捨てられ、
  * 打った字が黙って消える。待っている操作の答え（snapshot・ack）は、やり直しの後に送る
  */
-const calls: Extract<ToWorker, { type: "call" }>[] = [];
+type OrderedAction = Extract<ToWorker, { type: "call" | "findLocation" }>;
+const calls: OrderedAction[] = [];
 
 function runCalls(): void {
   if (!session) {
     // 編集の状態がない（まだ始めていない）：行うものはない。答えだけ返す
-    for (const m of calls.splice(0)) post({ type: "ack", seq: (seq = m.seq) });
+    for (const m of calls.splice(0)) {
+      if (m.type === "call") post({ type: "ack", seq: (seq = m.seq) });
+      else fail(m.id, new Error("まだ編集の準備ができていません。"));
+    }
     return;
   }
   const s = session;
   while (calls.length > 0 && !s.busy) {
     const m = calls.shift()!;
+    if (m.type === "findLocation") {
+      findLocation(m);
+      continue;
+    }
     seq = m.seq;
     published = false;
     if (canChangePaper(m.method)) candidate = null;
@@ -343,6 +351,16 @@ function waitFor(s: EditSession): void {
 
 const reply = (id: number, value: unknown, transfer: Transferable[] = []) => post({ type: "reply", id, value }, transfer);
 const fail = (id: number, e: unknown) => post({ type: "reply", id, value: null, error: e instanceof Error ? e.message : String(e) });
+
+function findLocation(m: Extract<ToWorker, { type: "findLocation" }>): void {
+  try {
+    if (!session || session.getSnapshot().revision !== m.revision) throw Error("文書の版が変わりました。検索し直してください。");
+    const found = locatePaperMatch(session.editor, m.hit, m.query, m.select);
+    if (m.select && found.selection) session.pickMatch(m.hit.page, found.selection.from, found.selection.to);
+    reply(m.id, { boxes: found.boxes, writable: found.writable, selection: m.select && found.selection ?
+      { page: m.hit.page, anchor: found.selection.from, focus: found.selection.to } : undefined });
+  } catch (e) { fail(m.id, e); }
+}
 
 type Armed = { slot:RecoverySlot; secret:RecoverySecret; fingerprint:Uint8Array<ArrayBuffer>; owner:EditSession; timer?:ReturnType<typeof setTimeout> };
 let recovery:Armed|undefined;
@@ -428,19 +446,20 @@ scope.onmessage = (event: MessageEvent<ToWorker>) => {
       })().catch(()=>fail(m.id,new Error("復旧用コピー、元のPDF、または合言葉を確認できません。")));
       return;
     }
-    case "findPaper":
-    case "findLocation": {
+    case "findPaper": {
       try {
-        if(!session||session.getSnapshot().revision!==m.revision)throw Error("文書の版が変わりました。");
-        if(m.type==="findPaper") {
-          reply(m.id,findChunk(session.editor,m.page,m.query,m.limit));
-        } else {
-          const found=locatePaperMatch(session.editor,m.hit,m.query,m.select);
-          if(m.select && found.selection)session.pickMatch(m.hit.page,found.selection.from,found.selection.to);
-          reply(m.id,{boxes:found.boxes,writable:found.writable,selection:m.select&&found.selection?
-            {page:m.hit.page,anchor:found.selection.from,focus:found.selection.to}:undefined});
-        }
-      }catch(e){fail(m.id,e);}
+        if (!session || session.getSnapshot().revision !== m.revision) throw Error("文書の版が変わりました。");
+        reply(m.id, findChunk(session.editor, m.page, m.query, m.limit));
+      } catch (e) { fail(m.id, e); }
+      return;
+    }
+    case "findLocation": {
+      // A highlight does not move the real selection; an explicit selection does.
+      // Resolve its source edition at the same ordered boundary as a paper click.
+      if (m.select) {
+        calls.push(m);
+        runCalls();
+      } else findLocation(m);
       return;
     }
     case "pageMarks": {

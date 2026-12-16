@@ -102,7 +102,7 @@ export function PaperSearch({pageCount,jump,paperAction,ready,worker,revision,wi
       await select(item);
       onLight(null);
       if(!wide)close();
-    }catch(e){inform(e instanceof Error?e.message:"この場所の文字を選べません。");}
+    }catch(e){inform(e instanceof Error?e.message:"この場所の文字を選べません。検索し直してください。");}
     finally{wait(false);}
   }
   function clear(){
