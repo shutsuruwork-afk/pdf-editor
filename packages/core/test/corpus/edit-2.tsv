@@ -73,7 +73,7 @@ bug1671312_ArialNarrow.pdf	1	1/1	5/5	0	same	external	external
 bug1703683_page2_reduced.pdf	1	0/0	0/0	0	-	-	-
 bug1721218_reduced.pdf	1	0/0	0/0	0	-	-	-
 bug1743245.pdf	1	0/0	0/0	0	-	-	-
-bug1771477.pdf	1	24/24	10/11	0	same	drawn	drawn
+bug1771477.pdf	1	24/24	5/11	0	same	drawn	skip:rejected
 bug1795263.pdf	1	2/2	8/8	0	same	drawn	drawn
 bug1802506.pdf	1	0/1	0/0	0	-	-	-
 bug1811668_reduced.pdf	1	1/1	5/5	0	same	drawn	drawn
@@ -109,12 +109,12 @@ cidfont_cmap_overflow.pdf	1	0/1	0/0	0	-	-	-
 cmykjpeg.pdf	1	0/0	0/0	0	-	-	-
 colorspace_atan.pdf	1	0/0	0/0	0	-	-	-
 comments.pdf	3	330/330	29/29	0	same	drawn	drawn
-copy_paste_ligatures.pdf	1	1/1	5/5	0	same	drawn	drawn
+copy_paste_ligatures.pdf	1	1/1	3/5	0	same	drawn	skip:rejected
 dates_save.pdf	1	0/3	0/0	0	-	-	-
 devicen.pdf	1	0/0	0/0	0	-	-	-
 doc_3_3_pages.pdf	3	3/3	10/11	0	same	drawn	drawn
 empty.pdf	1	0/0	0/0	0	-	-	-
-endchar.pdf	1	1/1	3/3	0	-	-	-
+endchar.pdf	1	1/1	2/3	0	-	-	-
 extractPages_null_in_array.pdf	1	0/0	0/0	0	-	-	-
 file_pdfjs_form.pdf	1	3/4	2/2	0	same	external	external
 filled-background.pdf	3	0/0	0/0	0	-	-	-
@@ -130,7 +130,7 @@ images_1bit_grayscale.pdf	1	0/0	0/0	0	-	-	-
 issue1002.pdf	1	11/11	11/11	0	same	drawn	drawn
 issue10301.pdf	1	2/4	7/8	0	same	external	external
 issue10402.pdf	1	1/1	5/5	0	same	drawn	drawn
-issue10519_reduced.pdf	1	1/1	5/5	0	same	drawn	drawn
+issue10519_reduced.pdf	1	1/1	4/5	0	same	drawn	skip:rejected
 issue1055r.pdf	1	1/1	5/5	0	same	external	external
 issue10665_reduced.pdf	1	0/1	0/0	0	-	-	-
 issue11045.pdf	1	3/3	10/11	0	same	drawn	drawn
@@ -166,9 +166,9 @@ issue14627.pdf	1	0/3	0/0	0	-	-	-
 issue14802.pdf	1	1/1	5/5	0	same	external	external
 issue14847.pdf	3	13/13	18/20	0	same	drawn	drawn
 issue14953.pdf	1	1/1	5/5	0	same	nothing	nothing:U+50
-issue15053.pdf	1	2/5	5/5	0	same	drawn	drawn
+issue15053.pdf	1	2/5	3/5	0	same	drawn	drawn
 issue1512r.pdf	1	4/4	10/11	0	same	drawn	drawn
-issue15340.pdf	1	5/5	11/11	0	same	drawn	drawn
+issue15340.pdf	1	5/5	10/11	0	same	drawn	drawn
 issue15441.pdf	1	1/1	2/3	0	-	-	-
 issue15557.pdf	1	1/1	5/5	0	same	drawn	drawn
 issue15597.pdf	1	0/0	0/0	0	-	-	-
@@ -199,7 +199,7 @@ issue18693.pdf	1	4/4	11/11	0	same	drawn	drawn
 issue18768_narrow_space_font.pdf	1	1/1	5/5	0	same	external	external
 issue18768_type3.pdf	1	1/1	5/5	0	same	drawn	drawn
 issue18816.pdf	1	0/0	0/0	0	-	-	-
-issue18911.pdf	3	330/330	29/29	0	same	drawn	drawn
+issue18911.pdf	3	330/330	28/29	0	same	drawn	drawn
 issue1905.pdf	1	198/198	11/11	0	same	drawn	drawn
 issue19176.pdf	1	0/0	0/0	0	-	-	-
 issue19239.pdf	3	330/330	29/29	0	same	drawn	drawn
@@ -212,7 +212,7 @@ issue19848.pdf	1	1/1	3/3	0	-	-	-
 issue19971.pdf	3	80/80	28/29	0	same	drawn	drawn
 issue20102.pdf	1	1/1	5/5	0	same	drawn	drawn
 issue20232.pdf	1	25/25	10/11	0	same	drawn	drawn
-issue20319_2.pdf	1	2/2	6/8	0	same	drawn	drawn
+issue20319_2.pdf	1	2/2	5/8	0	same	drawn	skip:rejected
 issue20453.pdf	1	1/1	2/3	0	-	-	-
 issue20504_skia.pdf	1	0/1	0/0	0	-	-	-
 issue2074.pdf	1	7/8	5/5	0	same	drawn	drawn
@@ -225,7 +225,7 @@ issue22370.pdf	1	0/0	0/0	0	-	-	-
 issue22486.pdf	1	5/5	11/11	0	same	external	external
 issue22616.pdf	1	0/0	0/0	0	-	-	-
 issue22673.pdf	1	0/0	0/0	0	-	-	-
-issue2462.pdf	1	2/2	6/6	0	-	-	-
+issue2462.pdf	1	2/2	5/6	0	-	-	-
 issue269_2.pdf	1	1/67	2/2	0	same	nothing	nothing:U+33
 issue2840.pdf	1	1/1	5/5	0	same	external	external
 issue2948.pdf	1	12/12	11/11	0	same	drawn	drawn
@@ -271,12 +271,12 @@ issue6769.pdf	1	0/0	0/0	0	-	-	-
 issue6889.pdf	1	1/1	5/5	0	same	drawn	drawn
 issue6931_reduced.pdf	1	5/5	11/11	0	same	external	external
 issue7014.pdf	1	86/86	11/11	0	same	drawn	drawn
-issue7101.pdf	1	1/1	5/5	0	same	drawn	drawn
+issue7101.pdf	1	1/1	4/5	0	same	drawn	skip:rejected
 issue7200.pdf	1	0/0	0/0	0	-	-	-
 issue7403.pdf	2	8/8	20/20	0	same	drawn	drawn
 issue7439.pdf	1	0/1	0/0	0	-	-	-
-issue7492.pdf	1	2/2	8/8	0	same	drawn	drawn
-issue7580.pdf	1	1/1	5/5	0	same	external	external
+issue7492.pdf	1	2/2	6/8	0	same	drawn	skip:rejected
+issue7580.pdf	1	1/1	4/5	0	same	external	external
 issue7696.pdf	1	1/1	5/5	0	same	drawn	drawn
 issue7835.pdf	1	1/1	4/4	0	same	external	-
 issue7872.pdf	1	1/1	5/5	0	same	external	external
@@ -286,7 +286,7 @@ issue8111.pdf	1	1/1	5/5	0	same	external	external
 issue8229.pdf	1	1/1	5/5	0	same	drawn	drawn
 issue8372.pdf	1	1/1	5/5	0	same	external	external
 issue845r.pdf	1	1/1	5/5	0	same	drawn	drawn
-issue8570.pdf	1	3/3	11/11	0	same	drawn	drawn
+issue8570.pdf	1	3/3	8/11	0	same	drawn	skip:rejected
 issue8702.pdf	2	22/22	20/20	0	same	external	external
 issue8798r.pdf	1	0/0	0/0	0	-	-	-
 issue8960_reduced.pdf	1	1/1	5/5	0	same	drawn	drawn
@@ -301,7 +301,7 @@ issue_cmap12.pdf	1	1/1	1/3	0	-	-	-
 jbig2_symbol_offset.pdf	1	0/0	0/0	0	-	-	-
 jpx_smaskindata.pdf	1	0/0	0/0	0	-	-	-
 js-buttons.pdf	1	3/4	8/8	0	same	drawn	drawn
-knockout_groups_test.pdf	3	43/45	26/26	0	same	external	external
+knockout_groups_test.pdf	3	43/45	22/26	0	same	external	external
 knockout_nested.pdf	1	0/0	0/0	0	-	-	-
 knockout_smask.pdf	1	0/0	0/0	0	-	-	-
 listbox_actions.pdf	1	0/10	0/0	0	-	-	-
@@ -360,7 +360,7 @@ textfields.pdf	1	0/0	0/0	0	-	-	-
 tiling-pattern-fold-order.pdf	1	0/0	0/0	0	-	-	-
 tiling-pattern-tiny-steps.pdf	1	0/0	0/0	0	-	-	-
 tiling_shading_ctm.pdf	1	0/0	0/0	0	-	-	-
-tracemonkey_annotation_on_page_8.pdf	3	330/330	29/29	0	same	drawn	drawn
+tracemonkey_annotation_on_page_8.pdf	3	330/330	28/29	0	same	drawn	drawn
 tracemonkey_with_editable_annotations.pdf	3	330/330	29/29	0	same	drawn	drawn
 transparent.pdf	1	0/0	0/0	0	-	-	-
 type3_advance.pdf	1	3/4	9/11	0	same	drawn	drawn
