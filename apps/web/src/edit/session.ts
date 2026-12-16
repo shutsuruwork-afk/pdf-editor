@@ -275,6 +275,16 @@ export class EditSession {
   private run: { kind: "type" | "erase"; at: Selection; space: boolean } | null = null;
   /** 字のない所にキャレットがある（snapshot.ghost に描いている）とき、次に打つ字の入れ方 */
   private pending: Pending | null = null;
+  /**
+   * 書体にない字で断られた編集の、字形を取り寄せて、やり直す（か、入れられないと知らせる）まで。その間に次の操作を
+   * 行うと、やり直す前に版が進み、打った字が消える：worker は、その間に届いた操作を、これが済んでから届いた順に行う
+   */
+  private supplying: Promise<void> | null = null;
+
+  /** 字形を取り寄せている途中なら、やり直し（知らせ）までを待つもの */
+  get busy(): Promise<void> | null {
+    return this.supplying;
+  }
 
   constructor(readonly doc: PdfDocument, private readonly display?: (font: PdfFont) => PdfFont) {
     this.editor = new DocumentEditor(doc);
@@ -373,11 +383,12 @@ export class EditSession {
       const names = (result.wantedFonts ?? []).filter((n) => !this.asked.has(n));
       if (names.length > 0 && hasLocalFonts()) {
         for (const n of names) this.asked.add(n);
-        void this.waitForFont(this.addLocalFonts(names)).then(
-          (added) => (added > 0 ? again(false) : this.similar ? again(true) : give()),
-          () => (this.similar ? again(true) : give()),
+        return this.wait(
+          this.addLocalFonts(names).then(
+            (added) => (added > 0 ? again(false) : this.similar ? again(true) : give()),
+            () => (this.similar ? again(true) : give()),
+          ),
         );
-        return;
       }
       // なければ、似た書体から
       if (this.similar && (result.wantedFonts || type3)) return retry(true);
@@ -386,13 +397,22 @@ export class EditSession {
     // 似た書体：候補の書体をまだ読んでいなければ、読んでからもう一度
     const ids = (result.wantedSimilar ?? []).filter((id) => !this.loaded.has(id));
     if (ids.length > 0) {
-      void this.waitForFont(this.loadSimilar(ids)).then(
-        (ok) => (ok ? again(true) : give()),
-        () => give(),
+      return this.wait(
+        this.loadSimilar(ids).then(
+          (ok) => (ok ? again(true) : give()),
+          () => give(),
+        ),
       );
-      return;
     }
     give();
+  }
+
+  /** 取り寄せて、やり直す（知らせる）までを busy にする。やり直しがまた取り寄せ始めたら、そちらを待つ */
+  private wait(work: Promise<void>): void {
+    const done: Promise<void> = work.finally(() => {
+      if (this.supplying === done) this.supplying = null;
+    });
+    this.supplying = done;
   }
 
   /** ページの字と行。読めないページは null */
@@ -863,20 +883,11 @@ export class EditSession {
   }
 
   private readonly written = new WeakSet<InputTrace>();
-  private fontsInFlight = 0;
-  private async waitForFont<T>(request: Promise<T>): Promise<T> {
-    this.fontsInFlight++;
-    try {
-      return await request;
-    } finally {
-      this.fontsInFlight--;
-    }
-  }
 
   /** 保存しても編集中の文書には古い付属情報がある。2回目以降の保存も Undo と同じ履歴から検査する。 */
   prepareSave(password = "") {
     if (this.snapshot.readOnly) throw new Error(this.snapshot.readOnly.message);
-    if (this.fontsInFlight) throw new Error("文字を準備中です。入力を確認してからもう一度保存してください。");
+    if (this.busy) throw new Error("文字を準備中です。入力を確認してからもう一度保存してください。");
     // 本文編集用の履歴は、ページの移動・差し替え・追加を表さない。
     try {
       const pages = this.pageRefs();
