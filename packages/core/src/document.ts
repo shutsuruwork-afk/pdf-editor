@@ -120,6 +120,11 @@ export class PdfDocument {
     return !this.isEncrypted || !this.security || this.security.allows(4);
   }
 
+  /** 内容をコピーしてよいか（§7.6.4.2 表 22 のビット5）。変更やアクセシビリティの許可とは別。 */
+  get mayCopy(): boolean {
+    return !this.needsPassword && !this.securityError && (!this.isEncrypted || this.security?.allows(5) === true);
+  }
+
   get isEncrypted(): boolean {
     return this.trailer.get("Encrypt") !== undefined;
   }

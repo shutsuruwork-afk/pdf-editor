@@ -15,6 +15,8 @@ import type { Snapshot } from "./session";
 /** 予測して映す、1回に入れる字の数の上限（IME で確定した語。長い貼り付けは映さない） */
 const MAX_PREDICTED = 32;
 
+export const COPY_RESTRICTED = "この文書では、作成者により内容のコピーが制限されています。";
+
 export class PageView {
   readonly index: number;
   readonly bounds: readonly [number, number, number, number];
@@ -443,6 +445,7 @@ export class SessionClient {
 
   /** 選んでいる文字列（写しで答える。行の切れ目は文のとおりに、段落の切れ目は改行で） */
   selectedText(): string {
+    if (this.snapshot.copyRestricted) return "";
     const sel = this.snapshot.selection;
     const page = sel ? this.views.get(sel.page)?.view : undefined;
     if (!sel || !page) return "";

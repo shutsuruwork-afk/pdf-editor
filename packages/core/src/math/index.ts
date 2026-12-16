@@ -7,10 +7,10 @@ import { render } from "./rows";
 import { selected } from "./selection";
 export type { MathCaution, MathCopy, MathFailure, MathSelection, MathSpot } from "./model";
 
-/** PDF の利用者権限（§7.6.4.2 表 22 bit 5）。変更・アクセシビリティの許可とは独立。 */
+/** コピーする権限の判定は、本文のコピーと同じ。 */
 export function copyMath(editor: DocumentEditor, page: number, selection: MathSelection): MathCopy {
   const doc = editor.doc;
-  if (doc.needsPassword || doc.securityError || doc.isEncrypted && !doc.security?.allows(5)) return { status: "unavailable", reason: "permission" };
+  if (!doc.mayCopy) return { status: "unavailable", reason: "permission" };
   if (!Number.isInteger(page) || page < 0 || page >= doc.getPages().length) return { status: "unavailable", reason: "selection" };
   const read = new Reading();
   try {

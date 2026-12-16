@@ -7,7 +7,7 @@ import type { EditableLine, Vector } from "@pdf-editor/core";
 import type { PageGeometry } from "../view/PdfView";
 import { drawEcho, paintEcho, warmColors } from "./echo";
 import { timed } from "../perf";
-import { PageView, type SessionClient } from "./client";
+import { COPY_RESTRICTED, PageView, type SessionClient } from "./client";
 import { ordered } from "./lines";
 
 /** 行の枠から、これだけ離れたところまでを行の上とみなす（CSS px） */
@@ -263,6 +263,12 @@ export function PageOverlay({ session, page, geometry }: Props) {
   const height = caret ? Math.hypot(caret.bottom[0] - caret.top[0], caret.bottom[1] - caret.top[1]) : 0;
   const angle = caret ? (Math.atan2(caret.bottom[0] - caret.top[0], caret.bottom[1] - caret.top[1]) * -180) / Math.PI : 0;
 
+  function blockedCopy(): boolean {
+    if (!session.getSnapshot().copyRestricted) return false;
+    session.notify(COPY_RESTRICTED);
+    return true;
+  }
+
   return (
     <div
       ref={root}
@@ -349,10 +355,12 @@ export function PageOverlay({ session, page, geometry }: Props) {
           }}
           onCopy={(ev) => {
             ev.preventDefault();
+            if (blockedCopy()) return;
             ev.clipboardData.setData("text/plain", session.selectedText());
           }}
           onCut={(ev) => {
             ev.preventDefault();
+            if (blockedCopy()) return;
             const text = session.selectedText();
             if (!text) return;
             ev.clipboardData.setData("text/plain", text);

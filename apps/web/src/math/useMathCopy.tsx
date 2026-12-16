@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
 import type { MathCaution, MathCopy, MathFailure, MathSelection } from "@pdf-editor/core";
-import type { DocWorker, SessionClient } from "../edit/client";
+import { COPY_RESTRICTED, type DocWorker, type SessionClient } from "../edit/client";
 import { samePosition } from "../edit/lines";
 import type { Snapshot } from "../edit/session";
 import type { PageGeometry } from "../view/PdfView";
@@ -18,7 +18,7 @@ const advice: Record<MathCaution, string> = {
   hidden: "表示されない文字は含めていません。",
 };
 const failures: Record<MathFailure, string> = {
-  permission: "この文書では、作成者により内容のコピーが制限されています。",
+  permission: COPY_RESTRICTED,
   selection: "編集中のため範囲を確認できません。表示が落ち着いてから選び直してください。",
   empty: "読める文字がありません。画像だけの数式には対応していません。",
   prose: "数式以外の文が含まれているようです。式だけを囲んでください。",
