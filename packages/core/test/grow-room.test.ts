@@ -95,4 +95,49 @@ describe("a line that grows past what it covered", () => {
     }
     expect(editor.page(0).lines.map(lineText)).toEqual(["Hello world"]);
   });
+
+  describe("annotations (#35)", () => {
+    // 見出し「Name:」の右に、空の入力欄（Widget。外観は枠だけ）。行が伸びて字が欄に入るなら断る（打てた字は消して戻せる）
+    const objects = (widget = "/Rect [120 696 270 712]") => ({
+      30: `<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) ${widget} /AP << /N 31 0 R >> >>`,
+      31: ["/Type /XObject /Subtype /Form /BBox [0 0 150 16]", "0 G 0.5 0 0 149.5 15.5 re S"] as [string, string],
+    });
+    const form = (widget?: string) => open("BT /F1 12 Tf 72 700 Td (Name:) Tj ET", objects(widget), undefined, "30 0 R");
+    const at = { line: 0, index: "Name:".length };
+
+    it("refuses a word that would grow into a form field beside it, at once or typed, and erases what was typed", () => {
+      expect(form().page(0).edit(at, at, "Smithsonian")).toMatchObject({ changed: false, refused: "room", overlap: true });
+      const editor = form();
+      let caret = at;
+      let typed = 0;
+      for (const ch of "Smithsonian") {
+        const r = editor.page(0).edit(caret, caret, ch);
+        if (!r.changed) {
+          expect(r).toMatchObject({ refused: "room", overlap: true });
+          break;
+        }
+        typed++;
+        caret = r.position ?? caret;
+      }
+      expect(typed).toBeGreaterThan(0);
+      expect(typed).toBeLessThan("Smithsonian".length);
+      for (let k = 0; k < typed; k++) {
+        const r = editor.page(0).erase(caret, -1);
+        expect(r.refused).toBeUndefined();
+        caret = r.position ?? caret;
+      }
+      expect(editor.page(0).lines.map(lineText)).toEqual(["Name:"]);
+    });
+
+    it("sends words that can wrap to the next line instead", () => {
+      const editor = form();
+      expect(editor.page(0).edit(at, at, " Smith")).toMatchObject({ changed: true });
+      expect(editor.page(0).lines.map(lineText)).toEqual(["Name: ", "Smith"]);
+    });
+
+    it("lets a line grow inside a field it was already in, and past a hidden field", () => {
+      expect(form("/Rect [60 694 400 716]").page(0).edit(at, at, "Smithsonian")).toMatchObject({ changed: true });
+      expect(form("/F 2 /Rect [120 696 270 712]").page(0).edit(at, at, "Smithsonian")).toMatchObject({ changed: true });
+    });
+  });
 });
