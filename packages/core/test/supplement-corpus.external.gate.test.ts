@@ -285,25 +285,48 @@ describe("supplementing glyphs in the pdf.js corpus", () => {
       bounds: page.bounds,
       band: { baseline: line.baseline, ascent: line.ascent, descent: line.descent, size: Math.max(line.line.size, line.ascent + line.descent) },
       end: line.elements.length,
+      /** 行の最後の字のセル（elements の番号） */
+      last: line.elements.lastIndexOf(last),
     };
   };
 
   /**
-   * 行の終わりに字を入れる。その行で収まらない（ページの端・隣の字・罫線にかかって refused "room"）なら、同じ書体で
-   * 終わる同じページのほかの行で入れる（字を補う確かめを、収まる所で行う。監査役の pdf-editor#50）
+   * 行の終わりに字を入れる。収まらない（ページの端・隣の字・罫線にかかる "room"、切り抜きの外で見えない "hidden"）
+   * なら、行の最後の字をその字に置き換える（行はほとんど伸びない）。それでも収まらなければ、同じ書体で終わる同じ
+   * ページのほかの行で同じことをする（字を補う確かめを、収まる所で行う。監査役の pdf-editor#50）
    */
-  const insertFitting = <R extends { changed: boolean; refused?: unknown }>(editor: DocumentEditor, p: number, li: number, insert: (li: number, at: NonNullable<ReturnType<typeof lineEnd>>) => R) => {
+  type End = NonNullable<ReturnType<typeof lineEnd>>;
+  const insertFitting = <R extends { changed: boolean; refused?: unknown }>(editor: DocumentEditor, p: number, li: number, put: (li: number, from: number, to: number) => R) => {
+    const fits = (r: R) => r.changed || (r.refused !== "room" && r.refused !== "hidden");
     const first = lineEnd(editor, p, li)!;
-    let r = insert(li, first);
-    if (r.changed || r.refused !== "room") return { r, li, at: first };
+    const at = (k: number, end: End) => {
+      let r = put(k, end.end, end.end);
+      // 行の最後の字・最初の字・いちばん幅のある字をその字に置き換える（行はほとんど伸びない）。それでも収まらなければ、
+      // 最後の2字をその字1つに置き換える（行が縮む）
+      const line = editor.page(p).lines[k]!;
+      const cells = line.elements.map((e, i) => ({ e, i })).filter(({ e }) => e.kind === "cell" && e.chars.every((c) => editor.page(p).text.chars[c]!.font.name === end.font.name));
+      const widest = [...cells].sort((a, b) => (b.e.kind === "cell" ? b.e.advance : 0) - (a.e.kind === "cell" ? a.e.advance : 0))[0];
+      const tries: [number, number][] = [[end.last, end.last + 1]];
+      if (cells[0]) tries.push([cells[0].i, cells[0].i + 1]);
+      if (widest) tries.push([widest.i, widest.i + 1]);
+      if (end.last >= 1 && cells.some(({ i }) => i === end.last - 1)) tries.push([end.last - 1, end.last + 1]);
+      for (const [from, to] of tries) {
+        if (fits(r) || end.last < 0) break;
+        r = put(k, from, to);
+      }
+      return r;
+    };
+    let r = at(li, first);
+    if (fits(r)) return { r, li, at: first };
     const name = first.font.name;
     const lines = editor.page(p).lines;
     for (let k = 0; k < lines.length; k++) {
       if (k === li) continue;
-      const at = lineEnd(editor, p, k);
-      if (!at || at.font.name !== name) continue;
-      r = insert(k, at);
-      if (r.changed || r.refused !== "room") return { r, li: k, at };
+      const end = lineEnd(editor, p, k);
+      if (!end || end.font.name !== name) continue;
+      const got = at(k, end);
+      if (fits(got)) return { r: got, li: k, at: end };
+      r = got;
     }
     return { r, li, at: first };
   };
@@ -394,7 +417,7 @@ describe("supplementing glyphs in the pdf.js corpus", () => {
             let at = lineEnd(editor, p, li)!;
             let line = li;
             try {
-              ({ r, at, li: line } = insertFitting(editor, p, li, (k, end) => editor.page(p).replace(k, { from: end.end, to: end.end, text: ch }, { anchor: "start" })));
+              ({ r, at, li: line } = insertFitting(editor, p, li, (k, from, to) => editor.page(p).replace(k, { from, to, text: ch }, { anchor: "start" })));
             } catch (err) {
               if (err instanceof PdfError) {
                 row(`refused:${err.message.slice(0, 60)}`);
@@ -502,18 +525,18 @@ describe("supplementing glyphs in the pdf.js corpus", () => {
       const row = (result: string) => rows.push([file, p + 1, font.name, format, ch, result].join("\t"));
       let at = lineEnd(editor, p, li)!;
       let line = li;
-      const replace = (k: number, end: NonNullable<ReturnType<typeof lineEnd>>) => editor.page(p).replace(k, { from: end.end, to: end.end, text: ch }, { anchor: "start", similar: true });
+      const replace = (k: number, from: number, to: number) => editor.page(p).replace(k, { from, to, text: ch }, { anchor: "start", similar: true });
       let r: ReturnType<typeof replace>;
       try {
-        ({ r, at, li: line } = insertFitting(editor, p, li, (k, end) => {
-          let got = replace(k, end);
+        ({ r, at, li: line } = insertFitting(editor, p, li, (k, from, to) => {
+          let got = replace(k, from, to);
           // 頼まれた同梱の書体を渡して、もう一度
           if (!got.changed && got.wantedSimilar?.length) {
             for (const id of got.wantedSimilar) {
               const t = byId.get(id);
               if (!t || !editor.addSimilarFont(t.id, t.name, t.data)) failures.push(`${where}: the typeface ${id} is not given`);
             }
-            got = replace(k, end);
+            got = replace(k, from, to);
           }
           return got;
         }));
