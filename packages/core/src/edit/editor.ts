@@ -35,7 +35,7 @@ import { charCorners, clipOverrun, elementText, inferAnchor, lineText, planLineE
 import { clipped, flowBelow, glyphBox, graphicMarks, jointShifts, lineMarks, pinnedGraphics, pinnedLines, type FlowOrigin, type FlowProp, type FlowRef, type FlowStop, type PageMarks } from "./flow";
 import { pageGraphics } from "./picture";
 import { carrierShift, moveGraphics, readGraphics, redrawPath, stretchPath, type PageGraphics } from "./graphics";
-import { attachedDecor, flowMatches, jointHome, jointOf, lacksRoom, offsetOf, pageText, planParagraphEdit, positionAt, textBetween, waitingExtent, widestPlan, type FlowEntry, type WaitingParagraph, type ComposedLine, type Composition, type DecorMemory, type FlowMemory, type MovedBlock, type ParagraphPlan, type PlannedDecor, type Position, type ReflowProblem } from "./paragraph";
+import { attachedDecor, flowMatches, grownRoom, jointHome, jointOf, lacksRoom, offsetOf, pageText, planParagraphEdit, positionAt, textBetween, waitingExtent, widestPlan, type FlowEntry, type WaitingParagraph, type ComposedLine, type Composition, type DecorMemory, type FlowMemory, type MovedBlock, type ParagraphPlan, type PlannedDecor, type Position, type ReflowProblem } from "./paragraph";
 import { EditError, patchContent, type PlacedGlyph } from "./patch";
 import { linePoint, locateLine, nearestStop, neighbourLine, paragraphIndex } from "./view";
 
@@ -1351,18 +1351,13 @@ export class PageEditor {
       return { changed: false, rejected: plan.rejected, caret, index };
     };
 
-    // 行が伸びて、ページの外へ出る（元はページの中にあった側へ。元からはみ出していた行は数えない）：何も変えずに断る（段落の組み直しの outside と同じ。
-    // 監査役の pdf-editor#30：段落として組み直せない行が、右へ伸びてページの端を越えた）
+    // 行が伸びて、ほかの字・図形・画像に重なるか、ページの外へ出る：何も変えずに断る（段落の組み直しと同じ判定。
+    // 監査役の pdf-editor#30・#44、#50：段落として組み直せない行が、伸びて隣の欄・ページの端を越えた）
     if (plan.extent) {
-      const d = line.line.direction;
-      const [x0, y0, x1, y1] = this.bounds;
-      const along = [x0 * d[0] + y0 * d[1], x1 * d[0] + y0 * d[1], x0 * d[0] + y1 * d[1], x1 * d[0] + y1 * d[1]];
-      const [lo, hi] = [Math.min(...along), Math.max(...along)];
-      const tol = 0.05 * line.line.size;
       const [b0, b1] = plan.extent.before;
-      const [a0, a1] = plan.extent.after;
-      if ((a1 > hi + tol && a1 > b1 + tol && b1 <= hi + tol) || (a0 < lo - tol && a0 < b0 - tol && b0 >= lo - tol)) {
-        return { changed: false, rejected: [], caret: PageEditor.point(line, line.stops[change.from] ?? 0, line.baseline), index: change.from, added: 0, overlap: false, outside: true, refused: "room" };
+      const room = grownRoom(this, { baseline: line.baseline, ascent: line.ascent, descent: line.descent, start: Math.min(b0, b1), end: Math.max(b0, b1) }, [Math.min(...plan.extent.after), Math.max(...plan.extent.after)], line.direction, line.normal, new Set([lineIndex]));
+      if (room.overlap || room.outside) {
+        return { changed: false, rejected: [], caret: PageEditor.point(line, line.stops[change.from] ?? 0, line.baseline), index: change.from, added: 0, overlap: room.overlap, ...(room.outside ? { outside: true } : {}), refused: "room" };
       }
     }
     const revision = editor.revision;
