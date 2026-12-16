@@ -103,6 +103,8 @@ export interface PlannedEdit {
    * （推定が、語の間と読むとは限らない）。編集器が、行の終わりの隙間と同じに覚える
    */
   readonly splits: readonly { readonly glyph: PlacedGlyph; readonly widths: readonly number[] }[];
+  /** 編集の前と後の、行の字の範囲（行の向きの座標。始まりと、最後の字の送りの終わり）。変わらなければ無い */
+  readonly extent?: { readonly before: readonly [number, number]; readonly after: readonly [number, number] };
 }
 
 /**
@@ -797,7 +799,8 @@ export function planLineEdit(chars: readonly TextChar[], line: EditableLine, cha
     if (glyph && run.length > 0) splits.push({ glyph, widths: run.map((g) => g.width) });
     run = [];
   });
-  return { changed: true, patches, rejected, missing: new Map(), caret: { index, position: caret }, trailing, last: final, splits };
+  const extent = { before: [origin, oldEnd] as const, after: [origin + shift, newEnd + shift] as const };
+  return { changed: true, patches, rejected, missing: new Map(), caret: { index, position: caret }, trailing, last: final, splits, extent };
 }
 
 /**
@@ -818,7 +821,13 @@ export function inferAnchor(layout: TextLayout, line: TextLine, bounds?: readonl
     return "start";
   }
   const others = layout.lines.filter((l) => l !== line && dot(l.direction, line.direction) > 0.995);
-  if (others.some((l) => near(l.start, line.start))) return "start";
+  const sameStart = others.filter((l) => near(l.start, line.start));
+  // 同じ幅の行（表の欄の同じ桁の数）は、始まりも終わりもそろう：それだけでは決まらない。始まりだけがそろう行がなく、
+  // 終わりだけがそろう行（幅の違う見出し・数）があれば、終わりぞろえ（pdf-editor#44：右寄せの数を始まりぞろえと
+  // 読み、長くすると右へ伸びて欄の罫線を越えた）
+  if (sameStart.length > 0 && sameStart.every((l) => near(l.end, line.end)) &&
+      others.some((l) => near(l.end, line.end) && !near(l.start, line.start))) return "end";
+  if (sameStart.length > 0) return "start";
   if (bounds) {
     const d = line.direction;
     const corners = [dot([bounds[0], bounds[1]], d), dot([bounds[2], bounds[1]], d), dot([bounds[0], bounds[3]], d), dot([bounds[2], bounds[3]], d)];
