@@ -30,6 +30,11 @@ export interface PlacedAnnotation {
    * リンクは、行ごとの注釈が、同じ行き先を持つ
    */
   readonly style: string;
+  /**
+   * 線だけを描く種類（Line・PolyLine・Polygon・Ink）の線（x y の並び。Polygon は閉じる）と、線の太さ（/BS の /W）。
+   * /Rect は線を囲む四角で、中の大半は何も描かれない。ほかの種類は null
+   */
+  readonly strokes: { readonly paths: readonly (readonly number[])[]; readonly width: number } | null;
 }
 
 /**
@@ -57,6 +62,20 @@ function lists(doc: PdfDocument, o: PdfObject | undefined): number[][] | null {
   if (!Array.isArray(v)) return null;
   const out = v.map((x) => pairs(doc, x));
   return out.every((x) => x !== null) ? (out as number[][]) : null;
+}
+
+/** 線だけを描く種類の注釈の線（PlacedAnnotation の strokes）。項目が読めなければ null（/Rect で見る） */
+function strokesOf(doc: PdfDocument, annot: PdfDict, subtype: string): PlacedAnnotation["strokes"] {
+  let paths: number[][] | null = null;
+  if (subtype === "Line") paths = [pairs(doc, annot.get("L"))].filter((x): x is number[] => x !== null && x.length === 4);
+  else if (subtype === "PolyLine" || subtype === "Polygon") {
+    const v = pairs(doc, annot.get("Vertices"));
+    paths = v && v.length >= 4 ? [subtype === "Polygon" ? [...v, v[0]!, v[1]!] : v] : null;
+  } else if (subtype === "Ink") paths = lists(doc, annot.get("InkList"));
+  if (!paths || paths.length === 0) return null;
+  const bs = doc.resolve(annot.get("BS"));
+  const w = bs instanceof PdfDict ? doc.resolve(bs.get("W")) : undefined;
+  return { paths, width: typeof w === "number" && w >= 0 ? w : 1 };
 }
 
 /** 値を、比べられる文字列に（参照は辿る。depth より深い所は、参照の番号・種類だけ） */
@@ -106,7 +125,7 @@ export function pageAnnotations(doc: PdfDocument, page: PdfDict): PlacedAnnotati
     const flat = annot.get("QuadPoints") === undefined ? null : pairs(doc, annot.get("QuadPoints"));
     const quads = flat && flat.length > 0 && flat.length % 8 === 0 ? Array.from({ length: flat.length / 8 }, (_, q) => flat.slice(8 * q, 8 * q + 8)) : null;
     const style = `${subtype} ${subtype === "Link" ? `${canonical(doc, annot.get("A"), 4)} ${canonical(doc, annot.get("Dest"), 4)}` : canonical(doc, annot.get("C"), 2)}`;
-    out.push({ ref: item instanceof PdfRef ? item : null, subtype, box, movable, visible, drawn, quads, style });
+    out.push({ ref: item instanceof PdfRef ? item : null, subtype, box, movable, visible, drawn, quads, style, strokes: strokesOf(doc, annot, subtype) });
   }
   return out;
 }
