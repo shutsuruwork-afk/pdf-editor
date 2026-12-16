@@ -99,8 +99,26 @@ export class OutlineStore {
   }
 }
 
+/** 先に起こしておいた、まだ文書を持たない worker（DocWorker.warm） */
+let spare: DocWorker | null = null;
+
 /** 文書を持つ worker との行き来：問いに答えを結ぶ・計測の印を写す・パソコンのフォントの問い合わせに答える */
 export class DocWorker {
+  /**
+   * 次に開く文書のための worker を、先に起こしておく（worker の起動と core の読み込みを、ファイルを選んでいるあいだに
+   * 済ませる）。文書は持たないので、どの文書に渡してもよい。1つだけ
+   */
+  static warm(): void {
+    spare ??= new DocWorker();
+  }
+
+  /** 文書を開くための worker：先に起こしたものがあればそれを、なければ新しく起こす（使い回しはしない） */
+  static take(): DocWorker {
+    const w = spare ?? new DocWorker();
+    spare = null;
+    return w;
+  }
+
   private readonly worker = new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });
   private next = 0;
   private readonly replies = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();

@@ -63,7 +63,7 @@ export function App() {
     setWrongPassword(false);
     setOpened(null);
     current.current?.terminate();
-    const worker = new DocWorker();
+    const worker = DocWorker.take();
     inputs.current.set(worker, f);
     if (reroute !== undefined) plain.current.add(worker);
     setRerouted(reroute ?? null);
@@ -82,6 +82,7 @@ export function App() {
 
   /** ファイルを選ぶ：できれば、保存でそのファイルに上書きできる形で */
   async function choose() {
+    warmWorkers();
     if (!canPickFile()) {
       input.current?.click();
       return;
@@ -113,6 +114,13 @@ export function App() {
   useEffect(() => {
     if (fromFile && file && "worker" in file) file.worker.terminate();
   }, [fromFile, file]);
+  // 文書を選ぶ前の画面では、次に開く文書のための worker（core と pdf.js の）を、手が空いたときに起こしておく：
+  // ファイルを選んだあとに、起動とスクリプトの読み込みを待たない
+  const choosing = !file && !studio;
+  useEffect(() => {
+    if (!choosing) return;
+    return whenIdle(warmWorkers);
+  }, [choosing]);
   // 作成画面が断ったPDF（原稿とページが一致しない・原稿の版が古い…）も、通常の編集画面でなら開ける。
   // 行き止まりにせず、理由を知らせて開く（作成画面は、合わない原稿でPDFを上書きしない）
   // 元のファイルには上書きしない（保存先を持たずに開き、保存は別名で）。あとで作成画面が開けるようになっても、
@@ -208,6 +216,22 @@ function StatusLine({ children }: { children?: React.ReactNode }) {
       </span>
     </footer>
   );
+}
+
+/** 次に開く文書のための worker を先に起こす（どちらも1つだけ。開いた文書が引き取る） */
+function warmWorkers(): void {
+  DocWorker.warm();
+  void import("./view/pdfjs").then((m) => m.warm(), () => {});
+}
+
+/** 手が空いたときに run を呼ぶ。止める関数を返す */
+function whenIdle(run: () => void): () => void {
+  if (typeof requestIdleCallback === "function") {
+    const id = requestIdleCallback(run, { timeout: 1000 });
+    return () => cancelIdleCallback(id);
+  }
+  const timer = setTimeout(run, 200);
+  return () => clearTimeout(timer);
 }
 
 const SIMILAR_KEY = "pdf-editor.similar";

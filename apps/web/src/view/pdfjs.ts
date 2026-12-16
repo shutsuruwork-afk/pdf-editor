@@ -39,11 +39,36 @@ export function open(data: Uint8Array, password: string, worker?: PDFWorker): Op
   return { promise: task.promise, destroy: () => done ??= task.destroy() };
 }
 
+/** 描画用の流れを自分で起こせるか（OffscreenCanvas がないブラウザでは pdf.js に任せる） */
+const canDraw = () => typeof Worker !== "undefined" && typeof OffscreenCanvas !== "undefined" && !!document.fonts;
+
+/** 描画用の流れを1つ起こす（起こせなければ null） */
+function drawer(): Worker | null {
+  try {
+    return new Worker(rendererUrl, { type: "module" });
+  } catch {
+    return null;
+  }
+}
+
+/** 先に起こしておいた、まだ文書を持たない解析用・描画用のワーカー（warm） */
+let spare: { worker: PDFWorker; drawers: Worker[] } | null = null;
+
+/**
+ * 次に開く文書のためのワーカーを先に起こしておく（解析用1つと描画用1つ）。ワーカーの起動とスクリプトの読み込みを、
+ * ファイルを選んでいるあいだに済ませる。まだ文書を持たないので、次に作る Reader が引き取る（1つだけ）
+ */
+export function warm(): void {
+  if (spare || typeof Worker === "undefined") return;
+  const d = canDraw() ? drawer() : null;
+  spare = { worker: new PDFWorker(), drawers: d ? [d] : [] };
+}
+
 // pdf.js は文書を開くたびに、解析用と描画用のワーカーを起動する。どちらの起動も、同じ文書の
 // 次の版では繰り返さない。版ごとに新しい読み込み（別の文書番号・ページ・描画の接続）を使う。
 // ワーカーを外から渡すと、読み込みを破棄してもワーカーは止まらないので、最後にこちらで止める。
 export class Reader {
-  private readonly worker = new PDFWorker();
+  private readonly worker: PDFWorker;
   // 画面に残っている版と、次に見せる版。それぞれに描画の流れが一つずつ必要。
   private readonly drawers: Worker[] = [];
   private readonly active = new Set<Opened>();
@@ -51,6 +76,15 @@ export class Reader {
   private closed = false;
 
   constructor(private readonly retry: () => void) {
+    // 先に起こしたワーカーがあれば引き取る（壊れていれば使わない）
+    const taken = spare && !spare.worker.destroyed ? spare : null;
+    spare = null;
+    this.worker = taken?.worker ?? new PDFWorker();
+    for (const d of taken?.drawers ?? []) {
+      d.addEventListener("error", this.failed);
+      d.addEventListener("messageerror", this.failed);
+      this.drawers.push(d);
+    }
     void this.worker.promise.then(() => {
       // ワーカーを起こせず同じ流れで読む pdf.js の代替用ポートは、イベントの種類を区別しない。
       if (this.closed || !(this.worker.port instanceof EventTarget)) return;
@@ -61,17 +95,14 @@ export class Reader {
 
   /** 書き換え始めるときに、表示中の版を待たずに描けるようにもう一つ用意する。 */
   prepare(count = 2) {
-    if (this.closed || typeof Worker === "undefined" || typeof OffscreenCanvas === "undefined" || !document.fonts) return;
+    if (this.closed || !canDraw()) return;
     while (this.drawers.length < count) {
-      try {
-        const drawer = new Worker(rendererUrl, { type: "module" });
-        drawer.addEventListener("error", this.failed);
-        drawer.addEventListener("messageerror", this.failed);
-        this.drawers.push(drawer);
-      } catch {
-        // ワーカーを自分で用意できなければ従来通り pdf.js に任せる。
-        return;
-      }
+      const d = drawer();
+      // ワーカーを自分で用意できなければ従来通り pdf.js に任せる。
+      if (!d) return;
+      d.addEventListener("error", this.failed);
+      d.addEventListener("messageerror", this.failed);
+      this.drawers.push(d);
     }
   }
 
