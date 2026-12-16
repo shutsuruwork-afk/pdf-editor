@@ -1508,6 +1508,8 @@ function paragraphsOf(
   within: ReadonlySet<Line>,
   neighbours: ReadonlyMap<Line, Neighbours>,
   ruled: Ruled | null,
+  /** 同じ所から始まる、同じ向き・大きさの行（同じ欄）の、最も先の終わり */
+  reach: (l: Line) => number,
 ): { paragraphs: Line[][]; end: number | null; decisions: Decision[]; rooms: Map<Line, LineRoom> } {
   const out: Line[][] = [];
   const decisions: Decision[] = [];
@@ -1610,7 +1612,14 @@ function paragraphsOf(
       // 同じ高さの先に並ぶ行（隣の欄）の手前まで
       const beyond = neighbours.get(a)?.after?.start ?? null;
       if (beyond !== null && (limit === null || limit > beyond - em)) limit = beyond - em;
-      if (limit !== null && scope.filter((l) => long(l) && right - l.end < 0.3 * l.size).length < 2) widen(limit, "frame");
+      // 終わりのそろう長い2行は、行の幅の限りの手がかり。ただし、同じ所から始まる、同じ大きさのほかの行（同じ欄）が、
+      // 次の語を置いてもまだ先まで届くなら、そろったのはたまたまかもしれない（等幅の和文で同じ字数の2行：宛名の会社名と氏名。
+      // pdf-editor#43）。欄はもっと広い
+      // 手がかりが、そろった2行だけのとき（段落の最初の2行で、その次の行は終わりがそろわない）に限る。3行目も
+      // そろうなら、たまたまではない
+      const alone = para.length === 1 && !(next && similar(next, b) && Math.abs(next.end - b.end) < 0.3 * b.size);
+      const wider = alone && reach(a) > right + need(a, b) + tol;
+      if (limit !== null && (wider || scope.filter((l) => long(l) && right - l.end < 0.3 * l.size).length < 2)) widen(limit, "frame");
     }
     // 次の行の最初の語が、この行に収まった（右寄せの行は終わりがそろうので、ここでは分からない）
     if (centered) width = "centered";
@@ -2041,6 +2050,15 @@ export function layoutText(chars: readonly TextChar[], options: LayoutOptions = 
     const index = new Map(lines.map((l, i) => [l, i]));
     const { beside, within } = besideLines(lines, ruled);
     const neighbours = rowNeighbours(lines);
+    const byStart = [...lines].sort((x, y) => x.start - y.start);
+    const reach = (a: Line): number => {
+      let out = -Infinity;
+      for (let k = lowerBound(byStart, (l) => l.start, a.start - 0.5 * a.size); k < byStart.length && byStart[k]!.start < a.start + 0.5 * a.size; k++) {
+        const l = byStart[k]!;
+        if (same(l.direction, a.direction) && Math.max(l.size, a.size) <= 1.15 * Math.min(l.size, a.size)) out = Math.max(out, l.end);
+      }
+      return out;
+    };
     // 向きごとの、最も手前に始まる行の始まり（ページの余白の手がかり）
     const margins = new Map<string, number>();
     for (const l of lines) {
@@ -2056,7 +2074,7 @@ export function layoutText(chars: readonly TextChar[], options: LayoutOptions = 
       const chain = [l];
       for (let n = next[i]; n; n = next[index.get(n)!]) chain.push(n);
       for (const c of chain) chainOf.set(c, i);
-      const { paragraphs: parts, end, decisions: made, rooms } = paragraphsOf(chain, frameOf(chain, lines, options.bounds, margins, mirror), beside, within, neighbours, ruled(l.direction));
+      const { paragraphs: parts, end, decisions: made, rooms } = paragraphsOf(chain, frameOf(chain, lines, options.bounds, margins, mirror), beside, within, neighbours, ruled(l.direction), reach);
       decisions.push(...made);
       for (const [line, room] of rooms) roomOf.set(line, room);
       parts.forEach((p, k) =>
