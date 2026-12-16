@@ -898,31 +898,35 @@ export class EditSession {
 
   /** 同梱の似た書体を読み、編集器に渡す（src/edit/similar-fonts.json の id。配信先の fonts/ 以下）。どれか読めれば true */
   private async loadSimilar(ids: readonly string[]): Promise<boolean> {
-    // 書体は土台と部分に分けて配ってある（vite.config.ts）：id は土台、"<id>#<番号>" はその書体の部分（core が頼む）
-    const manifest = await this.similarParts();
-    let ok = false;
-    await Promise.all(
-      ids.map(async (key) => {
-        const hash = key.lastIndexOf("#");
-        const [id, part] = hash < 0 ? [key, null] : [key.slice(0, hash), Number(key.slice(hash + 1))];
-        const entry = similarFonts.fonts.find((f) => f.id === id);
-        const where = manifest?.fonts[id];
-        if (!entry || !where) return;
-        const res = await fetch(`${import.meta.env.BASE_URL}fonts/${where.dir}/${part === null ? "base" : part}.ttf`);
-        if (!res.ok) return;
-        const data = new Uint8Array(await res.arrayBuffer());
-        // 読んでいるあいだに、ほかの読み込み（先読みと、打った字の取り寄せ）が先に渡した
-        if (this.loaded.has(key)) {
-          ok = true;
-          return;
-        }
-        if (part === null ? this.editor.addSimilarFont(id, entry.name, data, where.parts) : this.editor.addSimilarPart(id, part, data)) {
-          this.loaded.add(key);
-          ok = true;
-        }
-      }),
-    );
-    return ok;
+    const done = await Promise.all(ids.map((key) => this.loadOne(key)));
+    return done.some(Boolean);
+  }
+
+  /** 読んでいる途中の似た書体（先読みと、打った字の取り寄せが、同じ書体を2度読まない） */
+  private readonly loading = new Map<string, Promise<boolean>>();
+
+  /** 似た書体 key（id は土台、"<id>#<番号>" は部分）を1つ読み、編集器に渡す。渡せた（もう渡してあった）なら true */
+  private loadOne(key: string): Promise<boolean> {
+    if (this.loaded.has(key)) return Promise.resolve(true);
+    const known = this.loading.get(key);
+    if (known) return known;
+    const work = (async () => {
+      // 書体は土台と部分に分けて配ってある（vite.config.ts）：id は土台、"<id>#<番号>" はその書体の部分（core が頼む）
+      const manifest = await this.similarParts();
+      const hash = key.lastIndexOf("#");
+      const [id, part] = hash < 0 ? [key, null] : [key.slice(0, hash), Number(key.slice(hash + 1))];
+      const entry = similarFonts.fonts.find((f) => f.id === id);
+      const where = manifest?.fonts[id];
+      if (!entry || !where) return false;
+      const res = await fetch(`${import.meta.env.BASE_URL}fonts/${where.dir}/${part === null ? "base" : part}.ttf`);
+      if (!res.ok) return false;
+      const data = new Uint8Array(await res.arrayBuffer());
+      if (!(part === null ? this.editor.addSimilarFont(id, entry.name, data, where.parts) : this.editor.addSimilarPart(id, part, data))) return false;
+      this.loaded.add(key);
+      return true;
+    })().finally(() => this.loading.delete(key));
+    this.loading.set(key, work);
+    return work;
   }
 
   /** 同梱の書体の、置き場と部分の一覧（fonts/parts.json。1度だけ読む） */
