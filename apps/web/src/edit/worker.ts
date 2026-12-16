@@ -409,10 +409,13 @@ scope.onmessage = (event: MessageEvent<ToWorker>) => {
             throw new Error("別の復旧用コピーが残っています。先に確認するか破棄してください。");
           const r:Armed={slot,secret,fingerprint,owner};
           recovery=r;lastRecoveryStatus=undefined;
-          owner.beforeRecoveryMutation=()=>{
-            if(slot.hasPacket)timed("recovery-invalidate",()=>slot.invalidate());
-            else slot.invalidate();
-            recoveryStatus("waiting");
+          owner.recoveryBarrier={
+            present:()=>slot.hasPacket,
+            invalidate:()=>{
+              if(slot.hasPacket)timed("recovery-invalidate",()=>slot.invalidate());
+              else slot.invalidate();
+              recoveryStatus("waiting");
+            },
           };
           scheduleRecovery();
           reply(m.id,true);
@@ -426,7 +429,7 @@ scope.onmessage = (event: MessageEvent<ToWorker>) => {
         if(recovery){
           const r=recovery;
           r.slot.invalidate();r.slot.close();
-          clearTimeout(r.timer);r.owner.beforeRecoveryMutation=undefined;recovery=undefined;
+          clearTimeout(r.timer);r.owner.recoveryBarrier=undefined;recovery=undefined;
         }
         reply(m.id,true);
       }catch{fail(m.id,new Error("復旧用コピーを消せませんでした。"));}

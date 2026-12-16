@@ -250,6 +250,9 @@ export function lineGlyphs(text: PageText, line: EditableLine, display?: (font: 
 const same = samePosition;
 const caretAt = (page: number, at: Position): Selection => ({ page, anchor: at, focus: at });
 
+/** The external durability barrier failed; the unexposed edit was rolled back. */
+class RecoveryCommitFailure extends Error {}
+
 export class EditSession {
   private readonly pageIds: readonly (string | null)[];
 
@@ -382,6 +385,7 @@ export class EditSession {
     if (!similar) {
       const names = (result.wantedFonts ?? []).filter((n) => !this.asked.has(n));
       if (names.length > 0 && hasLocalFonts()) {
+        if (!this.recoveryMutation()) return;
         for (const n of names) this.asked.add(n);
         return this.wait(
           this.addLocalFonts(names).then(
@@ -397,6 +401,9 @@ export class EditSession {
     // 似た書体：候補の書体をまだ読んでいなければ、読んでからもう一度
     const ids = (result.wantedSimilar ?? []).filter((id) => !this.loaded.has(id));
     if (ids.length > 0) {
+      // Pending replacements can remove earlier content: keep the existing
+      // fail-closed rule while the accepted input has no final PDF yet.
+      if (!this.recoveryMutation()) return;
       return this.wait(
         this.loadSimilar(ids).then(
           (ok) => (ok ? again(true) : give()),
@@ -546,11 +553,14 @@ export class EditSession {
    * 続きを取り消しの1つの単位にまとめる。similar：書体にない字を、似た書体から補ってよいか（同じ書体を探した
    * あとに、もう一度呼ぶ）
    */
-  /** Optional durable-recovery write barrier; runs also for late font retries and MCP commits. */
-  beforeRecoveryMutation?: () => void;
+  /** Installed only for an opted-in, eligible open document. */
+  recoveryBarrier?: { readonly present: () => boolean; readonly invalidate: () => void };
   private recoveryMutation(): boolean {
-    try { this.beforeRecoveryMutation?.(); return true; }
-    catch { this.notify("前の復旧用コピーを消せなかったため、この変更は行っていません。"); return false; }
+    try { this.recoveryBarrier?.invalidate(); return true; }
+    catch { this.recoveryRefused(); return false; }
+  }
+  private recoveryRefused(): void {
+    this.notify("前の復旧用コピーを消せなかったため、この変更は行っていません。");
   }
 
   private apply(pageIndex: number, change: InputChange, kind: "type" | "erase" | null, similar = false): void {
@@ -567,11 +577,18 @@ export class EditSession {
     const shapes = page.lines.map((l) => ({ key: lineKey(l), line: l }));
     const textBefore = page.text;
     const revisionBefore = this.editor.revision;
-    if (!this.recoveryMutation()) return;
     let result: EditResult;
     try {
-      result = timed("edit", () => changePdfSelection(page, change, similar));
+      const recovery = this.recoveryBarrier;
+      const edit = () => timed("edit", () => changePdfSelection(page, change, similar));
+      // A no-op or a synchronously refused edit must never erase a valid
+      // current recovery copy. Actual changes cannot publish until the old
+      // copy has been durably invalidated.
+      result = recovery ? this.editor.guardedEdit(edit, () => {
+        try { recovery.invalidate(); } catch { throw new RecoveryCommitFailure(); }
+      }, recovery.present()) : edit();
     } catch (e) {
+      if (e instanceof RecoveryCommitFailure) return this.recoveryRefused();
       if (!(e instanceof EditError)) throw e;
       const locked = origin.locked ?? page.lines[to.line]!.locked;
       return this.set({ notice: this.say(locked ? LOCKED[locked] : CANNOT) });

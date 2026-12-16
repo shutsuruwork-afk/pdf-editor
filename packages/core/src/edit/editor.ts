@@ -576,6 +576,50 @@ export class DocumentEditor {
     }
   }
 
+  /**
+   * Let a synchronous, not-yet-published edit reach its real acceptance
+   * point. A caller may then require another commit action before exposing
+   * the change. A failed commit action must leave the document and history
+   * at their precise entry point, not an undo step or a different revision.
+   * The snapshot is used only when the external action can fail.
+   */
+  guardedEdit<T extends { readonly changed: boolean }>(
+    edit: () => T,
+    beforeAccept: () => void,
+    checkpoint: boolean,
+  ): T {
+    const revision = this.revision;
+    const mark = this.mark;
+    const saved = checkpoint ? {
+      document: this.doc.changeMark(), done: this.done.slice(), undone: this.undone.slice(),
+      readings: new Map(this.readings), unwritten: this.unwritten, pending: this.pending,
+      wanted: this.wantedSimilar, supplement: this.supplementProblem,
+    } : null;
+    try {
+      const result = edit();
+      if (result.changed || this.revision !== revision || this.mark !== mark) beforeAccept();
+      return result;
+    } catch (error) {
+      if (saved) {
+        this.doc.restoreChanges(saved.document);
+        this.mark = mark;
+        this.done.length = this.undone.length = 0;
+        for (const step of saved.done) this.done.push(step);
+        for (const step of saved.undone) this.undone.push(step);
+        this.readings.clear();
+        for (const [page, reading] of saved.readings) this.readings.set(page, reading);
+        this.pageCodes.clear();
+        this.refresh([], true);
+        this.unwritten = saved.unwritten;
+        this.pending = saved.pending;
+        this.wantedSimilar = saved.wanted;
+        this.supplementProblem = saved.supplement;
+        this.revision = revision;
+      }
+      throw error;
+    }
+  }
+
   /** 直前の編集を取り消す。取り消すものがなければ false */
   undo(): boolean {
     const step = this.done.pop();
