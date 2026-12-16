@@ -206,6 +206,23 @@ describe("line and paragraph inference", () => {
     expect(page(`${short} ${note(256)}`, courier, resources).layout.lines.map((l) => l.text)).toContain("gggg hhhh iiii jjjj kkkk note here");
   });
 
+  it("reads two lines that end together by chance as two paragraphs, when the column goes on further", () => {
+    // 宛名（等幅で同じ字数の2行：終わりがたまたまそろう）。下に、同じ所から始まる本文が先まで届く：2行は欄を埋めて
+    // 折り返したのではなく、作者が改行した別の段落（pdf-editor#43）
+    const courier = { 11: "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>" };
+    const resources = "<< /Font << /F1 10 0 R /F2 11 0 R >> >>";
+    const address = ["Sample Trading Co Ltd", "Sales Dept Yamada Sir"];
+    const lines = address.map((l, i) => `BT /F2 10 Tf 60 ${740 - 12 * i} Td (${l}) Tj ET`);
+    const title = "BT /F2 18 Tf 250 690 Td (Quotation) Tj ET";
+    const body = ["Thank you for your continued business with us. We are", "pleased to send you our quotation for the items below."];
+    const text = body.map((l, i) => `BT /F2 10 Tf 60 ${660 - 12 * i} Td (${l}) Tj ET`);
+    const ps = paragraphs(page([...lines, title, ...text].join(" "), courier, resources).layout);
+    expect(ps).toContainEqual([address[0]]);
+    expect(ps).toContainEqual([address[1]]);
+    // 本文がなければ、終わりのそろう2行は1つの段落（欄の幅の手がかり）
+    expect(paragraphs(page([...lines, title].join(" "), courier, resources).layout)).toContainEqual(address);
+  });
+
   it("splits a line at a gap of three em or more, even when spaces fill it", () => {
     const { layout } = page(`${at(100, 700, `Option 1${" ".repeat(15)}Option 2${" ".repeat(15)}Option 3`)} ${at(100, 688, "One.  Two spaces after a full stop.")}`);
     expect(layout.lines.map((l) => l.text)).toEqual(["Option 1", "Option 2", "Option 3", "One. Two spaces after a full stop."]);
