@@ -1,7 +1,7 @@
 // キャレットと選択の動かし方（押す・なぞる・矢印・行の端・段落を選ぶ）。ページの行だけで決まる計算なので、編集の状態を
 // 持つ worker（EditSession）と、画面の流れ（client.ts：worker の答えを待たずに、すぐ見せる）の両方が、この同じ関数で
 // 決める（答えが食い違わない）。
-import type { EditableLine, LineLock, Position, Vector } from "@pdf-editor/core";
+import { neighbourLine, type EditableLine, type LineLock, type Position, type Vector } from "@pdf-editor/core";
 import { ordered, samePosition } from "./lines";
 
 /** 選択（session.ts の Selection と同じ形） */
@@ -104,11 +104,38 @@ export function navToEdge(p: NavPage | null, sel: NavSelection | null, edge: "st
   return { kind: "show", selection: { page: sel.page, focus, anchor: extend ? sel.anchor : focus } };
 }
 
+/**
+ * 段落中を上下にたどるときは、短い行を飛ばさず、その段落の隣の行へ。横に離れた別の段や、字の上下の枠が
+ * 大きく重なる添え字は、同じ段落にまとめられていても隣の行と断定せず、元の位置の判定に任せる。
+ */
+function paragraphNeighbour(p: NavPage, from: Position, line: EditableLine, step: 1 | -1, s: number): Position | null {
+  const paragraph = p.paragraphs[p.paragraphOf(from.line)];
+  const at = paragraph?.indexOf(from.line) ?? -1;
+  const row = at < 0 ? undefined : paragraph?.[at + step];
+  if (row === undefined) return null;
+  const next = p.lines[row];
+  if (!next) return null;
+  const span = (l: EditableLine) => {
+    const first = l.stops[0]!, last = l.stops[l.stops.length - 1]!;
+    return [Math.min(first, last), Math.max(first, last)] as const;
+  };
+  const a = span(line), b = span(next);
+  if (!(Math.min(a[1], b[1]) > Math.max(a[0], b[0]))) return null;
+  const top = Math.max(line.baseline - line.ascent, next.baseline - next.ascent);
+  const bottom = Math.min(line.baseline + line.descent, next.baseline + next.descent);
+  const smaller = Math.min(line.ascent + line.descent, next.ascent + next.descent);
+  if (!(smaller > 0) || bottom - top >= smaller / 2) return null;
+  // 向き・距離の許し方と、字の境目を取る規則は、位置で隣を探すときと同じ。
+  const to = neighbourLine([line, next], 0, step, s);
+  return to ? { line: row, index: to.index } : null;
+}
+
 /** キャレットを、隣の行（step が 1 なら次、-1 なら前）へ。選択を伸ばしていて隣の行がなければ、行の端へ */
 export function navLine(p: NavPage | null, sel: NavSelection | null, step: 1 | -1, extend: boolean): Nav {
   const line = sel && p?.lines[sel.focus.line];
   if (!sel || !p || !line) return null;
-  const to = p.neighbour(sel.focus.line, step, line.stops[sel.focus.index]!);
+  const s = line.stops[sel.focus.index]!;
+  const to = paragraphNeighbour(p, sel.focus, line, step, s) ?? p.neighbour(sel.focus.line, step, s);
   if (!to || p.lines[to.line]!.locked) return extend ? navToEdge(p, sel, step < 0 ? "start" : "end", true) : null;
   return { kind: "show", selection: { page: sel.page, focus: to, anchor: extend ? sel.anchor : to } };
 }
