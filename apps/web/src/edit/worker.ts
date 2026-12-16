@@ -310,7 +310,13 @@ function prepareWhenIdle(): void {
  * 溜め、やり直しが済んでから順に行う：先に後の字を入れると、取り寄せた後のやり直しが、版が進んだために捨てられ、
  * 打った字が黙って消える。待っている操作の答え（snapshot・ack）は、やり直しの後に送る
  */
-type OrderedAction = Extract<ToWorker, { type: "call" | "findLocation" }>;
+type FindLocation = Extract<ToWorker, { type: "findLocation" }>;
+type PlaceProof = {
+  readonly key: string;
+  readonly boxes: ReturnType<typeof locatePaperMatch>["boxes"];
+};
+type OrderedAction = Extract<ToWorker, { type: "call" }> |
+  { readonly type: "selectPaper"; readonly request: FindLocation; readonly proof?: PlaceProof };
 const calls: OrderedAction[] = [];
 
 function runCalls(): void {
@@ -318,15 +324,15 @@ function runCalls(): void {
     // 編集の状態がない（まだ始めていない）：行うものはない。答えだけ返す
     for (const m of calls.splice(0)) {
       if (m.type === "call") post({ type: "ack", seq: (seq = m.seq) });
-      else fail(m.id, new Error("まだ編集の準備ができていません。"));
+      else fail(m.request.id, new Error("まだ編集の準備ができていません。"));
     }
     return;
   }
   const s = session;
   while (calls.length > 0 && !s.busy) {
     const m = calls.shift()!;
-    if (m.type === "findLocation") {
-      findLocation(m);
+    if (m.type === "selectPaper") {
+      findLocation(m.request, m.proof);
       continue;
     }
     seq = m.seq;
@@ -352,13 +358,49 @@ function waitFor(s: EditSession): void {
 const reply = (id: number, value: unknown, transfer: Transferable[] = []) => post({ type: "reply", id, value }, transfer);
 const fail = (id: number, e: unknown) => post({ type: "reply", id, value: null, error: e instanceof Error ? e.message : String(e) });
 
-function findLocation(m: Extract<ToWorker, { type: "findLocation" }>): void {
+const sameBox = (a: readonly number[], b: readonly number[]) => a.length === b.length && a.every((n, i) => n === b[i]);
+
+// A search-place proof is created only while this exact source edition is
+// still available. Only a unique match at unchanged paper coordinates can
+// carry a plain selection through earlier editing; no replacement authority
+// or irreversible action is ever carried to the new edition.
+function proveSearchPlace(m: FindLocation): PlaceProof | undefined {
+  const s = session;
+  if (!s || !m.keepPlace || s.getSnapshot().revision !== m.revision) return;
   try {
-    if (!session || session.getSnapshot().revision !== m.revision) throw Error("文書の版が変わりました。検索し直してください。");
-    const found = locatePaperMatch(session.editor, m.hit, m.query, m.select);
-    if (m.select && found.selection) session.pickMatch(m.hit.page, found.selection.from, found.selection.to);
-    reply(m.id, { boxes: found.boxes, writable: found.writable, selection: m.select && found.selection ?
-      { page: m.hit.page, anchor: found.selection.from, focus: found.selection.to } : undefined });
+    const page = s.editor.doc.getPages()[m.hit.page]?.ref;
+    const only = findChunk(s.editor, m.hit.page, m.query, 2);
+    const hit = only.matches[0];
+    if (!page || only.total !== 1 || !hit || hit.from !== m.hit.from || hit.to !== m.hit.to || !sameBox(hit.box, m.hit.box)) return;
+    const old = locatePaperMatch(s.editor, hit, m.query, true);
+    if (old.writable && old.selection && old.boxes.length > 0) return { key: page.num + ":" + page.gen, boxes: old.boxes };
+  } catch {
+    // The strict revision-bound path may still answer a normal selection.
+  }
+}
+
+function findLocation(m: FindLocation, proof?: PlaceProof): void {
+  try {
+    const s = session;
+    if (!s) throw Error("まだ編集の準備ができていません。");
+    const revision = s.getSnapshot().revision;
+    const stale = () => new Error("文書の版が変わりました。検索し直してください。");
+    let hit = m.hit;
+    if (revision !== m.revision) {
+      if (!proof || !m.select) throw stale();
+      const page = s.editor.doc.getPages()[hit.page]?.ref;
+      if (!page || page.num + ":" + page.gen !== proof.key) throw stale();
+      const only = findChunk(s.editor, hit.page, m.query, 2);
+      const matched = only.matches[0];
+      if (only.total !== 1 || !matched || !sameBox(matched.box, hit.box)) throw stale();
+      hit = matched;
+    }
+    const found = locatePaperMatch(s.editor, hit, m.query, m.select);
+    if (revision !== m.revision && (!found.writable || !found.selection || found.boxes.length !== proof!.boxes.length ||
+        !found.boxes.every((box, i) => sameBox(box, proof!.boxes[i]!)))) throw stale();
+    if (m.select && found.selection && found.writable) s.pickMatch(hit.page, found.selection.from, found.selection.to);
+    reply(m.id, { revision, boxes: found.boxes, writable: found.writable, selection: m.select && found.selection ?
+      { page: hit.page, anchor: found.selection.from, focus: found.selection.to } : undefined });
   } catch (e) { fail(m.id, e); }
 }
 
@@ -460,9 +502,18 @@ scope.onmessage = (event: MessageEvent<ToWorker>) => {
       // A highlight does not move the real selection; an explicit selection does.
       // Resolve its source edition at the same ordered boundary as a paper click.
       if (m.select) {
-        calls.push(m);
+        const proof = session?.busy || calls.length > 0 ? proveSearchPlace(m) : undefined;
+        calls.push({ type: "selectPaper", request: m, proof });
         runCalls();
       } else findLocation(m);
+      return;
+    }
+    case "cancelFindSelection": {
+      const i = calls.findIndex(x => x.type === "selectPaper" && x.request.id === m.id);
+      if (i >= 0) {
+        calls.splice(i, 1);
+        fail(m.id, new Error("検索選択を取り消しました。"));
+      }
       return;
     }
     case "pageMarks": {

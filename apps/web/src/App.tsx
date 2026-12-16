@@ -422,12 +422,26 @@ function Workspace({ newBlank, takeInitial, worker, info, password, name, source
     pagesButton.current?.focus({preventScroll:true});
   },[]);
   const [replacement,setReplacement]=useState<{anchor:{revision:number;selection:Selection;text:string};text:string}>();
-  const selectFound=useCallback(async(match:PageFind)=>{
+  const selectFound=useCallback(async(match:PageFind, signal?:AbortSignal)=>{
     const {revision,hit,query}=match;
-    const r=await worker.ask<{selection?:Selection;boxes:PageBox[];writable:boolean}>(id=>({type:"findLocation",id,hit,query,revision,select:true}));
-    const current=session?.getSnapshot();
-    if(!r.selection||!r.writable||current?.revision!==revision)throw new Error("選んだ文字を確かめられません。検索し直してください。");
-    return {revision,selection:r.selection,text:query};
+    let cancel: (()=>void) | undefined;
+    if (signal?.aborted) throw new Error("検索選択を取り消しました。");
+    try{
+      const r=await worker.ask<{revision:number;selection?:Selection;boxes:PageBox[];writable:boolean}>(id=>{
+        if(signal){
+          cancel=()=>worker.send({type:"cancelFindSelection",id});
+          signal.addEventListener("abort",cancel,{once:true});
+        }
+        // Only the plain selection button may keep a proven same place;
+        // replacement always demands the original edition exactly.
+        return {type:"findLocation",id,hit,query,revision,select:true,...(signal&&{keepPlace:true})};
+      });
+      const current=session?.getSnapshot(),at=current?.selection,to=r.selection;
+      if(signal?.aborted || !to || !r.writable || current?.revision!==r.revision ||
+         !at || at.page!==to.page || !samePosition(at.anchor,to.anchor) || !samePosition(at.focus,to.focus))
+        throw new Error("選んだ文字を確かめられません。検索し直してください。");
+      return {revision:r.revision,selection:to,text:query};
+    } finally { if(cancel)signal?.removeEventListener("abort",cancel); }
   },[worker,session]);
   const doReplace=useCallback(async(match:PageFind,text:string)=>{
     const anchor=await selectFound(match);

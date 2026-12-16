@@ -17,7 +17,7 @@ export function PaperSearch({pageCount,jump,paperAction,ready,worker,revision,wi
   pageCount:number;jump:(page:number,target?:PageBox)=>void;ready:boolean;worker:DocWorker;revision:number;wide:boolean;open:boolean;
   paperAction:()=>number;
   close:()=>void;onLight:(light:Light|null)=>void;replace:(match:PageFind,text:string)=>Promise<void>;
-  select:(match:PageFind)=>Promise<unknown>;
+  select:(match:PageFind,signal:AbortSignal)=>Promise<unknown>;
 }) {
   const [input,setInput]=useState("");
   const [editing,compose]=useState(false);
@@ -28,9 +28,11 @@ export function PaperSearch({pageCount,jump,paperAction,ready,worker,revision,wi
   const [working,wait]=useState(false);
   const [showMore,limit]=useState(80);
   const ticket=useRef(0);
-  useEffect(()=>()=>{ticket.current++;},[open,worker]);
+  const selecting=useRef<AbortController | undefined>(undefined);
+  useEffect(()=>()=>{ticket.current++;selecting.current?.abort();},[open,worker]);
   const set=()=>{
     ticket.current++;
+    selecting.current?.abort();
     onLight(null);
     pick(undefined);inform("");limit(80);
   };
@@ -64,6 +66,7 @@ export function PaperSearch({pageCount,jump,paperAction,ready,worker,revision,wi
   },[at,open,showMore]);
 
   const go=async(hit:SearchMatch,autoClose=false)=>{
+    selecting.current?.abort();
     const key=++ticket.current;
     const action=paperAction();
     // Verifying a match can outlast a page click, scroll, or a new attempt
@@ -98,12 +101,16 @@ export function PaperSearch({pageCount,jump,paperAction,ready,worker,revision,wi
   async function selectShown(){
     if(!item?.writable||working)return;
     wait(true);inform("");
+    const active=new AbortController();
+    selecting.current=active;
     try {
-      await select(item);
+      await select(item,active.signal);
+      if(active.signal.aborted)return;
       onLight(null);
       if(!wide)close();
-    }catch(e){inform(e instanceof Error?e.message:"この場所の文字を選べません。検索し直してください。");}
-    finally{wait(false);}
+    }catch(e){
+      if(!active.signal.aborted)inform(e instanceof Error?e.message:"この場所の文字を選べません。検索し直してください。");
+    }finally{if(selecting.current===active)selecting.current=undefined;wait(false);}
   }
   function clear(){
     setInput("");setReplacement("");set();
@@ -116,7 +123,7 @@ export function PaperSearch({pageCount,jump,paperAction,ready,worker,revision,wi
         <input type="search" id={searchId} placeholder="文書を検索" aria-label="文書を検索" maxLength={256}
           disabled={!ready} value={input}
           onChange={e=>{setInput(e.target.value);set();}}
-          onCompositionStart={()=>{ticket.current++;compose(true);}} onCompositionEnd={()=>compose(false)}
+          onCompositionStart={()=>{ticket.current++;selecting.current?.abort();compose(true);}} onCompositionEnd={()=>compose(false)}
           onKeyDown={e=>{
             if(e.nativeEvent.isComposing || editing || e.keyCode===229)return;
             if(e.key==="Escape"&&input){e.stopPropagation();e.preventDefault();clear();}

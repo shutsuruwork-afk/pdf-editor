@@ -73,7 +73,8 @@ export type ToWorker =
   | { readonly type:"recoveryRead"; readonly id:number; readonly source:Uint8Array<ArrayBuffer>; readonly passphrase:string }
   | { readonly type:"recoveryDiscard"; readonly id:number }
   | { readonly type:"findPaper"; readonly id:number; readonly page:number; readonly revision:number; readonly query:string; readonly limit:number }
-  | { readonly type:"findLocation"; readonly id:number; readonly hit:import("@pdf-editor/core").SearchMatch; readonly revision:number; readonly query:string; readonly select:boolean }
+  | { readonly type:"findLocation"; readonly id:number; readonly hit:import("@pdf-editor/core").SearchMatch; readonly revision:number; readonly query:string; readonly select:boolean; readonly keepPlace?:true }
+  | { readonly type:"cancelFindSelection"; readonly id:number }
   | { readonly type:"pageMarks"; readonly id:number; readonly command:import("./page-marks").MarkCommand }
   | { readonly type:"paperTransfer"; readonly id:number; readonly command:import("./paper-transfer").Command }
   | { readonly type: "blank"; readonly id: number }
