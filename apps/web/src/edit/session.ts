@@ -117,6 +117,8 @@ export interface Snapshot {
   readonly selection: Selection | null;
   readonly ghost: Ghost | null;
   readonly notice: Notice | null;
+  /** 作成者が本文のコピーを禁じた。変えてよいかどうかとは別。 */
+  readonly copyRestricted?: boolean;
   readonly canUndo: boolean;
   readonly canRedo: boolean;
   /** 保存していない変更があるか */
@@ -334,7 +336,7 @@ export class EditSession {
       : font
         ? this.say(`この文書には、ライセンスで編集を禁じた書体（${font.name || "名前のない書体"}）があります。その書体の字の行は直せません。`, "info")
         : null;
-    this.snapshot = { revision: 0, selection: null, ghost: null, notice, canUndo: false, canRedo: false, dirty: false, echo: null, ...(signature ? { signature } : {}) };
+    this.snapshot = { revision: 0, selection: null, ghost: null, notice, canUndo: false, canRedo: false, dirty: false, echo: null, ...(!doc.mayCopy && { copyRestricted: true }), ...(signature ? { signature } : {}) };
   }
 
   readonly subscribe = (listener: () => void): (() => void) => {
@@ -517,6 +519,7 @@ export class EditSession {
 
   /** 選んでいる文字列（行の切れ目は文のとおりに、段落の切れ目は改行で） */
   selectedText(): string {
+    if (!this.doc.mayCopy) return "";
     const sel = this.snapshot.selection;
     const page = sel && this.valid(sel) ? this.page(sel.page) : null;
     return sel && page ? page.textBetween(...ordered(sel)) : "";
