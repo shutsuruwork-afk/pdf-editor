@@ -257,6 +257,20 @@ describe("typing a character the typeface lacks, with similar typefaces allowed"
     expect(e.addSimilarPart("other.ttf", 0, subsetTrueType(similar, cps("Z")).data)).toBe(false);
   });
 
+  it("tells which similar typefaces to read ahead for a line, before any character is typed", () => {
+    const e = open(content, objects, resources);
+    e.setSimilarIndex([similarSignature(new SimilarFont("similar.ttf", "Similar", parseSfnt(similar)))]);
+    const line = lineOf(e.page(0), "ABCDEFGH");
+    expect(e.similarWantedAt(0, line)).toEqual(["similar.ttf"]);
+    // 先に渡しておけば、打ったときには頼まずに補う（文書は、渡しただけでは変わらない）
+    expect(e.addSimilarFont("similar.ttf", "Similar", similar)).toBe(true);
+    expect([e.similarWantedAt(0, line), e.canUndo]).toEqual([[], false]);
+    expect(e.page(0).replace(line, { from: 8, to: 8, text: "Z" }, { similar: true })).toMatchObject({ changed: true, supplied: ["Z"] });
+    // 編集器を作っていないページ・ない行は、何も頼まない
+    expect(e.similarWantedAt(3, 0)).toEqual([]);
+    expect(e.similarWantedAt(0, 99)).toEqual([]);
+  });
+
   it("does not take a glyph from a typeface that is not a TrueType font", () => {
     const e = open(content, objects, resources);
     expect(e.addSimilarFont("x", "X", Uint8Array.of(1, 2, 3))).toBe(false);

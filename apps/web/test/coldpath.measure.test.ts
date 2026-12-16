@@ -5,7 +5,7 @@
 // worktree など）と交互に回す（同時に回すと、CPU を奪い合って数字が壊れる）：
 //   COLD_MEASURE=1 npx vitest run test/coldpath.measure.test.ts
 // 環境変数：COLD_FILES（pdf.js のコーパスのファイル名、カンマ区切り）・COLD_PAUSES（開いてから手を動かすまでの ms）・
-// COLD_GAP（押してから打ち始めるまでの ms）・COLD_ROUNDS（回数。中央値を出す）・COLD_CHOOSE（画面が出てからファイルを選ぶまでの ms）・COLD_TRACE（計測の印を出す）
+// COLD_LACK（3字打ったあとに続けて打つ、書体にない字。見えるまでを測る）・COLD_GAP（押してから打ち始めるまでの ms）・COLD_ROUNDS（回数。中央値を出す）・COLD_CHOOSE（画面が出てからファイルを選ぶまでの ms）・COLD_TRACE（計測の印を出す）
 import { appendFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, it } from "vitest";
@@ -47,9 +47,10 @@ const until = (page: Page, selector: string, timeout = 60_000) => painted(page, 
 let sentAt = 0;
 const stamp = () => (sentAt = Date.now());
 /** COLD_TRACE があれば、since（画面の時計）からの印を出す */
-async function trace(page: Page, label: string, since: number) {
+async function trace(page: Page, label: string, since: number, only?: string[]) {
   if (!process.env.COLD_TRACE) return;
-  const list: [string, number, number][] = await page.evaluate((t) => performance.getEntriesByType("measure").map((m) => [m.name, m.startTime + performance.timeOrigin - t, m.duration] as [string, number, number]).filter(([, s, d]) => s + d >= 0), since);
+  const all: [string, number, number][] = await page.evaluate((t) => performance.getEntriesByType("measure").map((m) => [m.name, m.startTime + performance.timeOrigin - t, m.duration] as [string, number, number]).filter(([, s, d]) => s + d >= 0), since);
+  const list = only ? all.filter(([n]) => only.includes(n)) : all.filter(([n]) => n !== "prepare-similar" && n !== "prepare");
   process.stderr.write(`${label}: ${list.map(([n, s, d]) => `${n}@${Math.round(s)}+${Math.round(d)}`).join(" ")}\n`);
 }
 const revision = (page: Page) => page.evaluate(() => Number(document.querySelector("main")!.getAttribute("data-revision")));
@@ -122,10 +123,12 @@ const PAUSES = (process.env.COLD_PAUSES ?? "0,1500").split(",").map(Number);
 const ROUNDS = Number(process.env.COLD_ROUNDS ?? 3);
 /** 押してから打ち始めるまで（ms）：速く打つ人でも 0.2 秒ほどはかかる */
 const GAP = Number(process.env.COLD_GAP ?? 200);
+/** 続けて打つ、書体にない字（似た書体で補う） */
+const LACK = [...(process.env.COLD_LACK ?? "")];
 
 describe.runIf(!!process.env.COLD_MEASURE)("cold path", () => {
   it("measures first-time operations", async () => {
-    const head = ["file", "pause", "p1 visible", "p2 visible", "ready", "click→caret", "key1", "key2", "key3", "key1 answer", "key3 answer", "p2 click→caret", "p2 key1", "p2 key1 answer", "undo"];
+    const head = ["file", "pause", "p1 visible", "p2 visible", "ready", "click→caret", "key1", "key2", "key3", "key1 answer", "key3 answer", "p2 click→caret", "p2 key1", "p2 key1 answer", "undo", ...LACK.map((ch, i) => `lack${i + 1} ${ch}`)];
     const rows: string[][] = [];
     for (const file of FILES) {
       const data = readFileSync(join(pdfDir, file));
@@ -143,6 +146,7 @@ describe.runIf(!!process.env.COLD_MEASURE)("cold path", () => {
           const start = stamp();
           await upload(page, file, data);
           const ready = painted(page, `document.body.innerText.includes("文字をクリックすると、その行を書き換えられます")`);
+          const lack: number[] = [];
           const r: number[] = [(await p1) - start];
           r.push((await page.locator("[data-page]").count()) > 1 ? (await p2) - start : NaN);
           r.push((await ready) - start);
@@ -158,6 +162,17 @@ describe.runIf(!!process.env.COLD_MEASURE)("cold path", () => {
             const keys: [number, number][] = [];
             for (let k = 0; k < 3; k++) keys.push(await key(page, 1, t1.ch));
             r.push(...keys.map((k) => k[0]), keys[0]![1], keys[2]![1]);
+            // 書体にない字：似た書体で補うまで（見えるのは、補った字の映しか、描き直し）。字ごとに、落ち着くまで待つ
+            for (const ch of LACK) {
+              const r0 = await revision(page);
+              stamp();
+              await page.keyboard.type(ch);
+              const t = sentAt;
+              const shown = await painted(page, `!!document.querySelector('[data-overlay="1"] [data-predicted]') || (Number(document.querySelector("main").getAttribute("data-revision")) > ${r0} && (!!document.querySelector('[data-overlay="1"] [data-echo]:not([data-echo="${r0}"])') || Number(document.querySelector('[data-page="1"]').getAttribute("data-rendered-revision")) > ${r0}))`);
+              lack.push(shown - t);
+              await trace(page, `lack ${ch} shown ${Math.round(shown - t)}`, t);
+              await page.waitForFunction(`document.querySelector('[data-page="1"]').getAttribute("data-rendered-revision") === document.querySelector("main").getAttribute("data-revision")`, undefined, { polling: 100, timeout: 30_000 });
+            }
           } else r.push(NaN, NaN, NaN, NaN, NaN, NaN);
           if (t2) {
             await clickLine(page, 2, t2);
@@ -174,6 +189,9 @@ describe.runIf(!!process.env.COLD_MEASURE)("cold path", () => {
             await page.keyboard.press("Control+z");
             r.push((await until(page, `main[data-revision="${before + 1}"]`)) - sentAt);
           } else r.push(NaN);
+          r.push(...LACK.map((_, i) => lack[i] ?? NaN));
+          // 手が空いたときの下ごしらえ（いつ、どれだけ流れを使ったか）
+          await trace(page, "background (prepare-similar, prepare)", start, ["prepare-similar", "prepare"]);
           runs.push(r);
           await s.context.close();
         }

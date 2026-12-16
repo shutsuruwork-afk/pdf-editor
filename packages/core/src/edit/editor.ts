@@ -19,7 +19,7 @@ import { deflate } from "../filters";
 import { isFallbackFont } from "../font/font";
 import { forbidsEditing, forbiddingFont, type ForbiddingFont } from "../font/license";
 import { parseSfnt } from "../font/sfnt";
-import { SimilarFont, type SimilarSignature } from "../font/similar";
+import { SimilarFont, similarScript, type SimilarScript, type SimilarSignature } from "../font/similar";
 import { PdfDict, PdfName, PdfRef, PdfStream, type PdfObject } from "../objects";
 import { pageAnnotations, reshapedAnnotation, shiftedAnnotation, type PlacedAnnotation } from "./annotations";
 import { TextExtractor, inherited, type Box, type PageText, type TextChar, type TextExecution, type TextRun } from "../text/extract";
@@ -804,6 +804,31 @@ export class DocumentEditor {
       return false;
     }
     return true;
+  }
+
+  /**
+   * 先読み（似た書体）：ページ index（編集器を作ったページだけ）の行 line の書体に、似た書体で字を補うときに使う候補の
+   * うち、まだ加えていないものの id（同梱の書体の土台。読んで addSimilarFont で渡す）。行の字の書き方（欧文・かな・漢字）
+   * のうち多いもので選ぶ。書体にない字の1字目で、候補の書体を読みに行くのを待たせない。計算は手本と目録の比べだけ
+   * （文書も、合わせ方も変えない）
+   */
+  similarWantedAt(index: number, line: number): readonly string[] {
+    const row = this.editors.get(index)?.lines[line];
+    if (!row || row.locked) return [];
+    const page = this.editors.get(index)!;
+    const counts = new Map<SimilarScript, { n: number; ch: string; font: PdfFont }>();
+    for (const c of row.line.chars) {
+      const ch = page.text.chars[c]!;
+      if ([...ch.text].length !== 1 || ch.text.trim() === "") continue;
+      const script = similarScript(ch.text);
+      const known = counts.get(script);
+      if (known) known.n++;
+      else counts.set(script, { n: 1, ch: ch.text, font: ch.font });
+    }
+    const top = [...counts.values()].sort((a, b) => b.n - a.n)[0];
+    const ref = top ? this.extractor.fonts.refOf(top.font) : null;
+    if (!top || !ref || forbidsEditing(top.font.permission)) return [];
+    return this.sources.similarWanted(ref, top.ch);
   }
 
   /** 文書の中で、このフォントで描かれているコード（すべてのページ・フォーム・注釈の外観） */
