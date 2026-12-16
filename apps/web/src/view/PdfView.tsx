@@ -4,16 +4,16 @@
 // 同じ文書の新しい版（編集のあと）は、裏で読み込んで描き終えてから、ページごとに差し替える（画面を消さない）。
 // 新しい版は、直しているページ（focus）を先に描き、見えているほかのページは、その後に描く（pdf.js は1ページずつ描く：
 // 大きな文書で、直したページが、隣のページの描き直しを待っていた）。
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { Opened, PDFDocumentProxy, Reader } from "./pdfjs";
+import { flushSync } from "react-dom";
+import { createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { Opened, Reader } from "./pdfjs";
+import { offerGround } from "./ground";
 import { timedAsync } from "../perf";
 
-type PdfJs = typeof import("./pdfjs");
+import { checkedReader, layout, samePaper, type Layout, type ReadPage, type Slot, type ViewPage } from "./layout";
+export type { ViewPage } from "./layout";
 
-export interface ViewPage {
-  /** ページのオブジェクト（番号）。pdf.js のページと突き合わせるのに使う。 */
-  readonly ref: { readonly num: number; readonly gen: number } | null;
-}
+type PdfJs = typeof import("./pdfjs");
 
 /** ページの上に重ねるものが使う、座標の対応 */
 export interface PageGeometry {
@@ -25,15 +25,6 @@ export interface PageGeometry {
   readonly canvas: () => HTMLCanvasElement | null;
 }
 
-/** 表示する1ページ。index は pdf.js でのページ番号（0始まり）、null なら pdf.js では描けない。大きさは回転後の pt。 */
-interface Slot {
-  index: number | null;
-  width: number;
-  height: number;
-  /** ユーザー空間 → 倍率 1 の表示（pt、左上が原点） */
-  transform: readonly number[];
-}
-
 /** 拡大の上限：実寸（1pt = 1/72 インチ、CSS では 96/72 px） */
 const MAX_SCALE = 96 / 72;
 /** 1枚の canvas の画素数の上限（ブラウザの制限とメモリを考えて） */
@@ -43,16 +34,24 @@ const GAP = 16;
 type State =
   | { status: "loading" }
   | { status: "error"; message: string }
-  | { status: "ready"; pdfjs: PdfJs; opened: Opened; pdf: PDFDocumentProxy; slots: Slot[]; revision: number; scope: object };
+  | { status: "ready"; pdfjs: PdfJs; opened: Opened; read: ReadPage; slots: readonly Slot[]; revision: number; scope: object };
+
+/** 枠は全ページにあるが、版が変わったら今の版を受け取るのは、画を持つ（または編集中の）ページだけ。 */
+const Edition = createContext<Extract<State, { status: "ready" }> | null>(null);
+const Focus = createContext<number | null>(null);
 
 export interface PdfViewProps {
   data: Uint8Array;
   password: string;
   pages: readonly ViewPage[];
+  /** 文字だけの編集。同じ pages は同じページ木・寸法を表す。用紙や並びを変えるときは使わない */
+  fixedSheets?: boolean;
   /** どの文書か。同じ source のまま data が変わったら、前の画を残したまま差し替える */
   source?: unknown;
   /** data の版。描き終えたページに data-rendered-revision として残す */
   revision?: number;
+  /** 確定済みで、書き出しを待っている変更も含む版。古い描画を後から入れない */
+  wantedRevision?: number;
   /** ページ（0 から）の上に重ねるもの（キャレットや選択） */
   overlay?: (page: number, geometry: PageGeometry) => React.ReactNode;
   /** 直しているページ（0 から）。新しい版では、このページを先に描く */
@@ -61,9 +60,9 @@ export interface PdfViewProps {
   onDocument?: (doc: ShownDocument | null) => void;
 }
 
-/** 画面に出している版の文書。pdf は次の版に差し替わると片づけられる（使うときは失敗を受け止める） */
+/** 画面に出している版の文書。read の読む文書は次の版に差し替わると片づけられる（使うときは失敗を受け止める） */
 export interface ShownDocument {
-  readonly pdf: PDFDocumentProxy;
+  readonly read: ReadPage;
   readonly revision: number;
   /** ページ（0 から）ごとの、pdf.js でのページ番号（0 から。描けないなら null）と、回転後の大きさ（pt） */
   readonly pages: readonly { readonly index: number | null; readonly width: number; readonly height: number }[];
@@ -95,17 +94,18 @@ class FirstDrawn {
 /** 直しているページを待つ長さの上限（ms）：描けないまま止まっても、ほかのページは描く */
 const FOCUS_WAIT = 1500;
 
-export function PdfView({ data, password, pages, source, revision = 0, overlay, focus = null, onDocument }: PdfViewProps) {
+export function PdfView({ data, password, pages, source, fixedSheets = false, revision = 0, wantedRevision = revision, overlay, focus = null, onDocument }: PdfViewProps) {
   const [state, setState] = useState<State>({ status: "loading" });
   const first = useRef(new FirstDrawn());
-  // 直しているページは、描き方を決めるときに読む（変わっただけでは、描き直さない）
-  const focused = useRef(focus);
-  focused.current = focus;
+  const wanted = useRef(wantedRevision);
+  useLayoutEffect(() => {
+    wanted.current = wantedRevision;
+  }, [wantedRevision]);
   const box = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
 
   // 文書（と開くための情報）をまたがない。一つの画面を離れたら解析用のワーカーも手放す。
-  const scope = useMemo<{ reader?: Reader }>(() => ({}), [source, password]);
+  const scope = useMemo<{ reader?: Reader; layout?: Layout; generation: number }>(() => ({ generation: 0 }), [source, password]);
   const [retry, setRetry] = useState(0);
   useEffect(() => {
     if (focus !== null) scope.reader?.prepare();
@@ -120,31 +120,56 @@ export function PdfView({ data, password, pages, source, revision = 0, overlay, 
 
   useEffect(() => {
     let cancelled = false;
+    // 片づけの応答がなく読み直すとき、取り消された読み込みが、次の effect より先に失敗しうる。
+    // この失敗で紙面と入力欄を消すと、再試行中に押した字を受け取れない。
+    const generation = scope.generation;
+    const stopped = () => cancelled || generation !== scope.generation;
     let opened: Opened | null = null;
     // 同じ文書の次の版なら、読み込めるまで前の版を見せておく
     setState((s) => (s.status === "ready" && source !== undefined && s.scope === scope ? s : { status: "loading" }));
     (async () => {
       const pdfjs = await import("./pdfjs");
-      if (cancelled) return;
-      if (source !== undefined) scope.reader ??= new pdfjs.Reader(() => setRetry((n) => n + 1));
+      if (stopped()) return;
+      if (source !== undefined) scope.reader ??= new pdfjs.Reader(() => {
+        scope.generation++;
+        setRetry((n) => n + 1);
+      });
       opened = (scope.reader ?? pdfjs).open(data, password);
       const o = opened;
-      const { pdf, slots } = await timedAsync("pdfjs-open", async () => {
+      const { pdf, known, plan } = await timedAsync("pdfjs-open", async () => {
         const pdf = await o.promise;
-        return { pdf, slots: await layout(pdf, pages) };
+        const known = source !== undefined && fixedSheets && revision > 0 ? scope.layout : undefined;
+        const plan = samePaper(known, pages, pdf.numPages) ? known : await layout(pdf, pages);
+        return { pdf, known, plan };
       });
-      if (cancelled) return;
-      setState({ status: "ready", pdfjs, opened, pdf, slots, revision, scope });
+      if (stopped()) return;
+      const present = (arrangement: Layout, read: ReadPage) => {
+        if (stopped()) return;
+        scope.layout = arrangement;
+        const commit = () => setState({ status: "ready", pdfjs, opened: o, read, slots: arrangement.slots, revision, scope });
+        // 同じ枠なら、画の要るページだけにその場で知らせる。
+        if (known === arrangement) flushSync(commit);
+        else commit();
+      };
+      const read: ReadPage = (index) => pdf.getPage(index + 1);
+      if (known !== plan) return present(plan, read);
+      present(plan, checkedReader(pdf, plan, () => {
+        if (stopped()) return;
+        scope.layout = undefined;
+        void layout(pdf, pages).then((corrected) => present(corrected, read), (err: unknown) => {
+          if (!stopped()) setState({ status: "error", message: err instanceof Error ? err.message : String(err) });
+        });
+      }));
     })().catch((err: unknown) => {
       void opened?.destroy();
-      if (!cancelled) setState({ status: "error", message: err instanceof Error ? err.message : String(err) });
+      if (!stopped()) setState({ status: "error", message: err instanceof Error ? err.message : String(err) });
     });
     return () => {
       cancelled = true;
       // 画面に出したものは、次の版に差し替わってから片づける（下の effect）
       if (shown.current !== opened) void opened?.destroy();
     };
-  }, [data, password, pages, source, revision, scope, retry]);
+  }, [data, password, pages, source, fixedSheets, revision, scope, retry]);
 
   useEffect(() => {
     if (!current) return;
@@ -155,7 +180,7 @@ export function PdfView({ data, password, pages, source, revision = 0, overlay, 
   useEffect(() => {
     if (!onDocument) return;
     if (!ready) return onDocument(null);
-    onDocument({ pdf: ready.pdf, revision: ready.revision, pages: ready.slots.map(({ index, width, height }) => ({ index, width, height })) });
+    onDocument({ read: ready.read, revision: ready.revision, pages: ready.slots });
   }, [onDocument, ready]);
 
   useLayoutEffect(() => {
@@ -166,17 +191,22 @@ export function PdfView({ data, password, pages, source, revision = 0, overlay, 
     return () => ro.disconnect();
   }, []);
 
-  let body: React.ReactNode = null;
-  if (state.status === "loading" || (state.status === "ready" && state.scope !== scope)) body = <p>表示を準備しています…</p>;
-  else if (state.status === "error") body = <p role="alert">ページを表示できませんでした：{state.message}</p>;
-  else if (width > 0 && state.slots.length > 0) {
+  const slots = ready?.slots;
+  const frames = useMemo(() => {
+    if (!slots?.length || width <= 0) return null;
     // すべてのページに同じ倍率をかける（ページどうしの大きさの比を保つ）。いちばん幅の広いページを幅に合わせる。
-    const widest = Math.max(...state.slots.map((s) => s.width));
+    const widest = slots.reduce((w, s) => Math.max(w, s.width), 0);
     const scale = Math.min(MAX_SCALE, width / widest);
-    body = state.slots.map((slot, i) => (
-      <PageSlot key={i} pdfjs={state.pdfjs} pdf={state.pdf} slot={slot} number={i + 1} scale={scale} revision={state.revision} overlay={overlay} focus={focused} first={first.current} />
+    return slots.map((slot, i) => (
+      <PageSlot key={i} slot={slot} number={i + 1} scale={scale} overlay={overlay} active={focus === i}
+        first={first.current} wanted={wanted} />
     ));
-  }
+  }, [slots, width, overlay, focus]);
+
+  let body: React.ReactNode;
+  if (ready) body = <Edition.Provider value={ready}><Focus.Provider value={focus}>{frames}</Focus.Provider></Edition.Provider>;
+  else if (state.status === "error") body = <p role="alert">ページを表示できませんでした：{state.message}</p>;
+  else body = <p>表示を準備しています…</p>;
   return (
     <div ref={box} style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: GAP }}>
       {body}
@@ -184,45 +214,23 @@ export function PdfView({ data, password, pages, source, revision = 0, overlay, 
   );
 }
 
-/** 文書のページを pdf.js のページと、ページのオブジェクトで突き合わせる（ページの数え方が食い違っても取り違えない）。 */
-async function layout(pdf: PDFDocumentProxy, pages: readonly ViewPage[]): Promise<Slot[]> {
-  const loaded = await Promise.all(
-    Array.from({ length: pdf.numPages }, (_, i) => pdf.getPage(i + 1).catch(() => null)),
-  );
-  const byRef = new Map<string, number>();
-  loaded.forEach((p, i) => {
-    if (p?.ref) byRef.set(`${p.ref.num} ${p.ref.gen}`, i);
-  });
-  return pages.map((p, i) => {
-    const index = p.ref ? (byRef.get(`${p.ref.num} ${p.ref.gen}`) ?? null) : loaded[i] ? i : null;
-    const page = index === null ? null : loaded[index];
-    if (!page) return { index: null, width: 612, height: 792, transform: [1, 0, 0, -1, 0, 792] };
-    const viewport = page.getViewport({ scale: 1 });
-    return { index, width: viewport.width, height: viewport.height, transform: viewport.transform as number[] };
-  });
-}
-
 interface PageSlotProps {
-  pdfjs: PdfJs;
-  pdf: PDFDocumentProxy;
   slot: Slot;
   number: number;
   scale: number;
-  revision: number;
+  wanted: { readonly current: number };
   overlay: PdfViewProps["overlay"];
-  /** 直しているページ（0 から） */
-  focus: { readonly current: number | null };
+  /** ページを画面の外へ送っても、編集中の入力欄は手放さない（IMEを含む） */
+  active: boolean;
   first: FirstDrawn;
 }
 
-function PageSlot({ pdfjs, pdf, slot, number, scale, revision, overlay, focus, first }: PageSlotProps) {
+const PageSlot = memo(function PageSlot({ slot, number, scale, overlay, active, first, wanted }: PageSlotProps) {
   const holder = useRef<HTMLDivElement>(null);
   const [near, setNear] = useState(false);
   const [status, setStatus] = useState<"pending" | "rendered" | "error">("pending");
   /** 今見えている画の版 */
   const [rendered, setRendered] = useState<number | null>(null);
-  /** 今見えている画を描いた文書と倍率 */
-  const drawn = useRef<{ pdf: PDFDocumentProxy; scale: number } | null>(null);
   const cssWidth = slot.width * scale;
   const cssHeight = slot.height * scale;
   const { index } = slot;
@@ -234,9 +242,53 @@ function PageSlot({ pdfjs, pdf, slot, number, scale, revision, overlay, focus, f
     return () => io.disconnect();
   }, []);
 
-  useEffect(() => {
+  const state = index === null ? "missing" : status;
+  const t = slot.transform;
+  return (
+    <div
+      data-page={number}
+      data-state={state}
+      data-rendered-revision={rendered ?? undefined}
+      style={{ position: "relative", width: cssWidth, height: cssHeight, background: "#fff", boxShadow: "0 1px 4px rgba(0,0,0,.3)", flex: "none" }}
+    >
+      <div ref={holder} role="img" aria-label={`${number} ページ`} style={{ width: "100%", height: "100%" }} />
+      {(near || active || rendered !== null) &&
+        <Painter holder={holder} near={near} index={index} number={number} scale={scale} cssWidth={cssWidth} cssHeight={cssHeight}
+          wanted={wanted} first={first} setStatus={setStatus} setRendered={setRendered} />}
+      {(state === "missing" || state === "error") && (
+        <p style={{ position: "absolute", inset: 0, margin: 0, display: "grid", placeItems: "center", color: "#a00" }}>
+          {state === "missing" ? "このページは表示できません" : "このページを描けませんでした"}
+        </p>
+      )}
+      {index !== null && (near || active || rendered !== null) &&
+        overlay?.(number - 1, {
+          toView: [t[0]! * scale, t[1]! * scale, t[2]! * scale, t[3]! * scale, t[4]! * scale, t[5]! * scale],
+          rendered,
+          canvas: () => (holder.current?.firstElementChild instanceof HTMLCanvasElement ? holder.current.firstElementChild : null),
+        })}
+    </div>
+  );
+});
+
+interface PaintProps extends Pick<PageSlotProps, "number" | "scale" | "first" | "wanted"> {
+  holder: { readonly current: HTMLDivElement | null };
+  near: boolean;
+  index: number | null;
+  cssWidth: number;
+  cssHeight: number;
+  setStatus: (status: "pending" | "rendered" | "error") => void;
+  setRendered: (revision: number | null) => void;
+}
+
+function Painter({ holder, near, index, number, scale, cssWidth, cssHeight, wanted, first, setStatus, setRendered }: PaintProps) {
+  const { pdfjs, read, revision } = useContext(Edition)!;
+  // 親の layout effect より先に子の描画が始まる。版と一緒に変わったときも、今の選択を読む。
+  const focus = useContext(Focus);
+  /** 今見えている画を描いた文書と倍率 */
+  const drawn = useRef<{ read: ReadPage; scale: number } | null>(null);
+  useLayoutEffect(() => {
     const el = holder.current!;
-    const focused = focus.current === number - 1;
+    const focused = focus === number - 1;
     if (!near || index === null) {
       el.replaceChildren();
       drawn.current = null;
@@ -248,18 +300,19 @@ function PageSlot({ pdfjs, pdf, slot, number, scale, revision, overlay, focus, f
     }
     let stopped = false;
     let cancel = () => {};
+    let retire = () => {};
     // 大きさが変わったときの描き直しは、変化が落ち着くまで少し待つ（それまでは前の画を伸び縮みさせて見せる）。
     // 文書が変わったとき（編集のあと）は、すぐに描く。描き終えるまでは前の版の画が見えている。
-    const resized = drawn.current !== null && drawn.current.pdf === pdf && drawn.current.scale !== scale;
+    const resized = drawn.current !== null && drawn.current.read === read && drawn.current.scale !== scale;
     // 新しい版（前の版の画がある）で、ほかのページを直しているなら、そのページを描き終えるまで待つ
-    const later = !resized && drawn.current !== null && drawn.current.pdf !== pdf && focus.current !== null && !focused;
+    const later = !resized && drawn.current !== null && drawn.current.read !== read && focus !== null && !focused;
     const draw = async () => {
       try {
         if (later) await Promise.race([first.wait(revision), new Promise((r) => setTimeout(r, FOCUS_WAIT))]);
         if (stopped) return;
         const started = performance.now();
-        const page = await pdf.getPage(index + 1);
-        if (stopped) return;
+        const page = await read(index);
+        if (stopped || !page) return;
         const ratio = Math.min(window.devicePixelRatio || 1, Math.sqrt(MAX_CANVAS_PIXELS / (cssWidth * cssHeight)));
         const viewport = page.getViewport({ scale: scale * ratio });
         const canvas = document.createElement("canvas");
@@ -270,11 +323,22 @@ function PageSlot({ pdfjs, pdf, slot, number, scale, revision, overlay, focus, f
         cancel = () => task.cancel();
         await task.promise;
         if (stopped) return;
+        // 離れた用紙に戻ったとき、空いた所にも古い版を新たに差し込まない。
+        if (revision < wanted.current) {
+          if (focused) first.done(revision);
+          return;
+        }
         performance.measure("page-render", { start: started, end: performance.now() });
-        el.replaceChildren(canvas);
-        drawn.current = { pdf, scale };
-        setStatus("rendered");
-        setRendered(revision);
+        const publish = () => {
+          retire = offerGround(canvas, (text) => pdfjs.withoutFirstLine(page, viewport, text));
+          el.replaceChildren(canvas);
+          drawn.current = { read, scale };
+          setStatus("rendered");
+          setRendered(revision);
+        };
+        // 新しい画と古い映しが1こまでも重ならないよう、差し替えと、その版に合わせた重ね直しは一緒に行う。
+        if (drawn.current && drawn.current.read !== read) flushSync(publish);
+        else publish();
         if (focused) first.done(revision);
       } catch (err) {
         if (focused) first.done(revision);
@@ -286,31 +350,11 @@ function PageSlot({ pdfjs, pdf, slot, number, scale, revision, overlay, focus, f
     return () => {
       stopped = true;
       clearTimeout(timer);
+      retire();
       cancel();
     };
-  }, [near, pdfjs, pdf, index, scale, cssWidth, cssHeight, revision, focus, first]);
+    // focus は描き始めに読むだけ。キャレットを動かすたびに紙面を描き直さない。
+  }, [near, pdfjs, read, index, scale, cssWidth, cssHeight, revision, first, wanted, number, holder, setStatus, setRendered]);
 
-  const state = index === null ? "missing" : status;
-  const t = slot.transform;
-  return (
-    <div
-      data-page={number}
-      data-state={state}
-      data-rendered-revision={rendered ?? undefined}
-      style={{ position: "relative", width: cssWidth, height: cssHeight, background: "#fff", boxShadow: "0 1px 4px rgba(0,0,0,.3)", flex: "none" }}
-    >
-      <div ref={holder} role="img" aria-label={`${number} ページ`} style={{ width: "100%", height: "100%" }} />
-      {(state === "missing" || state === "error") && (
-        <p style={{ position: "absolute", inset: 0, margin: 0, display: "grid", placeItems: "center", color: "#a00" }}>
-          {state === "missing" ? "このページは表示できません" : "このページを描けませんでした"}
-        </p>
-      )}
-      {index !== null &&
-        overlay?.(number - 1, {
-          toView: [t[0]! * scale, t[1]! * scale, t[2]! * scale, t[3]! * scale, t[4]! * scale, t[5]! * scale],
-          rendered,
-          canvas: () => (holder.current?.firstElementChild instanceof HTMLCanvasElement ? holder.current.firstElementChild : null),
-        })}
-    </div>
-  );
+  return null;
 }

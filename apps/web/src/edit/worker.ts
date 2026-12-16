@@ -2,14 +2,15 @@
 // 文書を持つ流れ（Web Worker）。文書の読み込み・字と行の解析・編集・書き出しを、すべてここで行う：どれも、大きな
 // 文書・字や図形の多いページでは 0.1〜0.5 秒かかり、画面の流れで行うと、そのあいだ画面が固まる（入力にも応えない）。
 // 編集の状態（EditSession）も、ここに置く。画面の流れ（client.ts）は、操作を送り、編集の状態とページの写しを受け取る。
-import { DocumentEditor, OutlineTable, PdfDocument, PdfError, caretPalette, loadPredefined, pageView, predefinedResources, sameViewLine, type CaretPalette, type EditableLine, type PageViewData } from "@pdf-editor/core";
+import { DocumentEditor, OutlineTable, PdfDocument, PdfError, caretPalette, loadPredefined, pageView, predefinedResources, sameViewLine, type CaretPalette, type EditableLine } from "@pdf-editor/core";
 import { setOnMeasure, timed, timedAsync } from "../perf";
 import { lineKey, samePosition } from "./lines";
-import type { DocInfo, FromWorker, LocalFontInfo, SentView, ToWorker } from "./protocol";
+import type { DocInfo, FromWorker, LocalFontInfo, SentView, ToWorker, ViewData } from "./protocol";
 import { EditSession } from "./session";
 import { copyMath } from "@pdf-editor/core";
 
 // 画面に見せる打鍵の見本だけ。正式な編集は EditSession がページ全体で行う。
+import { otherRows, surface } from "./text-only";
 import { typingPalette } from "./typing-palette";
 
 const scope = self as unknown as DedicatedWorkerGlobalScope;
@@ -31,7 +32,7 @@ let published = false;
  * 画面に送ったページの写しと、それを作ったページの編集器（PageEditor）。編集器が作り直されたら（文書・読み方・覚えた
  * 隙間が変わった。版が変わらないこともある）、写しは古い
  */
-const sent = new Map<number, { editor: object; view: PageViewData; lines: ReadonlySet<number> }>();
+const sent = new Map<number, { editor: object; view: ViewData; lines: ReadonlySet<number> }>();
 /** 字形の輪郭の表（画面は、送った輪郭を番号で覚えている：同じ輪郭を送り直さない） */
 const outlines = new OutlineTable();
 /** ページごとに、画面に最後に送った写しの行と版（次の写しは、その行との違いで送る） */
@@ -39,7 +40,7 @@ const delivered = new Map<number, { version: number; lines: readonly EditableLin
 let versions = 0;
 
 /** 写しを、前に送った写しとの違いにして送る形にする（full なら、すべての行） */
-function deliver(view: PageViewData, full = false): SentView {
+function deliver(view: ViewData, full = false): SentView {
   const before = full ? undefined : delivered.get(view.index);
   const version = ++versions;
   delivered.set(view.index, { version, lines: view.lines });
@@ -88,7 +89,7 @@ function info(d: PdfDocument): DocInfo {
  * 字だけ：画面が字を使うのは映し（打った字を先に映す予測も：predict.ts）だけで、大きなページ（1万字）の字を編集の
  * たびに送ると、受け取るだけで画面が固まる
  */
-function viewOf(index: number): PageViewData | null {
+function viewOf(index: number): ViewData | null {
   const page = session!.page(index);
   if (!page) {
     sent.delete(index);
@@ -102,7 +103,11 @@ function viewOf(index: number): PageViewData | null {
   const known = sent.get(index);
   // 同じ編集器の写しに、要る行の字が入っていれば、送り直さない
   if (known && known.editor === page && only.every((l) => known.lines.has(l))) return known.view;
-  const view = timed("view", () => pageView(page, only, outlines));
+  const view = timed("view", () => {
+    const kind = surface(page, only);
+    const remaining = kind === "text" && only.length === 1 && caret >= 0 ? otherRows(page, caret, outlines) : undefined;
+    return { ...pageView(page, only, outlines), surface: kind, otherRows: remaining };
+  });
   sent.set(index, { editor: page, view, lines: new Set(only) });
   return view;
 }

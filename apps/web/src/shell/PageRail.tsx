@@ -1,7 +1,7 @@
 // 左のページ一覧：紙面と同じページを小さく並べ、今読んでいるページを示す。押すとそのページへ移る。
 // 縮小図は、打っているあいだは描き直さない（打つ手と画面の描き直しを邪魔しない）。手が止まってから、
 // 一覧に見えている分だけを、なるべく紙面に描いてある画を縮めて作る。紙面にまだ描いていないページだけを pdf.js で描く。
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ShownDocument } from "../view/PdfView";
 
 /** 縮小図の幅（CSS px） */
@@ -14,11 +14,11 @@ interface Thumb {
   revision: number;
 }
 
-export function PageRail({ doc, current, onGo }: { doc: ShownDocument | null; current: number; onGo: (page: number) => void }) {
+export const PageRail = memo(function PageRail({ doc, current, onGo }: { doc: ShownDocument | null; current: number; onGo: (page: number) => void }) {
   const rail = useRef<HTMLElement>(null);
   const [pages, setPages] = useState<ShownDocument["pages"]>([]);
   useEffect(() => {
-    if (doc) setPages(doc.pages);
+    setPages(doc?.pages ?? []);
   }, [doc]);
 
   // 今のページが一覧の外に出たら、一覧の方を動かす（画面全体は動かさない）
@@ -33,6 +33,10 @@ export function PageRail({ doc, current, onGo }: { doc: ShownDocument | null; cu
 
   // 縮小図を描く：版が変わって手が止まったら、一覧に見えている分を描き直す
   const drawn = useRef(new Map<number, Thumb>());
+  // 同じ版でも、再試行や枠の照合し直しで文書が切り替わる。昔の成功・失敗の印は引き継がない。
+  useEffect(() => {
+    drawn.current.clear();
+  }, [doc?.read]);
   const visible = useRef(new Set<number>());
   const [tick, setTick] = useState(0);
   useEffect(() => {
@@ -50,7 +54,10 @@ export function PageRail({ doc, current, onGo }: { doc: ShownDocument | null; cu
       { root: el, rootMargin: "50% 0px" },
     );
     for (const item of el.querySelectorAll("[data-thumb]")) io.observe(item);
-    return () => io.disconnect();
+    return () => {
+      io.disconnect();
+      visible.current.clear();
+    };
   }, [pages]);
 
   // 最後に版が変わった時刻（最初の版は待たずに描く）
@@ -72,23 +79,23 @@ export function PageRail({ doc, current, onGo }: { doc: ShownDocument | null; cu
         const info = doc.pages[n];
         if (!target || !info) continue;
         const slot = document.querySelector<HTMLElement>(`[data-page="${n + 1}"]`);
-        const shown = slot?.querySelector<HTMLCanvasElement>("canvas");
+        const shown = slot?.querySelector<HTMLCanvasElement>('[role="img"] canvas');
         // 紙面に今の版が描いてあれば、それを縮める
         if (slot && shown && slot.dataset.renderedRevision === String(doc.revision)) {
-          copy(shown, target);
-          drawn.current.set(n, { revision: doc.revision });
+          if (copy(shown, target)) drawn.current.set(n, { revision: doc.revision });
           continue;
         }
         // 紙面に描いてあるはずのページ（近くにある）は、紙面が描き終えるのを待つ
-        if (info.index === null) {
+        if (info.index === null || slot?.dataset.state === "error") {
+          clearPicture(target);
           drawn.current.set(n, { revision: doc.revision });
           continue;
         }
         // 紙面の近くにあるページ（描いている・描き終えた）は、紙面の画を待つ。同じページを二度描かない
         if (slot && (slot.dataset.state === "rendered" || near(slot))) continue;
         try {
-          const page = await doc.pdf.getPage(info.index + 1);
-          if (stopped) return;
+          const page = await doc.read(info.index);
+          if (stopped || !page) return;
           const scale = (THUMB * Math.min(window.devicePixelRatio || 1, 2)) / info.width;
           const viewport = page.getViewport({ scale });
           const canvas = document.createElement("canvas");
@@ -98,11 +105,11 @@ export function PageRail({ doc, current, onGo }: { doc: ShownDocument | null; cu
           cancel = () => task.cancel();
           await task.promise;
           if (stopped) return;
-          copy(canvas, target);
-          drawn.current.set(n, { revision: doc.revision });
+          if (copy(canvas, target)) drawn.current.set(n, { revision: doc.revision });
         } catch {
           // 次の版に差し替わって片づけられた（次の版で描く）・描けないページ（白いままにする）
           if (stopped) return;
+          clearPicture(target);
           drawn.current.set(n, { revision: doc.revision });
         }
         // 1枚ごとに主の流れを空ける
@@ -123,28 +130,29 @@ export function PageRail({ doc, current, onGo }: { doc: ShownDocument | null; cu
     };
   }, [doc, tick]);
 
+  const items = useMemo(() => pages.map((p, i) => {
+    const height = Math.round((THUMB * p.height) / p.width);
+    return (
+      <button
+        type="button"
+        key={i}
+        data-thumb={i + 1}
+        aria-current={i === current ? "page" : undefined}
+        aria-label={`${i + 1} ページへ移る`}
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={() => onGo(i)}
+      >
+        <canvas width={THUMB} height={height} style={{ width: THUMB, height }} aria-hidden="true" />
+        <span aria-hidden="true">{i + 1}</span>
+      </button>
+    );
+  }), [pages, current, onGo]);
   return (
     <nav className="page-rail" ref={rail} aria-label="ページ一覧">
-      {pages.map((p, i) => {
-        const height = Math.round((THUMB * p.height) / p.width);
-        return (
-          <button
-            type="button"
-            key={i}
-            data-thumb={i + 1}
-            aria-current={i === current ? "page" : undefined}
-            aria-label={`${i + 1} ページへ移る`}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => onGo(i)}
-          >
-            <canvas width={THUMB} height={height} style={{ width: THUMB, height }} aria-hidden="true" />
-            <span aria-hidden="true">{i + 1}</span>
-          </button>
-        );
-      })}
+      {items}
     </nav>
   );
-}
+});
 
 /** 紙面がそのページを描く範囲（見えている所の上下1画面分）にあるか */
 function near(el: HTMLElement): boolean {
@@ -152,7 +160,12 @@ function near(el: HTMLElement): boolean {
   return r.bottom > -window.innerHeight && r.top < 2 * window.innerHeight;
 }
 
-function copy(from: HTMLCanvasElement, to: HTMLCanvasElement) {
+/** 前の版の縮小図を残さない。描画面自体が取れないときも、大きさを設定し直すと白紙に戻る。 */
+function clearPicture(canvas: HTMLCanvasElement) {
+  canvas.width = canvas.width;
+}
+
+function copy(from: HTMLCanvasElement, to: HTMLCanvasElement): boolean {
   const ratio = Math.min(window.devicePixelRatio || 1, 2);
   const width = Math.round(THUMB * ratio);
   const height = Math.round((width * from.height) / from.width);
@@ -160,12 +173,20 @@ function copy(from: HTMLCanvasElement, to: HTMLCanvasElement) {
     to.width = width;
     to.height = height;
   }
-  const g = to.getContext("2d");
-  if (!g) return;
-  g.imageSmoothingQuality = "high";
-  g.fillStyle = "#fff";
-  g.fillRect(0, 0, width, height);
-  g.drawImage(from, 0, 0, width, height);
+  try {
+    const g = to.getContext("2d");
+    if (g) {
+      g.imageSmoothingQuality = "high";
+      g.fillStyle = "#fff";
+      g.fillRect(0, 0, width, height);
+      g.drawImage(from, 0, 0, width, height);
+      return true;
+    }
+  } catch {
+    // 描画面を使えるようになれば、次の見直しで写し直す。
+  }
+  clearPicture(to);
+  return false;
 }
 
 /** 今読んでいるページ（0 から）：画面の上から 3 分の 1 の高さにあるページ */

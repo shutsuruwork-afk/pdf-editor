@@ -4,10 +4,8 @@
 // 字形を消し、予測の行の字形を描く。
 // 行の寄せ方と、どこまで足しても折り返さないか（caretRoom）は、worker が段落の組み直しを文書に書かずに試して決めた
 // もの：始まりぞろえは後ろの字を送り、終わり・中央ぞろえは前の字を戻し（中央は半分ずつ）、両端ぞろえ（最後でない行）は
-// 行の両端を保って、語の間を同じだけ詰める。足すと折り返す行（始まり・両端ぞろえ）では、打った字は映し、行に入り
-// きらない行末の語は映さない（次の行へ移るのは、worker の答えで映る）。和文の字（漢字・かな）は、1字ごとに折り返せる
-// 語とみる。打った字の語ごと折り返すなら、予測しない。
-// 折り返して増える行が収まらず、編集が断られる（caretRoom の full）なら、予測しない（知らせは、worker の答えで出る）。
+// 行の両端を保って、語の間を同じだけ詰める。見本が確かめた幅を越えるときは、早くても行末を切って見せない。
+// 試した字より狭い字なら折り返さずに済むこともあり、折り返す位置・次の行・寄せ方は編集の答えでしか分からない。
 // worker の答え（その打鍵までを行った編集の状態）が届けば、その打鍵の予測は捨て、残りの打鍵だけを、届いた状態の
 // キャレットに差し込み直す。
 // 予測は core の実際の編集と違いうる（字詰め・書体の選び方）：違えば、答えが届いたときに本当の形に置き換わる。
@@ -53,13 +51,6 @@ export function standIn(t: string, palette: CaretPalette, direction: Vector): St
 /** 語の区切り（隙間・空白の字） */
 const isSpace = (e: LineElement) => e.kind === "gap" || /^\s+$/u.test(e.text);
 
-/** 前後で行を折り返せる字：漢字・かななど（和文は語の間を空けない。行頭・行末の禁則は、予測では見ない） */
-const CJK = /^[\u3000-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff01-\uff60\u{20000}-\u{3134f}]/u;
-const isCjk = (e: LineElement | undefined) => e?.kind === "cell" && CJK.test(e.text);
-
-/** 要素 k の前（k − 1 と k の間）で折り返せるか */
-const breakable = (elements: readonly LineElement[], k: number) => isSpace(elements[k]!) || isCjk(elements[k]) || isCjk(elements[k - 1]);
-
 /**
  * 届いた編集の状態 real と、そのページの写し view・キャレットの見本 palette に、まだ答えの届いていない打鍵 typed
  * （順に。1つは1字か、IME で確定した語）を当てた状態。used は、見本を作った後に答えの届いた打鍵の送り（見本の、折り返さない幅のうち使った分）。
@@ -98,10 +89,8 @@ export function predictTyping(real: Snapshot, view: PageView, palette: TypingPal
   const dir = line.direction;
   const total = added.reduce((sum, p) => sum + p.advance, 0);
   const { anchor } = palette.room;
-  const fits = used + total <= palette.room.limit + 1e-9;
-  // 折り返すと断られる（足す行が収まらない）なら、映さない：映すと、打った字が、断られて消える
-  // 図を送る試し組みを省いた見本は、行の中だけで使い、折り返した先を推測しない。
-  if (!fits && (palette.inlineOnly || palette.room.full || (anchor !== "start" && anchor !== "justify"))) return null;
+  // 試した広い字で折り返したことは、今の字で折り返す証明ではない。行末の語を想像で落とさない。
+  if (!(used + total <= palette.room.limit + 1e-9)) return null;
 
   // 打った字の原点：後ろの字の原点（そこに入る）。なければ前の字の原点に、その送りを足した所
   const next = line.elements[at];
@@ -120,13 +109,9 @@ export function predictTyping(real: Snapshot, view: PageView, palette: TypingPal
   // 要素ごとの、行の向きに動かす長さ（k は元の行の要素の番号。打った字は、その前の要素の動きに続く）
   const n = line.elements.length;
   const spaces = line.elements.filter((e, k) => isSpace(e) && k < n - 1).length;
-  const before = (k: number): number => {
-    if (fits && anchor === "center") return -total / 2;
-    if (fits && anchor === "end") return -total;
-    return 0;
-  };
+  const before = anchor === "center" ? -total / 2 : anchor === "end" ? -total : 0;
   let squeeze = 0;
-  if (fits && anchor === "justify") {
+  if (anchor === "justify") {
     if (spaces === 0) return null;
     squeeze = total / spaces;
   }
@@ -134,10 +119,10 @@ export function predictTyping(real: Snapshot, view: PageView, palette: TypingPal
   const shifts: number[] = [];
   let acc = 0;
   for (let k = 0; k < n; k++) {
-    shifts.push((k < at ? before(k) : before(k) + total) - acc);
+    shifts.push((k < at ? before : before + total) - acc);
     if (squeeze > 0 && isSpace(line.elements[k]!) && k < n - 1) acc += squeeze;
   }
-  const insertShift = before(at) - (squeeze > 0 ? line.elements.slice(0, at).filter((e, k) => isSpace(e) && k < n - 1).length * squeeze : 0);
+  const insertShift = before - (squeeze > 0 ? line.elements.slice(0, at).filter((e, k) => isSpace(e) && k < n - 1).length * squeeze : 0);
   const move = (m: ViewChar["matrix"], by: number): ViewChar["matrix"] => [m[0], m[1], m[2], m[3], m[4] + by * dir[0], m[5] + by * dir[1]];
 
   let s = 0;
@@ -149,12 +134,12 @@ export function predictTyping(real: Snapshot, view: PageView, palette: TypingPal
     newCells.push({ kind: "cell", chars: [], text: p.text, start: start + s + insertShift, advance: p.advance, lead: 0, blank: false });
     s += p.advance;
   }
-  let elements: LineElement[] = [
+  const elements: LineElement[] = [
     ...line.elements.slice(0, at).map((e, k) => (shifts[k] ? { ...e, start: e.start + shifts[k]! } : e)),
     ...newCells,
     ...line.elements.slice(at).map((e, j) => ({ ...e, start: e.start + shifts[at + j]! })),
   ];
-  let chars: (readonly ViewChar[])[] = [
+  const chars: (readonly ViewChar[])[] = [
     ...cells.slice(0, at).map((list, k) => (shifts[k] ? list.map((c) => ({ ...c, matrix: move(c.matrix, shifts[k]!) })) : list)),
     ...newChars,
     ...cells.slice(at).map((list, j) => list.map((c) => ({ ...c, matrix: move(c.matrix, shifts[at + j]!) }))),
@@ -162,29 +147,11 @@ export function predictTyping(real: Snapshot, view: PageView, palette: TypingPal
   // 境目：元の行の境目を、境目の後ろの要素と同じだけ動かす（行の終わりは、最後の要素と同じ）。打った字の後ろの境目は、
   // 打った字の終わり
   const stopShift = (k: number) => (k < n ? shifts[k]! : (shifts[n - 1] ?? 0));
-  let stops = [
+  const stops = [
     ...line.stops.slice(0, at + 1).map((x, k) => x + (k === at ? insertShift : stopShift(k))),
     ...added.map((_, i) => line.stops[at]! + insertShift + added.slice(0, i + 1).reduce((sum, p) => sum + p.advance, 0)),
     ...line.stops.slice(at + 1).map((x, j) => x + stopShift(at + 1 + j)),
   ];
-  if (!fits) {
-    // 折り返す：行の終わりが、元の終わりに折り返さない幅を足した所に収まるまで、行末の語を映さない（打った字の語は残す）
-    const limit = line.stops[n]! + Math.max(0, palette.room.limit - used);
-    let end = elements.length;
-    while (end > 0 && stops[end]! > limit + 1e-6) {
-      // 1語ぶん戻る：折り返せる所まで（語の区切り。和文の字は1字ごと）。行末の空白は残さない
-      let k = end - 1;
-      while (k > 0 && !breakable(elements, k)) k--;
-      while (k > 0 && isSpace(elements[k - 1]!)) k--;
-      end = k;
-    }
-    if (end <= at + added.length) return null;
-    // 行末に残る語の区切りも映さない
-    while (end > 0 && isSpace(elements[end - 1]!)) end--;
-    elements = elements.slice(0, end);
-    chars = chars.slice(0, end);
-    stops = stops.slice(0, end + 1);
-  }
   const predicted: EditableLine = { ...line, elements, stops };
 
   // 映し：予測の行を、今の版より後の形として描く。前の行は、映しが描いている行なら置き換えるだけ、ページの画に
@@ -195,7 +162,16 @@ export function predictTyping(real: Snapshot, view: PageView, palette: TypingPal
   const born = fresh.get(oldKey);
   fresh.delete(oldKey);
   fresh.set(lineKey(predicted), revision);
-  const cover: EchoCover = { born: born ?? -1, revision, quad: lineQuad(line), glyphs: glyphsOf(view, cells) };
+  // 予測の映しは画面内だけで使う。行ごと照合できるときは字形を消す処理が要らない。
+  // 必要になったときにだけ元の字形を作る（同じ映しで二度は作らない）。
+  let paths: EchoCover["glyphs"] | undefined;
+  const cover: EchoCover = {
+    born: born ?? -1, revision, quad: lineQuad(line),
+    get glyphs() {
+      if (paths === undefined) paths = glyphsOf(view, cells);
+      return paths;
+    },
+  };
   const predictedEcho: Echo = {
     page: view.index,
     since: echo?.since ?? real.revision,

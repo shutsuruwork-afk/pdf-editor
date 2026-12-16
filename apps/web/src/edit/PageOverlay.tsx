@@ -5,10 +5,12 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { EditableLine, Vector } from "@pdf-editor/core";
 import type { PageGeometry } from "../view/PdfView";
-import { drawEcho, paintEcho, warmColors } from "./echo";
+import { paintRow, prepareRow, rowInk, samePaper, type RowInk } from "./row-ink";
+import { drawEcho, paintEcho, paperPreview, warmColors } from "./echo";
 import { timed } from "../perf";
 import { PageView, type SessionClient } from "./client";
-import { ordered } from "./lines";
+import { lineQuad, ordered } from "./lines";
+import { prepareGround } from "../view/ground";
 
 /** 行の枠から、これだけ離れたところまでを行の上とみなす（CSS px） */
 const REACH = 5;
@@ -22,6 +24,15 @@ interface Props {
   session: SessionClient;
   page: number;
   geometry: PageGeometry;
+}
+
+// この版の次をまだ描けなくても、最後に描けた確定行を、古い紙面に巻き戻さない。
+// 保存可能な写しで実際に描けたものだけ。一つの紙面・倍率からは持ち出さない。
+interface Painted {
+  session: SessionClient;
+  page: number;
+  revision: number;
+  ink: RowInk;
 }
 
 export function PageOverlay({ session, page, geometry }: Props) {
@@ -47,16 +58,37 @@ export function PageOverlay({ session, page, geometry }: Props) {
 
   // 即時の映し（描き直しが届くまで、編集した行を描いて見せる。打った字の予測も：predict.ts）
   const echoEditor = snap.echo?.page === page && geometry.rendered !== null && (geometry.rendered < snap.revision || !!snap.predicted) ? session.page(page) : null;
+  // 取り消し等で映しがないときは、ほかの行がない、または全部の描き方が変わらないことも確かめる。
+  // 前の版のバイト列や履歴上の位置には頼らず、届いた新しい写しそのものを使う。
+  const selectedLine = snap.selection?.focus.line ?? -1;
+  const history = !snap.echo && !snap.predicted && snap.selection?.page === page && geometry.rendered !== null &&
+    snap.revision === geometry.rendered + 1 ? session.page(page) : null;
   // （同じ版・同じ画・同じ倍率なら、作り直さない：キャレットの点滅やポインターの動きでも、この層は描き直される）
-  const echo = useMemo(
-    () => (echoEditor && snap.echo ? timed("echo", () => drawEcho(echoEditor, snap.echo!, geometry)) : null),
+  // 描画面が取れない版には、古い字と重なる上絵だけを出さず、表示済みの印も置かない。
+  const [failedAt, fail] = useState<number | null>(null);
+  const preview = useMemo(
+    () => {
+      if (failedAt === snap.revision) return null;
+      if (echoEditor && snap.echo) return timed("echo", () => paperPreview(drawEcho(echoEditor, snap.echo!, geometry, !snap.predicted)));
+      if (history && (history.surface === "single" || history.otherRows)) {
+        return timed("echo", () => rowInk(history, selectedLine, null, geometry));
+      }
+      return null;
+    },
     // geometry は描き直すたびに新しい：中身（a〜f と rendered）で比べる
-    [echoEditor, snap.echo, geometry.rendered, a, b, c, d, e, f],
+    [echoEditor, history, selectedLine, snap.echo, snap.predicted, geometry.rendered, a, b, c, d, e, f, failedAt, snap.revision],
   );
+  const [painted, keep] = useState<Painted | null>(null);
+  const echo = preview && "steps" in preview ? preview : null;
+  // 打ってから答えが届くまでは、キャレットは動かせても、字を入れられるかは未確定。
+  const current = preview && "row" in preview && !snap.predicted ? preview : null;
+  const retained = !current && !echo && failedAt !== snap.revision && painted && painted.session === session && painted.page === page &&
+    painted.revision <= snap.revision && samePaper(painted.ink, geometry, painted.revision) ? painted : null;
+  const ink = current ?? retained?.ink;
   // 映しを描けなかった：編集の側に知らせる（映しがなければ、描き直しは、打つ手が止まるのを待たない）
   useEffect(() => {
-    if (echoEditor && snap.echo && !echo) session.unshown(snap.revision);
-  }, [session, echoEditor, snap.echo, snap.revision, echo]);
+    if (echoEditor && snap.echo && !preview) session.unshown(snap.revision);
+  }, [session, echoEditor, snap.echo, snap.revision, preview]);
   // ページの画が届いた版を、編集の側に知らせる（次の編集の映しは、届いた画を基準に始める）
   useEffect(() => {
     if (geometry.rendered !== null) session.rendered(page, geometry.rendered);
@@ -66,13 +98,24 @@ export function PageOverlay({ session, page, geometry }: Props) {
   useLayoutEffect(() => {
     const target = echoCanvas.current;
     const source = geometry.canvas();
+    if (!ink && painted) keep(null);
     if (!target) return;
+    if (ink) {
+      const ok = source === ink.source && timed("echo", () => paintRow(target, ink));
+      target.style.display = ok ? "block" : "none";
+      if (!ok) fail(snap.revision);
+      else if (current && current !== painted?.ink) keep({ session, page, revision: snap.revision, ink: current });
+      return;
+    }
     const placed = echo && source && root.current ? timed("echo", () => paintEcho(target, source, root.current!.clientWidth, echo)) : null;
     target.style.display = placed ? "block" : "none";
-    if (!placed) return;
+    if (!placed) {
+      if (echo && (echo.ground || echo.steps.length || echo.paint.length)) fail(snap.revision);
+      return;
+    }
     Object.assign(target.style, { left: `${placed.left}px`, top: `${placed.top}px`, width: `${placed.width}px`, height: `${placed.height}px` });
     // （geometry.canvas は、同じ版なら同じ画を返す）
-  }, [echo]);
+  }, [echo, ink, current, painted, session, page, snap.revision]);
 
   const selection = snap.selection?.page === page ? snap.selection : null;
   const ghost = snap.ghost?.page === page ? snap.ghost : null;
@@ -113,12 +156,61 @@ export function PageOverlay({ session, page, geometry }: Props) {
     if (visible) session.page(page);
   }, [session, page, visible, snap.revision]);
 
+  useLayoutEffect(() => {
+    if (editor?.surface !== "pictured" || !selection || selection.focus.line !== 0 || !line || snap.predicted ||
+        geometry.rendered !== snap.revision) return;
+    const text = line.elements.map((_, i) => editor.cellChars(0, i)?.map((c) => c.text).join("") ?? "").join("");
+    void prepareGround(geometry, text, lineQuad(line));
+  }, [editor, line, geometry.rendered, a, b, c, d, e, f, snap.revision, snap.predicted, selection]);
+
+  // 選んだ直後、まだ手が空く前に1字を打つこともある。元の一行を照合するのは
+  // 空き時間と最初の打鍵の早いほうで1度。照合は編集を決めず、字の映しにしか使わない。
+  const prepareInk = useMemo(() => {
+    const at = selection?.focus.line;
+    if (at === undefined || geometry.rendered !== snap.revision || snap.predicted ||
+        (editor?.surface !== "single" && editor?.surface !== "text")) return;
+    let waiting = true;
+    return () => {
+      if (!waiting) return;
+      waiting = false;
+      try {
+        prepareRow(editor, at, geometry);
+      } catch {
+        // 表示の下調べができなくても、入力と保存の流れは止めない。
+      }
+    };
+  }, [editor, geometry.rendered, a, b, c, d, e, f, selection?.focus.line, snap.revision, snap.predicted]);
+
+  // キャレットは先に動く。まだ選んだ行の字が届いていないときは、元の版でその行の写しが
+  // 届いた時だけ同じ照合を試す。操作を待ち合わせたり、前の版の画を次の版に使ったりはしない。
+  const missingInk = useRef<{ line: number; revision: number } | null>(null);
+  function prepareAtKey() {
+    if (!prepareInk || !selection) return;
+    const at = selection.focus.line;
+    if (!editor?.cellChars(at, 0)) missingInk.current = { line: at, revision: snap.revision };
+    else prepareInk();
+  }
+  useLayoutEffect(() => {
+    const due = missingInk.current;
+    if (!due) return;
+    if (!prepareInk || due.line !== selection?.focus.line || due.revision !== snap.revision) missingInk.current = null;
+    else if (editor?.cellChars(due.line, 0)) {
+      missingInk.current = null;
+      prepareInk();
+    }
+  }, [editor, prepareInk, selection?.focus.line, snap.revision]);
+
   // キャレットを置いた段落の行の色を、手が空いたときに先に読んでおく（最初の1字の映しを待たせない：echo.ts の warmColors）
   const paragraph = selection && editor ? editor.paragraphOf(selection.focus.line) : -1;
   useEffect(() => {
     if (!editor || paragraph < 0 || geometry.rendered === null) return;
     const rows = (editor.paragraphs[paragraph] ?? []).map((i) => editor.lines[i]!).filter(Boolean);
-    const run = () => warmColors(rows, geometry);
+    const canvas = geometry.canvas();
+    const run = () => {
+      if (canvas !== geometry.canvas()) return;
+      warmColors(rows, geometry);
+      prepareInk?.();
+    };
     if (typeof requestIdleCallback === "function") {
       const id = requestIdleCallback(run, { timeout: 500 });
       return () => cancelIdleCallback(id);
@@ -126,7 +218,7 @@ export function PageOverlay({ session, page, geometry }: Props) {
     const id = setTimeout(run, 50);
     return () => clearTimeout(id);
     // geometry は描き直すたびに新しい：中身（a〜f と rendered）で比べる
-  }, [editor, paragraph, geometry.rendered, a, b, c, d, e, f]);
+  }, [editor, paragraph, geometry.rendered, a, b, c, d, e, f, prepareInk]);
 
   // 入力を受ける textarea に、キャレットがある間はフォーカスを置く
   useEffect(() => {
@@ -237,6 +329,7 @@ export function PageOverlay({ session, page, geometry }: Props) {
       case "Backspace":
       case "Delete":
         handled();
+        if (!word && collapsed) prepareAtKey();
         return session.remove(ev.key === "Backspace" ? -1 : 1, word ? "word" : "element");
       case "Enter":
         // 改行は、段落の切れ目（キャレットから後ろが、次の行から新しい段落になる）
@@ -257,6 +350,7 @@ export function PageOverlay({ session, page, geometry }: Props) {
     const el = input.current!;
     const text = el.value;
     el.value = "";
+    if (text.length === 1 && collapsed) prepareAtKey();
     if (text) session.insert(text);
   }
 
@@ -278,7 +372,13 @@ export function PageOverlay({ session, page, geometry }: Props) {
       // ページの画とずれる）
       style={{ position: "absolute", inset: 0, overflow: "clip", cursor: hover ? (hover.locked ? "not-allowed" : "text") : "default", userSelect: "none", WebkitUserSelect: "none" }}
     >
-      {echo && <canvas ref={echoCanvas} data-echo-picture="" style={{ position: "absolute", display: "none", pointerEvents: "none" }} aria-hidden="true" />}
+      {ink && (
+        <div data-echo={current ? snap.revision : undefined} data-row-ink={current ? "" : undefined} data-retained-row={retained?.revision} aria-hidden="true"
+          style={{ position: "absolute", pointerEvents: "none", overflow: "clip", ...ink.area }}>
+          <canvas ref={echoCanvas} data-echo-picture={current ? "" : undefined} style={{ position: "absolute", left: -ink.area.left, top: -ink.area.top, width: ink.width, height: ink.height }} />
+        </div>
+      )}
+      {echo && <canvas key={echo.ground ? "ground" : "erase"} ref={echoCanvas} data-image-ground={echo.ground ? "" : undefined} data-echo-picture="" style={{ position: "absolute", display: "none", pointerEvents: "none" }} aria-hidden="true" />}
       <svg width="100%" height="100%" style={{ position: "absolute", inset: 0, pointerEvents: "none" }} aria-hidden="true">
         {echo && (
           <g data-echo={snap.revision} data-predicted={snap.predicted || undefined}>

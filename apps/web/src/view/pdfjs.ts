@@ -1,6 +1,6 @@
 // 描画は当面 pdf.js に任せる（自前の描画は Phase 1 以降。docs/decisions.md を参照）。
 // このモジュールは最初の描画のときに読み込む（pdf.js は大きいので、起動を重くしない）。
-import { GlobalWorkerOptions, RenderingCancelledException, PDFWorker, getDocument, type PDFDocumentProxy } from "pdfjs-dist";
+import { OPS, type PDFPageProxy, type PageViewport, GlobalWorkerOptions, RenderingCancelledException, PDFWorker, getDocument, type PDFDocumentProxy } from "pdfjs-dist";
 import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import rendererUrl from "pdfjs-dist/build/pdf.renderer.min.mjs?url";
 
@@ -181,3 +181,38 @@ export class Reader {
 }
 
 export const isCancelled = (err: unknown) => err instanceof RenderingCancelledException;
+
+/** ページの初めの字の命令だけを省く。読み方・命令の境目が違って同じ行を指せないときは使わない。 */
+export function withoutFirstLine(page: PDFPageProxy, viewport: PageViewport, text: string) {
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.round(viewport.width);
+  canvas.height = Math.round(viewport.height);
+  let count = 0, failed = false;
+  const task = page.render({
+    canvas, viewport,
+    operationsFilter: (i, { fnArray, argsArray }) => {
+      if (failed || count === text.length) return true;
+      const op = fnArray[i]!;
+      if (op !== OPS.showText) {
+        if (op === OPS.showSpacedText || op === OPS.nextLineShowText || op === OPS.nextLineSetSpacingShowText) failed = true;
+        return true;
+      }
+      const glyphs: unknown = argsArray[i]?.[0];
+      if (!Array.isArray(glyphs)) {
+        failed = true;
+        return true;
+      }
+      for (const glyph of glyphs) {
+        if (typeof glyph === "number") continue;
+        if (typeof glyph?.unicode !== "string" || !glyph.unicode || !text.startsWith(glyph.unicode, count)) {
+          failed = true;
+          return true;
+        }
+        count += glyph.unicode.length;
+      }
+      return false;
+    },
+  });
+  const promise = task.promise.then(() => !failed && count === text.length ? canvas : null);
+  return { promise, cancel: () => task.cancel() };
+}

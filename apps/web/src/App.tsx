@@ -1,6 +1,6 @@
 import { useMathCopy } from "./math/useMathCopy";
 import { timedAsync } from "./perf";
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Entrance, StudioDoor } from "./studio/Door";
 import type { StudioInput } from "./studio/protocol";
 import { DocWorker, type SessionClient } from "./edit/client";
@@ -12,6 +12,7 @@ import type { Snapshot } from "./edit/session";
 const SIGNATURE_ASK = "この文書には電子署名か時刻印があります。編集して保存すると、署名は検証できなくなります。元のファイルには上書きせず、別の名前で保存します。";
 import { rerouteFor, saveTarget, signedSaveTarget, type Reroute } from "./reroute";
 import { canChooseDestination, canPickFile, pickFile, saveFile, type SaveHandle } from "./save";
+import { Redraw, type View } from "./view/redraw";
 import { PdfView, type PageGeometry, type ShownDocument } from "./view/PdfView";
 import { PageRail, useCurrentPage, useWide } from "./shell/PageRail";
 
@@ -237,24 +238,9 @@ function whenIdle(run: () => void): () => void {
 
 const SIMILAR_KEY = "pdf-editor.similar";
 
-/** 即時の映しがあるときに、最後の編集から描き直しまで待つ時間（ms） */
-const ECHO_WAIT = 350;
-
 const IDLE: Snapshot = { revision: 0, selection: null, ghost: null, notice: null, canUndo: false, canRedo: false, dirty: false, echo: null };
 const noSubscription = () => () => {};
 const idle = () => IDLE;
-
-type View = { data: Uint8Array; revision: number } | { error: string };
-
-/** 画面に描くバイト列：保存と同じ、前の版を残さない書き直し（見えているもの＝保存されるもの）。worker が書き出す */
-async function render(worker: DocWorker): Promise<View> {
-  try {
-    return await worker.render();
-  } catch (err) {
-    // 書き出せない文書（カタログがないなど）は、描くものもない
-    return { error: err instanceof Error ? err.message : String(err) };
-  }
-}
 
 /** 開いた文書の表示と編集 */
 function Workspace({ worker, info, password, name, source, rerouted, onDirty, onBack, onChoose, picker }: {
@@ -275,22 +261,18 @@ function Workspace({ worker, info, password, name, source, rerouted, onDirty, on
   const [unavailable, setUnavailable] = useState<string | null>(null);
   const initialSimilar = useRef(similar);
   const readOnly = !!rerouted?.readOnly;
-  // 最初の版はすぐに描く。編集のあとは、書き直しにかかる時間だけ打鍵が止まるのを待って描き直す
-  // （小さな文書では毎回すぐ、大きな文書では打ち終えてから）。描くのは、届いた中でいちばん新しい版
-  const [latest, setLatest] = useState<View | null>(null);
-  const cost = useRef(0);
-  const shown = useRef(-1);
-  const show = useCallback((v: View) => {
-    const revision = "error" in v ? 0 : v.revision;
-    if (revision < shown.current) return;
-    shown.current = revision;
-    setLatest(v);
-  }, []);
+  // 保存と同じ書き直しを絵にする。予測と、かたまり・飾りを順に移す映しは、打つ手が止まってから。
+  // 働き終えた書き出しの届いた版は、待ち合わせももう一度の書き出しも要らない。
+  const [view, setView] = useState<View | null>(null);
+  const redraw = useRef<Redraw | null>(null);
   // 最初の版を描くバイト列は、編集を始める（字を読むための表を探して読み込む。大きな文書では 0.1 秒を超える）より先に
   // 頼む：worker は届いた順に行うので、1ページ目が見えるのを、編集の用意のあとに待たせない
   useEffect(() => {
-    void render(worker).then(show);
-  }, [worker, show]);
+    const queue = new Redraw(() => worker.render(), setView);
+    redraw.current = queue;
+    queue.request({ revision: 0 });
+    return () => queue.close();
+  }, [worker]);
   useEffect(() => {
     // 見るだけのときは、編集を始めない（保存も取り消しもない）
     if (readOnly) return;
@@ -311,33 +293,10 @@ function Workspace({ worker, info, password, name, source, rerouted, onDirty, on
   const snap = useSyncExternalStore(session?.subscribe ?? noSubscription, session?.getSnapshot ?? idle);
   const pages = useMemo(() => info.pages ?? [], [info]);
 
-  // 描き直しを待ち直すのは、版が変わったとき・映しが出た（消えた）とき・打った字の予測が増えたときだけ。映しの中身が
-  // 変わっただけ（キャレットの見本が届いて、予測を当て直した）では待ち直さない：大きなページでは、見本が打鍵の答えの
-  // 後に届き、そのたびに描き直しが遅れて、映しが長く残った
-  const echoing = snap.echo !== null;
-  const predicted = snap.predicted ?? 0;
-  useEffect(() => {
-    if (snap.revision === 0) return;
-    const ready = session?.displayFor(snap.revision);
-    if (ready && !echoing) {
-      show(ready);
-      return;
-    }
-    const timer = setTimeout(
-      () => {
-        if (ready) return show(ready);
-        const started = performance.now();
-        void render(worker).then((v) => {
-          cost.current = performance.now() - started;
-          show(v);
-        });
-      },
-      // 打った字をすぐ映しているあいだは、打つ手が止まるまで描き直しを待つ（打つたびに描き直さない）
-      echoing ? Math.max(ECHO_WAIT, cost.current) : Math.min(250, cost.current),
-    );
-    return () => clearTimeout(timer);
-  }, [worker, session, show, snap.revision, echoing, predicted]);
-  const view = latest;
+  const pending = !!(snap.predicted || snap.echo?.moves.length || snap.echo?.marks.length);
+  useLayoutEffect(() => {
+    if (snap.revision > 0) redraw.current?.request({ revision: snap.revision, ready: session?.displayFor(snap.revision), pending });
+  }, [worker, session, snap.revision, pending, snap.predicted]);
 
   useEffect(() => {
     onDirty(snap.dirty);
@@ -423,7 +382,7 @@ function Workspace({ worker, info, password, name, source, rerouted, onDirty, on
   // 左のページ一覧と、今読んでいるページ
   const wide = useWide();
   const [onScreen, setOnScreen] = useState<ShownDocument | null>(null);
-  const page = useCurrentPage(pages.length, onScreen);
+  const page = useCurrentPage(pages.length, onScreen?.pages);
   // 今読んでいるページの字と行は、編集を始めたらすぐ worker に読ませておく（ページの画が描けるのを待たない：開いて
   // すぐに押したとき、読むのを待たせない）。画が描けたページは PageOverlay も頼む（同じ頼みは1度だけ送る）
   useEffect(() => {
@@ -500,7 +459,7 @@ function Workspace({ worker, info, password, name, source, rerouted, onDirty, on
         )}
       </header>
       <div className="workspace">
-        {wide && pages.length > 0 && <PageRail doc={onScreen} current={page} onGo={go} />}
+        {wide && pages.length > 0 && <PageRail doc={view && "data" in view ? onScreen : null} current={page} onGo={go} />}
         <main
           data-revision={snap.revision}
           onPointerDown={(e) => {
@@ -511,8 +470,8 @@ function Workspace({ worker, info, password, name, source, rerouted, onDirty, on
           {!view ? null : "error" in view ? (
             <p role="alert">この文書は書き出せないため、表示できません：{view.error}</p>
           ) : (
-            <PdfView data={view.data} password={password} pages={pages} source={worker} revision={view.revision} overlay={session ? overlay : undefined}
-              focus={snap.selection?.page ?? null} onDocument={setOnScreen} />
+            <PdfView data={view.data} password={password} pages={pages} fixedSheets={!info.recovered && !info.isEncrypted} source={worker} revision={view.revision} wantedRevision={snap.revision} overlay={session ? overlay : undefined}
+              focus={snap.selection?.page ?? snap.ghost?.page ?? null} onDocument={setOnScreen} />
           )}
         </main>
       </div>

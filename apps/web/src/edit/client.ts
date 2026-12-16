@@ -5,7 +5,7 @@ import { linePoint, locateLine, nearestStop, neighbourLine, paragraphIndex, text
 import { ordered } from "./lines";
 import { navDrag, navLine, navMove, navParagraph, navPress, navToEdge, type Nav } from "./navigate";
 import { predictTyping, standIn, type Prediction } from "./predict";
-import type { DocInfo, FromWorker, LocalFontInfo, SentView, SessionCall, ToWorker } from "./protocol";
+import type { DocInfo, FromWorker, LocalFontInfo, SentView, SessionCall, ToWorker, ViewData } from "./protocol";
 import type { Snapshot } from "./session";
 
 /**
@@ -16,6 +16,8 @@ import type { Snapshot } from "./session";
 const MAX_PREDICTED = 32;
 
 export class PageView {
+  readonly surface: ViewData["surface"];
+  readonly otherRows: ViewData["otherRows"];
   readonly index: number;
   readonly bounds: readonly [number, number, number, number];
   readonly lines: readonly EditableLine[];
@@ -23,11 +25,13 @@ export class PageView {
   private readonly cells: ReadonlyMap<number, readonly (readonly ViewChar[])[]>;
 
   constructor(
-    data: PageViewData,
+    data: ViewData,
     /** 同じページの、worker が送った写しの版（次の写しは、この版との違いで届く） */
     readonly version: number,
     private readonly outlines: OutlineStore,
   ) {
+    this.surface = data.surface;
+    this.otherRows = data.otherRows;
     this.index = data.index;
     this.bounds = data.bounds;
     this.lines = data.lines;
@@ -50,7 +54,7 @@ export class PageView {
   withLine(line: number, replaced: EditableLine, chars: readonly (readonly ViewChar[])[]): PageView {
     const lines = this.lines.map((l, i) => (i === line ? replaced : l));
     const cells = new Map(this.cells).set(line, chars);
-    return new PageView({ index: this.index, bounds: this.bounds, lines, paragraphs: this.paragraphs, cells: [...cells], outlines: [] }, this.version, this.outlines);
+    return new PageView({ surface: this.surface, index: this.index, bounds: this.bounds, lines, paragraphs: this.paragraphs, cells: [...cells], outlines: [] }, this.version, this.outlines);
   }
 
   paragraphOf(line: number): number {

@@ -15,6 +15,8 @@ import type { PageView } from "./client";
 import type { PageGeometry } from "../view/PdfView";
 import { cssColor, exactColor } from "./color";
 import { lineKey, lineQuad } from "./lines";
+import { groundFor } from "../view/ground";
+import { rowInk, type RowInk } from "./row-ink";
 import { isStandIn } from "./predict";
 import type { Echo } from "./session";
 
@@ -45,6 +47,8 @@ export interface EchoStep {
 }
 
 export interface EchoDrawing {
+  /** 画像の上の一行だけを除いた、同じ版の画 */
+  readonly ground?: HTMLCanvasElement;
   /** 操作（古い順） */
   readonly steps: readonly EchoStep[];
   /** 操作の当たる範囲（表示の座標の [x0, y0, x1, y1]）：ここにだけ、ページの画の写しを重ねる */
@@ -78,18 +82,32 @@ const UNIFORM = 0.5;
 const INK_DISTANCE = 120;
 
 /**
- * 表示の座標の path（消す前の字形・描く字形）。打つたびに作り直さない（行の数だけ手間が増える）。編集の状態は
- * worker から届くたびに新しいオブジェクトなので、中身で覚える（表示への写し方 view が変われば忘れる）
+ * 字形の番号は文書ごと、消す字の位置や版もページごとに重なる。番号や枠でなく、実際の輪郭を
+ * 鍵にする（OutlineStore は同じ輪郭の配列を返す）。消す前の字形にも、同じ規則を使う。
+ * 弱い参照なので、閉じた文書の字形を残さない。同じ形は置く位置と表示への写し方を区別する。
  */
-let madePaths: { view: string; paths: Map<string, string> } = { view: "", paths: new Map() };
-function madePath(view: string, key: string, make: () => string): string {
-  if (madePaths.view !== view || madePaths.paths.size > 50_000) madePaths = { view, paths: new Map() };
-  let d = madePaths.paths.get(key);
-  if (d === undefined) madePaths.paths.set(key, (d = make()));
+let madePaths = { view: "", size: 0, paths: new WeakMap<object, Map<string, string>>() };
+function madePath(view: string, outline: object, placement: string, make: () => string): string {
+  if (madePaths.view !== view || madePaths.size >= 50_000) madePaths = { view, size: 0, paths: new WeakMap() };
+  let at = madePaths.paths.get(outline);
+  if (!at) madePaths.paths.set(outline, (at = new Map()));
+  let d = at.get(placement);
+  if (d === undefined) {
+    at.set(placement, (d = make()));
+    madePaths.size++;
+  }
   return d;
 }
 
-export function drawEcho(editor: PageView, echo: Echo, geometry: PageGeometry): EchoDrawing | null {
+/**
+ * 字が分かっているときは、確かめた一行だけを描く。色や輪郭が近いという理由では先に映さない。
+ * 書体の追加を待つ仮の字は別の機能。これまでどおり、仮の字としてだけ描く。
+ */
+export function paperPreview(picture: EchoDrawing | RowInk | null): EchoDrawing | RowInk | null {
+  return picture && ("row" in picture || picture.texts.length > 0) ? picture : null;
+}
+
+export function drawEcho(editor: PageView, echo: Echo, geometry: PageGeometry, verifiedOnly = false): EchoDrawing | RowInk | null {
   const rendered = geometry.rendered;
   // ページの画が、基準の版より古い（取り消しのあとなど）：画と基準が合わないので、描き直しを待つ
   if (rendered === null || rendered < echo.since) return null;
@@ -101,6 +119,17 @@ export function drawEcho(editor: PageView, echo: Echo, geometry: PageGeometry): 
   const changed = changedAt.map((i) => editor.lines[i]!);
   const marking = echo.marks.filter((m) => m.revision > rendered);
   if (pending.length === 0 && moving.length === 0 && changed.length === 0 && marking.length === 0) return null;
+  if (!moving.length && !marking.length && editor.surface === "obstructed") return null;
+  if (pending.length === 1 && changedAt.length === 1 && !moving.length && !marking.length) {
+    // 連続する確定版で行が一つずつ入れ替わったと分かる場合だけ、行末への続きも調べる。
+    const covers = verifiedOnly ? echo.covers.filter((c) => c.revision > rendered) : [];
+    const edits = covers.length > 1 && echo.fresh.get(lineKey(changed[0]!)) === rendered + covers.length &&
+      covers.every((c, i) => c.revision === rendered + i + 1 && (i ? c.born === rendered + i : c.born <= rendered)) ? covers.length : 0;
+    const row = rowInk(editor, changedAt[0]!, pending[0]!.quad, geometry, edits);
+    if (row) return row;
+  }
+  // 仮の字が入らない確定済みの写しには、表示しない近似の字形や消し跡を作らない。
+  if (verifiedOnly) return null;
   const [a, b, c, d, e, f] = geometry.toView;
   const toView = (p: Vector): Vector => [a * p[0] + c * p[1] + e, b * p[0] + d * p[1] + f];
   const at = (x: number, y: number) => {
@@ -124,7 +153,13 @@ export function drawEcho(editor: PageView, echo: Echo, geometry: PageGeometry): 
   // 背景の色：消す行ごとに、その枠の画から（地の色のある行と、ない行が混ざっていてもよい）。一色でない行があれば、
   // 描き直しを待つ。インクの色（文書の色が分からない字に使う）は、最初の行のもの
   const canvas = geometry.canvas();
-  const colors = sampleColors(canvas, covers, rendered);
+  let ground: HTMLCanvasElement | undefined;
+  if (editor.surface === "pictured") {
+    if (!canvas || moving.length || marking.length || pending.length !== 1 || changedAt.length !== 1 || changedAt[0] !== 0) return null;
+    ground = groundFor(canvas, pending[0]!.quad, geometry.toView) ?? undefined;
+    if (!ground) return null;
+  }
+  const colors = ground ? [] : sampleColors(canvas, covers, rendered);
   if (!colors || colors.some((c) => c === null)) return null;
   // ページの画の画素の大きさ（表示の座標）と、画素の外側の境目への丸め：見えるものの縁は、ぼかしで、画素の境目まで
   // 広がる（細い線は、画素1つの幅で描かれる）
@@ -204,15 +239,16 @@ export function drawEcho(editor: PageView, echo: Echo, geometry: PageGeometry): 
     // 消す色：行の背景。飾りの前の範囲に掛かる行は、その範囲を埋める色（地の色の上の字を、地の色で消さない：
     // 地の色は、埋めてなくなる）
     const [qx0, qy0, qx1, qy1] = [Math.min(...quad.map((p) => p[0])), Math.min(...quad.map((p) => p[1])), Math.max(...quad.map((p) => p[0])), Math.max(...quad.map((p) => p[1]))];
+    grow(qx0 - 2, qy0 - 2, qx1 + 2, qy1 + 2);
+    if (ground) return; // 行を除いた画なので、塗って消さない
     const fill = wipes.find((w) => w.rect[0] < qx1 && w.rect[2] > qx0 && w.rect[1] < qy1 && w.rect[3] > qy0)?.fill ?? colors[k]!.background;
-    grow(Math.min(...quad.map((p) => p[0])) - 2, Math.min(...quad.map((p) => p[1])) - 2, Math.max(...quad.map((p) => p[0])) + 2, Math.max(...quad.map((p) => p[1])) + 2);
     const step = stepOf(cover.revision);
     if (!cover.glyphs) {
       step.cover.set(fill, (step.cover.get(fill) ?? "") + `M${quad.map((p) => `${p[0].toFixed(2)} ${p[1].toFixed(2)}`).join("L")}Z`);
       return;
     }
     const glyphs = cover.glyphs;
-    const made = madePath(view, `e${cover.born}|${cover.revision}|${cover.quad.join(" ")}`, () => {
+    const made = madePath(view, glyphs, "", () => {
       let path = "";
       for (const contour of glyphs) {
         path += `M${at(contour[0]!, contour[1]!)}`;
@@ -311,7 +347,7 @@ export function drawEcho(editor: PageView, echo: Echo, geometry: PageGeometry): 
         return null;
       }
       // 同じ字形を同じ所に置く字（続けて打つあいだ、段落の多くの字）は、前に作った path を使う
-      const d = madePath(view, `g${ch.outline}|${ch.matrix.join(" ")}`, () => {
+      const d = madePath(view, path, ch.matrix.join(" "), () => {
         const [ma, mb, mc, md, me, mf] = ch.matrix;
         const at = (x: number, y: number) => {
           const v = toView([ma * x + mc * y + me, mb * x + md * y + mf]);
@@ -333,11 +369,13 @@ export function drawEcho(editor: PageView, echo: Echo, geometry: PageGeometry): 
   // 文書の色の分からない字の色：ページの画のインクの色（消す行から。なければ、描く行の枠から）
   let ink = colors[0]?.ink;
   if (ink === undefined && (byColor.has("") || texts.some((t) => t.fill === ""))) {
+    if (ground) return null; // 写真の色から字の色を推測しない
     ink = sampleColors(canvas, changed.slice(0, 1).map((l) => lineQuad(l).map(toView)), rendered)?.[0]?.ink;
     if (ink === undefined) return null;
   }
   const list = (m: Map<string, string>) => [...m].map(([fill, d]) => ({ d, fill }));
   return {
+    ground,
     steps: [...steps].sort(([p], [q]) => p - q).map(([, step]) => ({ erase: list(step.erase), cover: list(step.cover), moves: step.moves, wipe: step.wipe })),
     area,
     glyphs: [...byColor].map(([fill, d]) => ({ d, fill: fill || ink! })),
@@ -365,12 +403,29 @@ function inside(quad: readonly Vector[], p: Vector): boolean {
  * source はページの画、width は、ページの枠の幅（CSS px）
  */
 export function paintEcho(target: HTMLCanvasElement, source: HTMLCanvasElement, width: number, drawing: EchoDrawing): { left: number; top: number; width: number; height: number } | null {
+  try {
+    return composite(target, source, width, drawing);
+  } catch {
+    // 描画面の確保・転写で例外が出たときも、壊れた下地や、その上の字を表示しない。
+    return null;
+  }
+}
+
+function composite(target: HTMLCanvasElement, source: HTMLCanvasElement, width: number, drawing: EchoDrawing) {
   const ratio = source.width / width;
   if (!(ratio > 0) || !Number.isFinite(ratio)) return null;
   // 範囲を、ページの画の画素にそろえる
   const [x0, y0] = [Math.max(0, Math.floor(drawing.area[0] * ratio)), Math.max(0, Math.floor(drawing.area[1] * ratio))];
   const [x1, y1] = [Math.min(source.width, Math.ceil(drawing.area[2] * ratio)), Math.min(source.height, Math.ceil(drawing.area[3] * ratio))];
   if (x1 <= x0 || y1 <= y0) return null;
+  if (drawing.ground) {
+    [target.width, target.height] = [source.width, source.height];
+    const context = target.getContext("2d", { alpha: false, willReadFrequently: true });
+    if (!context) return null;
+    context.drawImage(drawing.ground, 0, 0);
+    const { width, height } = source.getBoundingClientRect();
+    return { left: 0, top: 0, width, height };
+  }
   [target.width, target.height] = [x1 - x0, y1 - y0];
   const context = target.getContext("2d");
   if (!context) return null;
@@ -405,7 +460,9 @@ export function paintEcho(target: HTMLCanvasElement, source: HTMLCanvasElement, 
     context.setTransform(1, 0, 0, 1, 0, 0);
     copy ??= document.createElement("canvas");
     [copy.width, copy.height] = [target.width, target.height];
-    copy.getContext("2d")!.drawImage(target, 0, 0);
+    const before = copy.getContext("2d");
+    if (!before) return null;
+    before.drawImage(target, 0, 0);
     const rects = step.moves.map((m) => {
       const [sx, sy] = [Math.round(m.x * ratio) - x0, Math.round(m.y * ratio) - y0];
       const [dx, dy] = [Math.round(m.dx * ratio), Math.round(m.dy * ratio)];
@@ -454,8 +511,28 @@ export function paintEcho(target: HTMLCanvasElement, source: HTMLCanvasElement, 
   return { left: x0 / ratio, top: y0 / ratio, width: (x1 - x0) / ratio, height: (y1 - y0) / ratio };
 }
 
-/** 読んだ紙の色：同じページの画（同じ版）の同じ範囲なら、読み直さない */
-let paperBefore: { canvas: HTMLCanvasElement; rendered: number; colors: Map<string, string | null> } | null = null;
+// 読み出せない描画面は紙の色を推測せず、即時の映しだけを諦める。
+function pixels(canvas: HTMLCanvasElement, x: number, y: number, w: number, h: number): Uint8ClampedArray | undefined {
+  try {
+    return canvas.getContext("2d")?.getImageData(x, y, w, h).data;
+  } catch {
+    return undefined;
+  }
+}
+
+/** 同じ版の画素から拾った色を使い回す。手放したページの canvas を残さない。 */
+function colorTable<T>() {
+  const tables = new WeakMap<HTMLCanvasElement, { rendered: number; colors: Map<string, T | null> }>();
+  return (canvas: HTMLCanvasElement, rendered: number) => {
+    const known = tables.get(canvas);
+    if (known && known.rendered === rendered) return known.colors;
+    const colors = new Map<string, T | null>();
+    tables.set(canvas, { rendered, colors });
+    return colors;
+  };
+}
+
+const papers = colorTable<string>();
 
 /**
  * 範囲 rect（表示の座標の矩形。core が、周りの色だけが見えると返した所）の、ページの画の色。範囲の縁から
@@ -464,7 +541,7 @@ let paperBefore: { canvas: HTMLCanvasElement; rendered: number; colors: Map<stri
  */
 function paperColor(canvas: HTMLCanvasElement | null, rect: readonly [number, number, number, number], rendered: number): string | null {
   if (!canvas) return null;
-  if (!paperBefore || paperBefore.canvas !== canvas || paperBefore.rendered !== rendered) paperBefore = { canvas, rendered, colors: new Map() };
+  const before = papers(canvas, rendered);
   const css = canvas.getBoundingClientRect();
   if (!(css.width > 0 && css.height > 0)) return null;
   const [sx, sy] = [canvas.width / css.width, canvas.height / css.height];
@@ -472,9 +549,9 @@ function paperColor(canvas: HTMLCanvasElement | null, rect: readonly [number, nu
   const [x1, y1] = [Math.min(canvas.width, Math.floor(rect[2] * sx - PAPER_INSET)), Math.min(canvas.height, Math.floor(rect[3] * sy - PAPER_INSET))];
   if (x1 <= x0 || y1 <= y0) return null;
   const key = `${x0},${y0},${x1},${y1}`;
-  const known = paperBefore.colors.get(key);
+  const known = before.get(key);
   if (known !== undefined) return known;
-  const data = canvas.getContext("2d")?.getImageData(x0, y0, x1 - x0, y1 - y0).data;
+  const data = pixels(canvas, x0, y0, x1 - x0, y1 - y0);
   let color: string | null = null;
   if (data && data.length >= 4) {
     const same = (i: number) => Math.abs(data[i]! - data[0]!) <= PAPER_SAME && Math.abs(data[i + 1]! - data[1]!) <= PAPER_SAME && Math.abs(data[i + 2]! - data[2]!) <= PAPER_SAME && data[i + 3] === 255;
@@ -482,7 +559,7 @@ function paperColor(canvas: HTMLCanvasElement | null, rect: readonly [number, nu
     for (let i = 0; i < data.length && uniform; i += 4) uniform = same(i);
     if (uniform) color = `rgb(${data[0]},${data[1]},${data[2]})`;
   }
-  paperBefore.colors.set(key, color);
+  before.set(key, color);
   return color;
 }
 
@@ -497,7 +574,7 @@ const PAPER_INSET = 1;
 type Colors = { background: string; ink: string };
 
 /** 拾った色：同じページの画（同じ版）の同じ範囲なら、拾い直さない（画素を読むのは、打つたびにするには重い） */
-let sampledBefore: { canvas: HTMLCanvasElement; rendered: number; colors: Map<string, Colors | null> } | null = null;
+const sampled = colorTable<Colors>();
 
 /**
  * 範囲（regions：表示の座標の点の集まり。それぞれを囲む矩形）ごとの、ページの画の背景の色とインクの色。背景が一色で
@@ -516,20 +593,20 @@ export function warmColors(lines: readonly EditableLine[], geometry: PageGeometr
 function sampleColors(canvas: HTMLCanvasElement | null, regions: readonly Vector[][], rendered: number): (Colors | null)[] | null {
   if (!canvas) return null;
   if (regions.length === 0) return [];
-  if (!sampledBefore || sampledBefore.canvas !== canvas || sampledBefore.rendered !== rendered) sampledBefore = { canvas, rendered, colors: new Map() };
+  const before = sampled(canvas, rendered);
   const boxes = regions.map((r) => [Math.min(...r.map((p) => p[0])), Math.min(...r.map((p) => p[1])), Math.max(...r.map((p) => p[0])), Math.max(...r.map((p) => p[1]))] as const);
   // 範囲ごとに覚える（続けて打つあいだ、消す行は1つずつ増える：前の範囲を読み直さない）
   const keys = boxes.map((b) => b.map((v) => Math.round(v)).join(","));
-  const missing = boxes.filter((_, i) => !sampledBefore!.colors.has(keys[i]!));
+  const missing = boxes.filter((_, i) => !before.has(keys[i]!));
   if (missing.length > 0) {
     const read = readColors(canvas, missing);
     if (!read) return null;
     let k = 0;
     boxes.forEach((_, i) => {
-      if (!sampledBefore!.colors.has(keys[i]!)) sampledBefore!.colors.set(keys[i]!, read[k++]!);
+      if (!before.has(keys[i]!)) before.set(keys[i]!, read[k++]!);
     });
   }
-  return keys.map((k) => sampledBefore!.colors.get(k)!);
+  return keys.map((k) => before.get(k)!);
 }
 
 function readColors(canvas: HTMLCanvasElement, boxes: readonly (readonly [number, number, number, number])[]): (Colors | null)[] | null {
@@ -544,9 +621,8 @@ function readColors(canvas: HTMLCanvasElement, boxes: readonly (readonly [number
   const x1 = Math.max(...rects.map((r) => r[2]));
   const y1 = Math.max(...rects.map((r) => r[3]));
   if (x1 <= x0 || y1 <= y0) return null;
-  const context = canvas.getContext("2d");
-  if (!context) return null;
-  const all = context.getImageData(x0, y0, x1 - x0, y1 - y0).data;
+  const all = pixels(canvas, x0, y0, x1 - x0, y1 - y0);
+  if (!all) return null;
   const width = x1 - x0;
   return rects.map((r) => (r[2] > r[0] && r[3] > r[1] ? colorsIn(all, width, r[0] - x0, r[1] - y0, r[2] - x0, r[3] - y0) : null));
 }

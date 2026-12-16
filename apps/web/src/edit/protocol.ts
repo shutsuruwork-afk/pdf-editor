@@ -22,7 +22,14 @@ export interface DocInfo {
  * 送るページの写し。行は、同じページの前に送った写し（版 base）に同じ行があれば、その番号で示す（1字打つたびに
  * 変わるのは段落の行だけ：大きなページの、ほかの行を送り直さない）。base がなければ、すべての行を送る
  */
-export interface SentView extends Omit<PageViewData, "lines"> {
+export interface ViewData extends PageViewData {
+  /** 字だけの一行・離れた行、字の下に画像がある一行目、または手前のもの・切り抜きなどが掛かる所。 */
+  readonly surface?: "single" | "text" | "obstructed" | "pictured";
+  /** 字だけの小さいページで、1行だけ調べるときの、ほかの全行の描画情報。 */
+  readonly otherRows?: readonly number[];
+}
+
+export interface SentView extends Omit<ViewData, "lines"> {
   readonly lines: readonly (EditableLine | number)[];
   readonly version: number;
   readonly base: number | null;
