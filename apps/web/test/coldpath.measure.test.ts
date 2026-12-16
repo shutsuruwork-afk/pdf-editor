@@ -134,7 +134,7 @@ describe.runIf(!!process.env.COLD_MEASURE)("cold path", () => {
       for (const pause of PAUSES) {
         const runs: number[][] = [];
         for (let round = 0; round < ROUNDS; round++) {
-          const s = await openApp(app, { width: 1100, height: 900 });
+          const s = await openApp(app, { width: 1100, height: 900, init: `addEventListener("change", () => { window.__changed = performance.timeOrigin + performance.now(); }, true);` });
           const page = s.page;
           // ファイルを選ぶあいだ（人は、画面が出てからファイルを選ぶまでに少なくとも1秒はかかる）
           await page.waitForTimeout(Number(process.env.COLD_CHOOSE ?? 1000));
@@ -146,11 +146,13 @@ describe.runIf(!!process.env.COLD_MEASURE)("cold path", () => {
           const r: number[] = [(await p1) - start];
           r.push((await page.locator("[data-page]").count()) > 1 ? (await p2) - start : NaN);
           r.push((await ready) - start);
-          await trace(page, `open ${file}`, start);
+          await trace(page, `open ${file} (file delivered at ${Math.round((await page.evaluate(() => (window as unknown as { __changed: number }).__changed)) - start)})`, start);
           if (pause) await page.waitForTimeout(pause);
           if (t1) {
             await clickLine(page, 1, t1);
-            r.push((await until(page, "[data-caret]")) - sentAt);
+            const pressed = sentAt;
+            r.push((await until(page, "[data-caret]")) - pressed);
+            await trace(page, `click p1 ${Math.round(r[r.length - 1]!)}`, pressed);
             await page.keyboard.press("End");
             await page.waitForTimeout(GAP);
             const keys: [number, number][] = [];
@@ -159,7 +161,9 @@ describe.runIf(!!process.env.COLD_MEASURE)("cold path", () => {
           } else r.push(NaN, NaN, NaN, NaN, NaN, NaN);
           if (t2) {
             await clickLine(page, 2, t2);
-            r.push((await until(page, '[data-overlay="2"] [data-caret]')) - sentAt);
+            const pressed = sentAt;
+            r.push((await until(page, '[data-overlay="2"] [data-caret]')) - pressed);
+            await trace(page, `click p2 ${Math.round(r[r.length - 1]!)}`, pressed);
             await page.keyboard.press("End");
             await page.waitForTimeout(GAP);
             r.push(...(await key(page, 2, t2.ch)));
