@@ -421,6 +421,11 @@ function Workspace({ worker, info, password, name, source, rerouted, onDirty, on
   const wide = useWide();
   const [onScreen, setOnScreen] = useState<ShownDocument | null>(null);
   const page = useCurrentPage(pages.length, onScreen);
+  // 今読んでいるページの字と行は、編集を始めたらすぐ worker に読ませておく（ページの画が描けるのを待たない：開いて
+  // すぐに押したとき、読むのを待たせない）。画が描けたページは PageOverlay も頼む（同じ頼みは1度だけ送る）
+  useEffect(() => {
+    if (pages.length > 0) session?.page(page);
+  }, [session, page, pages.length]);
   const go = useCallback((n: number) => {
     document.querySelector(`main [data-page="${n + 1}"]`)?.scrollIntoView({ block: "start" });
   }, []);
