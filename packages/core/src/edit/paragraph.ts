@@ -142,7 +142,17 @@ export interface Composition {
    * 並んでも：1字ずつ打っても、まとめて入れても同じ組み。監査役の pdf-editor#26）
    */
   readonly anchors?: readonly (readonly [char: number, baseline: number, start: number, k: number, lead: number])[];
+  /**
+   * 段落の場所：続けて直す前の文書で、段落の行があった帯（行のベースライン・字の始まりと終わり・上下）。伸びた行が、
+   * 元はこの段落の場所だった所（下地の面・下線）にかかっても、新しく重なったのではない（grownRoom）。途中の編集で
+   * 行が分かれて字が場所を離れても、元の場所で見る：1字ずつ打っても・消して戻しても、まとめて入れても同じ判定
+   * （監査役の pdf-editor#50）
+   */
+  readonly homes?: readonly HomeBand[];
 }
+
+/** 段落の場所の帯：ベースライン・字の始まり・終わり・上・下（行の向きと行送りの向きの座標） */
+export type HomeBand = readonly [baseline: number, start: number, end: number, ascent: number, descent: number];
 
 /**
  * 覚えた流れ：段落の後ろに続くものを送ったときの、流れの始まり（送る前の配置で読んだもの）と、層ごとの、今までに
@@ -419,6 +429,8 @@ export interface ParagraphPlan {
   readonly prefer: readonly (readonly { readonly placed?: PlacedGlyph; readonly char?: number }[])[];
   /** 組み直した後の段落ごとの、元の行でない行にある字と、その元の行のベースライン（Composition.origins。prefer と同じ表し方） */
   readonly origins: readonly (readonly { readonly ref: { readonly placed?: PlacedGlyph; readonly char?: number }; readonly baseline: number }[])[];
+  /** 組み直した段落の場所（Composition.homes）：前に覚えたもの、なければこの編集の前の行の帯 */
+  readonly homes: readonly HomeBand[];
   /** 組み直した後の段落ごとの、字の元の文書での場所（Composition.anchors。prefer と同じ表し方） */
   readonly anchors: readonly (readonly { readonly ref: { readonly placed?: PlacedGlyph; readonly char?: number }; readonly at: Anchor }[])[];
   /**
@@ -734,7 +746,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     const lines = page.paragraphs[p]!;
     lines.forEach((index, k) => group.push({ line: page.lines[index]!, index, para: p - pa, first: k === 0, last: k === lines.length - 1 }));
   }
-  const failed = (problem: ReflowProblem): ParagraphPlan => ({ problem, patches: new Map(), rejected: [], missing: new Map(), caret: [0, 0], caretAt: { line: 0, index: 0 }, lines: [], shapes: [], prefer: [], origins: [], anchors: [], open: 0, anchor: [0, 0], added: 0, overlap: false, outside: false, sent: 0, carried: new Map(), annotations: new Map(), graphics: new Map(), borne: new Map(), stretched: new Map(), moved: [], stop: null, decor: NO_DECOR, flow: null, scattered: false, trailing: [], last: null, splits: [] });
+  const failed = (problem: ReflowProblem): ParagraphPlan => ({ problem, patches: new Map(), rejected: [], missing: new Map(), caret: [0, 0], caretAt: { line: 0, index: 0 }, lines: [], shapes: [], prefer: [], origins: [], homes: [], anchors: [], open: 0, anchor: [0, 0], added: 0, overlap: false, outside: false, sent: 0, carried: new Map(), annotations: new Map(), graphics: new Map(), borne: new Map(), stretched: new Map(), moved: [], stop: null, decor: NO_DECOR, flow: null, scattered: false, trailing: [], last: null, splits: [] });
   if (group.some((g) => g.line.locked)) return failed("locked");
   const d = group[0]!.line.direction;
   const n = group[0]!.line.normal;
@@ -811,6 +823,19 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
       shapes.push(shape);
       if (shape.align === "justify") lines.forEach((_, k) => (stretch[first + k] = memos[p]!.stretch[k] ?? 1));
     }
+  }
+  // 段落の場所：覚えたもの、なければ今の行の帯（字のない終わりの空白も含む）
+  const homes: HomeBand[] = [];
+  for (let p = 0; p < count; p++) {
+    const memo = memos[p] ?? page.composition?.(pa + p) ?? null;
+    if (memo?.homes) homes.push(...memo.homes);
+    else
+      for (const g of linesOf(p)) {
+        const l = g.line;
+        if (l.stops.length === 0) continue;
+        const [a, b] = [l.stops[0]!, l.stops[l.stops.length - 1]!];
+        homes.push([l.baseline, Math.min(a, b), Math.max(a, b), l.ascent, l.descent]);
+      }
   }
   // 字と字の間のふつうの間隔：段落（元の）の全体で測ったもの（組みの形に覚えたもの。なければ今の行で）と、行が決まった
   // 字間で組んであれば、その行のもの
@@ -2012,7 +2037,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     // 伸びたのは字のある所だけを見る（前後の空白の字は描かれない）
     const ink = r.items.filter(isInk).map((i) => [r.at.get(i)!, r.at.get(i)! + advanceOf(i)] as const);
     const extent = [Math.min(...ink.map((x) => x[0])), Math.max(...ink.map((x) => x[1]))] as const;
-    return grownRoom(page, r.slot, extent, d, n, own, attached.shapes, { carried: movedLines, sentShape, sentImage, stretched: (i) => stretchedShapes.get(i) });
+    return grownRoom(page, r.slot, extent, d, n, own, attached.shapes, { carried: movedLines, sentShape, sentImage, stretched: (i) => stretchedShapes.get(i) }, homes);
   });
   const overlap = addedRows.some((r) => overlaps(page, r, d, n, own, movedLines, sentShape, sentImage, (i) => stretchedShapes.get(i), attached.shapes)) || grown.some((g) => g.overlap);
   const outside = addedRows.some((r) => leaves(page, r, d, n)) || grown.some((g) => g.outside);
@@ -2095,7 +2120,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
   });
   // 覚える飾り：覆えなかった字は、書き戻した後の探し方で
   const decor: PlannedDecor = { ...redone.plan, kept: { shapes: redone.shapes, annotations: redone.annotations, beyond: redone.beyond.map((x) => ({ kind: x.kind, index: x.index, chars: x.items.filter(isCell).map(refOf) })) } };
-  return { problem: null, patches, rejected, missing: new Map(), caret, caretAt: caretRowAt, lines: composed, shapes: composedShapes, prefer, origins, anchors: anchorsOut, open, anchor, added: addedRowsCount, overlap, outside, sent, carried: carriedLines, annotations: carriedAnnotations, graphics: carriedGraphics, borne: borneLines, stretched: stretchedShapes, moved: movedBlocks, stop, decor, flow: flowed, scattered, trailing: last ? trailing : [], last, splits };
+  return { problem: null, patches, rejected, missing: new Map(), caret, caretAt: caretRowAt, lines: composed, shapes: composedShapes, prefer, origins, homes, anchors: anchorsOut, open, anchor, added: addedRowsCount, overlap, outside, sent, carried: carriedLines, annotations: carriedAnnotations, graphics: carriedGraphics, borne: borneLines, stretched: stretchedShapes, moved: movedBlocks, stop, decor, flow: flowed, scattered, trailing: last ? trailing : [], last, splits };
 }
 
 /**
@@ -2814,6 +2839,8 @@ export function grownRoom(
   own: ReadonlySet<number>,
   attached: ReadonlySet<number> = new Set(),
   moved: { carried?: ReadonlyMap<number, number>; sentShape?: (i: number) => readonly [number, number] | undefined; sentImage?: (i: number) => readonly [number, number] | undefined; stretched?: (i: number) => { readonly level: number; readonly by: number } | undefined } = {},
+  /** 段落の場所（Composition.homes）：元はこの段落の場所だった帯 */
+  places: readonly HomeBand[] = [],
 ): { overlap: boolean; outside: boolean } {
   const tol = 0.05 * Math.abs(slot.ascent + slot.descent);
   const [a, b] = extent;
@@ -2824,6 +2851,7 @@ export function grownRoom(
   // 元から重なっていたもの：この行の元の帯と、同じ段落の今の行の帯（字のない終わりの空白も含む）にかかる図形
   // （下地・下線のような罫線）と行の字。打つ途中で段落の行が分かれても、段落の場所にあったものは数えない
   const homes: Band[] = [{ slot, start: slot.start, end: slot.end }];
+  for (const [baseline, start, end, ascent, descent] of places) homes.push({ slot: { baseline, ascent, descent }, start, end });
   for (const i of own) {
     const l = page.lines[i];
     if (l && l.stops.length > 0) homes.push({ slot: l, start: Math.min(l.stops[0]!, l.stops[l.stops.length - 1]!), end: Math.max(l.stops[0]!, l.stops[l.stops.length - 1]!) });
