@@ -49,4 +49,30 @@ describe("a line that grows past what it covered", () => {
     const ok = editor.page(0).edit(at, at, "!");
     expect(ok).toMatchObject({ changed: true });
   });
+
+  it("decides the same whether the words are inserted at once or typed one by one", () => {
+    // 同じ高さに並ぶ2つの項目（監査役の pdf-editor#50：issue2462 の「Phase 1」「Phase 2」）。左の項目は切り抜きの中にあり、
+    // 組み直すと切り抜きにかかる（段落にできず、1行の書き換えになる）。どちらの入れ方でも、右の項目に重なるので断る
+    const content = "q 90 690 200 30 re W n BT /F1 12 Tf 100 700 Td (Phase 1) Tj ET Q BT /F1 12 Tf 195 700 Td (Phase 2) Tj ET";
+    const at = (editor: DocumentEditor) => {
+      const page = editor.page(0);
+      const i = lineOf(page, "Phase 1");
+      return { line: i, index: lineText(page.lines[i]!).indexOf(" ") };
+    };
+    const once = open(content);
+    expect(once.page(0).edit(at(once), at(once), " Phase Phase")).toMatchObject({ changed: false, refused: "room" });
+    const typed = open(content);
+    let where = at(typed);
+    let refused: unknown = undefined;
+    for (const ch of " Phase Phase") {
+      const r = typed.page(0).edit(where, where, ch);
+      if (r.refused) {
+        refused = r.refused;
+        break;
+      }
+      where = r.position ?? where;
+    }
+    expect(refused).toBe("room");
+    expect(typed.page(0).lines.map(lineText)).toContain("Phase 2");
+  });
 });

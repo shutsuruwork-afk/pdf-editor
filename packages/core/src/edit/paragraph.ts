@@ -2005,38 +2005,17 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
   const sentBy = (carrier: number | undefined): readonly [number, number] | undefined => (carrier === undefined ? undefined : carriedGraphics.get(carrier));
   const sentShape = (i: number) => sentBy(sentGraphics?.ofShape.get(i));
   const sentImage = (i: number) => sentBy(sentGraphics?.ofImage.get(i));
-  // 元の行の場所の行が、元の字の範囲の外へ伸びた所（右寄せの数が左へ・1行が右へ）：そこが、ほかの字・図形に重なるか、
-  // ページの外へ出るなら、足した行と同じく収まらない（pdf-editor#44：欄の罫線を越えた。#30：ページの端を越えた）。
-  // 元から重なっていた所は見ない
-  const grownRows = rows.flatMap((r): Row[] => {
-    if (unsettled(r) || !r.items.some(isInk)) return [];
-    const tol = 0.05 * Math.abs(r.slot.ascent + r.slot.descent);
+  // 元の行の場所の行が、元の字の範囲の外へ伸びた所（右寄せの数が左へ・1行が右へ）：足した行と同じく見る（grownRoom）
+  const own = new Set(group.map((g) => g.index));
+  const grown = rows.map((r) => {
+    if (unsettled(r) || !r.items.some(isInk)) return { overlap: false, outside: false };
     // 伸びたのは字のある所だけを見る（前後の空白の字は描かれない）
     const ink = r.items.filter(isInk).map((i) => [r.at.get(i)!, r.at.get(i)! + advanceOf(i)] as const);
-    const [a, b] = [Math.min(...ink.map((x) => x[0])), Math.max(...ink.map((x) => x[1]))];
-    const out: Row[] = [];
-    if (b > r.slot.end + tol) out.push({ ...r, start: Math.max(a, r.slot.end), end: b });
-    if (a < r.slot.start - tol) out.push({ ...r, start: a, end: Math.min(b, r.slot.start) });
-    return out;
+    const extent = [Math.min(...ink.map((x) => x[0])), Math.max(...ink.map((x) => x[1]))] as const;
+    return grownRoom(page, r.slot, extent, d, n, own, attached.shapes, { carried: movedLines, sentShape, sentImage, stretched: (i) => stretchedShapes.get(i) });
   });
-  const own = new Set(group.map((g) => g.index));
-  /** 元の行の帯に、元からかかっていた図形（下地・下線のような罫線）：伸びた所で重なっても、新しく重なったのではない */
-  const touching = (r: Row): Set<number> => {
-    const cs = [point2(d, n, r.slot.start, r.slot.baseline - r.slot.ascent), point2(d, n, r.slot.end, r.slot.baseline - r.slot.ascent), point2(d, n, r.slot.start, r.slot.baseline + r.slot.descent), point2(d, n, r.slot.end, r.slot.baseline + r.slot.descent)];
-    const box = [Math.min(...cs.map((c) => c[0])), Math.min(...cs.map((c) => c[1])), Math.max(...cs.map((c) => c[0])), Math.max(...cs.map((c) => c[1]))] as const;
-    const out = new Set(attached.shapes);
-    page.text.shapes.forEach((shape, i) => {
-      const b = shape.box;
-      if (b[0] <= box[2] && b[2] >= box[0] && b[1] <= box[3] && b[3] >= box[1]) out.add(i);
-    });
-    return out;
-  };
-  const overlap =
-    addedRows.some((r) => overlaps(page, r, d, n, own, movedLines, sentShape, sentImage, (i) => stretchedShapes.get(i), attached.shapes)) ||
-    grownRows.some((r) => overlaps(page, r, d, n, own, movedLines, sentShape, sentImage, (i) => stretchedShapes.get(i), touching(r)));
-  // 伸びた所は、元の行がページの中にあったときだけ（元からページの外にかかる行：回した紙・はみ出した字）
-  const outside = addedRows.some((r) => leaves(page, r, d, n)) ||
-    grownRows.some((r) => leaves(page, r, d, n) && !leaves(page, { ...r, start: r.slot.start, end: r.slot.end }, d, n));
+  const overlap = addedRows.some((r) => overlaps(page, r, d, n, own, movedLines, sentShape, sentImage, (i) => stretchedShapes.get(i), attached.shapes)) || grown.some((g) => g.overlap);
+  const outside = addedRows.some((r) => leaves(page, r, d, n)) || grown.some((g) => g.outside);
 
   // キャレットのある行の終わりの、文書に書けない隙間
   const { point: caret, ...caretRowAt } = caretOf();
@@ -2812,7 +2791,68 @@ function roomOf(page: ParagraphPage, lines: readonly EditableLine[], shape: Shap
 }
 
 /** 足した行（row）の帯が、ページの範囲に収まっていないか */
-function leaves(page: ParagraphPage, row: Row, d: Vector, n: Vector): boolean {
+/** 行の帯：行の向きの範囲と、元の行の高さ（overlaps・leaves が見るもの） */
+interface Band {
+  readonly start: number;
+  readonly end: number;
+  readonly slot: { readonly baseline: number; readonly ascent: number; readonly descent: number };
+}
+
+/**
+ * 元の行（slot：字の範囲 start〜end と高さ）が、組み直し・書き換えで extent まで伸びたとき、元の範囲の外へ伸びた所が
+ * ほかの字・図形・画像に重なるか（overlap）、ページの外へ出るか（outside）。足した行と同じく、収まらない編集
+ * （pdf-editor#44：欄の罫線を越えた。#30：ページの端を越えた）。元から重なっていた所は数えない：元の行の帯に
+ * かかっていた図形（下地・下線のような罫線）と、元からページの外にかかっていた側。段落の組み直し（planParagraphEdit）
+ * と、1行の書き換え（PageEditor.replace）の両方が使う：同じ変更は、どちらの道でも同じ判定になる
+ */
+export function grownRoom(
+  page: ParagraphPage,
+  slot: Band["slot"] & { readonly start: number; readonly end: number },
+  extent: readonly [number, number],
+  d: Vector,
+  n: Vector,
+  own: ReadonlySet<number>,
+  attached: ReadonlySet<number> = new Set(),
+  moved: { carried?: ReadonlyMap<number, number>; sentShape?: (i: number) => readonly [number, number] | undefined; sentImage?: (i: number) => readonly [number, number] | undefined; stretched?: (i: number) => { readonly level: number; readonly by: number } | undefined } = {},
+): { overlap: boolean; outside: boolean } {
+  const tol = 0.05 * Math.abs(slot.ascent + slot.descent);
+  const [a, b] = extent;
+  const slices: Band[] = [];
+  if (b > slot.end + tol) slices.push({ slot, start: Math.max(a, slot.end), end: b });
+  if (a < slot.start - tol) slices.push({ slot, start: a, end: Math.min(b, slot.start) });
+  if (slices.length === 0) return { overlap: false, outside: false };
+  // 元から重なっていたもの：この行の元の帯と、同じ段落の今の行の帯（字のない終わりの空白も含む）にかかる図形
+  // （下地・下線のような罫線）と行の字。打つ途中で段落の行が分かれても、段落の場所にあったものは数えない
+  const homes: Band[] = [{ slot, start: slot.start, end: slot.end }];
+  for (const i of own) {
+    const l = page.lines[i];
+    if (l && l.stops.length > 0) homes.push({ slot: l, start: Math.min(l.stops[0]!, l.stops[l.stops.length - 1]!), end: Math.max(l.stops[0]!, l.stops[l.stops.length - 1]!) });
+  }
+  const touching = new Set(attached);
+  for (const h of homes) {
+    const t0 = h.slot.baseline - h.slot.ascent;
+    const t1 = h.slot.baseline + h.slot.descent;
+    const cs = [point2(d, n, h.start, t0), point2(d, n, h.end, t0), point2(d, n, h.start, t1), point2(d, n, h.end, t1)];
+    const box = [Math.min(...cs.map((c) => c[0])), Math.min(...cs.map((c) => c[1])), Math.max(...cs.map((c) => c[0])), Math.max(...cs.map((c) => c[1]))] as const;
+    page.text.shapes.forEach((shape, i) => {
+      const sb = shape.box;
+      if (sb[0] <= box[2] && sb[2] >= box[0] && sb[1] <= box[3] && sb[3] >= box[1]) touching.add(i);
+    });
+  }
+  const was: Band = { slot, start: slot.start, end: slot.end };
+  // 元の行の帯に、元から重なっていた行の字も、新しく重なったのではない
+  const before = new Set(own);
+  page.lines.forEach((_, i) => {
+    if (!before.has(i) && homes.some((h) => lineHits(page, i, h, d, n))) before.add(i);
+  });
+  own = before;
+  return {
+    overlap: slices.some((r) => overlaps(page, r, d, n, own, moved.carried, moved.sentShape, moved.sentImage, moved.stretched, touching)),
+    outside: !leaves(page, was, d, n) && slices.some((r) => leaves(page, r, d, n)),
+  };
+}
+
+function leaves(page: ParagraphPage, row: Band, d: Vector, n: Vector): boolean {
   const [x0, y0, x1, y1] = page.bounds;
   const tol = 1e-6 * Math.max(1, Math.abs(x0), Math.abs(y0), Math.abs(x1), Math.abs(y1));
   const [t0, t1] = [row.slot.baseline - row.slot.ascent, row.slot.baseline + row.slot.descent];
@@ -2821,10 +2861,32 @@ function leaves(page: ParagraphPage, row: Row, d: Vector, n: Vector): boolean {
   );
 }
 
+/** 行（page.lines[i]、行送りの向きに moved だけ送った所）の字が、帯（row）に重なるか */
+function lineHits(page: ParagraphPage, i: number, row: Band, d: Vector, n: Vector, moved = 0): boolean {
+  const l = page.lines[i]!;
+  if (l.locked === "invisible") return false;
+  const [s0, s1] = [row.start, row.end];
+  const [t0, t1] = [row.slot.baseline - row.slot.ascent, row.slot.baseline + row.slot.descent];
+  const cos = l.direction[0] * d[0] + l.direction[1] * d[1];
+  if (Math.abs(cos) > 0.9999) {
+    const [a, b] = [l.stops[0] ?? 0, inkEnd(l)].map((v) => v * cos).sort((x, y) => x - y) as [number, number];
+    const base = l.baseline * cos + moved;
+    const [u0, u1] = [base - l.ascent, base + l.descent];
+    return a < s1 && b > s0 && u0 < t1 && u1 > t0;
+  }
+  return l.line.chars.some((c) => {
+    const x = page.text.chars[c]!.matrix[4] + moved * n[0];
+    const y = page.text.chars[c]!.matrix[5] + moved * n[1];
+    const s = x * d[0] + y * d[1];
+    const t = x * n[0] + y * n[1];
+    return s > s0 && s < s1 && t > t0 && t < t1;
+  });
+}
+
 /** 足した行（row）の帯が、ほかの行の字か、図形・画像に重なるか */
 function overlaps(
   page: ParagraphPage,
-  row: Row,
+  row: Band,
   d: Vector,
   n: Vector,
   own: ReadonlySet<number>,
@@ -2837,26 +2899,8 @@ function overlaps(
 ): boolean {
   const [s0, s1] = [row.start, row.end];
   const [t0, t1] = [row.slot.baseline - row.slot.ascent, row.slot.baseline + row.slot.descent];
-  const inside = (x: number, y: number) => {
-    const s = x * d[0] + y * d[1];
-    const t = x * n[0] + y * n[1];
-    return s > s0 && s < s1 && t > t0 && t < t1;
-  };
-  // ほかの行の字：字の枠（行の向きの範囲 × 行の上端から下端）が、帯に重なる
-  for (let i = 0; i < page.lines.length; i++) {
-    if (own.has(i)) continue;
-    const l = page.lines[i]!;
-    if (l.locked === "invisible") continue;
-    const cos = l.direction[0] * d[0] + l.direction[1] * d[1];
-    // 後ろへ送る行は、送った先で見る
-    const moved = carried.get(i) ?? 0;
-    if (Math.abs(cos) > 0.9999) {
-      const [a, b] = [l.stops[0] ?? 0, inkEnd(l)].map((v) => v * cos).sort((x, y) => x - y) as [number, number];
-      const base = l.baseline * cos + moved;
-      const [u0, u1] = [base - l.ascent, base + l.descent];
-      if (a < s1 && b > s0 && u0 < t1 && u1 > t0) return true;
-    } else if (l.line.chars.some((c) => inside(page.text.chars[c]!.matrix[4] + moved * n[0], page.text.chars[c]!.matrix[5] + moved * n[1]))) return true;
-  }
+  // ほかの行の字：字の枠（行の向きの範囲 × 行の上端から下端）が、帯に重なる（後ろへ送る行は、送った先で見る）
+  for (let i = 0; i < page.lines.length; i++) if (!own.has(i) && lineHits(page, i, row, d, n, carried.get(i) ?? 0)) return true;
   // 図形：帯にかかり、帯の全体を覆ってはいないもの（帯の全体を覆う面は、下地）
   const corners = [point2(d, n, s0, t0), point2(d, n, s1, t0), point2(d, n, s0, t1), point2(d, n, s1, t1)];
   const box: readonly [number, number, number, number] = [Math.min(...corners.map((c) => c[0])), Math.min(...corners.map((c) => c[1])), Math.max(...corners.map((c) => c[0])), Math.max(...corners.map((c) => c[1]))];

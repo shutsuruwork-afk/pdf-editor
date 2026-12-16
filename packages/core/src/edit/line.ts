@@ -104,6 +104,7 @@ export interface PlannedEdit {
    */
   readonly splits: readonly { readonly glyph: PlacedGlyph; readonly widths: readonly number[] }[];
   /** 編集の前と後の、行の字の範囲（行の向きの座標。始まりと、最後の字の送りの終わり）。変わらなければ無い */
+  /** 行の字のある範囲（行の向き）：書き換えの前と後 */
   readonly extent?: { readonly before: readonly [number, number]; readonly after: readonly [number, number] };
 }
 
@@ -799,7 +800,13 @@ export function planLineEdit(chars: readonly TextChar[], line: EditableLine, cha
     if (glyph && run.length > 0) splits.push({ glyph, widths: run.map((g) => g.width) });
     run = [];
   });
-  const extent = { before: [origin, oldEnd] as const, after: [origin + shift, newEnd + shift] as const };
+  // 字のある範囲（前後の空白の字・隙間は描かれない）：書き換えの前と後
+  const inkOf = (list: readonly Planned[], at: (e: Planned) => number): readonly [number, number] => {
+    const ink = list.filter(isLetter);
+    if (ink.length === 0) return [origin + shift, origin + shift];
+    return [Math.min(...ink.map(at)), Math.max(...ink.map((e) => at(e) + (e.kind === "gap" ? e.width : e.advance)))];
+  };
+  const extent = { before: inkOf(elements, (e) => (e.kind === "new" ? origin : e.start)), after: inkOf(next, (e) => position.get(e)! + shift) };
   return { changed: true, patches, rejected, missing: new Map(), caret: { index, position: caret }, trailing, last: final, splits, extent };
 }
 
