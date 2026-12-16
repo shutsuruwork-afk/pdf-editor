@@ -31,6 +31,61 @@ const isSpace = (line: EditableLine, i: number) => {
   return !e || e.kind === "gap" || /^\s+$/u.test(e.text);
 };
 
+const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
+let japanese: Intl.Segmenter | undefined;
+const MAX_WORD_TEXT = 4096;
+
+function spaceSpan(line: EditableLine, i: number): { from: number; to: number } {
+  const space = isSpace(line, i);
+  let from = i;
+  let to = i + 1;
+  while (from > 0 && isSpace(line, from - 1) === space) from--;
+  while (to < line.elements.length && isSpace(line, to) === space) to++;
+  return { from, to };
+}
+
+/**
+ * 空白で区切れない日本語などを、辞書の語の境目で分ける。字を選べるのは PDF の要素の境目だけ：
+ * 辞書の境目が一つの字形の中にある・分け方が分からないときは、その字形一つに限る。
+ */
+function japaneseSpan(line: EditableLine, i: number): { from: number; to: number } | undefined {
+  const cell = line.elements[i];
+  if (cell?.kind !== "cell" || isSpace(line, i) || (!CJK.test(line.line.text) && !CJK.test(cell.text))) return;
+  const { from, to } = spaceSpan(line, i);
+  const one = { from: i, to: i + 1 };
+  const offsets = [0];
+  let text = "", hasJapanese = false, unsafe = false;
+  for (let j = from; j < to; j++) {
+    const e = line.elements[j]!;
+    if (e.kind !== "cell") return;
+    hasJapanese ||= CJK.test(e.text);
+    if (e.blank || !e.text || text.length + e.text.length > MAX_WORD_TEXT) unsafe = true;
+    if (unsafe) {
+      if (hasJapanese) return one;
+    } else {
+      text += e.text;
+      offsets.push(text.length);
+    }
+  }
+  // 混じっている英数字だけの一続きの文字列は、前と同じように扱う。
+  if (!hasJapanese) return;
+  if (typeof Intl.Segmenter !== "function") return one;
+  japanese ??= new Intl.Segmenter("ja", { granularity: "word" });
+  const word = japanese.segment(text).containing(offsets[i - from]!);
+  if (!word) return one;
+  const low = offsets.indexOf(word.index), high = offsets.indexOf(word.index + word.segment.length);
+  return low < 0 || high <= low ? one : { from: from + low, to: from + high };
+}
+
+/** 近いキャレットの境目が同じでも、境目の前後で押した字は異なる。 */
+function pointedElement(line: EditableLine, at: number, point: Vector): number {
+  const n = line.elements.length;
+  if (at <= 0 || at >= n) return Math.max(0, Math.min(n - 1, at));
+  const here = line.stops[at]!, previous = line.stops[at - 1]!;
+  const along = point[0] * line.direction[0] + point[1] * line.direction[1];
+  return (previous <= along && along < here) || (here < along && along <= previous) ? at - 1 : at;
+}
+
 const caretAt = (page: number, at: Position): NavSelection => ({ page, anchor: at, focus: at });
 
 /** 押した：キャレットを置く（extend は選択を伸ばす、word は語、paragraph は段落を選ぶ） */
@@ -47,11 +102,7 @@ export function navPress(p: NavPage | null, page: number, point: Vector, reach: 
     // 押した位置の語（空白でない字の続き）。空白の上なら、その空白の続き
     const n = line.elements.length;
     const i = Math.min(n - 1, Math.max(0, at.index - (at.index === n || (at.index > 0 && isSpace(line, at.index) && !isSpace(line, at.index - 1)) ? 1 : 0)));
-    const space = isSpace(line, i);
-    let from = i;
-    let to = i + 1;
-    while (from > 0 && isSpace(line, from - 1) === space) from--;
-    while (to < n && isSpace(line, to) === space) to++;
+    const { from, to } = japaneseSpan(line, pointedElement(line, at.index, point)) ?? spaceSpan(line, i);
     selection = { page, anchor: { line: at.line, index: from }, focus: { line: at.line, index: to } };
   }
   return { kind: "show", selection };
@@ -88,9 +139,13 @@ export function wordEdge(line: EditableLine, from: number, step: 1 | -1): number
   let i = from;
   if (step > 0) {
     while (i < n && isSpace(line, i)) i++;
+    const span = japaneseSpan(line, i);
+    if (span) return span.to;
     while (i < n && !isSpace(line, i)) i++;
   } else {
     while (i > 0 && isSpace(line, i - 1)) i--;
+    const span = japaneseSpan(line, i - 1);
+    if (span) return span.from;
     while (i > 0 && !isSpace(line, i - 1)) i--;
   }
   return i;
