@@ -1339,7 +1339,7 @@ export class PageEditor {
       return { changed: false, rejected: plan.rejected, caret, index };
     };
 
-    // 行が伸びて、ページの外へ出る（元は出ていなかった側へ）：何も変えずに断る（段落の組み直しの outside と同じ。
+    // 行が伸びて、ページの外へ出る（元はページの中にあった側へ。元からはみ出していた行は数えない）：何も変えずに断る（段落の組み直しの outside と同じ。
     // 監査役の pdf-editor#30：段落として組み直せない行が、右へ伸びてページの端を越えた）
     if (plan.extent) {
       const d = line.line.direction;
@@ -1349,7 +1349,7 @@ export class PageEditor {
       const tol = 0.05 * line.line.size;
       const [b0, b1] = plan.extent.before;
       const [a0, a1] = plan.extent.after;
-      if ((a1 > hi + tol && a1 > b1 + tol) || (a0 < lo - tol && a0 < b0 - tol)) {
+      if ((a1 > hi + tol && a1 > b1 + tol && b1 <= hi + tol) || (a0 < lo - tol && a0 < b0 - tol && b0 >= lo - tol)) {
         return { changed: false, rejected: [], caret: PageEditor.point(line, line.stops[change.from] ?? 0, line.baseline), index: change.from, added: 0, overlap: false, outside: true, refused: "room" };
       }
     }
