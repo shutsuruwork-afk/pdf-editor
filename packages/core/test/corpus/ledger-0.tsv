@@ -43,4 +43,4 @@ perf_text_type1.pdf	1	0	12	sent	same	ok	ok	ok
 signed_verified.pdf	1	0	1	sent	same	ok	ok	ok
 signed_verified.pdf	1	1	6	sent	same	ok	ok	ok
 visibility_expressions.pdf	1	1	2	sent	same	ok	ok	ok
-# {"pairs":44,"full":92,"sent":41,"refused":2,"order":41,"minusA":40,"minusB":42,"back":44}
+# {"pairs":44,"full":105,"sent":41,"refused":2,"order":41,"minusA":40,"minusB":42,"back":44}
