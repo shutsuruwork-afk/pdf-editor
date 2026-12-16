@@ -5,7 +5,7 @@
 // worktree など）と交互に回す（同時に回すと、CPU を奪い合って数字が壊れる）：
 //   COLD_MEASURE=1 npx vitest run test/coldpath.measure.test.ts
 // 環境変数：COLD_FILES（pdf.js のコーパスのファイル名、カンマ区切り）・COLD_PAUSES（開いてから手を動かすまでの ms）・
-// COLD_ROUNDS（回数。中央値を出す）・COLD_CHOOSE（画面が出てからファイルを選ぶまでの ms）・COLD_TRACE（計測の印を出す）
+// COLD_GAP（押してから打ち始めるまでの ms）・COLD_ROUNDS（回数。中央値を出す）・COLD_CHOOSE（画面が出てからファイルを選ぶまでの ms）・COLD_TRACE（計測の印を出す）
 import { appendFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, it } from "vitest";
@@ -120,6 +120,8 @@ const FILES = (process.env.COLD_FILES ?? "tracemonkey.pdf,TAMReview.pdf,issue926
 /** 開いてから手を動かすまでの間（ms）：すぐ動かす人と、少し読んでから動かす人 */
 const PAUSES = (process.env.COLD_PAUSES ?? "0,1500").split(",").map(Number);
 const ROUNDS = Number(process.env.COLD_ROUNDS ?? 3);
+/** 押してから打ち始めるまで（ms）：速く打つ人でも 0.2 秒ほどはかかる */
+const GAP = Number(process.env.COLD_GAP ?? 200);
 
 describe.runIf(!!process.env.COLD_MEASURE)("cold path", () => {
   it("measures first-time operations", async () => {
@@ -150,6 +152,7 @@ describe.runIf(!!process.env.COLD_MEASURE)("cold path", () => {
             await clickLine(page, 1, t1);
             r.push((await until(page, "[data-caret]")) - sentAt);
             await page.keyboard.press("End");
+            await page.waitForTimeout(GAP);
             const keys: [number, number][] = [];
             for (let k = 0; k < 3; k++) keys.push(await key(page, 1, t1.ch));
             r.push(...keys.map((k) => k[0]), keys[0]![1], keys[2]![1]);
@@ -158,6 +161,7 @@ describe.runIf(!!process.env.COLD_MEASURE)("cold path", () => {
             await clickLine(page, 2, t2);
             r.push((await until(page, '[data-overlay="2"] [data-caret]')) - sentAt);
             await page.keyboard.press("End");
+            await page.waitForTimeout(GAP);
             r.push(...(await key(page, 2, t2.ch)));
           } else r.push(NaN, NaN, NaN);
           if (t1 || t2) {
