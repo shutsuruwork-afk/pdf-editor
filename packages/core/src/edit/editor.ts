@@ -1936,7 +1936,8 @@ export class PageEditor {
       // 覚えた元の行も、その行（いちばん近い行）と一緒に動かす
       const near = (b: number) => c.baselines.reduce((best, v, k) => (Math.abs(v - b) < Math.abs(c.baselines[best]! - b) ? k : best), 0);
       const origins = shifted && c.origins ? c.origins.map(([i, b]) => [i, b + (offs[near(b)] ?? 0)] as const) : c.origins;
-      return { ...rest, baselines: shifted ? c.baselines.map((b, k) => b + (offs[k] ?? 0)) : c.baselines, ...(origins ? { origins } : {}), ...(next ? { flow: next } : {}) };
+      const homes = shifted && c.homes ? c.homes.map(([b, ...others]) => [b + (offs[near(b)] ?? 0), ...others] as const) : c.homes;
+      return { ...rest, baselines: shifted ? c.baselines.map((b, k) => b + (offs[k] ?? 0)) : c.baselines, ...(origins ? { origins } : {}), ...(homes ? { homes } : {}), ...(next ? { flow: next } : {}) };
     });
     const rekey = (k: LineKey): LineKey => {
       const i = sent.find((x) => matches(this.lines[x]!, k));
@@ -1949,7 +1950,7 @@ export class PageEditor {
       // 隙間を覚えるときだけ、その字がこの段落にあるかを調べる。
       const chars = held.length ? new Set(own.flatMap((x) => x.chars)) : null;
       const gaps = held.filter((g) => g.side === "before" && chars?.has(g.char)).map((g) => ({ char: g.char, widths: g.widths }));
-      fresh.push({ rows: own.map((x) => x.chars), shape, chosen: own.map((x) => x.l.chosen), stretch: own.map((x) => x.l.stretch), added: own.map((x) => x.l.added), prefer: prefer[q] ?? [], origins: origins[q] ?? [], anchors: anchors[q] ?? [], baselines: own.map((x) => x.l.baseline), gaps, follows: fresh.length > 0, decor });
+      fresh.push({ rows: own.map((x) => x.chars), shape, chosen: own.map((x) => x.l.chosen), stretch: own.map((x) => x.l.stretch), added: own.map((x) => x.l.added), prefer: prefer[q] ?? [], origins: origins[q] ?? [], anchors: anchors[q] ?? [], ...(plan.homes.length > 0 ? { homes: plan.homes } : {}), baselines: own.map((x) => x.l.baseline), gaps, follows: fresh.length > 0, decor });
     });
     // 覚えた流れ：この編集で読んだもの。読まなかった編集では、編集した範囲の最後の段落の、前の覚えを持ち越す。
     // 組んだ最後の段落に付ける
