@@ -148,7 +148,7 @@ issue2948.pdf	1	TWPWAV+Verdana	TrueType	V	added	Roboto[wdth,wght]	10.8
 issue3061.pdf	1	VHWPKL+ACaslonPro-Italic-Identity-H	CFF	5	added	EBGaramond-Italic[wght]	19.2
 issue3205r.pdf	1	SEZODE+TimesNewRomanPS-ItalicMT	TrueType	9	added	Tinos-Italic	17.3
 issue3566.pdf	1	VAPDOY+CMR9	CFF	Y	added	cmu-serif-500-roman	1.3
-issue3694_reduced.pdf	1	AUQMOX+RosewoodStd-Regular	CFF	b	added	CourierPrime-Regular	40.7
+issue3694_reduced.pdf	1	AUQMOX+RosewoodStd-Regular	CFF	b	rejected:
 issue3928.pdf	1	MZBJZT+NimbusRomNo9L-Medi	Type1	z	added	Tinos-Bold	12.1
 issue4398.pdf	1	FAAAAH+Calibri	TrueType	X	rejected:the glyph cannot be added: TrueType: loca does not fit glyf
 issue4665.pdf	1	FXXLHJ+Cambria	TrueType	Z	added	NotoSerif[wdth,wght]	11.6
