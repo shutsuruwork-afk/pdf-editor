@@ -807,7 +807,8 @@ export function inferAnchor(layout: TextLayout, line: TextLine, bounds?: readonl
   // 同じ幅の行（表の欄の同じ桁の数）は、始まりも終わりもそろう：それだけでは決まらない。始まりだけがそろう行がなく、
   // 終わりだけがそろう行（幅の違う見出し・数）があれば、終わりぞろえ（pdf-editor#44：右寄せの数を始まりぞろえと
   // 読み、長くすると右へ伸びて欄の罫線を越えた）
-  if (sameStart.length > 0 && sameStart.every((l) => near(l.end, line.end)) &&
+  // 語の間のある行（目次の項目・本文の1行）は、そろって見えても欄の数ではない：1語の行に限る
+  if (!/\s/u.test(line.text.trim()) && sameStart.length > 0 && sameStart.every((l) => near(l.end, line.end)) &&
       others.some((l) => near(l.end, line.end) && !near(l.start, line.start))) return "end";
   if (sameStart.length > 0) return "start";
   if (bounds) {
