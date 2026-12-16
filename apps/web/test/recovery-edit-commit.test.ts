@@ -4,8 +4,8 @@ import { EditSession } from "../src/edit/session";
 import { RecoverySlot, recoveryFingerprint, recoveryKey, sealRecovery } from "../src/edit/recovery-slot";
 
 class DurableFile {
-  bytes = new Uint8Array<ArrayBuffer>();
-  durable = new Uint8Array<ArrayBuffer>();
+  bytes = new Uint8Array<ArrayBuffer>(new ArrayBuffer(0));
+  durable = new Uint8Array<ArrayBuffer>(new ArrayBuffer(0));
   failFlush = false;
   attempts = 0;
   getSize() { return this.bytes.length; }

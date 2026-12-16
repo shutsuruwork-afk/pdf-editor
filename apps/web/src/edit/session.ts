@@ -580,13 +580,13 @@ export class EditSession {
     let result: EditResult;
     try {
       const recovery = this.recoveryBarrier;
-      const edit = () => timed("edit", () => changePdfSelection(page, change, similar));
+      const edit = () => changePdfSelection(page, change, similar);
       // A no-op or a synchronously refused edit must never erase a valid
       // current recovery copy. Actual changes cannot publish until the old
-      // copy has been durably invalidated.
-      result = recovery ? this.editor.guardedEdit(edit, () => {
+      // copy has been durably invalidated. Measure the whole path.
+      result = timed("edit", recovery ? () => this.editor.guardedEdit(edit, () => {
         try { recovery.invalidate(); } catch { throw new RecoveryCommitFailure(); }
-      }, recovery.present()) : edit();
+      }, recovery.present()) : edit);
     } catch (e) {
       if (e instanceof RecoveryCommitFailure) return this.recoveryRefused();
       if (!(e instanceof EditError)) throw e;
