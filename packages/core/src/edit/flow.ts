@@ -76,6 +76,8 @@ export interface FlowAnnotation {
   readonly subtype?: string;
   readonly quads?: readonly (readonly number[])[] | null;
   readonly style?: string;
+  /** 線だけを描く種類の線と太さ（annotations.ts の PlacedAnnotation と同じ） */
+  readonly strokes?: { readonly paths: readonly (readonly number[])[]; readonly width: number } | null;
 }
 
 export interface FlowPage {

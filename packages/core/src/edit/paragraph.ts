@@ -2037,7 +2037,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     // 伸びたのは字のある所だけを見る（前後の空白の字は描かれない）
     const ink = r.items.filter(isInk).map((i) => [r.at.get(i)!, r.at.get(i)! + advanceOf(i)] as const);
     const extent = [Math.min(...ink.map((x) => x[0])), Math.max(...ink.map((x) => x[1]))] as const;
-    return grownRoom(page, r.slot, extent, d, n, own, attached.shapes, { carried: movedLines, sentShape, sentImage, stretched: (i) => stretchedShapes.get(i) }, homes);
+    return grownRoom(page, r.slot, extent, d, n, own, attached.shapes, { carried: movedLines, sentShape, sentImage, stretched: (i) => stretchedShapes.get(i), sentAnnotations: carriedAnnotations, attachedAnnotations: attached.annotations }, homes);
   });
   const overlap = addedRows.some((r) => overlaps(page, r, d, n, own, movedLines, sentShape, sentImage, (i) => stretchedShapes.get(i), attached.shapes)) || grown.some((g) => g.overlap);
   const outside = addedRows.some((r) => leaves(page, r, d, n)) || grown.some((g) => g.outside);
@@ -2838,7 +2838,16 @@ export function grownRoom(
   n: Vector,
   own: ReadonlySet<number>,
   attached: ReadonlySet<number> = new Set(),
-  moved: { carried?: ReadonlyMap<number, number>; sentShape?: (i: number) => readonly [number, number] | undefined; sentImage?: (i: number) => readonly [number, number] | undefined; stretched?: (i: number) => { readonly level: number; readonly by: number } | undefined } = {},
+  moved: {
+    carried?: ReadonlyMap<number, number>;
+    sentShape?: (i: number) => readonly [number, number] | undefined;
+    sentImage?: (i: number) => readonly [number, number] | undefined;
+    stretched?: (i: number) => { readonly level: number; readonly by: number } | undefined;
+    /** 後ろの行と一緒に送る注釈（annotations() の番号 → 送る向きと長さ）：送った先で見る */
+    sentAnnotations?: ReadonlyMap<number, readonly [number, number]>;
+    /** 段落の字に付いた注釈（リンク・蛍光ペンなど。字と一緒に動く）：重なりに数えない */
+    attachedAnnotations?: ReadonlySet<number>;
+  } = {},
   /** 段落の場所（Composition.homes）：元はこの段落の場所だった帯 */
   places: readonly HomeBand[] = [],
 ): { overlap: boolean; outside: boolean } {
@@ -2857,11 +2866,8 @@ export function grownRoom(
     if (l && l.stops.length > 0) homes.push({ slot: l, start: Math.min(l.stops[0]!, l.stops[l.stops.length - 1]!), end: Math.max(l.stops[0]!, l.stops[l.stops.length - 1]!) });
   }
   const touching = new Set(attached);
-  for (const h of homes) {
-    const t0 = h.slot.baseline - h.slot.ascent;
-    const t1 = h.slot.baseline + h.slot.descent;
-    const cs = [point2(d, n, h.start, t0), point2(d, n, h.end, t0), point2(d, n, h.start, t1), point2(d, n, h.end, t1)];
-    const box = [Math.min(...cs.map((c) => c[0])), Math.min(...cs.map((c) => c[1])), Math.max(...cs.map((c) => c[0])), Math.max(...cs.map((c) => c[1]))] as const;
+  const homeBoxes = homes.map((h) => bandBox(h, d, n));
+  for (const box of homeBoxes) {
     page.text.shapes.forEach((shape, i) => {
       const sb = shape.box;
       if (sb[0] <= box[2] && sb[2] >= box[0] && sb[1] <= box[3] && sb[3] >= box[1]) touching.add(i);
@@ -2875,9 +2881,68 @@ export function grownRoom(
   });
   own = before;
   return {
-    overlap: slices.some((r) => overlaps(page, r, d, n, own, moved.carried, moved.sentShape, moved.sentImage, moved.stretched, touching)),
+    overlap:
+      slices.some((r) => overlaps(page, r, d, n, own, moved.carried, moved.sentShape, moved.sentImage, moved.stretched, touching)) ||
+      annotationHit(page, slices.map((r) => bandBox(r, d, n)), homeBoxes, tol, moved.sentAnnotations, moved.attachedAnnotations),
     outside: !leaves(page, was, d, n) && slices.some((r) => leaves(page, r, d, n)),
   };
+}
+
+/** 線分 (x0, y0)–(x1, y1) が四角 box の中（縁を除く）を通るか（Liang–Barsky の切り取り） */
+function segmentMeets(box: Box, x0: number, y0: number, x1: number, y1: number): boolean {
+  let [u0, u1] = [0, 1];
+  const clip = (p: number, q: number): boolean => {
+    if (p === 0) return q > 0;
+    const r = q / p;
+    if (p < 0) u0 = Math.max(u0, r);
+    else u1 = Math.min(u1, r);
+    return u0 < u1;
+  };
+  return clip(x0 - x1, x0 - box[0]) && clip(x1 - x0, box[2] - x0) && clip(y0 - y1, y0 - box[1]) && clip(y1 - y0, box[3] - y0);
+}
+
+/** 帯（行送りの向きの ascent〜descent、行の向きの start〜end）を囲む四角（ユーザー空間） */
+function bandBox(h: Band, d: Vector, n: Vector): Box {
+  const t0 = h.slot.baseline - h.slot.ascent;
+  const t1 = h.slot.baseline + h.slot.descent;
+  const cs = [point2(d, n, h.start, t0), point2(d, n, h.end, t0), point2(d, n, h.start, t1), point2(d, n, h.end, t1)];
+  return [Math.min(...cs.map((c) => c[0])), Math.min(...cs.map((c) => c[1])), Math.max(...cs.map((c) => c[0])), Math.max(...cs.map((c) => c[1]))];
+}
+
+/**
+ * 伸びた所（slices の四角）が、見える注釈（記入欄・書き込み・スタンプ・リンクの範囲など）の /Rect に入るか（#35）。
+ * 段落の字に付いた注釈と、元の場所（homes の四角）に元からかかっていた注釈（入力欄の中の字など）は数えない。
+ * 重なりは、両方の向きに tol より深いものだけ（隣の行のリンクの余白が、帯の縁に触れるだけのものは数えない）
+ */
+function annotationHit(
+  page: ParagraphPage,
+  slices: readonly Box[],
+  homes: readonly Box[],
+  tol: number,
+  sent: ReadonlyMap<number, readonly [number, number]> = new Map(),
+  attached: ReadonlySet<number> = new Set(),
+): boolean {
+  const deep = (a: Box, b: Box, by = tol) => Math.min(a[2], b[2]) - Math.max(a[0], b[0]) > by && Math.min(a[3], b[3]) - Math.max(a[1], b[1]) > by;
+  return (page.annotations?.() ?? []).some((a, i) => {
+    if (!a.visible || attached.has(i)) return false;
+    if (homes.some((h) => deep(h, a.box, 0))) return false;
+    const [dx, dy] = sent.get(i) ?? [0, 0];
+    const at: Box = [a.box[0] + dx, a.box[1] + dy, a.box[2] + dx, a.box[3] + dy];
+    // 線だけの注釈（線・折れ線・手書き）は、/Rect ではなく線そのものが帯を通るか
+    if (a.strokes) {
+      const half = a.strokes.width / 2;
+      return slices.some((r) => {
+        const box: Box = [r[0] - half + tol, r[1] - half + tol, r[2] + half - tol, r[3] + half - tol];
+        return a.strokes!.paths.some((path) => {
+          for (let k = 0; k + 3 < path.length; k += 2) {
+            if (segmentMeets(box, path[k]! + dx, path[k + 1]! + dy, path[k + 2]! + dx, path[k + 3]! + dy)) return true;
+          }
+          return path.length === 2 && segmentMeets(box, path[0]! + dx, path[1]! + dy, path[0]! + dx, path[1]! + dy);
+        });
+      });
+    }
+    return slices.some((r) => deep(r, at));
+  });
 }
 
 function leaves(page: ParagraphPage, row: Band, d: Vector, n: Vector): boolean {
@@ -2945,17 +3010,8 @@ function overlaps(
   const cuts = (shape: PageShape, by: readonly [number, number] | undefined): boolean => {
     const [dx, dy] = by ?? [0, 0];
     for (let k = 0; k + 3 < shape.lines.length; k += 4) {
-      // 線分を、帯の矩形（縁を除く）で切る（Liang–Barsky）
-      const [x0, y0, x1, y1] = [shape.lines[k]! + dx, shape.lines[k + 1]! + dy, shape.lines[k + 2]! + dx, shape.lines[k + 3]! + dy];
-      let [u0, u1] = [0, 1];
-      const clip = (p: number, q: number): boolean => {
-        if (p === 0) return q > 0;
-        const r = q / p;
-        if (p < 0) u0 = Math.max(u0, r);
-        else u1 = Math.min(u1, r);
-        return u0 < u1;
-      };
-      if (clip(x0 - x1, x0 - (box[0] + eps)) && clip(x1 - x0, box[2] - eps - x0) && clip(y0 - y1, y0 - (box[1] + eps)) && clip(y1 - y0, box[3] - eps - y0)) return true;
+      // 線分を、帯の矩形（縁を除く）で切る
+      if (segmentMeets([box[0] + eps, box[1] + eps, box[2] - eps, box[3] - eps], shape.lines[k]! + dx, shape.lines[k + 1]! + dy, shape.lines[k + 2]! + dx, shape.lines[k + 3]! + dy)) return true;
     }
     return false;
   };

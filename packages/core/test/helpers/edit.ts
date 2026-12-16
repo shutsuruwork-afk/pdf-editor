@@ -11,13 +11,13 @@ export type Objects = Record<number, string | [string, string]>;
 
 /**
  * 1: カタログ、2: ページ木、3: ページ、4: コンテンツ、10: Helvetica（/F1）、11: Courier（/F2）。ほかは objects
- * （[辞書, 中身] はストリーム）。resources はページの資源。
+ * （[辞書, 中身] はストリーム）。resources はページの資源、annots はページの /Annots の中身（なければ置かない）。
  */
-export function build(content: string, objects: Objects = {}, resources = "<< /Font << /F1 10 0 R /F2 11 0 R >> >>"): Uint8Array {
+export function build(content: string, objects: Objects = {}, resources = "<< /Font << /F1 10 0 R /F2 11 0 R >> >>", annots?: string): Uint8Array {
   const b = new PdfBuilder();
   b.obj(1, "<< /Type /Catalog /Pages 2 0 R >>");
   b.obj(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
-  b.obj(3, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources ${resources} >>`);
+  b.obj(3, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources ${resources}${annots === undefined ? "" : ` /Annots [${annots}]`} >>`);
   b.stream(4, "", enc(content));
   const all: Objects = { 10: HELVETICA, 11: COURIER, ...objects };
   for (const [n, o] of Object.entries(all)) {
@@ -28,8 +28,8 @@ export function build(content: string, objects: Objects = {}, resources = "<< /F
   return b.bytes();
 }
 
-export function open(content: string, objects: Objects = {}, resources?: string): DocumentEditor {
-  return new DocumentEditor(PdfDocument.load(build(content, objects, resources)));
+export function open(content: string, objects: Objects = {}, resources?: string, annots?: string): DocumentEditor {
+  return new DocumentEditor(PdfDocument.load(build(content, objects, resources, annots)));
 }
 
 /** 文字列が text の行の番号（なければ失敗） */
