@@ -1,6 +1,7 @@
 // 快適さの計測の印（User Timing の measure）。画面の検査（test/comfort.gate.test.ts）が読み、時間の予算と比べる。
 // 名前：edit（core で1回の編集）・echo（即時の映しの用意と描画）・rewrite（描くバイト列への書き直し）・pdfjs-open（pdf.js で開く）・
-// page-render（1ページを描く）
+// page-render（1ページを描く）・file-read（開いたファイルを読む）・doc-load（worker で文書を読み込む）・resources（字を
+// 読むための表を探す）・edit-start（その表を読み込み、編集を始められるまで）
 
 // 文書を持つ流れ（edit/worker.ts）の印は、画面の流れにも写す（検査は画面の流れの記録を読む）：worker が onMeasure を差し替える
 

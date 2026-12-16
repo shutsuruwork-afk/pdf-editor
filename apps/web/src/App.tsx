@@ -1,4 +1,5 @@
 import { useMathCopy } from "./math/useMathCopy";
+import { timedAsync } from "./perf";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Entrance, StudioDoor } from "./studio/Door";
 import type { StudioInput } from "./studio/protocol";
@@ -51,7 +52,7 @@ export function App() {
     // ファイルはブラウザ内だけで読む。外部には送らない。
     const ticket = ++request.current;
     let data: Uint8Array;
-    try { data = new Uint8Array(await f.arrayBuffer()); }
+    try { data = new Uint8Array(await timedAsync("file-read", () => f.arrayBuffer())); }
     catch {
       if (ticket===request.current) window.alert("ファイルを読めませんでした。もう一度選んでください。");
       return;
@@ -69,7 +70,7 @@ export function App() {
     setRerouted(reroute ?? null);
     current.current = worker;
     try {
-      const info = await worker.load(data);
+      const info = await timedAsync("doc-load", () => worker.load(data));
       if (ticket!==request.current) return;
       setFile({ name: f.name, size: f.size, info, worker });
       if (!info.needsPassword && !info.securityError) setOpened({ worker, info, password: "", id: ++opens, source: handle });
@@ -274,6 +275,22 @@ function Workspace({ worker, info, password, name, source, rerouted, onDirty, on
   const [unavailable, setUnavailable] = useState<string | null>(null);
   const initialSimilar = useRef(similar);
   const readOnly = !!rerouted?.readOnly;
+  // 最初の版はすぐに描く。編集のあとは、書き直しにかかる時間だけ打鍵が止まるのを待って描き直す
+  // （小さな文書では毎回すぐ、大きな文書では打ち終えてから）。描くのは、届いた中でいちばん新しい版
+  const [latest, setLatest] = useState<View | null>(null);
+  const cost = useRef(0);
+  const shown = useRef(-1);
+  const show = useCallback((v: View) => {
+    const revision = "error" in v ? 0 : v.revision;
+    if (revision < shown.current) return;
+    shown.current = revision;
+    setLatest(v);
+  }, []);
+  // 最初の版を描くバイト列は、編集を始める（字を読むための表を探して読み込む。大きな文書では 0.1 秒を超える）より先に
+  // 頼む：worker は届いた順に行うので、1ページ目が見えるのを、編集の用意のあとに待たせない
+  useEffect(() => {
+    void render(worker).then(show);
+  }, [worker, show]);
   useEffect(() => {
     // 見るだけのときは、編集を始めない（保存も取り消しもない）
     if (readOnly) return;
@@ -294,20 +311,6 @@ function Workspace({ worker, info, password, name, source, rerouted, onDirty, on
   const snap = useSyncExternalStore(session?.subscribe ?? noSubscription, session?.getSnapshot ?? idle);
   const pages = useMemo(() => info.pages ?? [], [info]);
 
-  // 最初の版はすぐに描く。編集のあとは、書き直しにかかる時間だけ打鍵が止まるのを待って描き直す
-  // （小さな文書では毎回すぐ、大きな文書では打ち終えてから）。描くのは、届いた中でいちばん新しい版
-  const [latest, setLatest] = useState<View | null>(null);
-  const cost = useRef(0);
-  const shown = useRef(-1);
-  const show = useCallback((v: View) => {
-    const revision = "error" in v ? 0 : v.revision;
-    if (revision < shown.current) return;
-    shown.current = revision;
-    setLatest(v);
-  }, []);
-  useEffect(() => {
-    void render(worker).then(show);
-  }, [worker, show]);
   // 描き直しを待ち直すのは、版が変わったとき・映しが出た（消えた）とき・打った字の予測が増えたときだけ。映しの中身が
   // 変わっただけ（キャレットの見本が届いて、予測を当て直した）では待ち直さない：大きなページでは、見本が打鍵の答えの
   // 後に届き、そのたびに描き直しが遅れて、映しが長く残った

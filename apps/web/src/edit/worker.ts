@@ -3,7 +3,7 @@
 // 文書・字や図形の多いページでは 0.1〜0.5 秒かかり、画面の流れで行うと、そのあいだ画面が固まる（入力にも応えない）。
 // 編集の状態（EditSession）も、ここに置く。画面の流れ（client.ts）は、操作を送り、編集の状態とページの写しを受け取る。
 import { DocumentEditor, OutlineTable, PdfDocument, PdfError, caretPalette, loadPredefined, pageView, predefinedResources, sameViewLine, type CaretPalette, type EditableLine, type PageViewData } from "@pdf-editor/core";
-import { setOnMeasure, timed } from "../perf";
+import { setOnMeasure, timed, timedAsync } from "../perf";
 import { lineKey, samePosition } from "./lines";
 import type { DocInfo, FromWorker, LocalFontInfo, SentView, ToWorker } from "./protocol";
 import { EditSession } from "./session";
@@ -337,7 +337,7 @@ scope.onmessage = (event: MessageEvent<ToWorker>) => {
     case "start": {
       similar = m.similar;
       const d = doc!;
-      loadPredefined(predefinedResources(d)).then(
+      timedAsync("edit-start", () => loadPredefined(timed("resources", () => predefinedResources(d)))).then(
         () => {
           session = new EditSession(d);
           session.similar = similar;
