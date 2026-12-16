@@ -217,9 +217,11 @@ export class OrdinarySession {
     const [lo,down,hi,up]=pending.areas[0]!.bounds;
     ok(lo>=l-.01&&hi<=r+.01&&down>=b-.01&&up<=t+.01,"room");
     const objects=pending.objects;
+    const addition={page:index,before:editor.page(index).fullText().text,
+      after:pending.reading.editor.page(index).fullText().text};
     let used=false;
     return {
-      proposal,before,
+      proposal,before,addition,
       accept(target:string) {
         same();
         ok(!used&&target===proposal.target,"proposal");

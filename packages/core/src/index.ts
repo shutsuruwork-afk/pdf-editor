@@ -9,6 +9,7 @@ export * from "./xref";
 export * from "./document";
 export * from "./privacy";
 export * from "./security";
+export { sha256 } from "./crypto";
 export * from "./writer";
 export * from "./content";
 export * from "./font";
@@ -21,5 +22,3 @@ export { docMdpLevel, isSigned } from "./signature";
 export { checkSignature, checkSignatures, type SignatureCheck, type SignatureState } from "./signature-check";
 export * from "./ordinary";
 
-export { createBlankPdf, type PaperSize } from "./paper/blank";
-export { isSigned } from "./signature";
