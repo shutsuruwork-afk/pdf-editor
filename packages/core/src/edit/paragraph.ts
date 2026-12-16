@@ -2012,8 +2012,38 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
   const sentBy = (carrier: number | undefined): readonly [number, number] | undefined => (carrier === undefined ? undefined : carriedGraphics.get(carrier));
   const sentShape = (i: number) => sentBy(sentGraphics?.ofShape.get(i));
   const sentImage = (i: number) => sentBy(sentGraphics?.ofImage.get(i));
-  const overlap = addedRows.some((r) => overlaps(page, r, d, n, new Set(group.map((g) => g.index)), movedLines, sentShape, sentImage, (i) => stretchedShapes.get(i), attached.shapes));
-  const outside = addedRows.some((r) => leaves(page, r, d, n));
+  // 元の行の場所の行が、元の字の範囲の外へ伸びた所（右寄せの数が左へ・1行が右へ）：そこが、ほかの字・図形に重なるか、
+  // ページの外へ出るなら、足した行と同じく収まらない（pdf-editor#44：欄の罫線を越えた。#30：ページの端を越えた）。
+  // 元から重なっていた所は見ない
+  const grownRows = rows.flatMap((r): Row[] => {
+    if (unsettled(r) || !r.items.some(isInk)) return [];
+    const tol = 0.05 * Math.abs(r.slot.ascent + r.slot.descent);
+    // 伸びたのは字のある所だけを見る（前後の空白の字は描かれない）
+    const ink = r.items.filter(isInk).map((i) => [r.at.get(i)!, r.at.get(i)! + advanceOf(i)] as const);
+    const [a, b] = [Math.min(...ink.map((x) => x[0])), Math.max(...ink.map((x) => x[1]))];
+    const out: Row[] = [];
+    if (b > r.slot.end + tol) out.push({ ...r, start: Math.max(a, r.slot.end), end: b });
+    if (a < r.slot.start - tol) out.push({ ...r, start: a, end: Math.min(b, r.slot.start) });
+    return out;
+  });
+  const own = new Set(group.map((g) => g.index));
+  /** 元の行の帯に、元からかかっていた図形（下地・下線のような罫線）：伸びた所で重なっても、新しく重なったのではない */
+  const touching = (r: Row): Set<number> => {
+    const cs = [point2(d, n, r.slot.start, r.slot.baseline - r.slot.ascent), point2(d, n, r.slot.end, r.slot.baseline - r.slot.ascent), point2(d, n, r.slot.start, r.slot.baseline + r.slot.descent), point2(d, n, r.slot.end, r.slot.baseline + r.slot.descent)];
+    const box = [Math.min(...cs.map((c) => c[0])), Math.min(...cs.map((c) => c[1])), Math.max(...cs.map((c) => c[0])), Math.max(...cs.map((c) => c[1]))] as const;
+    const out = new Set(attached.shapes);
+    page.text.shapes.forEach((shape, i) => {
+      const b = shape.box;
+      if (b[0] <= box[2] && b[2] >= box[0] && b[1] <= box[3] && b[3] >= box[1]) out.add(i);
+    });
+    return out;
+  };
+  const overlap =
+    addedRows.some((r) => overlaps(page, r, d, n, own, movedLines, sentShape, sentImage, (i) => stretchedShapes.get(i), attached.shapes)) ||
+    grownRows.some((r) => overlaps(page, r, d, n, own, movedLines, sentShape, sentImage, (i) => stretchedShapes.get(i), touching(r)));
+  // 伸びた所は、元の行がページの中にあったときだけ（元からページの外にかかる行：回した紙・はみ出した字）
+  const outside = addedRows.some((r) => leaves(page, r, d, n)) ||
+    grownRows.some((r) => leaves(page, r, d, n) && !leaves(page, { ...r, start: r.slot.start, end: r.slot.end }, d, n));
 
   // キャレットのある行の終わりの、文書に書けない隙間
   const { point: caret, ...caretRowAt } = caretOf();
