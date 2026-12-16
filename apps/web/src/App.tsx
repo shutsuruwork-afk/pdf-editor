@@ -381,12 +381,20 @@ function Workspace({ newBlank, takeInitial, worker, info, password, name, source
     onDirty(snap.dirty);
   }, [onDirty, snap.dirty]);
   useEffect(() => {
-    if (!snap.dirty) return;
-    // 保存していない変更があるまま閉じようとしたら、確かめる
-    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
-    window.addEventListener("beforeunload", warn);
-    return () => window.removeEventListener("beforeunload", warn);
-  }, [snap.dirty]);
+    // 確定を待つ編集も閉じるときに確かめる。何も変えていないページには通知を付けない。
+    const warn = (e: BeforeUnloadEvent) => {
+      if (!worker.unsaved) return;
+      e.preventDefault();
+      e.returnValue = true;
+    };
+    const match = () => {
+      if (worker.unsaved) window.addEventListener("beforeunload", warn);
+      else window.removeEventListener("beforeunload", warn);
+    };
+    const unwatch = worker.watchUnsaved(match);
+    match();
+    return () => { unwatch(); window.removeEventListener("beforeunload", warn); };
+  }, [worker]);
 
   // 保存先：開いたファイル（上書き）。別名で保存したら、そのファイル。作成画面が断ったPDFは、保存先なしで開いた
   // （load が handle を渡さない）ので最初の保存は別名で、元とは別の名前を勧める

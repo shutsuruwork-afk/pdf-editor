@@ -54,6 +54,11 @@ export type SessionCall =
   | { readonly method: "saved"; readonly args: [revision: number, downloadStarted?: boolean] }
   | { readonly method: "unshown"; readonly args: [revision: number] };
 
+/** 返事まで文書を離れると失われうる操作。下見・選択を動かすことは含めない。 */
+export function canChangePaper(method: SessionCall["method"]): boolean {
+  return method === "insert" || method === "remove" || method === "undo" || method === "redo";
+}
+
 /** 検査の結果。対象の文字そのものや未確認のバイト列を画面へ渡さない。 */
 export type PreparedSave = { readonly revision: number; readonly audit: RemovalAudit | null; readonly removed: number } & (
   | { readonly status: "blocked" }

@@ -7,7 +7,7 @@ import { ordered } from "./lines";
 import { navDrag, navLine, navMove, navParagraph, navPress, navToEdge, type Nav } from "./navigate";
 import { unpackSnapshot } from "./snapshot-update";
 import { predictTyping, standIn, type Prediction } from "./predict";
-import type { DisplayBytes, DocInfo, FromWorker, LocalFontInfo, PreparedSave, SentView, SessionCall, ToWorker } from "./protocol";
+import { canChangePaper, type DisplayBytes, type DocInfo, type FromWorker, type LocalFontInfo, type PreparedSave, type SentView, type SessionCall, type ToWorker } from "./protocol";
 import type { Snapshot } from "./session";
 
 /**
@@ -114,11 +114,20 @@ export class DocWorker {
   private changes = 0;
   private pendingChange = 0;
   private dirty = false;
+  private readonly unsavedListeners = new Set<() => void>();
   private started?: Promise<SessionClient>;
 
   /** 画面を描き直す前の変更や、まだ受理されたか分からない入力も、別の文書で捨てない。 */
   get unsaved(): boolean {
-    return !!this.pendingChange || this.dirty;
+    return !this.closed && (!!this.pendingChange || this.dirty);
+  }
+
+  watchUnsaved(listener: () => void): () => void {
+    this.unsavedListeners.add(listener);
+    return () => this.unsavedListeners.delete(listener);
+  }
+  private unsavedChanged(was: boolean): void {
+    if (was !== this.unsaved) for (const listener of this.unsavedListeners) listener();
   }
 
   invalidateSave(): void { this.changes++; }
@@ -159,8 +168,8 @@ export class DocWorker {
 
   send(message: ToWorker, transfer: Transferable[] = []): void {
     if (this.closed) return;
-    if (message.type === "call" && (message.method === "insert" || message.method === "remove" ||
-        message.method === "undo" || message.method === "redo")) {
+    const was = this.unsaved;
+    if (message.type === "call" && canChangePaper(message.method)) {
       this.changes++;
       this.pendingChange = message.seq;
     } else if ((message.type==="paperTransfer" || message.type==="pageMarks") && message.command.action==="accept") {
@@ -168,6 +177,7 @@ export class DocWorker {
       this.changes++;
     }
     this.worker.postMessage(message, transfer);
+    this.unsavedChanged(was);
   }
 
   /** 答えのある問い */
@@ -181,7 +191,10 @@ export class DocWorker {
   }
 
   terminate(): void {
+    const was = this.unsaved;
     this.closed = true;
+    this.unsavedChanged(was);
+    this.unsavedListeners.clear();
     this.firstReader.close();
     this.worker.terminate();
     for (const { reject } of this.replies.values()) reject(new Error("文書が変わりました。"));
@@ -225,8 +238,13 @@ export class DocWorker {
   }
 
   private receive(m: FromWorker): void {
-    if (m.type === "snapshot") this.dirty = m.snapshot.dirty;
-    if ((m.type === "snapshot" || m.type === "ack") && m.seq >= this.pendingChange) this.pendingChange = 0;
+    if (this.closed) return;
+    if (m.type === "snapshot" || m.type === "ack") {
+      const was = this.unsaved;
+      if (m.type === "snapshot") this.dirty = m.snapshot.dirty;
+      if (m.type === "ack" && m.seq >= this.pendingChange) this.pendingChange = 0;
+      this.unsavedChanged(was);
+    }
     switch (m.type) {
       case "recoveryStatus":this.onRecovery?.(m.state);return;
       case "reply": {

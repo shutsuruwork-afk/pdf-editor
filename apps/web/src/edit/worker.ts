@@ -6,7 +6,7 @@ import { recoverySlot, recoveryFingerprint, recoveryKey, deviceRecoveryKey, seal
 import { DocumentEditor, PdfDocument, PdfError, createBlankPdf, caretPalette, loadPredefined, pageView, predefinedResources, sameViewLine, type CaretPalette, type EditableLine, type PageViewData, type TextSavePlan } from "@pdf-editor/core";
 import { setOnMeasure, timed } from "../perf";
 import { lineKey, samePosition } from "./lines";
-import type { DocInfo, FromWorker, LocalFontInfo, PreparedSave, SentView, ToWorker } from "./protocol";
+import { canChangePaper, type DocInfo, type FromWorker, type LocalFontInfo, type PreparedSave, type SentView, type ToWorker } from "./protocol";
 import { PageMarks } from "./page-marks";
 import { PaperTransfer } from "./paper-transfer";
 import { EditSession, type Snapshot } from "./session";
@@ -323,9 +323,10 @@ function runCalls(): void {
     const m = calls.shift()!;
     seq = m.seq;
     published = false;
+    if (canChangePaper(m.method)) candidate = null;
     (s[m.method] as (...args: unknown[]) => void).apply(s, m.args);
     if (s.busy) return void waitFor(s);
-    if (!published) post({ type: "ack", seq });
+    if (!published || canChangePaper(m.method)) post({ type: "ack", seq });
   }
 }
 
@@ -334,7 +335,7 @@ function waitFor(s: EditSession): void {
   const settle = () => {
     if (session !== s) return;
     if (s.busy) return waitFor(s);
-    if (!published) post({ type: "ack", seq });
+    post({ type: "ack", seq });
     runCalls();
   };
   void s.busy!.then(settle, settle);
@@ -507,6 +508,10 @@ scope.onmessage = (event: MessageEvent<ToWorker>) => {
       return;
     }
     case "save": {
+      if (session?.busy || calls.length) {
+        candidate = null;
+        return fail(m.id, new Error("入力の処理中だったため、まだ保存していません。入力を確認して、もう一度保存してください。"));
+      }
       const previous = candidate;
       candidate = null;
       if (!session) return fail(m.id, new Error("まだ編集の準備ができていません。"));
