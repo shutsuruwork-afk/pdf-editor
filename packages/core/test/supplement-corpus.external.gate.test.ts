@@ -288,6 +288,26 @@ describe("supplementing glyphs in the pdf.js corpus", () => {
     };
   };
 
+  /**
+   * 行の終わりに字を入れる。その行で収まらない（ページの端・隣の字・罫線にかかって refused "room"）なら、同じ書体で
+   * 終わる同じページのほかの行で入れる（字を補う確かめを、収まる所で行う。監査役の pdf-editor#50）
+   */
+  const insertFitting = <R extends { changed: boolean; refused?: unknown }>(editor: DocumentEditor, p: number, li: number, insert: (li: number, at: NonNullable<ReturnType<typeof lineEnd>>) => R) => {
+    const first = lineEnd(editor, p, li)!;
+    let r = insert(li, first);
+    if (r.changed || r.refused !== "room") return { r, li, at: first };
+    const name = first.font.name;
+    const lines = editor.page(p).lines;
+    for (let k = 0; k < lines.length; k++) {
+      if (k === li) continue;
+      const at = lineEnd(editor, p, k);
+      if (!at || at.font.name !== name) continue;
+      r = insert(k, at);
+      if (r.changed || r.refused !== "room") return { r, li: k, at };
+    }
+    return { r, li, at: first };
+  };
+
   /** 字形を足せるプログラムのある書体 */
   const extensible = (font: PdfFont) => !!(font.trueType || font.cff || font.type1);
   const open = (file: string, password: string) => {
@@ -368,12 +388,13 @@ describe("supplementing glyphs in the pdf.js corpus", () => {
             const ch = chars.splice(Math.floor(random() * chars.length), 1)[0]!;
             const where = `${file}: page ${p + 1}, line ${li}, ${font.name} + ${JSON.stringify(ch)}`;
             const row = (result: string) => rows.push([file, p + 1, font.name, `U+${ch.codePointAt(0)!.toString(16).toUpperCase()}`, result].join("\t"));
-            const at = lineEnd(editor, p, li)!;
             // 比べる兄弟のフォント
             const { ref: siblingRef, bytes: siblingBytes } = candidates.get(ch)!;
             let r: ReturnType<ReturnType<DocumentEditor["page"]>["replace"]>;
+            let at = lineEnd(editor, p, li)!;
+            let line = li;
             try {
-              r = editor.page(p).replace(li, { from: at.end, to: at.end, text: ch }, { anchor: "start" });
+              ({ r, at, li: line } = insertFitting(editor, p, li, (k, end) => editor.page(p).replace(k, { from: end.end, to: end.end, text: ch }, { anchor: "start" })));
             } catch (err) {
               if (err instanceof PdfError) {
                 row(`refused:${err.message.slice(0, 60)}`);
@@ -396,7 +417,7 @@ describe("supplementing glyphs in the pdf.js corpus", () => {
                 password,
                 original,
                 page: p,
-                line: li,
+                line,
                 ch,
                 fail: (what) => failures.push(`${where}: ${what}`),
                 // 3. 兄弟の書体のその字と1画素も違わない
@@ -479,19 +500,23 @@ describe("supplementing glyphs in the pdf.js corpus", () => {
       const format = font.type1 ? "Type1" : font.cff ? "CFF" : "TrueType";
       const where = `${file}: page ${p + 1}, line ${li}, ${font.name} (${format}) + ${JSON.stringify(ch)}`;
       const row = (result: string) => rows.push([file, p + 1, font.name, format, ch, result].join("\t"));
-      const at = lineEnd(editor, p, li)!;
-      const replace = () => editor.page(p).replace(li, { from: at.end, to: at.end, text: ch }, { anchor: "start", similar: true });
+      let at = lineEnd(editor, p, li)!;
+      let line = li;
+      const replace = (k: number, end: NonNullable<ReturnType<typeof lineEnd>>) => editor.page(p).replace(k, { from: end.end, to: end.end, text: ch }, { anchor: "start", similar: true });
       let r: ReturnType<typeof replace>;
       try {
-        r = replace();
-        // 頼まれた同梱の書体を渡して、もう一度
-        if (!r.changed && r.wantedSimilar?.length) {
-          for (const id of r.wantedSimilar) {
-            const t = byId.get(id);
-            if (!t || !editor.addSimilarFont(t.id, t.name, t.data)) failures.push(`${where}: the typeface ${id} is not given`);
+        ({ r, at, li: line } = insertFitting(editor, p, li, (k, end) => {
+          let got = replace(k, end);
+          // 頼まれた同梱の書体を渡して、もう一度
+          if (!got.changed && got.wantedSimilar?.length) {
+            for (const id of got.wantedSimilar) {
+              const t = byId.get(id);
+              if (!t || !editor.addSimilarFont(t.id, t.name, t.data)) failures.push(`${where}: the typeface ${id} is not given`);
+            }
+            got = replace(k, end);
           }
-          r = replace();
-        }
+          return got;
+        }));
       } catch (err) {
         if (err instanceof PdfError) {
           row(`refused:${err.message.slice(0, 60)}`);
@@ -513,7 +538,7 @@ describe("supplementing glyphs in the pdf.js corpus", () => {
         password,
         original,
         page: p,
-        line: li,
+        line,
         ch,
         fail: (what) => failures.push(`${where}: ${what}`),
         // 3. 何かを描く
