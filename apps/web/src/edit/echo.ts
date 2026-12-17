@@ -579,28 +579,33 @@ function colorsIn(all: Uint8ClampedArray, width: number, x0: number, y0: number,
   let seen = 0;
   for (let y = y0; y < y1; y++) {
     for (let i = (y * width + x0) * 4, end = (y * width + x1) * 4; i < end; i += 4) {
-      const [r, g, b] = [all[i]!, all[i + 1]!, all[i + 2]!];
+      const r = all[i]!;
+      const g = all[i + 1]!;
+      const b = all[i + 2]!;
       const k = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4);
       if (allCounts[k] === 0) allFirst[k] = seen++;
-      allCounts[k] = allCounts[k]! + 1;
-      allSums[k * 3] = allSums[k * 3]! + r;
-      allSums[k * 3 + 1] = allSums[k * 3 + 1]! + g;
-      allSums[k * 3 + 2] = allSums[k * 3 + 2]! + b;
+      allCounts[k]!++;
+      allSums[k * 3]! += r;
+      allSums[k * 3 + 1]! += g;
+      allSums[k * 3 + 2]! += b;
     }
   }
   const bgKey = most(allCounts, allFirst);
   if (bgKey < 0 || allCounts[bgKey]! / total < UNIFORM) return null;
   const background = meanOf(bgKey);
+  const [br, bg, bb] = background;
   // 2度目：背景から十分に離れた画素を、段ごとに数える。インクは、その最も多い段の（すべての画素の）平均
   farCounts.fill(0);
   seen = 0;
   for (let y = y0; y < y1; y++) {
     for (let i = (y * width + x0) * 4, end = (y * width + x1) * 4; i < end; i += 4) {
-      const [r, g, b] = [all[i]!, all[i + 1]!, all[i + 2]!];
-      if (!(Math.abs(r - background[0]) + Math.abs(g - background[1]) + Math.abs(b - background[2]) > INK_DISTANCE)) continue;
+      const r = all[i]!;
+      const g = all[i + 1]!;
+      const b = all[i + 2]!;
+      if (!(Math.abs(r - br) + Math.abs(g - bg) + Math.abs(b - bb) > INK_DISTANCE)) continue;
       const k = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4);
       if (farCounts[k] === 0) farFirst[k] = seen++;
-      farCounts[k] = farCounts[k]! + 1;
+      farCounts[k]!++;
     }
   }
   const inkKey = most(farCounts, farFirst);

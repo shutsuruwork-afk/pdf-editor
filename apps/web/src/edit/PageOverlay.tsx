@@ -15,6 +15,8 @@ const REACH = 5;
 /** 続けて押したとみなす間隔（ms）と距離（CSS px） */
 const MULTI_CLICK_MS = 450;
 const MULTI_CLICK_DISTANCE = 5;
+/** 手の空いたときに先に読む仕事の、1回の長さ（ms）。速い機械の値：遅い機械では数倍になっても1こま（16ms）に収まる */
+const WARM_SLICE = 4;
 
 const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 
@@ -118,12 +120,20 @@ export function PageOverlay({ session, page, geometry }: Props) {
   useEffect(() => {
     if (!editor || paragraph < 0 || geometry.rendered === null) return;
     const rows = (editor.paragraphs[paragraph] ?? []).map((i) => editor.lines[i]!).filter(Boolean);
-    const run = () => warmColors(rows, geometry);
+    // 長い段落（本の1ページが1段落など）を一度に読むと、遅い機械では1つの仕事が 50ms を越える（監査 #53）：手の空いた
+    // あいだに、WARM_SLICE ms ずつ（少なくとも1行）。その間に届いた入力を待たせない
     if (typeof requestIdleCallback === "function") {
-      const id = requestIdleCallback(run, { timeout: 500 });
+      let id = 0;
+      const run = (deadline: IdleDeadline) => {
+        const until = performance.now() + WARM_SLICE;
+        do warmColors(rows.splice(0, 1), geometry);
+        while (rows.length > 0 && deadline.timeRemaining() > 0 && performance.now() < until);
+        if (rows.length > 0) id = requestIdleCallback(run, { timeout: 500 });
+      };
+      id = requestIdleCallback(run, { timeout: 500 });
       return () => cancelIdleCallback(id);
     }
-    const id = setTimeout(run, 50);
+    const id = setTimeout(() => warmColors(rows, geometry), 50);
     return () => clearTimeout(id);
     // geometry は描き直すたびに新しい：中身（a〜f と rendered）で比べる
   }, [editor, paragraph, geometry.rendered, a, b, c, d, e, f]);
