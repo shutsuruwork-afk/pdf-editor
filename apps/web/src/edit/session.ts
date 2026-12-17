@@ -1,7 +1,7 @@
 // 編集の状態：どの行のどこにキャレット（選択）があるか、取り消しの履歴、利用者への知らせ。
 // 文字の書き換えそのもの（どの命令をどう書き直すか・段落をどう組み直すか）は core の DocumentEditor が行う。
 // ここは操作を編集に結ぶだけ。
-import { DocumentEditor, EditError, checkSignatures, docMdpLevel, isSigned, PLAIN_MARGIN, PageEditor, PdfError, textSpacePath, type EditResult, type EditableLine, type LineLock, type PageText, type PdfDocument, type Position, type ReflowProblem, type SimilarSignature, type Vector } from "@pdf-editor/core";
+import { DocumentEditor, EditError, checkSignatures, docMdpLevel, isSigned, PLAIN_MARGIN, PageEditor, PdfError, textSpacePath, type EditResult, type EditableLine, type LineLock, type PageText, type PdfDocument, type Position, type ReflowProblem, type SimilarFit, type SimilarFontFile, type SimilarSamples, type SimilarSignature, type Vector, bestFit } from "@pdf-editor/core";
 import { exactColor } from "./color";
 import { lineKey, lineQuad, lineString, ordered, samePosition } from "./lines";
 import { navDrag, navLine, navMove, navParagraph, navPress, navToEdge, wordEdge, type Nav } from "./navigate";
@@ -281,8 +281,17 @@ export class EditSession {
    * 同じ書体（文書の中・パソコン）があれば、そちらが先
    */
   similar = true;
+  /**
+   * 似た書体の合わせ方を、別の流れで求める（core の fitSimilar。worker.ts が手伝いの worker を渡す）。なければ、
+   * 書体にない字の1字目で合わせる（従来どおり）
+   */
+  fitAhead: ((samples: SimilarSamples, fonts: readonly SimilarFontFile[]) => Promise<SimilarFit | null | undefined>) | null = null;
   /** 読み込んだ同梱の書体の id */
   private readonly loaded = new Set<string>();
+  /** 読み込んだ同梱の書体の土台のファイル（id ごと。別の流れで合わせるのに渡す） */
+  private readonly bases = new Map<string, SimilarFontFile>();
+  /** 別の流れで合わせている頼み（同じ頼みを2度出さない） */
+  private readonly fitting = new Set<string>();
   /** この文書で、似た書体で補ったことを知らせた（知らせるのは、文書ごとに初めの1回だけ：ユーザーの判断 2026-12-15） */
   private toldSimilar = false;
   /**
@@ -890,10 +899,41 @@ export class EditSession {
     const at = `${sel.page} ${sel.focus.line}`;
     if (at === this.aheadAt) return;
     this.aheadAt = at;
-    const ids = this.editor.similarWantedAt(sel.page, sel.focus.line).filter((id) => !this.loaded.has(id) && !this.readingAhead.has(id));
+    const { page, focus } = sel;
+    // 手伝いの流れがあれば、候補を読みながら、届いた候補から手本に合わせておく（書体にない字の1字目で、候補を
+    // 合わせるのを待たせない）
+    if (this.fitAhead && this.fitSoon(page, focus.line)) return;
+    const ids = this.editor.similarWantedAt(page, focus.line).filter((id) => !this.loaded.has(id) && !this.readingAhead.has(id));
     if (ids.length === 0) return;
     for (const id of ids) this.readingAhead.add(id);
     this.loadSimilar(ids).catch(() => {});
+  }
+
+  /**
+   * ページ page の行 line の書体に似た書体の候補を読み、届いたものから別の流れで手本に合わせ、すべて合わせたら、
+   * 最もよく合うもの（core の bestFit。まとめて合わせたのと同じ）を編集器に覚えさせる（DocumentEditor.similarJobAt）。
+   * 合わせる頼みがなければ（もう合わせてある・補えない行）false
+   */
+  private fitSoon(page: number, line: number): boolean {
+    const fit = this.fitAhead;
+    const job = fit ? this.editor.similarJobAt(page, line) : null;
+    if (!fit || !job) return false;
+    const key = `${job.fontRef.num} ${job.fontRef.gen} ${job.script}\n${job.key}`;
+    if (this.fitting.has(key)) return true;
+    this.fitting.add(key);
+    const each = job.ids.map((id) =>
+      this.loadOne(id).then((ok) => {
+        const file = this.bases.get(id);
+        return ok && file ? fit(job.samples, [file]) : undefined;
+      }),
+    );
+    Promise.all(each)
+      .then((fits) => {
+        if (fits.every((f) => f !== undefined)) this.editor.rememberSimilarFit(job, bestFit(fits));
+      })
+      .catch(() => {})
+      .finally(() => this.fitting.delete(key));
+    return true;
   }
 
   /** 同梱の似た書体を読み、編集器に渡す（src/edit/similar-fonts.json の id。配信先の fonts/ 以下）。どれか読めれば true */
@@ -922,6 +962,7 @@ export class EditSession {
       if (!res.ok) return false;
       const data = new Uint8Array(await res.arrayBuffer());
       if (!(part === null ? this.editor.addSimilarFont(id, entry.name, data, where.parts) : this.editor.addSimilarPart(id, part, data))) return false;
+      if (part === null) this.bases.set(id, { id, name: entry.name, data, parts: where.parts });
       this.loaded.add(key);
       return true;
     })().finally(() => this.loading.delete(key));

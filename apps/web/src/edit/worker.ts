@@ -2,10 +2,11 @@
 // 文書を持つ流れ（Web Worker）。文書の読み込み・字と行の解析・編集・書き出しを、すべてここで行う：どれも、大きな
 // 文書・字や図形の多いページでは 0.1〜0.5 秒かかり、画面の流れで行うと、そのあいだ画面が固まる（入力にも応えない）。
 // 編集の状態（EditSession）も、ここに置く。画面の流れ（client.ts）は、操作を送り、編集の状態とページの写しを受け取る。
-import { DocumentEditor, OutlineTable, PdfDocument, PdfError, caretPalette, loadPredefined, pageView, predefinedResources, sameViewLine, type CaretPalette, type EditableLine, type PageViewData } from "@pdf-editor/core";
+import { DocumentEditor, OutlineTable, PdfDocument, PdfError, caretPalette, loadPredefined, pageView, predefinedResources, sameViewLine, type CaretPalette, type EditableLine, type PageViewData, type SimilarFit, type SimilarFontFile, type SimilarSamples } from "@pdf-editor/core";
 import { setOnMeasure, timed, timedAsync } from "../perf";
 import { lineKey, samePosition } from "./lines";
 import type { DocInfo, FromWorker, LocalFontInfo, SentView, ToWorker } from "./protocol";
+import type { FitAnswer, FitRequest } from "./similar-worker";
 import { EditSession } from "./session";
 import { copyMath } from "@pdf-editor/core";
 
@@ -105,6 +106,44 @@ function viewOf(index: number): PageViewData | null {
   const view = timed("view", () => pageView(page, only, outlines));
   sent.set(index, { editor: page, view, lines: new Set(only) });
   return view;
+}
+
+/**
+ * 似た書体の候補を手本に合わせる計算を、手伝いの worker（similar-worker.ts）に頼む（EditSession.fitAhead）。手伝いは、
+ * 開いて少し後（warmUp と一緒）に起こしておく（スクリプトの読み込みを、頼むときに待たない）。起こせない・壊れたら
+ * undefined（文書の worker が、書体にない字の1字目で合わせる）
+ */
+let fitter: { worker: Worker; next: number; waiting: Map<number, (fit: SimilarFit | null | undefined) => void> } | null = null;
+/** 手伝いの worker（なければ起こす。起こせなければ null） */
+function fitterOf(): NonNullable<typeof fitter> | null {
+  if (fitter) return fitter;
+  let worker: Worker;
+  try {
+    worker = new Worker(new URL("./similar-worker.ts", import.meta.url), { type: "module" });
+  } catch {
+    return null;
+  }
+  const f = (fitter = { worker, next: 0, waiting: new Map<number, (fit: SimilarFit | null | undefined) => void>() });
+  worker.onmessage = (e: MessageEvent<FitAnswer>) => {
+    f.waiting.get(e.data.id)?.(e.data.fit);
+    f.waiting.delete(e.data.id);
+  };
+  worker.onerror = worker.onmessageerror = () => {
+    for (const done of f.waiting.values()) done(undefined);
+    f.waiting.clear();
+    worker.terminate();
+    if (fitter === f) fitter = null;
+  };
+  return f;
+}
+function fitAhead(samples: SimilarSamples, fonts: readonly SimilarFontFile[]): Promise<SimilarFit | null | undefined> {
+  const f = fitterOf();
+  if (!f) return Promise.resolve(undefined);
+  const id = ++f.next;
+  return new Promise((resolve) => {
+    f.waiting.set(id, resolve);
+    f.worker.postMessage({ id, samples, fonts } satisfies FitRequest);
+  });
 }
 
 /** キャレット（選択が1点）で打つ字の見本（画面が、打った字を先に映すのに使う）と、それを作った編集器・キャレット */
@@ -343,11 +382,13 @@ scope.onmessage = (event: MessageEvent<ToWorker>) => {
         () => {
           session = new EditSession(d);
           session.similar = similar;
+          session.fitAhead = fitAhead;
           session.subscribe(publish);
           reply(m.id, session.getSnapshot());
           // 署名の中身の一致は、最初の状態を返してから確かめる（ファイル全体の要約値を計算するので、待たせない）
           setTimeout(() => session?.verifySignatures());
           setTimeout(warmUp, WARM_AFTER);
+          if (similar) setTimeout(fitterOf, WARM_AFTER);
           prepareWhenIdle();
         },
         (e: unknown) => fail(m.id, e),

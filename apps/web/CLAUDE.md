@@ -57,8 +57,10 @@
 - 同じ書体が見つからなければ、似た書体で補う（`edit(..., { similar: true })`。切り替えは道具の行、既定は補う、
   ブラウザに覚える）。core が `wantedSimilar` を返したら読んで渡し、やり直す：id なら、その書体の土台（手本の英字・
   数字）を `addSimilarFont` で、`<id>#<番号>` なら、選んだ書体の、その字を含む部分（Unicode の 128 字ごと）を
-  `addSimilarPart` で。キャレットを置いたら、その行の書体の候補の土台を先に読んでおく（`EditSession.readAhead`。core の
-  `similarWantedAt`。合わせる計算はしない）。補ったら小さく知らせる（`Notice.tone = "info"`）：文書ごとに初めて補ったときだけ、切り替えの場所を
+  `addSimilarPart` で。キャレットを置いたら、その行の書体の候補の土台を先に読み、届いたものから手伝いの worker
+  （`src/edit/similar-worker.ts`。開いて少し後に起こす）で手本に合わせておく（`EditSession.readAhead`・`fitSoon`。core の
+  `similarJobAt`・`fitSimilar`・`bestFit`・`rememberSimilarFit`。結果は1字目で合わせたときと同じ。文書の worker の流れは
+  止めない）。補ったら小さく知らせる（`Notice.tone = "info"`）：文書ごとに初めて補ったときだけ、切り替えの場所を
   添えて（`toldSimilar`。ユーザーの判断、`docs/decisions.md` 2026-12-15）。同梱の書体の目録は
   `src/edit/similar-fonts.json`（gate の `similar-fonts` が書体から作ったものと同じか確かめる）。書体は、`vite.config.ts`
   が `scripts/fonts.mts` の置き場所から読み、土台と部分に分けて（core の `subsetTrueType`。輪郭と送り幅は元のまま）
