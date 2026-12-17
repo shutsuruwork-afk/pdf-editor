@@ -178,13 +178,15 @@ const LOCKED: Record<LineLock, string> = {
 };
 
 /** 段落として組み直せない理由（行の中の文字は、行を伸び縮みさせて書き換えられる） */
-const REFUSED: Record<ReflowProblem, string> = {
+const REFUSED: Record<Exclude<ReflowProblem, "decor">, string> = {
   locked: "この段落には編集できない行があるため",
   container: "この段落は文書の中の複数の部品にまたがっているため",
   direction: "この段落は行の向きがそろっていないため",
   clip: "この段落は行ごとに切り抜いて描かれているため",
   size: "字の大きさの違う段落（見出し・柱と本文など）どうしはつなげないため",
 };
+/** 字に付いた書き込み（外観を作り直せない注釈）を、字と一緒に動かせない（EditResult.refused の "decor"） */
+const DECOR = "文字に付いた書き込み（下線などの注釈）を、文字と一緒に動かせないため、編集しませんでした。";
 
 const CANNOT = "この箇所は、ほかを変えずに書き換えることができないため、編集しませんでした。";
 /** 後ろに続くものを、送りきれない理由（足した行が、下のものに重なるとき） */
@@ -206,7 +208,8 @@ const HIDDEN = "この行は決まった枠の中だけに描かれる作りで�
  */
 const refused = (result: EditResult): string => {
   if (result.refused === "hidden") return HIDDEN;
-  if (result.refused !== "room") return `${REFUSED[result.refused!]}、改行や行をまたぐ編集はできません（行の中の文字は書き換えられます）。`;
+  if (result.refused === "decor") return DECOR;
+  if (result.refused !== "room") return `${REFUSED[result.refused as Exclude<ReflowProblem, "decor">]}、改行や行をまたぐ編集はできません（行の中の文字は書き換えられます）。`;
   if (result.overlap) return `行が増えると、下にある文字や図に重なるため、編集しませんでした${result.held ? `（${HELD[result.held]}）` : ""}。`;
   return "行が増えると、ページの外にはみ出すため、編集しませんでした。";
 };
