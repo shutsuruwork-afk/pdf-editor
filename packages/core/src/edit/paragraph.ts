@@ -2853,18 +2853,29 @@ export function grownRoom(
 ): { overlap: boolean; outside: boolean } {
   const tol = 0.05 * Math.abs(slot.ascent + slot.descent);
   const [a, b] = extent;
-  const slices: Band[] = [];
-  if (b > slot.end + tol) slices.push({ slot, start: Math.max(a, slot.end), end: b });
-  if (a < slot.start - tol) slices.push({ slot, start: a, end: Math.min(b, slot.start) });
-  if (slices.length === 0) return { overlap: false, outside: false };
-  // 元から重なっていたもの：この行の元の帯と、同じ段落の今の行の帯（字のない終わりの空白も含む）にかかる図形
-  // （下地・下線のような罫線）と行の字。打つ途中で段落の行が分かれても、段落の場所にあったものは数えない
-  const homes: Band[] = [{ slot, start: slot.start, end: slot.end }];
-  for (const [baseline, start, end, ascent, descent] of places) homes.push({ slot: { baseline, ascent, descent }, start, end });
-  for (const i of own) {
-    const l = page.lines[i];
-    if (l && l.stops.length > 0) homes.push({ slot: l, start: Math.min(l.stops[0]!, l.stops[l.stops.length - 1]!), end: Math.max(l.stops[0]!, l.stops[l.stops.length - 1]!) });
+  // 元から重なっていたもの：段落の元の場所（places。1字ずつ打っても、最初の編集の前の場所）にかかる図形（下地・
+  // 下線のような罫線）・行の字・注釈。打つ途中で段落の行が分かれても、段落の場所にあったものは数えない。今の帯を
+  // 元の場所と見ると、前の打鍵で欄に入りかけた字の帯が、次の打鍵では「元から」になり、まとめて入れれば断る重なり
+  // まで打てる（#51）。元の場所を覚えていない行の書き換えでは、この行の今の帯と、同じ段落の今の行の帯（字のない
+  // 終わりの空白も含む）
+  const homes: Band[] = places.length > 0 ? places.map(([baseline, start, end, ascent, descent]) => ({ slot: { baseline, ascent, descent }, start, end })) : [{ slot, start: slot.start, end: slot.end }];
+  if (places.length === 0) {
+    for (const i of own) {
+      const l = page.lines[i];
+      if (l && l.stops.length > 0) homes.push({ slot: l, start: Math.min(l.stops[0]!, l.stops[l.stops.length - 1]!), end: Math.max(l.stops[0]!, l.stops[l.stops.length - 1]!) });
+    }
   }
+  // 伸びた所：行の元の場所（同じベースラインの元の帯。なければ今の帯）の外
+  const covers = homes.filter((h) => places.length > 0 && Math.abs(h.slot.baseline - slot.baseline) <= tol);
+  const was: readonly Band[] = covers.length > 0 ? covers : [{ slot, start: slot.start, end: slot.end }];
+  const slices: Band[] = [];
+  let from = a;
+  for (const [s0, s1] of was.map((h) => [Math.min(h.start, h.end), Math.max(h.start, h.end)] as const).sort((x, y) => x[0] - y[0])) {
+    if (s0 > from + tol && Math.min(s0, b) > from) slices.push({ slot, start: from, end: Math.min(s0, b) });
+    from = Math.max(from, s1);
+  }
+  if (b > from + tol) slices.push({ slot, start: from, end: b });
+  if (slices.length === 0) return { overlap: false, outside: false };
   const touching = new Set(attached);
   const homeBoxes = homes.map((h) => bandBox(h, d, n));
   for (const box of homeBoxes) {
@@ -2873,7 +2884,6 @@ export function grownRoom(
       if (sb[0] <= box[2] && sb[2] >= box[0] && sb[1] <= box[3] && sb[3] >= box[1]) touching.add(i);
     });
   }
-  const was: Band = { slot, start: slot.start, end: slot.end };
   // 元の行の帯に、元から重なっていた行の字も、新しく重なったのではない
   const before = new Set(own);
   page.lines.forEach((_, i) => {
@@ -2884,7 +2894,7 @@ export function grownRoom(
     overlap:
       slices.some((r) => overlaps(page, r, d, n, own, moved.carried, moved.sentShape, moved.sentImage, moved.stretched, touching)) ||
       annotationHit(page, slices.map((r) => bandBox(r, d, n)), homeBoxes, tol, moved.sentAnnotations, moved.attachedAnnotations),
-    outside: !leaves(page, was, d, n) && slices.some((r) => leaves(page, r, d, n)),
+    outside: !was.some((h) => leaves(page, h, d, n)) && slices.some((r) => leaves(page, r, d, n)),
   };
 }
 

@@ -104,6 +104,7 @@ describe("a line that grows past what it covered", () => {
     });
     const form = (widget?: string) => open("BT /F1 12 Tf 72 700 Td (Name:) Tj ET", objects(widget), undefined, "30 0 R");
     const at = { line: 0, index: "Name:".length };
+    const at4 = { line: 0, index: "Name".length };
 
     it("refuses a word that would grow into a form field beside it, at once or typed, and erases what was typed", () => {
       expect(form().page(0).edit(at, at, "Smithsonian")).toMatchObject({ changed: false, refused: "room", overlap: true });
@@ -133,6 +134,39 @@ describe("a line that grows past what it covered", () => {
       const editor = form();
       expect(editor.page(0).edit(at, at, " Smith")).toMatchObject({ changed: true });
       expect(editor.page(0).lines.map(lineText)).toEqual(["Name: ", "Smith"]);
+    });
+
+    it("does not take a field the typed characters crept into for one the line was in from the start (#51)", () => {
+      // 欄が見出しの終わりの空白のすぐ後ろから始まり、欄の外観に字がある（issue19389）。空白を打つと、行の帯が欄の縁に
+      // 届く。次の字からも、欄は元から行にかかっていたものではない：まとめて入れても1字ずつ打っても、欄に入る字で断る
+      const ap = (t: string): [string, string] => ["/Type /XObject /Subtype /Form /BBox [0 0 150 11.1] /Resources << /Font << /F1 10 0 R >> >>", `/Tx BMC q 0 g BT /F1 12 Tf 2 1.242 Tm (${t}) Tj ET Q EMC`];
+      const labels = () =>
+        open(
+          "BT /F1 12 Tf 72 700 Td (Name: ) Tj 0 -28.8 Td (City: ) Tj ET",
+          {
+            30: "<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /F 4 /Rect [110.676 697.5 260.676 708.6] /AP << /N 31 0 R >> >>",
+            31: ap("Jane Doe"),
+            32: "<< /Type /Annot /Subtype /Widget /FT /Tx /T (city) /F 4 /Rect [100 668.7 250 679.8] /AP << /N 33 0 R >> >>",
+            33: ap("Kyoto"),
+          },
+          undefined,
+          "30 0 R 32 0 R",
+        );
+      const text = " Name Name";
+      expect(labels().page(0).edit(at4, at4, text)).toMatchObject({ changed: false, refused: "room" });
+      const editor = labels();
+      let caret = at4;
+      let typed = "";
+      for (const ch of text) {
+        const r = editor.page(0).edit(caret, caret, ch);
+        if (!r.changed) {
+          expect(r).toMatchObject({ refused: "room" });
+          break;
+        }
+        typed += ch;
+        caret = r.position ?? caret;
+      }
+      expect(typed).toBe(" ");
     });
 
     it("lets a line grow inside a field it was already in, and past a hidden field", () => {
