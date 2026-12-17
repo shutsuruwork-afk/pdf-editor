@@ -607,10 +607,16 @@ describe("decorations attached to characters", () => {
       expect(numbers(editor, 30, "Rect")).toEqual([130, 697, 190, 710]);
     });
 
-    /** 注釈 num の外観（/AP の /N）の内容 */
-    const appearance = (editor: DocumentEditor, num: number) => {
-      const ap = editor.doc.resolve(dict(editor, num).get("AP")) as PdfDict;
-      return Buffer.from(editor.doc.decodeStream(editor.doc.resolve(ap.get("N")) as PdfStream)).toString("latin1");
+    /** 注釈 num の外観（/AP の /N）のフォーム */
+    const form = (editor: DocumentEditor, num: number) => editor.doc.resolve((editor.doc.resolve(dict(editor, num).get("AP")) as PdfDict).get("N")) as PdfStream;
+    /** 注釈 num の外観の内容 */
+    const appearance = (editor: DocumentEditor, num: number) => Buffer.from(editor.doc.decodeStream(form(editor, num))).toString("latin1");
+    /** 注釈 num の外観が描く図形の範囲（ページの上） */
+    const drawn = (editor: DocumentEditor, num: number) => editor.page(0).text.shapes.filter((x) => x.annotation?.num === num).map((x) => x.box.map(round));
+    /** 注釈 num の外観の行列（なければ単位） */
+    const matrix = (editor: DocumentEditor, num: number) => {
+      const m = editor.doc.resolve(form(editor, num).dict.get("Matrix")) as PdfObject[] | undefined;
+      return m ? m.map((v) => round(editor.doc.resolve(v) as number)) : [1, 0, 0, 1, 0, 0];
     };
 
     it("moves a highlight that has an appearance as one piece, and redraws it on each line while its words are on two lines", () => {
@@ -632,19 +638,22 @@ describe("decorations attached to characters", () => {
         return editor;
       };
       const editor = make();
-      // 2行に分かれる（"dddd" は1行目、"eeee" は2行目）：外観を、行ごとの四角で作り直す（どの字も覆う。残さない：#34）
+      // 2行に分かれる（"dddd" は1行目、"eeee" は2行目）：外観を、行ごとの四角で、元の描き方のまま作り直す（どの字も
+      // 覆う。残さない：#34・#55）。手本は元の四角の描く単位（四角の端に合わせた re）。前の編集で外観を伸び縮みさせて
+      // 動かした分（左へ 12）は、外観の行列に残る
       const split = insert(editor, "bb", "xxxxxx");
       expect(split).toMatchObject({ changed: true });
       expect(split.left).toBeUndefined();
       expect(read(editor).slice(0, 2)).toEqual(["aaaa xxxxxxbb cccc dddd", "eeee ffff gggg hhhh"]);
       expect(numbers(editor, 30, "Rect")).toEqual([100, 685.5, 238, 708]);
       expect(numbers(editor, 30, "QuadPoints")).toEqual([214, 708, 238, 708, 214, 697.5, 238, 697.5, 100, 696, 124, 696, 100, 685.5, 124, 685.5]);
-      expect(appearance(editor, 30)).toBe("/R0 gs 1 1 0 rg\n214 708 m 238 708 l 238 697.5 l 214 697.5 l h\n100 696 m 124 696 l 124 685.5 l 100 685.5 l h\nf\n");
+      expect(appearance(editor, 30)).toBe("1 1 0 rg\n226 697.5 24 10.5 re\nf\n112 685.5 24 10.5 re\nf\n");
+      expect(matrix(editor, 30)).toEqual([1, 0, 0, 1, -12, 0]);
       // 1字ずつ打っても、同じ
       const typed = make();
       type(typed, "bb", "xxxxxx");
       expect(numbers(typed, 30, "QuadPoints")).toEqual(numbers(editor, 30, "QuadPoints"));
-      expect(appearance(typed, 30)).toBe(appearance(editor, 30));
+      expect(drawn(typed, 30)).toEqual(drawn(editor, 30));
       // 2行目の "eeee" の中に打った字も、飾りの字
       insert(editor, "eeee", "y", 2);
       expect(numbers(editor, 30, "QuadPoints")).toEqual([214, 708, 238, 708, 214, 697.5, 238, 697.5, 100, 696, 130, 696, 100, 685.5, 130, 685.5]);
@@ -680,35 +689,46 @@ describe("decorations attached to characters", () => {
       // "eeee ffff" は2行目の始まり（100〜154）
       expect(numbers(editor, 30, "Rect")).toEqual([100, 685.5, 154, 696]);
       expect(numbers(editor, 30, "QuadPoints")).toEqual([100, 696, 154, 696, 100, 685.5, 154, 685.5]);
-      expect(appearance(editor, 30)).toBe("/R0 gs 1 1 0 rg\n100 696 m 154 696 l 154 685.5 l 100 685.5 l h\nf\n");
+      expect(appearance(editor, 30)).toBe("1 1 0 rg\n100 685.5 54 10.5 re\nf\n");
       // 戻せば、元の所（2つの四角）
       expect(pull(editor).left).toBeUndefined();
       expect(numbers(editor, 30, "Rect")).toEqual([100, 685.5, 244, 708]);
       expect(numbers(editor, 30, "QuadPoints")).toEqual([220, 708, 244, 708, 220, 697.5, 244, 697.5, 100, 696, 124, 696, 100, 685.5, 124, 685.5]);
     });
 
-    it("redraws an underline, a strikeout and a squiggly annotation with two quadrilaterals as a pdf viewer draws them", () => {
+    it("redraws an annotation with two quadrilaterals as it was drawn: its rounded ends and the height of its line", () => {
       // "eeee ffff"（1行目の終わりと、2行目の始まり）に付けた注釈。押すと、2行目の始まりの1つの四角（100〜154）になる
-      const draw = (kind: string) => {
+      const draw = (kind: string, look: string) => {
         const objects: Objects = {
-          30: `<< /Type /Annot /Subtype /${kind} /Rect [100 685.5 244 708] /QuadPoints [220 708 244 708 220 697.5 244 697.5 100 696 124 696 100 685.5 124 685.5] /C [1 0 0] /AP << /N 31 0 R >> >>`,
-          31: ["/Type /XObject /Subtype /Form /BBox [100 685.5 244 708]", "1 0 0 RG 220 698 m 244 698 l 100 686 m 124 686 l S"],
+          30: `<< /Type /Annot /Subtype /${kind} /Rect [96 685.5 248 708] /QuadPoints [220 708 244 708 220 697.5 244 697.5 100 696 124 696 100 685.5 124 685.5] /C [1 0 0] /AP << /N 31 0 R >> >>`,
+          31: ["/Type /XObject /Subtype /Form /BBox [96 685.5 248 708]", look],
         };
         const editor = withAnnotations(body, "30 0 R", objects);
         const r = push(editor);
         expect(r, kind).toMatchObject({ changed: true });
         expect(r.left, kind).toBeUndefined();
         expect(numbers(editor, 30, "QuadPoints"), kind).toEqual([100, 696, 154, 696, 100, 685.5, 154, 685.5]);
-        return appearance(editor, 30);
+        expect(matrix(editor, 30), kind).toEqual([1, 0, 0, 1, 0, 0]);
+        return { content: appearance(editor, 30), rect: numbers(editor, 30, "Rect") };
       };
-      // 下線：下の辺から、線の太さ（1）の 1.3 倍の上
-      expect(draw("Underline")).toBe("/R0 gs 1 0 0 RG 1 w\n100 686.8 m 154 686.8 l\nS\n");
-      // 取り消し線：左右の辺の中ほど
-      expect(draw("StrikeOut")).toBe("/R0 gs 1 0 0 RG 1 w\n100 690.75 m 154 690.75 l\nS\n");
-      // 波線：高さ（10.5）の 1/6 ずつ進み、下の辺と、その 1/6 上を交互に
-      const squiggly = draw("Squiggly");
-      expect(squiggly.startsWith("/R0 gs 1 0 0 RG 1 w\n100 685.5 m 101.75 687.25 l 103.5 685.5 l")).toBe(true);
-      expect(squiggly.endsWith(" 154 687.25 l\nS\n") || squiggly.endsWith(" 154 685.5 l\nS\n")).toBe(true);
+      // 下線：四角の下の辺から 0.5 上の線（1つの命令で、2つの行の線を引く）。高さと、両端の位置は元のまま
+      expect(draw("Underline", "1 0 0 RG 220 698 m 244 698 l 100 686 m 124 686 l S")).toEqual({ content: "1 0 0 RG\n100 686 m\n154 686 l\nS\n", rect: [99.5, 685.5, 154.5, 686.5] });
+      // 蛍光ペン：両端が丸く、四角から左右に 3 はみ出す。丸みとはみ出しは元のまま、まっすぐな所が伸びる
+      const round = "1 1 0 rg 220 697.5 m 217 700 217 705.5 220 708 c 244 708 l 247 705.5 247 700 244 697.5 c f 100 685.5 m 97 688 97 693.5 100 696 c 124 696 l 127 693.5 127 688 124 685.5 c f";
+      expect(draw("Highlight", round)).toEqual({ content: "1 1 0 rg\n100 685.5 m\n97 688 97 693.5 100 696 c\n154 696 l\n157 693.5 157 688 154 685.5 c\nf\n", rect: [97, 685.5, 157, 696] });
+    });
+
+    it("refuses to move an annotation drawn as one outline over two lines, which it cannot redraw as it was drawn", () => {
+      // 2つの行の四角を、1つの輪郭で塗った蛍光ペン：行ごとの描き方が分からない。元の所に残さず、断る（#55）
+      const objects: Objects = {
+        30: "<< /Type /Annot /Subtype /Highlight /Rect [100 685.5 244 708] /QuadPoints [220 708 244 708 220 697.5 244 697.5 100 696 124 696 100 685.5 124 685.5] /C [1 1 0] /AP << /N 31 0 R >> >>",
+        31: ["/Type /XObject /Subtype /Form /BBox [100 685.5 244 708]", "1 1 0 rg 220 708 m 244 708 l 244 696 l 124 696 l 124 685.5 l 100 685.5 l 100 697.5 l 220 697.5 l h f"],
+      };
+      const editor = withAnnotations(body, "30 0 R", objects);
+      const before = contentOf(editor);
+      expect(push(editor)).toMatchObject({ changed: false, refused: "decor" });
+      expect(contentOf(editor)).toBe(before);
+      expect(numbers(editor, 30, "Rect")).toEqual([100, 685.5, 244, 708]);
     });
 
     it("refuses to move an annotation with an appearance and two quadrilaterals that it cannot redraw", () => {
