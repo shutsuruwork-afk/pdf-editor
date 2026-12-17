@@ -190,4 +190,24 @@ describe("a line that grows past what it covered", () => {
     expect(lineText(page.lines[4]!)).toBe("\u27b5 a185");
     expect(page.lines.slice(5).map((l) => l.baseline)).toEqual(below);
   });
+
+  it("composes a space past the clip edge the same whether typed or inserted at once (#51)", () => {
+    // 右の欄の行の終わりが、ページの切り抜きの縁を少し越えている（issue11913）。空白は何も描かないので、縁の外に置いても
+    // 欠けない：段落として組み、語を次の行へ送る。まとめて入れても1字ずつ打っても同じ組み
+    const content =
+      "q 28.5 28.48 537.75 785 re W n BT /F1 9 Tf 506 700 Td ([2001] IESC 63) Tj ET BT /F1 9 Tf 252 690 Td (THE SUPREME COURT) Tj ET " +
+      "BT /F1 9 Tf 506 680 Td (326 & 327/00) Tj ET BT /F1 9 Tf 28.5 670 Td (Keane C.J.) Tj ET Q";
+    const at = { line: 0, index: "[2001] IESC 63".length };
+    const once = open(content);
+    expect(once.page(0).edit(at, at, " more")).toMatchObject({ changed: true });
+    const typed = open(content);
+    let caret = at;
+    for (const ch of " more") {
+      const r = typed.page(0).edit(caret, caret, ch);
+      expect(r, JSON.stringify(ch)).toMatchObject({ changed: true });
+      caret = r.position ?? caret;
+    }
+    expect(typed.page(0).lines.map(lineText)).toEqual(once.page(0).lines.map(lineText));
+    expect(once.page(0).lines.map(lineText)[0]).toBe("[2001] IESC 63 ");
+  });
 });
