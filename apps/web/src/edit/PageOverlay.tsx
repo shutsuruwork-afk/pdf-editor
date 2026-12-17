@@ -2,13 +2,14 @@
 // 文字はページの画（pdf.js が描いたもの）そのもので、ここには置かない（打った直後だけ、描き直しが届くまで、
 // 編集した行を描いて見せる：echo.ts）。入力は、キャレットの位置に置いた見えない
 // textarea で受ける（IME の候補の窓がキャレットのそばに出る。変換中の文字列は、その textarea を見せて表示する）。
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { EditableLine, Vector } from "@pdf-editor/core";
 import type { PageGeometry } from "../view/PdfView";
 import { drawEcho, paintEcho, warmColors } from "./echo";
 import { timed } from "../perf";
 import { PageView, type SessionClient } from "./client";
 import { ordered } from "./lines";
+import type { Snapshot } from "./session";
 
 /** 行の枠から、これだけ離れたところまでを行の上とみなす（CSS px） */
 const REACH = 5;
@@ -26,8 +27,38 @@ interface Props {
   geometry: PageGeometry;
 }
 
+/**
+ * 編集の状態のうち、1ページの層が描くのに使うもの（pageSnapshot）。ほかのページの選択・映しは null。版は、画が描かれた
+ * ページか、選択・映しのあるページだけが見る（ほかのページは、版が変わっても描き直さない）。view は、そのページの写し
+ * （届くと、行が変わる）
+ */
+interface PageSnapshot {
+  readonly revision: number;
+  readonly selection: Snapshot["selection"];
+  readonly ghost: Snapshot["ghost"];
+  readonly echo: Snapshot["echo"];
+  readonly predicted: Snapshot["predicted"];
+  readonly view: PageView | null;
+}
+
+function pageSnapshot(session: SessionClient, page: number, visible: boolean, before: PageSnapshot | null): PageSnapshot {
+  const s = session.getSnapshot();
+  const selection = s.selection?.page === page ? s.selection : null;
+  const ghost = s.ghost?.page === page ? s.ghost : null;
+  const echo = s.echo?.page === page ? s.echo : null;
+  const mine = !!(selection || ghost || echo);
+  const next: PageSnapshot = { revision: visible || mine ? s.revision : -1, selection, ghost, echo, predicted: mine ? s.predicted : undefined, view: session.known(page) };
+  if (before && (Object.keys(next) as (keyof PageSnapshot)[]).every((k) => before[k] === next[k])) return before;
+  return next;
+}
+
 export function PageOverlay({ session, page, geometry }: Props) {
-  const snap = useSyncExternalStore(session.subscribe, session.getSnapshot);
+  // 自分のページに関わる状態が変わったときだけ描き直す：200ページの本で、行を押す・1字打つたびに、全ページの層を
+  // 描き直していた（監査 #53）
+  const visible = geometry.rendered !== null;
+  const sliced = useRef<PageSnapshot | null>(null);
+  const getPage = useCallback(() => (sliced.current = pageSnapshot(session, page, visible, sliced.current)), [session, page, visible]);
+  const snap = useSyncExternalStore(session.subscribe, getPage);
   const root = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const [hover, setHover] = useState<{ line: number; locked: boolean } | null>(null);
@@ -110,7 +141,6 @@ export function PageOverlay({ session, page, geometry }: Props) {
 
   // 見えているページ（画が描かれたもの）は、字と行を先に読んでおく（worker が読む。初めてポインターを載せた・押した
   // ときに待たないように）
-  const visible = geometry.rendered !== null;
   useEffect(() => {
     if (visible) session.page(page);
   }, [session, page, visible, snap.revision]);

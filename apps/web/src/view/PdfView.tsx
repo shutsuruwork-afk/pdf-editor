@@ -4,7 +4,7 @@
 // 同じ文書の新しい版（編集のあと）は、裏で読み込んで描き終えてから、ページごとに差し替える（画面を消さない）。
 // 新しい版は、直しているページ（focus）を先に描き、見えているほかのページは、その後に描く（pdf.js は1ページずつ描く：
 // 大きな文書で、直したページが、隣のページの描き直しを待っていた）。
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Opened, PDFDocumentProxy, Reader } from "./pdfjs";
 import { timedAsync } from "../perf";
 
@@ -215,7 +215,12 @@ interface PageSlotProps {
   first: FirstDrawn;
 }
 
-function PageSlot({ pdfjs, pdf, slot, number, scale, revision, overlay, focus, first }: PageSlotProps) {
+/**
+ * 1ページの枠（画と、その上の層）。props が変わらなければ描き直さない：編集の状態が変わるたびに画面全体が描き直され、
+ * 200ページの本では、行を押すだけで全ページの枠を作り直していた（監査 #53）。上の層（PageOverlay）は、自分のページに
+ * 関わる状態だけを自分で見る
+ */
+const PageSlot = memo(function PageSlot({ pdfjs, pdf, slot, number, scale, revision, overlay, focus, first }: PageSlotProps) {
   const holder = useRef<HTMLDivElement>(null);
   const [near, setNear] = useState(false);
   const [status, setStatus] = useState<"pending" | "rendered" | "error">("pending");
@@ -313,4 +318,4 @@ function PageSlot({ pdfjs, pdf, slot, number, scale, revision, overlay, focus, f
         })}
     </div>
   );
-}
+});

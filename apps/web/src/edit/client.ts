@@ -387,6 +387,12 @@ export class SessionClient {
    * ページの写し。今のものがなければ頼んでおき、届いていればいちばん新しいもの（古くても、編集したページ以外は
    * 中身が同じ）を返す。まだ何も届いていなければ null
    */
+  /** 今持っているページの写し（page と同じものを返すが、なくても古くても頼まない：画面が、描き直すかを決めるのに使う） */
+  known(index: number): PageView | null {
+    if (this.prediction?.view.index === index) return this.prediction.view;
+    return this.views.get(index)?.view ?? null;
+  }
+
   page(index: number): PageView | null {
     if (this.prediction?.view.index === index) return this.prediction.view;
     const known = this.views.get(index);
