@@ -130,7 +130,7 @@ it("lets one tab at a time connect, and answers only with that tab's session", a
   const m = await tab.next();
   expect(m).toMatchObject({ op: "status" });
   expect((await tab.answer({ id: m.id, value: { document: { name: "a.pdf", pages: 1 } } })).status).toBe(204);
-  expect(await status).toMatchObject({ connected: true, code: bridge.code, document: { name: "a.pdf" } });
+  expect(await status).toMatchObject({ connected: true, code: bridge.code, edit: "off", document: { name: "a.pdf" } });
   // 同じ頼みに2度は答えられない
   expect((await tab.answer({ id: m.id, value: {} })).status).toBe(409);
 });
