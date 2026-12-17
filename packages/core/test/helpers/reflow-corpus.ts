@@ -391,6 +391,15 @@ function graphicMoves(page: PageEditor, now: PageEditor, shifts: ReadonlyMap<num
   const listed = (x: PageEditor) => new Set(x.annotations().flatMap((a) => (a.ref ? [`${a.ref.num} ${a.ref.gen}`] : [])));
   const [had, has] = [listed(page), listed(now)];
   const dropped = (x: { readonly annotation: { readonly num: number; readonly gen: number } | null }) => x.annotation !== null && had.has(`${x.annotation.num} ${x.annotation.gen}`) && !has.has(`${x.annotation.num} ${x.annotation.gen}`);
+  // 外観を作り直した注釈（外観のフォームが替わった。四角が2つ以上の蛍光ペン：#34）の図形は、前と後で突き合わせない。
+  // 字に付いているかは、注釈の範囲（四角）で見る（決まり 11）
+  const appearances = (x: PageEditor) => new Map<string, string | null>(x.text.executions.flatMap((e): [string, string | null][] => (e.annotation && e.caller === null ? [[`${e.annotation.num} ${e.annotation.gen}`, e.form ? `${e.form.num} ${e.form.gen}` : null]] : [])));
+  const [drew, draws] = [appearances(page), appearances(now)];
+  const repainted = (x: { readonly annotation: { readonly num: number; readonly gen: number } | null }) => {
+    if (x.annotation === null) return false;
+    const key = `${x.annotation.num} ${x.annotation.gen}`;
+    return draws.has(key) && drew.has(key) && draws.get(key) !== drew.get(key);
+  };
   // 注釈ごとの、範囲（/Rect）の変わり方：x・y の倍率と、ずれ（前の範囲の点 → 後の範囲の点）
   const fits = new Map<string, readonly [number, number, number, number]>();
   {
@@ -433,11 +442,12 @@ function graphicMoves(page: PageEditor, now: PageEditor, shifts: ReadonlyMap<num
   const pair: number[] = [];
   /** 字と一緒に動いた・なくなった飾り（決まり 11 で見た。後ろへ送ったものとしては数えない） */
   const settled = new Set<number>();
-  let spare = before.shapes.filter((x) => !dropped(x)).length - after.shapes.length;
+  let spare = before.shapes.filter((x) => !dropped(x) && !repainted(x)).length - after.shapes.filter((x) => !repainted(x)).length;
   if (spare < 0) return bad(`the page drew ${before.shapes.length} shapes, and draws ${after.shapes.length}`);
   for (let i = 0, j = 0; i < before.shapes.length; i++) {
     const a = before.shapes[i]!;
-    if (dropped(a)) {
+    while (after.shapes[j] && repainted(after.shapes[j]!)) j++;
+    if (dropped(a) || repainted(a)) {
       pair.push(-1);
       continue;
     }
