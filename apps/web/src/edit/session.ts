@@ -547,7 +547,8 @@ export class EditSession {
     const sel = this.snapshot.selection;
     if (!sel) return;
     const [from, to] = ordered(sel);
-    this.apply(sel.page, { from, to, text: clean }, single && same(from, to) ? "type" : null);
+    // 選んだ所を打って置き換えた字も、続けて打つ字と1つの取り消しの単位（1回で、選んでいた字に戻る）
+    this.apply(sel.page, { from, to, text: clean }, single ? "type" : null);
   }
 
   /**

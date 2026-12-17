@@ -4,6 +4,7 @@
 // - 語の要素の枠は、画の字の枠（行の要素の境目）と同じ所にある：getByText で探した語をダブルクリックすると、その語が
 //   選ばれ、打てば置き換わり、層の字も新しい字になる。
 // - 層は見えない（ページの画は、層があっても同じ画素）。
+// - 選んだ語を打ち替えたら、1回の取り消しで元の語に戻る（AI が打って戻しても、半端な字が残らない）。
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { makePdf, openApp, startApp, upload, waitRendered, type App } from "./helpers/app";
 
@@ -87,6 +88,11 @@ describe("text layer", () => {
     await page.keyboard.type("red");
     await layer.getByText("red", { exact: true }).waitFor({ timeout: 10_000 });
     expect((await layer.locator('[role="paragraph"]').nth(1).innerText()).replace(/\s+/g, " ").trim()).toBe("Quick red fox jumps over");
+    // 選んで打ち替えた語は、1回の取り消しで元の語に戻る
+    await page.keyboard.press("Control+z");
+    await layer.getByText("brown", { exact: true }).waitFor({ timeout: 10_000 });
+    expect((await layer.locator('[role="paragraph"]').nth(1).innerText()).replace(/\s+/g, " ").trim()).toBe("Quick brown fox jumps over");
+    expect(await page.getByRole("button", { name: "元に戻す" }).isDisabled()).toBe(true);
     expect(s.problems).toEqual([]);
     await s.context.close();
   }, 60_000);
