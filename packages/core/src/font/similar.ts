@@ -670,7 +670,12 @@ function raster(polys: Pt[][], resolution: number): Uint8Array {
 /** テストのため：raster（塗った画素）。範囲と解像度は raster と同じ */
 export const similarRaster = (polys: Pt[][], resolution: number): Uint8Array => raster(polys, resolution);
 
-const area = (img: Uint8Array) => img.reduce((s, v) => s + v, 0);
+/** 塗った画素の数（reduce で数えると、手本に合わせる時間の1〜2割を使った） */
+const area = (img: Uint8Array) => {
+  let n = 0;
+  for (let i = 0; i < img.length; i++) n += img[i]!;
+  return n;
+};
 
 const perimeter = (polys: Pt[][]) => polys.reduce((s, c) => s + c.reduce((t, p, i) => t + Math.hypot(c[(i + 1) % c.length]![0] - p[0], c[(i + 1) % c.length]![1] - p[1]), 0), 0);
 
