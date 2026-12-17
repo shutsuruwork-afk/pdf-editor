@@ -381,6 +381,9 @@ export function deflate(data: Uint8Array, options: { readonly fast?: boolean } =
   const chainLimit = options.fast ? FAST_CHAIN : MAX_CHAIN;
   const n = data.length;
   const d = new Deflater(data);
+  if (n === 0) return finish(d, data, n);
+  // 部分配列は先頭と長さを合わせる。比較だけなので、バイト順や2バイトの整列には依存しない。
+  const view = new DataView(data.buffer, data.byteOffset, n);
   const head = new Int32Array(1 << HASH_BITS).fill(-1);
   const prev = new Int32Array(WINDOW).fill(-1);
   const hash = (i: number) => ((data[i]! << 10) ^ (data[i + 1]! << 5) ^ data[i + 2]!) & HASH_MASK;
@@ -400,15 +403,22 @@ export function deflate(data: Uint8Array, options: { readonly fast?: boolean } =
     matchDist = 0;
     if (i + MIN_MATCH > n) return;
     const max = Math.min(MAX_MATCH, n - i);
+    // 最長の一致を更新するには、先頭2バイトと、今の長さの境をまたぐ2バイトが
+    // どちらも等しいことが必要。bestLen は2以上。末尾まで届くなら、それ以上は伸びない。
+    if (max <= bestLen) return;
+    const first = view.getUint16(i);
+    let last = view.getUint16(i + bestLen - 1);
     let p = head[hash(i)]!;
     for (let chain = chainLimit; p >= 0 && i - p <= WINDOW && chain > 0; chain--) {
-      if (data[p + bestLen] === data[i + bestLen] && data[p] === data[i]) {
-        let len = 0;
+      if (view.getUint16(p + bestLen - 1) === last && view.getUint16(p) === first) {
+        // 境の2バイトが等しくても間は未確認。先頭2バイトに続けて、全部を比べる。
+        let len = 2;
         while (len < max && data[p + len] === data[i + len]) len++;
         if (len > bestLen) {
           bestLen = len;
           bestDist = i - p;
           if (len === max) break;
+          last = view.getUint16(i + len - 1);
         }
       }
       const q = prev[p & WMASK]!;
