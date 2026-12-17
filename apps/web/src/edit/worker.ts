@@ -136,14 +136,45 @@ function fitterOf(): NonNullable<typeof fitter> | null {
   };
   return f;
 }
+/**
+ * 合わせる頼みは、1つずつ、画面からの頼みごとが FIT_QUIET ms ないときに送る：手伝いが計算する間（候補1つで 20ms
+ * ほど）、打鍵を受ける流れと CPU を取り合う（4コアの機械で、続けて打つ字の答えが 10〜25ms 遅れた）
+ */
+const FIT_QUIET = 50;
+const fitQueue: { request: Omit<FitRequest, "id">; resolve: (fit: SimilarFit | null | undefined) => void }[] = [];
+let fitBusy = false;
 function fitAhead(samples: SimilarSamples, fonts: readonly SimilarFontFile[]): Promise<SimilarFit | null | undefined> {
-  const f = fitterOf();
-  if (!f) return Promise.resolve(undefined);
-  const id = ++f.next;
   return new Promise((resolve) => {
-    f.waiting.set(id, resolve);
-    f.worker.postMessage({ id, samples, fonts } satisfies FitRequest);
+    fitQueue.push({ request: { samples, fonts }, resolve });
+    pumpFits();
   });
+}
+function pumpFits(): void {
+  if (fitBusy || fitQueue.length === 0) return;
+  const wait = lastMessage + FIT_QUIET - performance.now();
+  if (wait > 0) {
+    fitBusy = true;
+    setTimeout(() => {
+      fitBusy = false;
+      pumpFits();
+    }, wait);
+    return;
+  }
+  const next = fitQueue.shift()!;
+  const f = fitterOf();
+  if (!f) {
+    next.resolve(undefined);
+    pumpFits();
+    return;
+  }
+  const id = ++f.next;
+  fitBusy = true;
+  f.waiting.set(id, (fit) => {
+    fitBusy = false;
+    next.resolve(fit);
+    pumpFits();
+  });
+  f.worker.postMessage({ id, ...next.request } satisfies FitRequest);
 }
 
 /** キャレット（選択が1点）で打つ字の見本（画面が、打った字を先に映すのに使う）と、それを作った編集器・キャレット */
