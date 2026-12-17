@@ -1,0 +1,151 @@
+// 人が見ているタブに AI をつなぐ（src/tab-bridge.tsx と packages/core/scripts/tab-mcp.mjs。docs/tab-bridge.md）。
+// gate だけで走る。Chromium（Playwright）が必要。橋渡しを MCP の標準入出力で動かし、本番と同じビルドを配らせて、
+// - 人が「つなぐ」を押すまで、AI は何も頼めない（確かめの窓に、AI の名乗った名前と合言葉が出る）
+// - つないだら、AI が許された PDF を OS の窓なしに開き、人が直した字も含めてページの字を読める
+// - 保存は、人が「保存も任せる」を選んだときだけ、開いたファイルそのものに書く。人の Ctrl+S も同じファイルに書く
+// - 人が「切る」を押せば、もう頼めない。橋渡しの配ったページでなければ、窓は出ない
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { makePdf, openApp, startApp, waitRendered, type App } from "./helpers/app";
+
+const script = fileURLToPath(new URL("../../../packages/core/scripts/tab-mcp.mjs", import.meta.url));
+let app: App;
+let docs: string;
+
+beforeAll(async () => {
+  app = await startApp();
+  docs = join(app.tmp, "docs");
+  mkdirSync(docs);
+}, 120_000);
+
+afterAll(async () => {
+  await app?.close();
+});
+
+function sample(): Buffer {
+  return makePdf([
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R 6 0 R] /Count 2 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+    { dict: "", stream: "BT /F1 14 Tf 20 150 Td (Hello World) Tj ET BT /F1 14 Tf 20 100 Td (Quick brown fox) Tj ET BT /F1 14 Tf 20 84 Td (jumps over) Tj ET" },
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 7 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+    { dict: "", stream: "BT /F1 14 Tf 20 150 Td (Second page) Tj ET" },
+  ]);
+}
+
+/** 橋渡しを起こし、MCP の道具を呼ぶ */
+async function startBridge() {
+  const child: ChildProcessWithoutNullStreams = spawn(process.execPath, [script, "--allow", docs, "--app", join(app.tmp, "dist")]);
+  let buf = "";
+  const waits = new Map<number, (m: { result: { structuredContent: Record<string, unknown> } }) => void>();
+  child.stdout.setEncoding("utf8");
+  child.stdout.on("data", (d: string) => {
+    buf += d;
+    for (let i; (i = buf.indexOf("\n")) >= 0; buf = buf.slice(i + 1)) {
+      const m = JSON.parse(buf.slice(0, i));
+      waits.get(m.id)?.(m);
+    }
+  });
+  let n = 0;
+  const rpc = (method: string, params: object) => new Promise<{ result: { structuredContent: Record<string, unknown> } }>((done) => {
+    const id = ++n;
+    waits.set(id, done);
+    child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+  });
+  await rpc("initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "Test Agent", version: "1" } });
+  child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const tool = async (name: string, args: object = {}): Promise<any> => (await rpc("tools/call", { name, arguments: args })).result.structuredContent;
+  return { tool, close: () => child.kill() };
+}
+
+describe("tab bridge", () => {
+  it("connects only when the human agrees, then opens, reads and saves the file the human allowed", async () => {
+    const path = join(docs, "letter.pdf");
+    writeFileSync(path, sample());
+    const bridge = await startBridge();
+    try {
+      const status = await bridge.tool("tab_status");
+      expect(status).toMatchObject({ connected: false, document: null });
+      expect(status.code).toMatch(/^\d{4}$/);
+      // 人がつなぐまで、AI は開けない
+      expect(await bridge.tool("tab_open", { name: "letter.pdf" })).toMatchObject({ issue: { code: "tab" } });
+
+      const s = await openApp({ ...app, url: status.url }, { width: 700, height: 600 });
+      const { page } = s;
+      const card = page.getByRole("dialog", { name: "AI をこのタブにつなぐ" });
+      await expect.poll(() => card.innerText()).toContain("「Test Agent」");
+      expect(await card.innerText()).toContain(status.code);
+      await card.getByLabel("保存も任せる").check();
+      await card.getByRole("button", { name: "つなぐ" }).click();
+      await expect.poll(async () => (await bridge.tool("tab_status")).connected).toBe(true);
+
+      expect(await bridge.tool("tab_files")).toEqual({ files: ["letter.pdf"], total: 1 });
+      expect(await bridge.tool("tab_open", { name: "letter.pdf" })).toEqual({ document: { name: "letter.pdf", pages: 2, pageInView: 1, unsaved: false } });
+      await waitRendered(page, 1);
+      expect(await bridge.tool("tab_read", { page: 1 })).toEqual({ page: 1, pages: 2, text: "Hello World\nQuick brown fox jumps over", offset: 0, total: 38 });
+      expect(await bridge.tool("tab_read", { page: 2, offset: 7, limit: 2 })).toEqual({ page: 2, pages: 2, text: "pa", offset: 7, total: 11, next: 9 });
+      expect(await bridge.tool("tab_read", { page: 3 })).toMatchObject({ issue: { code: "page" } });
+      // 変えていなければ、保存してもファイルを書き直さない
+      expect(await bridge.tool("tab_save")).toEqual({ saved: "letter.pdf", unchanged: true });
+      expect(readFileSync(path).equals(sample())).toBe(true);
+
+      // 人が直した字も読める。保存していない変更があるあいだは、AI は別の PDF を開けない
+      await page.locator('[data-text-layer="1"][data-complete]').getByText("brown", { exact: true }).dblclick();
+      await page.keyboard.type("red");
+      await expect.poll(async () => (await bridge.tool("tab_read", { page: 1 })).text).toBe("Hello World\nQuick red fox jumps over");
+      expect(await bridge.tool("tab_status")).toMatchObject({ document: { unsaved: true } });
+      expect(await bridge.tool("tab_open", { name: "letter.pdf" })).toMatchObject({ issue: { code: "unsaved" } });
+
+      // 保存は、開いたファイルそのものに書く
+      expect(await bridge.tool("tab_save")).toEqual({ saved: "letter.pdf" });
+      const saved = readFileSync(path);
+      expect(saved.equals(sample())).toBe(false);
+      expect(await bridge.tool("tab_status")).toMatchObject({ document: { unsaved: false } });
+      // ほかのアプリがファイルを書いたら、上書きしない（人の Ctrl+S も同じファイルへ）
+      await page.locator('[data-text-layer="1"][data-complete]').getByText("Hello", { exact: true }).dblclick();
+      await page.keyboard.type("Hi");
+      writeFileSync(path, sample());
+      await page.keyboard.press("Control+s");
+      await expect.poll(() => page.getByRole("status").filter({ hasText: "保存できませんでした" }).count()).toBe(1);
+      expect(readFileSync(path).equals(sample())).toBe(true);
+
+      // 人が切れば、もう頼めない
+      await page.getByRole("status").filter({ hasText: "とつないでいます" }).getByRole("button", { name: "切る" }).click();
+      await expect.poll(async () => (await bridge.tool("tab_status")).connected).toBe(false);
+      expect(await bridge.tool("tab_read", { page: 1 })).toMatchObject({ issue: { code: "tab" } });
+      // 頼み・答え・ファイルの読み書きは、橋渡しの /_bridge/ だけ。ほかの出どころへの通信も、失敗も、エラーもない
+      expect(s.problems.filter((p) => !/^(POST|PUT) http:\/\/127\.0\.0\.1:\d+\/_bridge\/(answer|close|file\/[a-f0-9]{32})$/.test(p))).toEqual([]);
+      await s.context.close();
+    } finally {
+      bridge.close();
+    }
+  });
+
+  it("does not offer a connection on pages the bridge did not serve, or after a reload until the human agrees again", async () => {
+    const plain = await openApp(app);
+    await plain.page.getByText("PDF", { exact: false }).first().waitFor();
+    expect(await plain.page.getByRole("dialog", { name: "AI をこのタブにつなぐ" }).count()).toBe(0);
+    await plain.context.close();
+
+    const bridge = await startBridge();
+    try {
+      const { url } = await bridge.tool("tab_status");
+      const s = await openApp({ ...app, url });
+      await s.page.getByRole("dialog", { name: "AI をこのタブにつなぐ" }).getByRole("button", { name: "つなぐ" }).click();
+      await expect.poll(async () => (await bridge.tool("tab_status")).connected).toBe(true);
+      await s.page.reload();
+      await expect.poll(async () => (await bridge.tool("tab_status")).connected).toBe(false);
+      await s.page.getByRole("dialog", { name: "AI をこのタブにつなぐ" }).getByRole("button", { name: "つながない" }).click();
+      expect(await bridge.tool("tab_status")).toMatchObject({ connected: false });
+      expect(await s.page.getByRole("dialog", { name: "AI をこのタブにつなぐ" }).count()).toBe(0);
+      await s.context.close();
+    } finally {
+      bridge.close();
+    }
+  });
+});

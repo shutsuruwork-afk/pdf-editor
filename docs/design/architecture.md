@@ -44,7 +44,7 @@
 | ページ・書き足し | core `add/**`（ページ操作は `claude/page-operations-on-main`） | 操作・足したものの持ち主・ページ参照の新旧の対応。戻せる変更を返す | 独自の保存と履歴 |
 | 保存・保全 | core `writer.ts`・`security.ts`・`crypto/`・`privacy/`、`apps/web/src/save.ts` | 署名・暗号・書き込みの権限、削除した文字の記録と保存前の検査、保存先の競合 | 確かめられないときに通常の保存へ黙って戻すこと |
 | 紙面・操作 | `apps/web/src/view/**`・`shell/**`・`edit/PageOverlay.tsx` ほか | 紙面・縮小図・検索の欄・入力・帳面・ショートカット | 組版や許可の判定（core を呼ぶ） |
-| AI 接続 | core `scripts/bridge/**`・`scripts/author*.mjs`、`apps/web/src/studio/grant.ts` | タブへの本人の接続、MCP、一回限りの受け渡しと失効 | 独自の許可・影響の判定、保存の副作用 |
+| AI 接続 | core `scripts/bridge/**`・`scripts/author*.mjs`・`scripts/tab-mcp.mjs`、`apps/web/src/studio/grant.ts`・`apps/web/src/tab-bridge.tsx` | タブへの本人の接続、MCP、一回限りの受け渡しと失効 | 独自の許可・影響の判定、保存の副作用 |
 
 区分の下にある共通の土台（どの区分からも使う。上の区分を呼ばない）：
 

@@ -461,3 +461,66 @@ main [data-page] {
   height: 100%;
   vertical-align: top;
 }
+
+/* AI をこのタブにつなぐ（tab-bridge.tsx）。橋渡しが配ったページだけに出る。紙面の上に浮かべ、下の状態の行は隠さない */
+.tab-bridge {
+  position: fixed;
+  right: 16px;
+  bottom: 44px;
+  z-index: 20;
+  max-width: 26em;
+  padding: 14px 18px;
+  background: #fff;
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  box-shadow: 0 4px 16px rgb(0 0 0 / 0.15);
+  font-size: 14px;
+}
+
+.tab-bridge p {
+  margin: 0 0 8px;
+}
+
+.tab-bridge .hint {
+  color: #666;
+  font-size: 13px;
+}
+
+.tab-bridge-code {
+  font-size: 18px;
+  letter-spacing: 0.15em;
+}
+
+.tab-bridge-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.tab-bridge button {
+  font: inherit;
+  padding: 4px 12px;
+  border: 1px solid #b5b5b5;
+  border-radius: 4px;
+  background: #fff;
+  cursor: pointer;
+}
+
+.tab-bridge button.primary {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #fff;
+}
+
+.tab-bridge button.quiet {
+  border-color: transparent;
+  background: none;
+}
+
+.tab-bridge.linked {
+  white-space: nowrap;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px 6px 14px;
+}

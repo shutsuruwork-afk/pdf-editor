@@ -130,6 +130,13 @@
   画素まで確かめる。配信元以外への通信・GET 以外の通信・読み込みの失敗・エラーは、それだけで失敗にする。
 - `playwright` の版は、CI と手元のブラウザに合わせて固定している。上げるときは、監査リポジトリの gate.yml の導入と合わせて確かめる（版の上げは監査役と相談）。
 
+## AI をタブにつなぐ
+- `src/tab-bridge.tsx`（docs/tab-bridge.md）：橋渡し（core `scripts/tab-mcp.mjs`）が配ったページ（`<meta name="pdf-editor-bridge">`
+  がある）でだけ、つなぐかを人に聞く。つなぐ・切るのは人だけ。AI の頼みは、人と同じ入口で行う：開くのは `App` の `load`、
+  読むのは worker の `EditSession.pageText`、保存は `Workspace` の `save`（`saveFile`・`SaveTargets` を通る。保存先を選ぶ窓
+  ・ダウンロードにはしない）。開いたファイルは `BridgeFile`（橋渡しを通して読み書きする、保存の窓口の形）。
+  鍵のないページでは、`<meta>` を1度探すほか何もしない。
+
 ## 作成画面・そのほかの置き場
 - `src/studio/`：白紙からの作成画面（core の `src/authoring/`）。文書は作成用の worker（`studio/worker.ts`）が持つ。
   AI の提案を許すかは core の `proposalRefusal` で決める（`studio/grant.ts`。画面だけの規則を足さない）。

@@ -16,6 +16,10 @@ import { rerouteFor, saveTarget, signedSaveTarget, type Reroute } from "./rerout
 import { canChooseDestination, canPickFile, pickFile, requireCurrent, saveFile, SaveTargets, type SaveHandle } from "./save";
 import { PdfView, type PageGeometry, type ShownDocument } from "./view/PdfView";
 import { PageRail, useCurrentPage, useWide } from "./shell/PageRail";
+import { bridgeOffer, TabBridge, type BridgeDocument, type BridgeHost } from "./tab-bridge";
+
+/** 橋渡し（packages/core/scripts/tab-mcp.mjs）が配ったページなら、AI をこのタブにつなぐ鍵（ほかでは null） */
+const BRIDGE = bridgeOffer();
 
 // 文書は、画面の流れでは持たない：読み込み・解析・編集・書き出しは worker（edit/worker.ts。画面を固まらせない）
 type Loaded = { name: string; size: number } & ({ info: DocInfo; worker: DocWorker } | { error: string });
@@ -26,6 +30,16 @@ type Opened = { worker: DocWorker; info: DocInfo; password: string; id: number; 
 let opens = 0;
 
 export function App() {
+  const host = useRef<BridgeHost | null>(null);
+  return (
+    <>
+      <Screen bridge={BRIDGE ? host : null} />
+      {BRIDGE && <TabBridge offer={BRIDGE} host={() => host.current!} />}
+    </>
+  );
+}
+
+function Screen({ bridge }: { bridge: React.RefObject<BridgeHost | null> | null }) {
   const [studio, setStudio] = useState<StudioInput | null>(null);
   const inputs = useRef(new WeakMap<DocWorker,File>());
   // Reading a File may finish after a different file or blank sheet is chosen.
@@ -64,7 +78,7 @@ export function App() {
   }
 
   /** reroute: 作成画面が開き直せなかった理由。あれば、印があっても通常の編集画面で開く */
-  async function load(f: File, handle: Source, reroute?: Reroute) {
+  async function load(f: File, handle: Source, reroute?: Reroute): Promise<DocInfo | string | undefined> {
     if (dirty.current && !window.confirm("保存していない変更があります。変更を捨てて、別のファイルを開きますか？")) return;
     if (!(await leave())) return;
     // ファイルはブラウザ内だけで読む。外部には送らない。
@@ -92,10 +106,13 @@ export function App() {
       if (ticket!==request.current) return;
       setFile({ name: f.name, size: f.size, info, worker });
       if (!info.needsPassword && !info.securityError) setOpened({ worker, info, password: "", id: ++opens, source: handle });
+      return info;
     } catch (err) {
       if (ticket!==request.current) return;
       // 読めない文書（core の PdfError。worker が答えた理由）
-      setFile({ name: f.name, size: f.size, error: err instanceof Error ? err.message : String(err) });
+      const error = err instanceof Error ? err.message : String(err);
+      setFile({ name: f.name, size: f.size, error });
+      return error;
     }
   }
 
@@ -127,6 +144,22 @@ export function App() {
     setFile({ ...file, info });
     setOpened({ worker: file.worker, info, password, id: ++opens, source: source.current });
   }
+
+  // つないだ AI が開く・読む（tab-bridge.tsx）。人の確かめの窓は出さない：保存していない変更があれば開かない
+  const shown = useRef<BridgeDocument | null>(null);
+  if (bridge) bridge.current = {
+    document: () => shown.current,
+    open: async (f, handle) => {
+      if (dirty.current) return "unsaved";
+      if (studio) return { error: "作成画面を開いています。人に閉じてもらってください。" };
+      const info = await load(f, handle);
+      if (typeof info === "string") return { error: info };
+      if (!info) return { error: "開くのをやめました。" };
+      if (info.securityError) return { error: `対応していない暗号の方式です（${info.securityError}）` };
+      if (info.needsPassword) return { error: "パスワードが必要です。人に画面で入れてもらってください。" };
+      return { opened: info };
+    },
+  };
 
   const fromFile = file && "info" in file && file.info.authorSource && !plain.current.has(file.worker)
     ? inputs.current.get(file.worker) : undefined;
@@ -177,7 +210,8 @@ export function App() {
     return (
       <Workspace key={opened.id} worker={opened.worker} info={opened.info} password={opened.password} name={file.name} source={opened.source}
         rerouted={rerouted}
-        writing={writing} onDirty={setDirty} onBack={back} onChoose={() => void choose()} picker={picker} />
+        writing={writing} onDirty={setDirty} onBack={back} onChoose={() => void choose()} picker={picker}
+        bridge={bridge ? shown : null} />
     );
   }
 
@@ -276,7 +310,9 @@ async function render(worker: DocWorker): Promise<View> {
 }
 
 /** 開いた文書の表示と編集 */
-function Workspace({ worker, info, password, name, source, rerouted, writing, onDirty, onBack, onChoose, picker }: {
+function Workspace({ worker, info, password, name, source, rerouted, writing, onDirty, onBack, onChoose, picker, bridge }: {
+  /** つないだ AI に答える、今の文書（つないでいないページでは null） */
+  bridge?: React.RefObject<BridgeDocument | null> | null;
   writing: React.RefObject<DocWorker | null>;
   worker: DocWorker; info: DocInfo; password: string; name: string; source: Source; onDirty: (dirty: boolean) => void;
   /** 作成画面で開けなかったので、ここで開いた。その理由（閉じるまで見せる）と、見るだけか */
@@ -377,17 +413,19 @@ function Workspace({ worker, info, password, name, source, rerouted, writing, on
   const saveName = target.name;
   const files = useMemo(() => new SaveTargets(source, () => worker.originalHash()), [source, worker]);
   const [saving, setSaving] = useState(false);
+  /** 保存する。only：開いたファイルへの上書きだけ（つないだ AI の保存。保存先を選ぶ窓・ダウンロードにしない）。答えは AI に返す */
   const save = useCallback(
-    async (choose = false) => {
-      if (!session) return;
+    async (choose = false, only = false): Promise<{ status: "saved"; name: string } | { status: "refused"; message: string }> => {
+      const refused = (message: string) => ({ status: "refused" as const, message });
+      if (!session) return refused("編集の準備ができていません。");
       if (writing.current) {
         if (writing.current !== worker) session.notify("先の保存が終わってから、もう一度保存してください。");
-        return;
+        return refused("先の保存が終わっていません。");
       }
       const composing = () => !!document.querySelector(".edit-input.composing");
       if (composing()) {
         session.notify("文字の変換を確定してから保存してください。");
-        return;
+        return refused("人が文字の変換を確定していません。");
       }
       const guard = worker.saveGuard();
       writing.current = worker;
@@ -399,23 +437,27 @@ function Workspace({ worker, info, password, name, source, rerouted, writing, on
         // 署名のある文書を直したら、署名した元のファイルには上書きしない（最初の保存は別名）
         const signed = !!session.getSnapshot().signature;
         const to = signedSaveTarget(saveName, handle.current, source, signed);
+        if (only && !to.handle) return refused("この文書は元のファイルに上書きしません（署名がある・作成画面で開けなかった）。人に別名で保存してもらってください。");
         const result = await saveFile(written.data, to.name, to.handle, files, current, choose, signed || !!rerouted);
-        if (result.status === "cancelled") return;
+        if (result.status === "cancelled") return refused("保存をやめました。");
         if (result.status === "downloaded") {
           // ブラウザに頼んだだけでは、止められずにファイルが届いたか分からない。
           // 保存済み・保存先の確定にはせず、未保存の作業を離れるときの警告を残す。
           session.notify(`ブラウザに「${to.name}」のダウンロードを要求しました。保存完了は確認できていません。`);
-          return;
+          return refused("ダウンロードを始めただけで、保存は確かめられていません。");
         }
         handle.current = result.handle;
         if (!current()) {
           session.notify("保存した後に変更がありました。今の内容をもう一度保存してください。");
-          return;
+          return refused("保存した後に変更がありました。もう一度保存してください。");
         }
         session.saved(written.revision);
         session.notify(`「${result.name}」に保存しました。`);
+        return { status: "saved", name: result.name };
       } catch (err) {
-        session.notify(`保存できませんでした：${err instanceof Error ? err.message : String(err)}`);
+        const message = err instanceof Error ? err.message : String(err);
+        session.notify(`保存できませんでした：${message}`);
+        return refused(message);
       } finally {
         if (writing.current === worker) writing.current = null;
         setSaving(false);
@@ -475,6 +517,19 @@ function Workspace({ worker, info, password, name, source, rerouted, writing, on
   useEffect(() => {
     if (pages.length > 0) session?.page(page);
   }, [session, page, pages.length]);
+  // つないだ AI に、今の文書を答える（つないでいないページでは何もしない）
+  useEffect(() => {
+    if (!bridge) return;
+    bridge.current = {
+      opened: info, name, pages: pages.length, page, dirty: snap.dirty,
+      ready: !!session,
+      read: (index) => worker.pageText(index),
+      save: () => save(false, true),
+    };
+  }, [bridge, info, name, pages.length, page, snap.dirty, session, worker, save]);
+  useEffect(() => () => {
+    if (bridge) bridge.current = null;
+  }, [bridge]);
   const go = useCallback((n: number) => {
     document.querySelector(`main [data-page="${n + 1}"]`)?.scrollIntoView({ block: "start" });
   }, []);
