@@ -4,6 +4,7 @@
 // - 語の要素の枠は、画の字の枠（行の要素の境目）と同じ所にある：getByText で探した語をダブルクリックすると、その語が
 //   選ばれ、打てば置き換わり、層の字も新しい字になる。
 // - 層は見えない（ページの画は、層があっても同じ画素）。
+// - 合字は、層でも写した文字列でも開いた字（ﬁ → fi）。
 // - 選んだ語を打ち替えたら、1回の取り消しで元の語に戻る（AI が打って戻しても、半端な字が残らない）。
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { makePdf, openApp, startApp, upload, waitRendered, type App } from "./helpers/app";
@@ -49,7 +50,7 @@ function sample(): Buffer {
 }
 
 async function open(width = 300 * PX + 200) {
-  const s = await openApp(app, { width, height: 600 });
+  const s = await openApp(app, { width, height: 600, permissions: ["clipboard-read", "clipboard-write"] });
   await upload(s.page, "words.pdf", sample());
   await waitRendered(s.page, 1);
   await s.page.locator('[data-text-layer="1"]').waitFor({ state: "attached" });
@@ -93,6 +94,11 @@ describe("text layer", () => {
     await layer.getByText("brown", { exact: true }).waitFor({ timeout: 10_000 });
     expect((await layer.locator('[role="paragraph"]').nth(1).innerText()).replace(/\s+/g, " ").trim()).toBe("Quick brown fox jumps over");
     expect(await page.getByRole("button", { name: "元に戻す" }).isDisabled()).toBe(true);
+
+    // 合字の語を選んで写すと、開いた字で写る（貼った先で「five」で探せる）
+    await layer.getByText("five", { exact: true }).dblclick();
+    await page.keyboard.press("Control+c");
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("five");
     expect(s.problems).toEqual([]);
     await s.context.close();
   }, 60_000);

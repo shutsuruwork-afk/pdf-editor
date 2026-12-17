@@ -6,19 +6,13 @@
 import { memo } from "react";
 import type { EditableLine, Vector } from "@pdf-editor/core";
 import { PageView } from "./client";
+import { plainText } from "./lines";
 
 /** 語と語の間（空白の字・字のない隙間）と、語（続いた字） */
 interface Piece {
   readonly text: string;
   readonly width: number;
   readonly space: boolean;
-}
-
-/**
- * 合字（ﬁ・ﬂ など。U+FB00〜FB06）は、読む人・探す人の打つ字に開く：「difﬁcult」を「difficult」で見つけられるように
- */
-export function plainText(text: string): string {
-  return text.replace(/[\uFB00-\uFB06]/gu, (c) => c.normalize("NFKC"));
 }
 
 /** 行の要素を、語と語の間に分ける（境目は stops：要素 i は stops[i]〜stops[i+1]） */

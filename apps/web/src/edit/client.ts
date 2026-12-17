@@ -2,7 +2,7 @@
 // ページの写し（PageView）を受け取って、画面に渡す。点から行を探す・選んだ文字列を写すなど、すぐ答えの要るものは、
 // 写しで答える（core の同じ関数。答えは worker と変わらない）。
 import { linePoint, locateLine, nearestStop, neighbourLine, paragraphIndex, textBetween, unpackOutline, type EditableLine, type LineLock, type PageViewData, type PathSegment, type Position, type Vector, type ViewChar } from "@pdf-editor/core";
-import { ordered } from "./lines";
+import { ordered, plainText } from "./lines";
 import { navDrag, navLine, navMove, navParagraph, navPress, navToEdge, type Nav } from "./navigate";
 import { predictTyping, standIn, type Prediction } from "./predict";
 import { canChangePaper, type DocInfo, type FromWorker, type LocalFontInfo, type RecoveryState, type SentView, type SessionCall, type ToWorker } from "./protocol";
@@ -519,7 +519,7 @@ export class SessionClient {
       const line = page.lines[at.line];
       if (!line || line.locked || at.index > line.elements.length) return "";
     }
-    return page.textBetween(...ordered(sel));
+    return plainText(page.textBetween(...ordered(sel)));
   }
 
   /**

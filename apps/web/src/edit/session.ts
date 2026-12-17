@@ -3,7 +3,7 @@
 // ここは操作を編集に結ぶだけ。
 import { DocumentEditor, EditError, checkSignatures, docMdpLevel, isSigned, PLAIN_MARGIN, PageEditor, PdfError, textSpacePath, type EditResult, type EditableLine, type LineLock, type PageText, type PdfDocument, type Position, type ReflowProblem, type SimilarFit, type SimilarFontFile, type SimilarSamples, type SimilarSignature, type Vector, bestFit } from "@pdf-editor/core";
 import { exactColor } from "./color";
-import { lineKey, lineQuad, lineString, ordered, samePosition } from "./lines";
+import { lineKey, lineQuad, lineString, ordered, plainText, samePosition } from "./lines";
 import { navDrag, navLine, navMove, navParagraph, navPress, navToEdge, wordEdge, type Nav } from "./navigate";
 
 // 行の形・選択の小さな関数は lines.ts（画面の流れでも使う）
@@ -531,7 +531,7 @@ export class EditSession {
     if (!this.doc.mayCopy) return "";
     const sel = this.snapshot.selection;
     const page = sel && this.valid(sel) ? this.page(sel.page) : null;
-    return sel && page ? page.textBetween(...ordered(sel)) : "";
+    return sel && page ? plainText(page.textBetween(...ordered(sel))) : "";
   }
 
   /** 文字列を入れる（選択があれば置き換える）。改行は、段落の切れ目 */

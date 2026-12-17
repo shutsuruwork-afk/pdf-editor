@@ -4,6 +4,14 @@ import { linePoint, type EditableLine, type Position, type Vector } from "@pdf-e
 /** 行の文字列（隙間は空白1つ） */
 export const lineString = (line: EditableLine) => line.elements.map((e) => (e.kind === "cell" ? e.text : " ")).join("");
 
+/**
+ * 読む・写すための字：合字（ﬁ・ﬂ など。U+FB00〜FB06）を、読む人・探す人の打つ字に開く（「difﬁcult」を「difficult」で
+ * 見つけられる・貼った先で探せる）。字の層（TextLayer）と、コピーの文字列に使う。文書の字は変えない
+ */
+export function plainText(text: string): string {
+  return text.replace(/[\uFB00-\uFB06]/gu, (c) => c.normalize("NFKC"));
+}
+
 /** 行の形（基準線・両端・文字列）。同じ版の同じ行は、同じ形 */
 export function lineKey(line: EditableLine): string {
   return `${line.baseline}|${line.stops[0]!}|${line.stops[line.stops.length - 1]!}|${lineString(line)}`;
