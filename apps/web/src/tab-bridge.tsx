@@ -50,6 +50,12 @@ class Refusal extends Error {
 }
 const refuse = (code: string, next: string) => new Refusal({ code, next });
 
+/**
+ * 答えの中身（空でも）を読み終える：読まずに捨てた答えは、ブラウザが読み込みの途中で止めたものとして扱うことがある
+ * （手の空いたときに片付けられると、止めた通信に見える）
+ */
+const settle = (r: Response) => r.arrayBuffer().then(() => {}, () => {});
+
 const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
 async function until<T>(get: () => T | null | undefined, ms: number): Promise<T | null> {
   for (const end = performance.now() + ms; ; await wait(50)) {
@@ -70,6 +76,7 @@ class BridgeFile {
 
   private async request(init: RequestInit): Promise<Response> {
     const r = await fetch(`/_bridge/file/${this.id}`, { ...init, cache: "no-store", headers: { ...init.headers, "X-Bridge-Session": this.session() } });
+    if (init.method === "PUT") await settle(r);
     if (r.status === 403) throw new Error("AI とのつなぎが切れたため、元のファイルに書けません。別名で保存してください。");
     if (r.status === 412) throw new Error("別のアプリでファイルが変わりました。上書きせず、別名で保存してください。");
     if (!r.ok) throw new Error(`ファイルを読み書きできませんでした（${r.status}）。`);
@@ -110,9 +117,12 @@ class Link {
     this.events.onerror = () => { this.events.close(); onEnd(); };
   }
 
+  /** 切る：橋渡しに流れを閉じてもらってから閉じる（こちらから流れを切ると、読み込みの途中で止めたことになる） */
   close(): void {
-    this.events.close();
-    if (this.session) void fetch("/_bridge/close", { method: "POST", headers: { "X-Bridge-Session": this.session } }).catch(() => {});
+    if (!this.session) return this.events.close();
+    void fetch("/_bridge/close", { method: "POST", headers: { "X-Bridge-Session": this.session } })
+      .then(settle, () => {})
+      .finally(() => this.events.close());
   }
 
   private async answer(m: Request): Promise<void> {
@@ -122,7 +132,8 @@ class Link {
     } catch (e) {
       body = { id: m.id, issue: e instanceof Refusal ? e.issue : { code: "local", next: e instanceof Error ? e.message : String(e) } };
     }
-    await fetch("/_bridge/answer", { method: "POST", headers: { "X-Bridge-Session": this.session, "Content-Type": "application/json" }, body: JSON.stringify(body) }).catch(() => {});
+    await fetch("/_bridge/answer", { method: "POST", headers: { "X-Bridge-Session": this.session, "Content-Type": "application/json" }, body: JSON.stringify(body) })
+      .then(settle, () => {});
   }
 
   private summary(d: BridgeDocument | null) {
