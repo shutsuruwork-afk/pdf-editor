@@ -2,7 +2,7 @@
 // 文書を持つ流れ（Web Worker）。文書の読み込み・字と行の解析・編集・書き出しを、すべてここで行う：どれも、大きな
 // 文書・字や図形の多いページでは 0.1〜0.5 秒かかり、画面の流れで行うと、そのあいだ画面が固まる（入力にも応えない）。
 // 編集の状態（EditSession）も、ここに置く。画面の流れ（client.ts）は、操作を送り、編集の状態とページの写しを受け取る。
-import { DocumentEditor, OutlineTable, PdfDocument, PdfError, caretPalette, loadPredefined, pageView, predefinedResources, sameViewLine, type CaretPalette, type EditableLine, type PageViewData, type SimilarFit, type SimilarFontFile, type SimilarSamples } from "@pdf-editor/core";
+import { DocumentEditor, OutlineTable, PdfDocument, PdfError, caretPalette, loadPredefined, pageView, paragraphIndex, predefinedResources, sameViewLine, type CaretPalette, type EditableLine, type PageViewData, type SimilarFit, type SimilarFontFile, type SimilarSamples } from "@pdf-editor/core";
 import { setOnMeasure, timed, timedAsync } from "../perf";
 import { lineKey, samePosition } from "./lines";
 import type { DocInfo, FromWorker, LocalFontInfo, SentView, ToWorker } from "./protocol";
@@ -100,6 +100,9 @@ function viewOf(index: number): PageViewData | null {
   const only = fresh ? page.lines.flatMap((l, i) => (fresh.has(lineKey(l)) ? [i] : [])) : [];
   const caret = selection?.page === index && samePosition(selection.anchor, selection.focus) ? selection.focus.line : -1;
   if (caret >= 0 && !only.includes(caret)) only.push(caret);
+  // 同じ段落の次の行：打った語が折り返すとき、画面がその行へ移して映す（predict.ts の wrapToNext）
+  const para = caret >= 0 ? paragraphIndex(page.paragraphs, caret) : -1;
+  if (para >= 0 && paragraphIndex(page.paragraphs, caret + 1) === para && !only.includes(caret + 1)) only.push(caret + 1);
   const known = sent.get(index);
   // 同じ編集器の写しに、要る行の字が入っていれば、送り直さない
   if (known && known.editor === page && only.every((l) => known.lines.has(l))) return known.view;
