@@ -319,7 +319,9 @@ describe("editing text in place in a real browser", () => {
     const saved = await download(page);
     expect(saved.name).toBe("sample.pdf");
     expect(await linesOf(saved.data)).toEqual([["Hello World!", "Second line", "ghost"], ["Turned"], ["日本"]]);
-    await page.getByText("保存していない変更があります").waitFor({ state: "detached" });
+    // ダウンロードを頼んだだけでは、届いたか分からない：未保存の印は消さず、完了を確かめられないと知らせる
+    await page.getByText("ダウンロードを要求しました").waitFor();
+    expect(await page.getByText("保存していない変更があります").count()).toBe(1);
     const again = await openEditor({}, saved.data);
     expect(await picture(again.page, 1)).toBe(edited);
     expect(again.problems).toEqual([]);
