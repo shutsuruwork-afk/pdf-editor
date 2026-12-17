@@ -284,6 +284,16 @@ export function caretRoom(page: ParagraphPage, pos: Position, encoders: FontEnco
   }
   // 2 のべきの間を詰める
   for (let step = fit / 2; step >= 1 && fit < ROOM_PROBES; step /= 2) if (fits(fit + step)) fit += step;
+  /** k 字を足す編集は、足す行が収まらない・伸びた行がほかのものに重なるなどで断られるか（編集と同じ計画） */
+  const refused = (k: number) => lacksRoom(widestPlan((widen) => planParagraphEdit(page, pos, pos, probe.repeat(k), encoders, 0, widen ? { widen: true } : {})).plan);
+  // 行が伸びるだけでも、伸びた所がほかの字・図形・記入欄などの注釈に重なる・ページの外へ出るなら断られる：断られない
+  // 所までに縮める（#35：記入欄の隣の見出しを伸ばす字を、先に映してから消さない）。試し組みは重なりを見ないので、
+  // 幅の端を編集と同じ計画で1度だけ確かめ、断られるときだけ詰める
+  if (fit >= 1 && refused(fit)) {
+    let ok = 0;
+    for (let step = 2 ** Math.floor(Math.log2(fit)); step >= 1; step /= 2) if (ok + step < fit && !refused(ok + step)) ok += step;
+    return { limit: ok * advance, anchor: ok === 0 ? "start" : (anchor ?? "start"), full: true };
+  }
   /** 幅を1字越えた編集は、足す行が収まらずに断られるか */
   const over = fit < ROOM_PROBES ? widestPlan((widen) => planParagraphEdit(page, pos, pos, probe.repeat(fit + 1), encoders, 0, widen ? { widen: true } : {})) : null;
   const full = !!over && lacksRoom(over.plan);
