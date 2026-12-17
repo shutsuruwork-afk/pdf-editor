@@ -167,6 +167,36 @@ describe("page views", () => {
     }
   });
 
+  it("tells when a character past the room only moves the line's last words to the head of the next line, as the edit itself does", () => {
+    // 始まりぞろえの段落。いちばん長い行に1字越えて足すと、終わりの語が次の行（短い）の頭へ移るだけ：wrap は段落の行の
+    // 終わりの限りで、移った後の次の行はその内。次の行も送る（さらに次の行が変わる）所・後ろに行のない所では、wrap はない
+    const c = "BT /F2 10 Tf 100 600 Td (aaa bbb ccc ddd eee) Tj 0 -12 Td (fff ggg) Tj 0 -12 Td (hhh iii jjj kkk) Tj 0 -12 Td (lll) Tj ET";
+    const res = "<< /Font << /F2 11 0 R >> >>";
+    const adv = (556 / 1000) * 10;
+    const seen: string[] = [];
+    const lines = open(c, { 11: HELVETICA }, res).page(0).lines.length;
+    for (let l = 0; l < lines; l++) {
+      for (const where of ["start", "end"] as const) {
+        const e = open(c, { 11: HELVETICA }, res);
+        const p = e.page(0);
+        const at = { line: l, index: where === "start" ? 0 : p.lines[l]!.elements.length };
+        const room = caretRoom(p, at, e.encoders, "a", adv)!;
+        const fit = Math.floor(room.limit / adv + 1e-9);
+        const label = `line ${l} at the ${where}: room ${JSON.stringify(room)}`;
+        const before = p.lines.map(lineText);
+        e.page(0).edit(at, at, "a".repeat(fit + 1));
+        const after = e.page(0).lines;
+        const moved = !!after[l + 1] && before[l + 1] !== undefined && after.length === before.length && after.every((x, j) => j === l || j === l + 1 || lineText(x) === before[j]) && lineText(after[l + 1]!).trimEnd().endsWith(before[l + 1]!.trim()) && lineText(after[l + 1]!) !== before[l + 1];
+        expect(room.wrap !== undefined, label).toBe(moved);
+        if (room.wrap === undefined) continue;
+        seen.push(`${l} ${where}`);
+        const next = after[l + 1]!;
+        expect(next.stops[next.elements.length]!, label).toBeLessThanOrEqual(room.wrap + 1e-6);
+      }
+    }
+    expect(seen).toEqual(["0 start", "0 end"]);
+  });
+
   it("tells when a character past the room would be refused, as the edit itself decides", () => {
     // 幅を1字越えると行が増える段落：下が空いていれば足せる。ページの下の端（1行だけの段落は、ページの反対側の
     // 余白までが幅）なら、編集は断られる
