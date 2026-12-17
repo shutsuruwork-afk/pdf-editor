@@ -19,7 +19,7 @@ import { deflate } from "../filters";
 import { isFallbackFont } from "../font/font";
 import { forbidsEditing, forbiddingFont, type ForbiddingFont } from "../font/license";
 import { parseSfnt } from "../font/sfnt";
-import { SimilarFont, similarScript, type SimilarScript, type SimilarSignature } from "../font/similar";
+import { SimilarFont, similarFontFrom, similarScript, type SimilarFit, type SimilarScript, type SimilarSignature } from "../font/similar";
 import { PdfDict, PdfName, PdfRef, PdfStream, type PdfObject } from "../objects";
 import { pageAnnotations, reshapedAnnotation, shiftedAnnotation, type PlacedAnnotation } from "./annotations";
 import { TextExtractor, inherited, type Box, type PageText, type TextChar, type TextExecution, type TextRun } from "../text/extract";
@@ -27,7 +27,7 @@ import { formatName } from "../writer";
 import { BLACK, sameColor, type Color } from "../text/color";
 import { layoutText, relineText, type TextLayout, type TextLine, type Vector } from "../text/layout";
 import { FontEncoders } from "./encode";
-import { GlyphSources, familyOf } from "./sources";
+import { GlyphSources, familyOf, type SimilarJob } from "./sources";
 import { extendFont, type FontAddition } from "./supplement";
 import type { PdfFont } from "../font/font";
 import { measuredLines } from "./measured";
@@ -752,13 +752,8 @@ export class DocumentEditor {
    * 部分の番号（要る字の部分は wantedSimilar の "<id>#<番号>" で頼むので、addSimilarPart で渡す）。読めなければ false
    */
   addSimilarFont(id: string, name: string, data: Uint8Array, parts: readonly number[] = []): boolean {
-    let font: SimilarFont;
-    try {
-      font = new SimilarFont(id, name, parseSfnt(data), parts);
-    } catch (e) {
-      if (e instanceof PdfError) return false;
-      throw e;
-    }
+    const font = similarFontFrom(id, name, data, parts);
+    if (!font) return false;
     this.similarFonts.push(font);
     this.sources.addSimilarFont(font);
     return true;
@@ -813,8 +808,29 @@ export class DocumentEditor {
    * （文書も、合わせ方も変えない）
    */
   similarWantedAt(index: number, line: number): readonly string[] {
+    const at = this.similarScriptAt(index, line);
+    return at ? this.sources.similarWanted(at.ref, at.ch) : [];
+  }
+
+  /**
+   * 先回り（似た書体）：ページ index の行 line の書体に似た書体で字を補うときの、合わせ方を求める頼み（手本と、候補の
+   * 書体の id。まだ渡していない候補も）。まだ合わせていないときだけ。別の流れで fitSimilar（font/similar.ts）を求め、
+   * 候補をすべて渡してから rememberSimilarFit で渡すと、書体にない字の1字目で、候補を合わせる（100〜200ms）のを待たせない
+   */
+  similarJobAt(index: number, line: number): SimilarJob | null {
+    const at = this.similarScriptAt(index, line);
+    return at ? this.sources.similarJob(at.ref, at.ch) : null;
+  }
+
+  /** similarJobAt の頼みに、別の流れで求めた合わせ方 fit を渡す（その間に候補が変わった・もう合わせてあれば、使わない） */
+  rememberSimilarFit(job: SimilarJob, fit: SimilarFit | null): boolean {
+    return this.sources.rememberSimilar(job, fit);
+  }
+
+  /** 行の字の書き方（欧文・かな・漢字）のうち多いものの字と、その書体（似た書体で補えない行・書体なら null） */
+  private similarScriptAt(index: number, line: number): { ref: PdfRef; ch: string } | null {
     const row = this.editors.get(index)?.lines[line];
-    if (!row || row.locked) return [];
+    if (!row || row.locked) return null;
     const page = this.editors.get(index)!;
     const counts = new Map<SimilarScript, { n: number; ch: string; font: PdfFont }>();
     for (const c of row.line.chars) {
@@ -827,8 +843,8 @@ export class DocumentEditor {
     }
     const top = [...counts.values()].sort((a, b) => b.n - a.n)[0];
     const ref = top ? this.extractor.fonts.refOf(top.font) : null;
-    if (!top || !ref || forbidsEditing(top.font.permission)) return [];
-    return this.sources.similarWanted(ref, top.ch);
+    if (!top || !ref || forbidsEditing(top.font.permission)) return null;
+    return { ref, ch: top.ch };
   }
 
   /** 文書の中で、このフォントで描かれているコード（すべてのページ・フォーム・注釈の外観） */

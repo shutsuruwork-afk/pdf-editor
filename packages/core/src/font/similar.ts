@@ -10,9 +10,10 @@
 // 選んだ書体と合わせ方で、ない字を作る（similarGlyph）。形の違いは、知らせ方を決めるのに使う。
 // コーパスで、ある字を隠して作ると（1つ抜き）、本物との違いは中央値 7/1000 em（docs/fonts.md・docs/decisions.md）。
 
+import { PdfError } from "../errors";
 import { FontFormatError } from "./binary";
 import { trueTypeGlyphOutline, type GlyphOutline } from "./outline";
-import type { Sfnt } from "./sfnt";
+import { parseSfnt, type Sfnt } from "./sfnt";
 import { variationAxes, type VariationAxis } from "./variation";
 
 type Pt = [number, number];
@@ -322,12 +323,54 @@ export function rankSimilar(samples: SimilarSamples, signatures: readonly Simila
 
 /** 書体を手本に合わせ、形の違いの平均が最も小さいものを選ぶ。どれも合わせられなければ null */
 export function matchSimilar(samples: SimilarSamples, fonts: readonly SimilarFont[]): SimilarMatch | null {
-  let best: SimilarMatch | null = null;
-  for (const font of fonts) {
-    const m = fit(samples, font);
-    if (m && (!best || m.difference < best.difference)) best = m;
-  }
+  return bestFit(fonts.map((font) => fit(samples, font)));
+}
+
+/** 候補ごとの合わせ方（候補の順）から、形の違いの平均が最も小さいもの（同じなら前のもの）。どれもなければ null */
+export function bestFit<T extends { readonly difference: number }>(fits: readonly (T | null)[]): T | null {
+  let best: T | null = null;
+  for (const m of fits) if (m && (!best || m.difference < best.difference)) best = m;
   return best;
+}
+
+/** 同梱の書体のファイル data から似た書体を作る（DocumentEditor.addSimilarFont と同じ）。読めなければ null */
+export function similarFontFrom(id: string, name: string, data: Uint8Array, parts: readonly number[] = []): SimilarFont | null {
+  try {
+    return new SimilarFont(id, name, parseSfnt(data), parts);
+  } catch (e) {
+    if (e instanceof PdfError) return null;
+    throw e;
+  }
+}
+
+/** 同梱の書体のファイル（DocumentEditor.addSimilarFont に渡すものと同じ：目録の id・知らせに出す名前・土台・部分の番号） */
+export interface SimilarFontFile {
+  readonly id: string;
+  readonly name: string;
+  readonly data: Uint8Array;
+  readonly parts: readonly number[];
+}
+
+/** 合わせ方を、書体の代わりにその id で表したもの（別の流れで求めて渡す：structured clone できる） */
+export type SimilarFit = Omit<SimilarMatch, "font"> & { readonly id: string };
+
+/**
+ * 書体のファイルから、手本に最もよく合う書体と合わせ方を求める（matchSimilar を、書体を持たない別の流れで行う：画面の
+ * worker が、書体にない字を打つ前に求めておく。候補ごとに求めて bestFit で選んでも、同じ結果）。書体はどれも、編集器に
+ * 渡したときと同じファイル・部分の番号で作る。読めない書体があれば undefined（編集器では、その書体は候補に揃わないので、
+ * 求めない）
+ */
+export function fitSimilar(samples: SimilarSamples, fonts: readonly SimilarFontFile[]): SimilarFit | null | undefined {
+  const built: SimilarFont[] = [];
+  for (const f of fonts) {
+    const font = similarFontFrom(f.id, f.name, f.data, f.parts);
+    if (!font) return undefined;
+    built.push(font);
+  }
+  const match = matchSimilar(samples, built);
+  if (!match) return null;
+  const { font, ...rest } = match;
+  return { ...rest, id: font.id };
 }
 
 /** 合わせ方で作った字 ch の字形（書体の単位。送り幅も合わせたもの）。書体にその字がなければ null */

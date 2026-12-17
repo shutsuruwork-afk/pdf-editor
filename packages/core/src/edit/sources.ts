@@ -33,7 +33,16 @@ import { cffGlyphOutline, outlineDistance, trueTypeGlyphOutline, type GlyphOutli
 import { cffPresence, glyfPresence, type1Presence } from "../font/presence";
 import type { Type1Program } from "../font/type1";
 import { type1GlyphOutline } from "../font/type1-charstring";
-import { SIMILAR_CANDIDATES, isIdeograph, isKanaSample, isKanjiSample, isSampleCharacter, matchSimilar, similarScript, rankSimilar, similarGlyph, similarSamples, similarSignature, type SimilarFont, type SimilarMatch, type SimilarSamples, type SimilarScript, type SimilarSignature } from "../font/similar";
+import { SIMILAR_CANDIDATES, isIdeograph, isKanaSample, isKanjiSample, isSampleCharacter, matchSimilar, similarScript, rankSimilar, similarGlyph, similarSamples, similarSignature, type SimilarFit, type SimilarFont, type SimilarMatch, type SimilarSamples, type SimilarScript, type SimilarSignature } from "../font/similar";
+
+/** 似た書体の合わせ方を、別の流れで求める頼み（GlyphSources.similarJob）：手本と、候補の書体の id（順は目録で絞った順） */
+export interface SimilarJob {
+  readonly fontRef: PdfRef;
+  readonly script: SimilarScript;
+  readonly key: string;
+  readonly samples: SimilarSamples;
+  readonly ids: readonly string[];
+}
 import { parseSfnt, sfntFontCount, sfntNames, type Sfnt } from "../font/sfnt";
 import { trueTypeOutline } from "../font/truetype-write";
 import { runType2 } from "../font/type2";
@@ -402,13 +411,51 @@ export class GlyphSources {
     return match && part !== null ? `${match.font.id}#${part}` : null;
   }
 
+  /**
+   * フォント fontRef の字 ch の書き方で、似た書体の合わせ方を求める頼み（手本と、目録で絞った候補の id。まだ加えて
+   * いない候補も）。まだ合わせていなければ。別の流れで font/similar.ts の fitSimilar を求め、候補がすべて加わって
+   * から rememberSimilar で渡す
+   */
+  similarJob(fontRef: PdfRef, ch: string): SimilarJob | null {
+    const script = similarScript(ch);
+    const known = this.remembered(fontRef, script);
+    if (!known.samples) return null;
+    const ids = rankSimilar(known.samples, this.similarIndex, SIMILAR_CANDIDATES);
+    const key = ids.join("\n");
+    return ids.length === 0 || known.key === key ? null : { fontRef, script, key, samples: known.samples, ids };
+  }
+
+  /**
+   * similarJob の頼みに、別の流れで求めた合わせ方を覚える（matchSimilar の代わり）。候補がまだすべて加わっていない・
+   * その間に候補が変わった・もう合わせてあれば、覚えずに false
+   */
+  rememberSimilar(job: SimilarJob, fit: SimilarFit | null): boolean {
+    const known = this.remembered(job.fontRef, job.script);
+    const ids = this.candidates(known.samples);
+    if (!ids || known.key === job.key || ids.join("\n") !== job.key) return false;
+    if (fit) {
+      const { id, ...rest } = fit;
+      const font = this.similarFonts.get(id);
+      if (!font || !ids.includes(id)) return false;
+      known.match = { ...rest, font };
+    } else known.match = null;
+    known.key = job.key;
+    return true;
+  }
+
+  /** 手本 samples に似た書体の候補（目録で絞った id）。手本がない・候補がない・まだ加えていない候補があれば null */
+  private candidates(samples: SimilarSamples | null): string[] | null {
+    if (!samples) return null;
+    const ids = rankSimilar(samples, this.similarIndex, SIMILAR_CANDIDATES);
+    return ids.length === 0 || ids.some((id) => !this.similarFonts.has(id)) ? null : ids;
+  }
+
   /** フォント fontRef に、書き方 script の字で最もよく合う似た書体と合わせ方（候補がそろっていなければ null） */
   private similarMatch(fontRef: PdfRef, script: SimilarScript): SimilarMatch | null {
     const known = this.remembered(fontRef, script);
     const samples = known.samples;
-    if (!samples) return null;
-    const ids = rankSimilar(samples, this.similarIndex, SIMILAR_CANDIDATES);
-    if (ids.length === 0 || ids.some((id) => !this.similarFonts.has(id))) return null;
+    const ids = this.candidates(samples);
+    if (!samples || !ids) return null;
     const key = ids.join("\n");
     if (known.key !== key) {
       known.match = matchSimilar(samples, ids.map((id) => this.similarFonts.get(id)!));

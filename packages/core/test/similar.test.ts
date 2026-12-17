@@ -1,6 +1,6 @@
 // 似た書体で字を補う（src/font/similar.ts と、編集での使い方）。
 import { describe, expect, it } from "vitest";
-import { SimilarFont, decodeFontName, glyphDifference, similarRaster, isIdeograph, isTeXFontName, japaneseStyle, matchSimilar, similarScript, outlineDistance, parseSfnt, rankSimilar, similarGlyph, similarPart, similarSamples, similarSignature, subsetTrueType, textSpacePath, trueTypeGlyphOutline, type GlyphOutline } from "../src";
+import { SimilarFont, bestFit, decodeFontName, fitSimilar, glyphDifference, similarRaster, isIdeograph, isTeXFontName, japaneseStyle, matchSimilar, similarScript, outlineDistance, parseSfnt, rankSimilar, similarGlyph, similarPart, similarSamples, similarSignature, subsetTrueType, textSpacePath, trueTypeGlyphOutline, type GlyphOutline } from "../src";
 import { lineOf, lines, open } from "./helpers/edit";
 import { empty, font, simple, type P } from "./helpers/truetype";
 import { rng } from "./helpers/random";
@@ -269,6 +269,44 @@ describe("typing a character the typeface lacks, with similar typefaces allowed"
     // 編集器を作っていないページ・ない行は、何も頼まない
     expect(e.similarWantedAt(3, 0)).toEqual([]);
     expect(e.similarWantedAt(0, 99)).toEqual([]);
+  });
+
+  it("takes the fit made in another flow ahead of time, and writes the same glyph as fitting on the first character", () => {
+    const run = (e: ReturnType<typeof open>) => e.page(0).replace(lineOf(e.page(0), "ABCDEFGH"), { from: 8, to: 8, text: "Z" }, { similar: true });
+    const index = [similarSignature(new SimilarFont("similar.ttf", "Similar", parseSfnt(similar)))];
+    // 1字目で合わせたとき
+    const inline = open(content, objects, resources);
+    inline.setSimilarIndex(index);
+    inline.addSimilarFont("similar.ttf", "Similar", similar);
+    const expected = run(inline);
+    // 先に頼みを取り、書体のファイルだけから合わせ（別の流れ：編集器を持たない）、覚えさせる
+    const e = open(content, objects, resources);
+    e.setSimilarIndex(index);
+    const line = lineOf(e.page(0), "ABCDEFGH");
+    // 頼みは、候補を渡す前から出る（読みながら、届いた候補から合わせる）。候補がそろうまでは覚えない
+    const job = e.similarJobAt(0, line)!;
+    expect(job.ids).toEqual(["similar.ttf"]);
+    const file = { id: "similar.ttf", name: "Similar", data: similar, parts: [] };
+    const fit = fitSimilar(structuredClone(job.samples), [file]);
+    expect(fit?.id).toBe("similar.ttf");
+    expect(e.rememberSimilarFit(job, fit!)).toBe(false);
+    e.addSimilarFont("similar.ttf", "Similar", similar);
+    // 候補ごとに合わせて選んでも、まとめて合わせたのと同じ
+    expect(bestFit([null, fitSimilar(job.samples, [file])!, fitSimilar(job.samples, [file])!])).toEqual(fit);
+    expect(e.rememberSimilarFit(job, fit!)).toBe(true);
+    // 覚えたら、もう頼まない。同じ頼みを2度渡しても、使わない
+    expect(e.similarJobAt(0, line)).toBeNull();
+    expect(e.rememberSimilarFit(job, fit!)).toBe(false);
+    expect(e.canUndo).toBe(false);
+    const r = run(e);
+    expect(r).toMatchObject({ changed: true, supplied: ["Z"], similar: [{ char: "Z", typeface: "Similar" }] });
+    expect(r.similar![0]!.difference).toBe(expected.similar![0]!.difference);
+    const z = (x: ReturnType<typeof open>) => x.page(0).text.chars.find((c) => c.text === "Z")!;
+    expect(z(e).glyph.width).toBe(z(inline).glyph.width);
+    expect(textSpacePath(z(e).font, z(e).glyph)).toEqual(textSpacePath(z(inline).font, z(inline).glyph));
+    // 1字目で合わせた後に届いた先回りは、使わない。読めない書体のファイルなら、合わせない
+    expect(inline.rememberSimilarFit(job, fit!)).toBe(false);
+    expect(fitSimilar(job.samples, [{ id: "similar.ttf", name: "Similar", data: Uint8Array.of(1, 2, 3), parts: [] }])).toBeUndefined();
   });
 
   it("does not take a glyph from a typeface that is not a TrueType font", () => {
