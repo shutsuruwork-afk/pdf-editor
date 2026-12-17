@@ -70,6 +70,10 @@ export type ToWorker =
   | { readonly type: "originalHash"; readonly id: number }
   /** ページの文（EditSession.pageText）。先に送った操作を行ってから読む */
   | { readonly type: "pageText"; readonly id: number; readonly index: number }
+  /** つないだ AI の直接編集の1回の依頼（順に直し、1回で取り消せる。答えは AiEdited） */
+  | { readonly type: "aiEdit"; readonly id: number; readonly edits: readonly AiEdit[] }
+  /** AI の直しの取り消し（版 revision のあとに何も直していないときだけ。答えは boolean） */
+  | { readonly type: "aiUndo"; readonly id: number; readonly revision: number }
   /** ページの写しを頼む（full：前の写しとの違いでなく、すべての行を） */
   | { readonly type: "page"; readonly index: number; readonly full?: boolean }
   | { readonly type: "mathCopy"; readonly id: number; readonly revision: number; readonly page: number; readonly range: import("@pdf-editor/core").MathSelection }
@@ -124,3 +128,21 @@ export interface LocalFontInfo {
 }
 
 export type RecoveryState = "waiting" | "ready" | "unavailable";
+
+/** AI の直しの1か所：ページ（0 から）の文の find の occurrence 番目（1 から。なければ、ちょうど1つのとき）を replace に */
+export interface AiEdit {
+  readonly page: number;
+  readonly find: string;
+  readonly replace: string;
+  readonly occurrence?: number;
+}
+
+/**
+ * AI の依頼の結果。applied 個を直した（1回で取り消せる）。refused は、直せずに止まった所（index 番目の直し）と理由：
+ * 見つからない・いくつもある（count）・字の途中・直す側が断った（reason は人に見せた知らせ）・この文書は直させない
+ */
+export interface AiEdited {
+  readonly applied: number;
+  readonly revision: number;
+  readonly refused?: { readonly index: number; readonly code: string; readonly count?: number; readonly reason?: string };
+}

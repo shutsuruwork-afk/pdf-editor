@@ -9,7 +9,26 @@ export const lineString = (line: EditableLine) => line.elements.map((e) => (e.ki
  * 見つけられる・貼った先で探せる）。字の層（TextLayer）と、コピーの文字列に使う。文書の字は変えない
  */
 export function plainText(text: string): string {
-  return text.replace(/[\uFB00-\uFB06]/gu, (c) => c.normalize("NFKC"));
+  return text.replace(LIGATURE, (c) => c.normalize("NFKC"));
+}
+const LIGATURE = /[\uFB00-\uFB06]/gu;
+
+/**
+ * plainText で開いた文字列と、その各位置（と終わり）の元の文字列での位置。開いた合字の2字目からは -1（そこで切れない）。
+ * 開いた文字列で探した所を、文書の字の位置に戻すのに使う
+ */
+export function plainMap(text: string): { text: string; at: number[] } {
+  let out = "";
+  const at: number[] = [];
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]!;
+    const code = c.charCodeAt(0);
+    const p = code >= 0xfb00 && code <= 0xfb06 ? c.normalize("NFKC") : c;
+    for (let j = 0; j < p.length; j++) at.push(j === 0 ? i : -1);
+    out += p;
+  }
+  at.push(text.length);
+  return { text: out, at };
 }
 
 /** 行の形（基準線・両端・文字列）。同じ版の同じ行は、同じ形 */

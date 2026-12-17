@@ -7,7 +7,7 @@ import { setOnMeasure, timed, timedAsync } from "../perf";
 import { saveFingerprint } from "../save-fingerprint";
 import { deviceRecoveryKey, openRecovery, recoveryFingerprint, recoveryLimit, recoverySlot, sealRecovery, type RecoverySecret, type RecoverySlot } from "./recovery-slot";
 import { lineKey, samePosition } from "./lines";
-import type { DocInfo, FromWorker, LocalFontInfo, RecoveryState, SentView, ToWorker } from "./protocol";
+import type { AiEdit, AiEdited, DocInfo, FromWorker, LocalFontInfo, RecoveryState, SentView, ToWorker } from "./protocol";
 import type { FitAnswer, FitRequest } from "./similar-worker";
 import { EditSession } from "./session";
 import { copyMath } from "@pdf-editor/core";
@@ -408,7 +408,7 @@ function runCalls(): void {
     return;
   }
   const s = session;
-  while (calls.length > 0 && !s.busy) {
+  while (calls.length > 0 && !s.busy && !aiEditing) {
     const m = calls.shift()!;
     seq = m.seq;
     published = false;
@@ -416,13 +416,56 @@ function runCalls(): void {
     if (s.busy) return void waitFor(s);
     if (!published) post({ type: "ack", seq });
   }
-  for (const run of afterCalls.splice(0)) run();
+  if (!aiEditing && calls.length === 0) for (const run of afterCalls.splice(0)) run();
+}
+
+/**
+ * つないだ AI の1回の依頼を、順に直す（EditSession.aiReplace：人が選んで打ち替えたのと同じ入口）。字形の取り寄せを
+ * 待つあいだに届いた人の操作は、依頼を終えてから行う（1回の依頼の直しを、1つの取り消しの単位にまとめるため）
+ */
+let aiEditing = false;
+async function aiEdit(id: number, edits: readonly AiEdit[]): Promise<void> {
+  const s = session;
+  if (!s) return fail(id, new Error("編集の準備ができていません。"));
+  const blocked = s.aiBlocked();
+  if (blocked) return reply(id, { applied: 0, revision: s.getSnapshot().revision, refused: { index: 0, code: blocked } } satisfies AiEdited);
+  aiEditing = true;
+  let applied = 0;
+  let refused: AiEdited["refused"];
+  try {
+    for (const [index, e] of edits.entries()) {
+      const before = s.getSnapshot();
+      const r = s.aiReplace(e.page, e.find, e.replace, e.occurrence);
+      if (r.status === "same") continue;
+      if (r.status !== "sent") {
+        refused = { index, code: r.status, ...("count" in r && { count: r.count }) };
+        break;
+      }
+      while (s.busy) await s.busy;
+      if (session !== s) return;
+      const after = s.getSnapshot();
+      if (after.revision === before.revision) {
+        // 断った（知らせが変わった）か、文書に書けない直し（行の終わりの空白だけ…）
+        refused = after.notice && after.notice !== before.notice ? { index, code: "refused", reason: after.notice.text } : { index, code: "unwritable" };
+        break;
+      }
+      if (applied > 0) s.aiJoin();
+      applied++;
+    }
+    s.aiFinish();
+    reply(id, { applied, revision: s.getSnapshot().revision, ...(refused && { refused }) } satisfies AiEdited);
+  } catch (e) {
+    fail(id, e);
+  } finally {
+    aiEditing = false;
+    runCalls();
+  }
 }
 
 /** 溜めた操作を行い終えてから答える頼み（先に送った編集の後の文書を読む） */
 const afterCalls: (() => void)[] = [];
 function whenSettled(run: () => void): void {
-  if (session && (calls.length > 0 || session.busy)) afterCalls.push(run);
+  if (session && (calls.length > 0 || session.busy || aiEditing)) afterCalls.push(run);
   else run();
 }
 
@@ -562,6 +605,14 @@ scope.onmessage = (event: MessageEvent<ToWorker>) => {
         originalHash = undefined;
         fail(m.id, error);
       });
+      return;
+    }
+    case "aiEdit": {
+      whenSettled(() => void aiEdit(m.id, m.edits));
+      return;
+    }
+    case "aiUndo": {
+      whenSettled(() => (session ? reply(m.id, session.aiUndo(m.revision)) : fail(m.id, new Error("編集の準備ができていません。"))));
       return;
     }
     case "pageText": {

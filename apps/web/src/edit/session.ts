@@ -1,9 +1,9 @@
 // 編集の状態：どの行のどこにキャレット（選択）があるか、取り消しの履歴、利用者への知らせ。
 // 文字の書き換えそのもの（どの命令をどう書き直すか・段落をどう組み直すか）は core の DocumentEditor が行う。
 // ここは操作を編集に結ぶだけ。
-import { DocumentEditor, EditError, checkSignatures, docMdpLevel, isSigned, PLAIN_MARGIN, PageEditor, PdfError, textSpacePath, type EditResult, type EditableLine, type LineLock, type PageText, type PdfDocument, type Position, type ReflowProblem, type SimilarFit, type SimilarFontFile, type SimilarSamples, type SimilarSignature, type Vector, bestFit } from "@pdf-editor/core";
+import { DocumentEditor, EditError, checkSignatures, docMdpLevel, isSigned, PLAIN_MARGIN, PageEditor, PdfError, textSpacePath, type EditResult, type EditableLine, type LineLock, type PageText, type PdfDocument, type Position, type ReflowProblem, offsetOf, positionAt, type SimilarFit, type SimilarFontFile, type SimilarSamples, type SimilarSignature, type Vector, bestFit } from "@pdf-editor/core";
 import { exactColor } from "./color";
-import { lineKey, lineQuad, lineString, ordered, plainText, samePosition } from "./lines";
+import { lineKey, lineQuad, lineString, ordered, plainMap, plainText, samePosition } from "./lines";
 import { navDrag, navLine, navMove, navParagraph, navPress, navToEdge, wordEdge, type Nav } from "./navigate";
 
 // 行の形・選択の小さな関数は lines.ts（画面の流れでも使う）
@@ -544,10 +544,72 @@ export class EditSession {
     return page ? plainText(page.fullText().text) : "page";
   }
 
+  /**
+   * つないだ AI に直接編集させてよい文書か（apps/web/src/tab-bridge.tsx）。人の確かめの窓（署名）は、AI の頼みでは
+   * 出さずに断る。字の書き出しを禁じた文書は、字を探して直すことも断る（読めない字を、探して当てられないように）
+   */
+  aiBlocked(): "copy" | "restricted" | "signature" | null {
+    const s = this.snapshot.signature;
+    if (!this.doc.mayModify || s?.locked) return "restricted";
+    if (s && !s.accepted) return "signature";
+    return this.doc.mayCopy ? null : "copy";
+  }
+
+  /**
+   * つないだ AI の直接編集の1か所：ページの文（pageText と同じ読み方。合字は開いた字で探す）の find の occurrence 番目
+   * （1 から。なければ、ちょうど1つあるときだけ）を replace に置き換える。人が選んで打ち替えたのと同じ入口（apply）を
+   * 通る：断る判定も、字形の取り寄せも同じ。文書に書いたかは、呼んだ側が版で見る（取り寄せのあいだは busy）
+   */
+  aiReplace(index: number, find: string, replace: string, occurrence?: number): { status: "sent" | "same" | "page" | "missing" | "boundary" } | { status: "ambiguous"; count: number } {
+    const page = this.page(index);
+    if (!page) return { status: "page" };
+    const { text, starts } = page.fullText();
+    const plain = plainMap(text);
+    const found: number[] = [];
+    for (let at = plain.text.indexOf(find); at >= 0 && find !== ""; at = plain.text.indexOf(find, at + 1)) found.push(at);
+    if (found.length === 0) return { status: "missing" };
+    if (occurrence === undefined && found.length > 1) return { status: "ambiguous", count: found.length };
+    const start = found[(occurrence ?? 1) - 1];
+    if (start === undefined) return { status: "missing" };
+    const [a, b] = [plain.at[start]!, plain.at[start + find.length]!];
+    const from = positionAt(page, starts, a), to = positionAt(page, starts, b);
+    // 行の要素の途中（合字の途中・1つの要素の中）では切れない
+    if (a < 0 || b < 0 || !from || !to || offsetOf(page, starts, from) !== a || offsetOf(page, starts, to) !== b) return { status: "boundary" };
+    const clean = inputText(replace);
+    if (text.slice(a, b) === clean) return { status: "same" };
+    this.run = null;
+    this.apply(index, { from, to, text: clean }, null);
+    return { status: "sent" };
+  }
+
+  /** 同じ依頼の続けての直しを、前の直しと1つの取り消しの単位にする（1回の依頼は、1回で取り消せる） */
+  aiJoin(): void {
+    if (!this.editor.joinLast()) return;
+    const last = this.done.pop()!;
+    const first = this.done.pop()!;
+    this.done.push({ ...last, before: first.before });
+    this.set({});
+  }
+
+  /** 依頼を終えた：人の次の入力が、AI の直した所に入らないように、キャレットと選択を消す */
+  aiFinish(): void {
+    this.run = null;
+    this.pending = null;
+    this.set({ selection: null, ghost: null });
+  }
+
+  /** AI の直しを取り消す：版 revision のあとに、人も AI も何も直していないときだけ */
+  aiUndo(revision: number): boolean {
+    if (this.editor.revision !== revision || !this.editor.canUndo) return false;
+    const steps = this.done.length;
+    this.undo();
+    return this.done.length < steps;
+  }
+
   /** 文字列を入れる（選択があれば置き換える）。改行は、段落の切れ目 */
   insert(text: string): void {
     if (this.heldBySignature(() => this.insert(text))) return;
-    const clean = text.replace(/\r\n?|[\u2028\u2029]/g, "\n").replace(/[\t\v\f]/g, " ");
+    const clean = inputText(text);
     if (clean === "") return;
     const pending = this.pending;
     if (pending?.kind === "emptied") return this.refill(pending, clean);
@@ -1099,4 +1161,9 @@ function missing(chars: readonly string[], similar: boolean): string {
   const shown = chars.slice(0, 8).map((c) => `「${c}」`).join("");
   const why = similar ? "同じ書体のフォントが文書の中にもこのパソコンにも見つからず、似た書体にもその字がありませんでした" : "同じ書体のフォントが、文書の中にもこのパソコンにも見つかりませんでした";
   return `この行の書体には${shown}${chars.length > 8 ? "など" : ""}の字形がないため、入力できません（${why}）。`;
+}
+
+/** 入れる文字列：改行は段落の切れ目（\n）に、タブなどは空白に（人が打つ・貼る・AI が直す、どれも同じ） */
+function inputText(text: string): string {
+  return text.replace(/\r\n?|[\u2028\u2029]/g, "\n").replace(/[\t\v\f]/g, " ");
 }

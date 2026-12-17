@@ -5,7 +5,7 @@ import { linePoint, locateLine, nearestStop, neighbourLine, paragraphIndex, text
 import { ordered, plainText } from "./lines";
 import { navDrag, navLine, navMove, navParagraph, navPress, navToEdge, type Nav } from "./navigate";
 import { predictTyping, standIn, type Prediction } from "./predict";
-import { canChangePaper, type DocInfo, type FromWorker, type LocalFontInfo, type RecoveryState, type SentView, type SessionCall, type ToWorker } from "./protocol";
+import { canChangePaper, type AiEdit, type AiEdited, type DocInfo, type FromWorker, type LocalFontInfo, type RecoveryState, type SentView, type SessionCall, type ToWorker } from "./protocol";
 import type { Snapshot } from "./session";
 
 /**
@@ -188,6 +188,16 @@ export class DocWorker {
   /** 上書きする先が、開いたときの内容かを確かめるための値。 */
   originalHash(): Promise<Uint8Array> {
     return this.ask(id => ({ type: "originalHash", id }));
+  }
+
+  /** つないだ AI の直接編集の1回の依頼（EditSession.aiReplace を順に。1回で取り消せる） */
+  aiEdit(edits: readonly AiEdit[]): Promise<AiEdited> {
+    return this.ask(id => ({ type: "aiEdit", id, edits }));
+  }
+
+  /** AI の直しの取り消し（版 revision のあとに何も直していないときだけ） */
+  aiUndo(revision: number): Promise<boolean> {
+    return this.ask(id => ({ type: "aiUndo", id, revision }));
   }
 
   /** ページの文（EditSession.pageText）。先に送った編集を行ってから読む */
