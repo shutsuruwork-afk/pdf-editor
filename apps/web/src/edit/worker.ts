@@ -205,12 +205,17 @@ function offerRecovery(bytes: Uint8Array): void {
   const r = recovery;
   offered = r && !r.slot.hasPacket && r.owner.getSnapshot().dirty ? { revision: r.owner.getSnapshot().revision, bytes: bytes.slice() as Uint8Array<ArrayBuffer> } : undefined;
 }
+/** 先に打った字の取り寄せ中は、版がまだ変わっていなくても、その版を復旧用には残さない。 */
+function recoveryCanWrite(r: Armed): boolean {
+  return recovery === r && !r.owner.busy && r.owner.getSnapshot().dirty && !r.slot.hasPacket;
+}
+
 function seal(r: Armed, bytes: Uint8Array<ArrayBuffer>): void {
   const revision = r.owner.getSnapshot().revision;
   const stamp = r.slot.stamp;
   void sealRecovery(bytes, r.fingerprint, r.secret).then(
     (packet) => {
-      if (recovery !== r || r.owner.getSnapshot().revision !== revision) return;
+      if (!recoveryCanWrite(r) || r.owner.getSnapshot().revision !== revision) return;
       if (r.slot.writeIfCurrent(stamp, packet)) {
         clearTimeout(r.timer);
         recoveryStatus("ready");
@@ -225,10 +230,10 @@ function scheduleRecovery(): void {
   const r = recovery;
   if (!r) return;
   clearTimeout(r.timer);
-  if (!r.owner.getSnapshot().dirty || r.slot.hasPacket) return;
+  if (!recoveryCanWrite(r)) return;
   const revision = r.owner.getSnapshot().revision;
   r.timer = setTimeout(() => {
-    if (recovery !== r || r.slot.hasPacket || r.owner.getSnapshot().revision !== revision) return;
+    if (!recoveryCanWrite(r) || r.owner.getSnapshot().revision !== revision) return;
     try {
       const ready = offered?.revision === revision ? offered.bytes : undefined;
       offered = undefined;
@@ -425,6 +430,8 @@ function waitFor(s: EditSession): void {
     if (s.busy) return waitFor(s);
     if (!published) post({ type: "ack", seq });
     runCalls();
+    // やり直しで出した編集の状態は busy のあいだに届く。その処理も後続の入力も済んでから復旧を再開する。
+    scheduleRecovery();
   };
   void s.busy!.then(settle, settle);
 }
