@@ -51,8 +51,9 @@ const same = { "sec-fetch-site": "same-origin" };
 const pageKey = async () => /content="([a-f0-9]{32})"/.exec((await http("/pdf-editor/")).body)![1]!;
 
 /** つないだタブの代わり：頼みを受け取り、answer で答える */
-async function connect(save = false) {
-  const r = await http(`/_bridge/events?key=${await pageKey()}${save ? "&save=1" : ""}`, { headers: same });
+const connect = (save = false) => connectWith(save ? "&save=1" : "");
+async function connectWith(query: string) {
+  const r = await http(`/_bridge/events?key=${await pageKey()}${query}`, { headers: same });
   expect(r.status).toBe(200);
   const queue: any[] = [];
   let wake: (() => void) | null = null;
@@ -185,4 +186,26 @@ it("writes the opened file only over the content the tab last read, and saves on
   const e = await saving;
   expect(e.code).toBe("unsaved");
   expect(e.next.length).toBe(500);
+});
+
+it("passes direct edits to the tab only when the human allowed them, and checks their shape first", async () => {
+  let tab = await connect();
+  const edits = [{ page: 1, find: "a", replace: "b", occurrence: 2 }];
+  await expect(bridge.call("tab_edit", { edits })).rejects.toMatchObject({ info: { code: "direct" } });
+  await expect(bridge.call("tab_undo", {})).rejects.toMatchObject({ info: { code: "direct" } });
+  tab.r.res.destroy();
+  await new Promise((w) => setTimeout(w, 50));
+  const r = await http(`/_bridge/events?key=${await pageKey()}&edit=1`, { headers: same });
+  expect(r.status).toBe(200);
+  r.res.destroy();
+  await new Promise((w) => setTimeout(w, 50));
+  for (const bad of [[], [{ page: 0, find: "a", replace: "b" }], [{ page: 1, find: "", replace: "b" }], [{ page: 1, find: "a" }], [{ page: 1, find: "a", replace: "b", path: "/x" }]]) {
+    await expect(bridge.call("tab_edit", { edits: bad }), JSON.stringify(bad)).rejects.toMatchObject({ info: { code: "input" } });
+  }
+  tab = await connectWith("&edit=1");
+  const editing = bridge.call("tab_edit", { edits });
+  const m = await tab.next();
+  expect(m).toMatchObject({ op: "edit", edits });
+  await tab.answer({ id: m.id, value: { applied: 1 } });
+  expect(await editing).toEqual({ applied: 1 });
 });
