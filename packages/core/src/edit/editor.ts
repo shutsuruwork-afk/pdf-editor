@@ -612,6 +612,47 @@ export class DocumentEditor {
     return true;
   }
 
+  /**
+   * 編集を行い、文書が変わったら（または版・変更の記録が進んだら）、外に見せる前に beforeAccept を呼ぶ（復旧用コピーを
+   * 消してから編集を受け入れる：画面の復旧。apps/web の docs/recovery.md）。何も変えなかった編集では呼ばない。
+   * beforeAccept が失敗したら、文書・履歴・版を、編集の前のとおりに戻して、その失敗を投げる。checkpoint が false なら
+   * （失敗しえないとき）前の状態を覚えない。
+   */
+  guardedEdit<T extends { readonly changed: boolean }>(edit: () => T, beforeAccept: () => void, checkpoint: boolean): T {
+    const revision = this.revision;
+    const mark = this.mark;
+    const saved = checkpoint
+      ? {
+          document: this.doc.changeMark(), done: this.done.slice(), undone: this.undone.slice(), readings: new Map(this.readings),
+          unwritten: this.unwritten, pending: this.pending, wanted: this.wantedSimilar, supplement: this.supplementProblem,
+        }
+      : null;
+    try {
+      const result = edit();
+      if (result.changed || this.revision !== revision || this.mark !== mark) beforeAccept();
+      return result;
+    } catch (error) {
+      if (saved) {
+        this.doc.restoreChanges(saved.document);
+        this.mark = mark;
+        this.done.length = this.undone.length = 0;
+        for (const step of saved.done) this.done.push(step);
+        for (const step of saved.undone) this.undone.push(step);
+        this.readings.clear();
+        for (const [page, reading] of saved.readings) this.readings.set(page, reading);
+        this.pageCodes.clear();
+        // 読んだフォント・ページの読みも作り直す（戻した文書と食い違わせない）
+        this.refresh([], true);
+        this.unwritten = saved.unwritten;
+        this.pending = saved.pending;
+        this.wantedSimilar = saved.wanted;
+        this.supplementProblem = saved.supplement;
+        this.revision = revision;
+      }
+      throw error;
+    }
+  }
+
   /** オブジェクトを置き換える（まだ履歴には入れない） */
   apply(changes: readonly Change[]): void {
     const first = changes[0];
