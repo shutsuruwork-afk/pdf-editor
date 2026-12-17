@@ -21,7 +21,7 @@ import { forbidsEditing, inspectFonts, type ForbiddingFont } from "../font/licen
 import { parseSfnt } from "../font/sfnt";
 import { SimilarFont, similarFontFrom, similarScript, type SimilarFit, type SimilarScript, type SimilarSignature } from "../font/similar";
 import { PdfDict, PdfName, PdfRef, PdfStream, type PdfObject } from "../objects";
-import { pageAnnotations, redrawnAnnotation, reshapedAnnotation, shiftedAnnotation, type PlacedAnnotation } from "./annotations";
+import { pageAnnotations, redrawnAnnotation, reshapedAnnotation, shiftedAnnotation, type PlacedAnnotation, type RedrawnBlock } from "./annotations";
 import { TextExtractor, inherited, type Box, type PageText, type TextChar, type TextExecution, type TextRun } from "../text/extract";
 import { formatName } from "../writer";
 import { BLACK, sameColor, type Color } from "../text/color";
@@ -38,6 +38,13 @@ import { carrierShift, moveGraphics, readGraphics, redrawPath, stretchPath, type
 import { attachedDecor, flowMatches, grownRoom, jointHome, jointOf, lacksRoom, offsetOf, pageText, planParagraphEdit, positionAt, textBetween, waitingExtent, widestPlan, type FlowEntry, type WaitingParagraph, type ComposedLine, type Composition, type DecorMemory, type FlowMemory, type MovedBlock, type ParagraphPlan, type PlannedDecor, type Position, type ReflowProblem } from "./paragraph";
 import { EditError, patchContent, type PlacedGlyph } from "./patch";
 import { linePoint, locateLine, nearestStop, neighbourLine, paragraphIndex } from "./view";
+
+/** 字に付いた注釈の外観を、元の描き方のまま作り直せない：編集を断る（EditResult.refused の "decor"） */
+class DecorRefused extends EditError {
+  constructor() {
+    super("the appearance of an annotation cannot be redrawn as it was drawn");
+  }
+}
 
 /** オブジェクトの置き換え（取り消しの単位） */
 export interface Change {
@@ -1578,6 +1585,8 @@ export class PageEditor {
     try {
       written = attempt();
     } catch (e) {
+      // 字に付いた注釈を、元の描き方のまま動かせない：元の所に残して通さず、断る（#34・#55）
+      if (e instanceof DecorRefused) return { changed: false, rejected: [], caret: here, index: from.index, position: from, refused: "decor" };
       if (!(e instanceof EditError) || (!sending() && !decorating())) throw e;
       let done = false;
       written = null;
@@ -2194,8 +2203,8 @@ export class PageEditor {
     const reshaped = [...decor.annotations].map(([index, quads]) => ({ annotation: this.annotations()[index]!, quads, redraw: decor.redrawn.has(index) }));
     /** 外観を作り直した注釈（参照の「番号 世代」） */
     const redrawn = new Set(reshaped.filter((x) => x.redraw && x.quads.length > 0).map((x) => `${x.annotation.ref?.num} ${x.annotation.ref?.gen}`));
-    /** 作り直した外観の図形の頂点と、塗りか（線か） */
-    const painted = new Map<string, { readonly points: readonly number[]; readonly fill: boolean }>();
+    /** 作り直した外観の、描く単位と範囲（/Rect） */
+    const painted = new Map<string, { readonly blocks: readonly RedrawnBlock[]; readonly rect: Box }>();
     const gone = new Set(reshaped.filter((x) => x.quads.length === 0).map((x) => `${x.annotation.ref?.num} ${x.annotation.ref?.gen}`));
     const extra: Change[] = [];
     if (gone.size > 0) {
@@ -2216,14 +2225,10 @@ export class PageEditor {
         changes.push({ ref, before, after: reshapedAnnotation(doc, before, quads) });
         continue;
       }
-      // 元の外観の色：図形がどれも同じ1つの色（装置の色空間）で描いていれば、その色
-      const drawnBy = text.shapes.filter((x) => x.annotation?.num === ref.num && x.annotation.gen === ref.gen && !x.hidden && !x.throughText);
-      const paints = drawnBy.flatMap((x) => [x.fill, x.stroke].filter((y) => y !== null && y.alpha > 0));
-      const first = paints[0];
-      const device = first && ["DeviceGray", "DeviceRGB", "DeviceCMYK"].includes(first.color.space) && paints.every((y) => sameColor(y!.color, first.color) && y!.alpha === first.alpha);
-      const made = redrawnAnnotation(doc, before, quads, device ? { values: first.color.values, alpha: first.alpha } : undefined);
-      if (!made) throw new EditError("the appearance of an annotation cannot be redrawn");
-      painted.set(`${ref.num} ${ref.gen}`, { points: made.points, fill: made.fill });
+      // 元の描き方のまま作り直せない外観：断る（元の所に残して通さない）
+      const made = redrawnAnnotation(doc, before, quads);
+      if (!made) throw new DecorRefused();
+      painted.set(`${ref.num} ${ref.gen}`, { blocks: made.blocks, rect: made.rect });
       changes.push({ ref, before, after: made.dict });
     }
     const sent = [...annotations].map(([index, by]) => ({ annotation: this.annotations()[index]!, by }));
@@ -2272,7 +2277,9 @@ export class PageEditor {
           const ratio = [0, 1].map((axis) => (was[i]!.drawn && inner && inner[axis + 2]! > inner[axis]! ? (box[axis + 2]! - box[axis]!) / (inner[axis + 2]! - inner[axis]!) : 1));
           const margin = (k: number) => (inner ? (was[i]!.box[k]! - inner[k]!) * ratio[k % 2]! : 0);
           const same = was[i]!.ref?.num === now[i]!.ref?.num && was[i]!.ref?.gen === now[i]!.ref?.gen;
-          const ok = same && box.every((v, k) => Math.abs(v + margin(k) - got[k]!) <= eps);
+          // 外観を作り直した注釈の範囲は、描いたものを囲む矩形（作り直しが決めたもの）
+          const redrawnRect = was[i]!.ref ? painted.get(`${was[i]!.ref!.num} ${was[i]!.ref!.gen}`)?.rect : undefined;
+          const ok = same && (redrawnRect ? redrawnRect.every((v, k) => Math.abs(v - got[k]!) <= eps) : box.every((v, k) => Math.abs(v + margin(k) - got[k]!) <= eps));
           if (!ok) problem = "an annotation is not on its text";
           continue;
         }
@@ -2755,7 +2762,7 @@ export function verifyWritten(
   placedAt: Map<PlacedGlyph, number>,
   sent: ReadonlyMap<string, readonly [number, number]> = new Map(),
   borne: SentGraphics = { shapes: new Map(), images: new Map(), executions: new Map() },
-  reshaped: { readonly fitted: ReadonlyMap<string, Fit>; readonly gone: ReadonlySet<string>; readonly redrawn?: ReadonlyMap<string, { readonly points: readonly number[]; readonly fill: boolean }> } = { fitted: new Map(), gone: new Set() },
+  reshaped: { readonly fitted: ReadonlyMap<string, Fit>; readonly gone: ReadonlySet<string>; readonly redrawn?: ReadonlyMap<string, { readonly blocks: readonly RedrawnBlock[]; readonly rect: Box }> } = { fitted: new Map(), gone: new Set() },
 ): string | null {
   if (!after.complete) return "the page is not read to the end";
   const { fitted, gone } = reshaped;
@@ -2765,9 +2772,7 @@ export function verifyWritten(
   const dropped = (annotation: PdfRef | null) => annotation !== null && gone.has(`${annotation.num} ${annotation.gen}`);
   /** 実行の番号（before）の、後の番号：外した注釈の外観の実行の分だけ、詰まる */
   const executionAfter: number[] = [];
-  // （外観を作り直した注釈の、外観の中のフォームの実行も、なくなる）
-  const gonePart = (x: TextExecution) => dropped(x.annotation) || (x.caller !== null && repainted(x.annotation) !== undefined);
-  before.executions.forEach((x, e) => (executionAfter[e] = e === 0 ? 0 : executionAfter[e - 1]! + (gonePart(before.executions[e - 1]!) ? 0 : 1)));
+  before.executions.forEach((x, e) => (executionAfter[e] = e === 0 ? 0 : executionAfter[e - 1]! + (dropped(before.executions[e - 1]!.annotation) ? 0 : 1)));
   const shift = (by: readonly [number, number] | undefined): Fit | undefined => (by ? [1, 1, by[0], by[1]] : undefined);
   /** 送った・範囲を替えた注釈の外観のものなら、ページの上での移り方 */
   const fitOf = (annotation: PdfRef | null): Fit | undefined => {
@@ -2852,19 +2857,17 @@ export function verifyWritten(
   // 図形：数・色・不透明度・範囲・切り抜きが元のまま（送った注釈の外観のものは、範囲と切り抜きが、送った分だけ先）
   const boxes = (fit: Fit | undefined) => (x: readonly number[] | null, y: readonly number[] | null) =>
     x === null || y === null ? x === y : x.every((v, k) => (fit ? near(y[k]!, v, fit[2 + (k % 2)]!, fit[k % 2]!) : v === y[k]));
-  // 外観を作り直した注釈：図形は1つ（曲線のない塗りか線）で、辺の端は、どれも描いた頂点、頂点は、どれも辺の端
-  for (const [key, { points, fill }] of reshaped.redrawn ?? []) {
+  // 外観を作り直した注釈：図形は、描く単位ごとに1つ（同じ順）。塗る・線を引くは単位のとおりで、範囲は、単位の頂点と
+  // 制御点を囲む矩形（線の太さの半分まで外）の中
+  for (const [key, { blocks }] of reshaped.redrawn ?? []) {
     const made = after.shapes.filter((x) => x.annotation !== null && `${x.annotation.num} ${x.annotation.gen}` === key);
-    const scale = Math.max(1, ...points.map(Math.abs));
-    const has = (list: readonly number[], x: number, y: number) => {
-      for (let k = 0; k + 1 < list.length; k += 2) if (Math.abs(list[k]! - x) <= 1e-9 * scale && Math.abs(list[k + 1]! - y) <= 1e-9 * scale) return true;
-      return false;
-    };
-    const b = made[0];
-    let ok = made.length === 1 && b !== undefined && (b.fill !== null) === fill && (b.stroke !== null) === !fill && b.curves === 0;
-    for (let k = 0; ok && k + 1 < b!.lines.length; k += 2) ok = has(points, b!.lines[k]!, b!.lines[k + 1]!);
-    for (let k = 0; ok && k + 1 < points.length; k += 2) ok = has(b!.lines, points[k]!, points[k + 1]!);
-    if (!ok) return `the appearance of annotation ${key} is not redrawn as planned`;
+    if (made.length !== blocks.length) return `the appearance of annotation ${key} draws ${made.length} shapes, expected ${blocks.length}`;
+    for (let k = 0; k < blocks.length; k++) {
+      const [b, want] = [made[k]!, blocks[k]!];
+      const eps = want.half + 1e-6 * Math.max(1, ...want.box.map(Math.abs));
+      const inside = b.box[0] >= want.box[0] - eps && b.box[1] >= want.box[1] - eps && b.box[2] <= want.box[2] + eps && b.box[3] <= want.box[3] + eps;
+      if (!inside || (b.fill !== null) !== want.fill || (b.stroke !== null) !== want.stroke) return `the appearance of annotation ${key} is not redrawn as planned`;
+    }
   }
   const later = reshaped.redrawn?.size ? after.shapes.filter((x) => !repainted(x.annotation)) : after.shapes;
   const removed = before.shapes.filter((x, i) => dropped(x.annotation) || repainted(x.annotation) || borne.redrawn?.get(i)?.length === 0).length;
