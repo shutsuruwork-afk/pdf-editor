@@ -536,7 +536,12 @@ scope.onmessage = (event: MessageEvent<ToWorker>) => {
       })().catch(() => fail(m.id, new Error("復旧用コピーか元のPDFを確認できません。")));
       return;
     }
+    case "save":
     case "render": {
+      // 字形が届く前に保存すると、先に打った字がまだない版でも上書きに進んでしまう。描画の要求は待たせない。
+      if (m.type === "save" && (session?.busy || calls.length > 0)) {
+        return reply(m.id, { pendingInput: true });
+      }
       try {
         const data = rewrite();
         reply(m.id, { data, revision: session?.getSnapshot().revision ?? 0 }, [data.buffer]);

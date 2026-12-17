@@ -480,8 +480,12 @@ describe("editing text in place in a real browser", () => {
     ]);
     const stub = (fonts: boolean) => `
       window.__asked = [];
+      let release;
+      const hold = new Promise(r => { release = r; });
+      window.__releaseFont = release;
       window.queryLocalFonts = async (options) => {
         window.__asked.push(options?.postscriptNames ?? null);
+        if (${fonts}) await hold;
         const bytes = Uint8Array.from(atob(${JSON.stringify(Buffer.from(full).toString("base64"))}), (c) => c.charCodeAt(0));
         const all = ${fonts} ? [{ postscriptName: "Test", fullName: "Test", family: "Test", blob: async () => new Blob([bytes]) }] : [];
         return options?.postscriptNames ? all.filter((f) => options.postscriptNames.includes(f.postscriptName)) : all;
@@ -494,8 +498,19 @@ describe("editing text in place in a real browser", () => {
       await page.mouse.click(...(await at(page, 1, 30, 108)));
       await page.keyboard.press("End");
       if (fonts) {
-        // 字形を足すことと書き換えで、文書の版は2つ進む（取り消しは1つの単位）
+        // 入力に要る字形を待っているあいだに保存しても、古い版は渡さない。知らせも字形を待たない。
+        let downloads = 0;
+        page.on("download", () => downloads++);
         await page.keyboard.type("Ç");
+        await expect.poll(() => page.evaluate(
+          () => (window as unknown as { __asked: unknown[] }).__asked,
+        )).toEqual([["Test"]]);
+        await page.keyboard.press("Control+s");
+        await notice(page).filter({ hasText: "入力の処理が終わってから、もう一度保存してください" }).waitFor();
+        expect(downloads).toBe(0);
+        expect(await revision(page)).toBe(0);
+        await page.evaluate(() => (window as unknown as { __releaseFont: () => void }).__releaseFont());
+        // 字形を足すことと書き換えで、文書の版は2つ進む（取り消しは1つの単位）
         await settled(page, 1, 2);
         expect(await page.evaluate(() => (window as unknown as { __asked: unknown[] }).__asked)).toEqual([["Test"]]);
         const saved = await download(page);
