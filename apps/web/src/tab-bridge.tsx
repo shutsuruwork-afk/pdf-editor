@@ -2,6 +2,7 @@
 // 橋渡しが配ったページ（http://127.0.0.1:PORT/）にだけ、そのページかぎりの鍵が書いてある。鍵のないページ（GitHub Pages など）
 // では何もしない。つなぐのも切るのも人だけ：AI は、人が「つなぐ」を押すまで何も頼めない。
 import { useState } from "react";
+import type { AiEdit, AiEdited } from "./edit/protocol";
 import type { SaveHandle } from "./save";
 
 export interface BridgeOffer {
@@ -35,6 +36,12 @@ export interface BridgeDocument {
   read(page: number): Promise<string | "copy" | "page">;
   /** 開いたファイルへの上書き保存（別の保存先を選ぶ窓は出さない） */
   save(): Promise<{ status: "saved"; name: string } | { status: "refused"; message: string }>;
+  /** AI の直接編集の1回の依頼（EditSession.aiReplace を順に。1回で取り消せる） */
+  edit(edits: readonly AiEdit[]): Promise<AiEdited>;
+  /** AI の直しの取り消し（版 revision のあとに何も直していないときだけ） */
+  undo(revision: number): Promise<boolean>;
+  /** 人に知らせる（上の帯） */
+  notify(text: string): void;
 }
 
 /** 画面の側：今の文書と、ファイルを開くこと */
@@ -103,14 +110,31 @@ class BridgeFile {
   }
 }
 
-type Request = { id: number; op: "status" | "open" | "read" | "save"; file?: string; name?: string; page?: number; offset?: number; limit?: number };
+type Request = { id: number; op: "status" | "open" | "read" | "save" | "edit" | "undo"; file?: string; name?: string; page?: number; offset?: number; limit?: number; edits?: AiEdit[] };
+
+/** AI の直しが止まった理由を、AI が次の手を決められる言葉に */
+const EDIT_ISSUES: Record<string, string> = {
+  missing: "その字はそのページにありません（数が多すぎる番目も）。tab_read で今の字を読み直してください。",
+  ambiguous: "その字はページに何度もあります。occurrence で何番目かを指してください。",
+  boundary: "字の途中（合字の途中など）では切れません。前後の字を含めて指してください。",
+  page: "そのページの字は読めませんでした。",
+  unwritable: "その直しは文書に書けませんでした（行の終わりの空白だけ、など）。",
+  restricted: "この文書は変更が禁じられています。",
+  signature: "この文書には署名があります。人が画面で署名の確認をしてから直せます。",
+  copy: "この文書は字の書き出しが禁じられているため、字を探して直せません。",
+};
 
 /** つないでいるあいだ：橋渡しからの頼みを受け、答える */
 class Link {
   private readonly events: EventSource;
   private session = "";
-  constructor(offer: BridgeOffer, save: boolean, private readonly host: () => BridgeHost, onEnd: () => void) {
-    this.events = new EventSource(`/_bridge/events?key=${offer.key}${save ? "&save=1" : ""}`);
+  /** 直接編集を任されているか（人が「直接編集をやめる」を押したら false） */
+  direct: boolean;
+  /** AI の最後の依頼の後の版（tab_undo が、そのあとに何も直していないかを確かめる） */
+  private lastEdit = -1;
+  constructor(private readonly offer: BridgeOffer, save: boolean, direct: boolean, private readonly host: () => BridgeHost, onEnd: () => void) {
+    this.direct = direct;
+    this.events = new EventSource(`/_bridge/events?key=${offer.key}${save ? "&save=1" : ""}${direct ? "&edit=1" : ""}`);
     this.events.addEventListener("hello", (e) => { this.session = (JSON.parse((e as MessageEvent).data) as { session: string }).session; });
     this.events.onmessage = (e) => void this.answer(JSON.parse(e.data) as Request);
     // 切れたら、つなぎ直さない（つなぐのは人だけ。鍵も1回きり）
@@ -166,6 +190,33 @@ class Link {
         const offset = m.offset ?? 0, end = Math.min(text.length, offset + (m.limit ?? 8000));
         return { page: m.page, pages: doc.pages, text: text.slice(offset, end), offset, total: text.length, ...(end < text.length && { next: end }) };
       }
+      case "edit": {
+        if (!this.direct) throw refuse("direct", "人が直接編集をやめました。直してほしい所は人に伝えてください。");
+        const doc = host.document();
+        if (!doc?.ready) throw refuse("document", "タブで文書を開いていないか、編集の準備ができていません。");
+        const edits = m.edits!.map((e) => ({ ...e, page: e.page - 1 }));
+        const bad = edits.findIndex((e) => e.page >= doc.pages);
+        if (bad >= 0) throw refuse("page", `${bad + 1} 番目の直し：ページは 1〜${doc.pages} です。`);
+        const done = await doc.edit(edits);
+        if (done.applied > 0) {
+          this.lastEdit = done.revision;
+          doc.notify(`「${this.offer.client}」が ${done.applied} か所を直しました。「元に戻す」1回で取り消せます。`);
+        }
+        const r = done.refused;
+        // 断った知らせは人の操作と同じ文言なので、AI の直しだったと添えて出し直す
+        if (r?.reason) doc.notify(`「${this.offer.client}」の直しは入れませんでした：${r.reason}`);
+        const refused = r && { index: r.index + 1, code: r.code, next: r.reason ?? EDIT_ISSUES[r.code] ?? "直せませんでした。", ...(r.count !== undefined && { count: r.count }) };
+        return { applied: done.applied, ...(refused && { refused }), ...(done.applied > 0 && { undo: "tab_undo で、この依頼の直しをまとめて取り消せます。" }) };
+      }
+      case "undo": {
+        const doc = host.document();
+        if (!doc?.ready || this.lastEdit < 0 || !(await doc.undo(this.lastEdit))) {
+          throw refuse("changed", "取り消せる直しがないか、あとで人か AI が直しています。人に「元に戻す」を頼んでください。");
+        }
+        this.lastEdit = -1;
+        doc.notify(`「${this.offer.client}」が直しを取り消しました。`);
+        return { undone: true };
+      }
       case "save": {
         const doc = host.document();
         if (!doc) throw refuse("document", "タブで文書を開いていません。");
@@ -185,12 +236,14 @@ class Link {
 export function TabBridge({ offer, host }: { offer: BridgeOffer; host: () => BridgeHost }) {
   const [state, setState] = useState<"asking" | "linked" | "ended">("asking");
   const [save, setSave] = useState(false);
+  const [direct, setDirect] = useState(false);
   const [link, setLink] = useState<Link | null>(null);
   if (state === "ended") return null;
   if (state === "linked") {
     return (
       <div className="tab-bridge linked" role="status">
-        <span>「{offer.client}」とつないでいます{save ? "（保存も任せる）" : ""}</span>
+        <span>{direct ? `「${offer.client}」が直接編集中` : `「${offer.client}」とつないでいます`}{save ? "（保存も任せる）" : ""}</span>
+        {direct && <button type="button" className="quiet" onClick={() => { if (link) link.direct = false; setDirect(false); }}>直接編集をやめる</button>}
         <button type="button" className="quiet" onClick={() => { link?.close(); setState("ended"); }}>切る</button>
       </div>
     );
@@ -199,14 +252,18 @@ export function TabBridge({ offer, host }: { offer: BridgeOffer; host: () => Bri
     <div className="tab-bridge" role="dialog" aria-label="AI をこのタブにつなぐ">
       <p>「{offer.client}」がこのタブにつなぎたいと言っています。</p>
       <p>合言葉 <strong className="tab-bridge-code">{offer.code}</strong>：AI が伝えた合言葉と同じときだけ、つないでください。</p>
-      <p className="hint">つなぐと、AI はこのタブで、起動した人が許した PDF を開き、字を読めます。読んだ字は AI に渡ります。</p>
+      <p className="hint">つなぐと、AI はこのタブで、起動した人が許した PDF を開き、字を読めます。読んだ字は AI に渡ります。直すのと保存は、下で選んだときだけです。</p>
+      <label className="option">
+        <input type="checkbox" checked={direct} onChange={(e) => setDirect(e.target.checked)} />
+        字の直しも任せる（直接編集。1回の依頼は「元に戻す」1回で取り消せます）
+      </label>
       <label className="option">
         <input type="checkbox" checked={save} onChange={(e) => setSave(e.target.checked)} />
         保存も任せる（開いたファイルへの上書き）
       </label>
       <div className="tab-bridge-actions">
         <button type="button" className="primary" onClick={() => {
-          setLink(new Link(offer, save, host, () => setState("ended")));
+          setLink(new Link(offer, save, direct, host, () => setState("ended")));
           setState("linked");
         }}>つなぐ</button>
         <button type="button" className="quiet" onClick={() => setState("ended")}>つながない</button>

@@ -518,9 +518,17 @@ main [data-page] {
 }
 
 .tab-bridge.linked {
+  max-width: none;
   white-space: nowrap;
   display: flex;
   align-items: center;
   gap: 8px;
   padding: 6px 8px 6px 14px;
+}
+
+.tab-bridge .option {
+  display: flex;
+  gap: 6px;
+  align-items: flex-start;
+  margin: 4px 0;
 }

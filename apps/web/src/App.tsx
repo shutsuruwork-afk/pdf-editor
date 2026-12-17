@@ -525,6 +525,9 @@ function Workspace({ worker, info, password, name, source, rerouted, writing, on
       ready: !!session,
       read: (index) => worker.pageText(index),
       save: () => save(false, true),
+      edit: (edits) => worker.aiEdit(edits),
+      undo: (revision) => worker.aiUndo(revision),
+      notify: (text) => session?.notify(text),
     };
   }, [bridge, info, name, pages.length, page, snap.dirty, session, worker, save]);
   useEffect(() => () => {

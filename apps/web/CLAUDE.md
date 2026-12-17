@@ -136,6 +136,8 @@
   読むのは worker の `EditSession.pageText`、保存は `Workspace` の `save`（`saveFile`・`SaveTargets` を通る。保存先を選ぶ窓
   ・ダウンロードにはしない）。開いたファイルは `BridgeFile`（橋渡しを通して読み書きする、保存の窓口の形）。
   鍵のないページでは、`<meta>` を1度探すほか何もしない。
+- AI の直接編集（人が任せたときだけ）は `EditSession.aiReplace`：人が選んで打ち替えたのと同じ `apply` を通る（断る判定・
+  字形の取り寄せ・映しも同じ）。1回の依頼は `aiJoin` で1つの取り消しの単位。worker は依頼のあいだ人の操作を溜める。
 
 ## 作成画面・そのほかの置き場
 - `src/studio/`：白紙からの作成画面（core の `src/authoring/`）。文書は作成用の worker（`studio/worker.ts`）が持つ。
