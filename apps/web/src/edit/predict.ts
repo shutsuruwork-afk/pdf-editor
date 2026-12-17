@@ -6,7 +6,9 @@
 // もの：始まりぞろえは後ろの字を送り、終わり・中央ぞろえは前の字を戻し（中央は半分ずつ）、両端ぞろえ（最後でない行）は
 // 行の両端を保って、語の間を同じだけ詰める。足すと折り返す行（始まり・両端ぞろえ）では、打った字は映し、行に入り
 // きらない行末の語は映さない（次の行へ移るのは、worker の答えで映る）。和文の字（漢字・かな）は、1字ごとに折り返せる
-// 語とみる。打った字の語ごと折り返すなら、予測しない。
+// 語とみる。打った字の語ごと折り返すなら、worker が確かめた所（始まりぞろえで、次の行の頭へ移るだけ：core の
+// CaretRoom.wrap）に限り、その語から後ろを次の行の頭へ移して映す（wrapToNext）。
+// 次の行もさらに折り返すなら、予測しない。
 // 折り返して増える行が収まらず、編集が断られる（caretRoom の full）なら、予測しない（知らせは、worker の答えで出る）。
 // worker の答え（その打鍵までを行った編集の状態）が届けば、その打鍵の予測は捨て、残りの打鍵だけを、届いた状態の
 // キャレットに差し込み直す。
@@ -168,8 +170,11 @@ export function predictTyping(real: Snapshot, view: PageView, palette: TypingPal
     ...line.stops.slice(at + 1).map((x, j) => x + stopShift(at + 1 + j)),
   ];
   if (!fits) {
-    // 折り返す：行の終わりが、元の終わりに折り返さない幅を足した所に収まるまで、行末の語を映さない（打った字の語は残す）
-    const limit = line.stops[n]! + Math.max(0, palette.room.limit - used);
+    // 折り返す：行の終わりが、元の終わりに折り返さない幅を足した所に収まるまで、行末の語を映さない（打った字の語は残す）。
+    // worker が次の行へ移るだけと確かめた段落（wrap）では、段落の行の終わりの限りまで（見本の幅は、いちばん広い字で
+    // 控えめに見積もったもの：狭い字なら、行に収まる）
+    const wrap = palette.room.wrap;
+    const limit = wrap ?? line.stops[n]! + Math.max(0, palette.room.limit - used);
     let end = elements.length;
     while (end > 0 && stops[end]! > limit + 1e-6) {
       // 1語ぶん戻る：折り返せる所まで（語の区切り。和文の字は1字ごと）。行末の空白は残さない
@@ -177,6 +182,11 @@ export function predictTyping(real: Snapshot, view: PageView, palette: TypingPal
       while (k > 0 && !breakable(elements, k)) k--;
       while (k > 0 && isSpace(elements[k - 1]!)) k--;
       end = k;
+    }
+    // 行末から後ろの語を、次の行の頭へ移して映す（打った字の語ごと折り返すときも）
+    if (wrap !== undefined && end < elements.length) {
+      const wrapped = wrapToNext({ real, view, echo, L, line, cells, elements, chars, stops, end, caret: at + added.length, added: added.length, limit: wrap });
+      if (wrapped) return wrapped;
     }
     if (end <= at + added.length) return null;
     // 行末に残る語の区切りも映さない
@@ -208,6 +218,121 @@ export function predictTyping(real: Snapshot, view: PageView, palette: TypingPal
   return {
     snapshot: { ...real, selection: { page: view.index, anchor: caret, focus: caret }, ghost: null, echo: predictedEcho, dirty: true, predicted: added.length },
     view: view.withLine(L, predicted, chars),
+  };
+}
+
+/**
+ * 打った字の語ごと次の行へ折り返す予測：worker が、幅を1字越えた編集の組みを試し、キャレットの語から後ろが次の行の
+ * 頭へ移るだけ（始まりぞろえ）と確かめた所だけ（core の CaretRoom.wrap）。行 L は、語の区切り end の前まで（行末の
+ * 区切りは映さない）。end の後ろの区切りを越えた語から行の終わりまでを、同じ段落の次の行の頭（その行の初めの字の所）
+ * へ移し、次の行の元の字を、移した幅と語の区切り1つぶん後ろへ送る。次の行の終わりが、段落の行の終わりの限り
+ * （limit：CaretRoom.wrap。行の向きの座標は、同じ向きの行どうしで共通）を越える（さらに次の行へ送る）なら、予測しない。
+ * 語の区切り：行 L の終わりに空白があれば、行の切れ目は何でもない（core の soft の join が none：空白は一緒に移り、
+ * 空白の後ろに打った字は次の行の頭の語につながる）。なければ、行の切れ目が語の間（join が space）なので、行 L で
+ * 折り返した所の区切りと同じ幅とみる。和文の字の間は空けない。行末のハイフン（語を分けた印。core が
+ * つなぐときに消しうる）は予測しない。
+ */
+function wrapToNext(w: {
+  real: Snapshot;
+  view: PageView;
+  echo: Echo | null;
+  L: number;
+  line: EditableLine;
+  /** 行 L の元の字（消す字形） */
+  cells: readonly (readonly ViewChar[])[];
+  /** 打った字を入れた行 L の要素・字・境目（まだ切らない） */
+  elements: readonly LineElement[];
+  chars: readonly (readonly ViewChar[])[];
+  stops: readonly number[];
+  end: number;
+  caret: number;
+  /** 予測した字の数 */
+  added: number;
+  limit: number;
+}): Prediction | null {
+  const { real, view, echo, L, line, elements, chars, stops, end } = w;
+  const N = L + 1;
+  const next = view.lines[N];
+  const paragraph = view.paragraphOf(L);
+  if (end <= 0 || !next || next.locked || paragraph < 0 || view.paragraphOf(N) !== paragraph) return null;
+  const sameWay = (a: Vector, b: Vector) => Math.abs(a[0] - b[0]) < 1e-6 && Math.abs(a[1] - b[1]) < 1e-6;
+  if (!sameWay(next.direction, line.direction) || !sameWay(next.normal, line.normal)) return null;
+  const nextCells: (readonly ViewChar[])[] = [];
+  for (const [k, e] of next.elements.entries()) {
+    if (e.kind !== "cell") {
+      nextCells.push([]);
+      continue;
+    }
+    const list = view.cellChars(N, k);
+    if (!list) return null;
+    nextCells.push(list);
+  }
+  const head = nextCells[0]?.[0];
+  if (next.elements[0]?.kind !== "cell" || !head) return null;
+  let m = end;
+  while (m < elements.length && isSpace(elements[m]!)) m++;
+  const last = elements.length;
+  const moving = chars[m]?.[0];
+  if (m >= last || !moving) return null;
+  // 元の行の終わり：空白なら、行の切れ目は何でもない（打った字が行末の空白の後ろなら、次の行の頭の語につながる）
+  const ending = line.elements[line.elements.length - 1];
+  const tail = elements[last - 1]!;
+  let sep = 0;
+  if (!ending || !isSpace(ending)) {
+    if ([ending, tail].some((e) => e?.kind === "cell" && /^[-\u2010\u00ad]$/u.test(e.text))) return null;
+    if (!isCjk(tail) && !isCjk(next.elements[0])) {
+      sep = stops[m]! - stops[end]!;
+      if (!(sep > 0)) return null;
+    }
+  }
+  const dir = line.direction;
+  const by: Vector = [head.matrix[4] - moving.matrix[4], head.matrix[5] - moving.matrix[5]];
+  const ds = by[0] * dir[0] + by[1] * dir[1];
+  const width = stops[last]! + ds + sep - next.stops[0]!;
+  if (next.stops[next.elements.length]! + width > w.limit + 1e-6) return null;
+  const shift = (m: ViewChar["matrix"], x: number, y: number): ViewChar["matrix"] => [m[0], m[1], m[2], m[3], m[4] + x, m[5] + y];
+  const gap: LineElement[] = sep > 0 ? [{ kind: "gap", start: stops[last]! + ds, width: sep }] : [];
+  const wrapped: EditableLine = {
+    ...next,
+    elements: [
+      ...elements.slice(m).map((e) => ({ ...e, start: e.start + ds })),
+      ...gap,
+      ...next.elements.map((e) => ({ ...e, start: e.start + width })),
+    ],
+    stops: [...stops.slice(m).map((x) => x + ds), ...(sep > 0 ? [stops[last]! + ds + sep] : []), ...next.stops.slice(1).map((x) => x + width)],
+  };
+  const wrappedChars: (readonly ViewChar[])[] = [
+    ...chars.slice(m).map((list) => list.map((c) => ({ ...c, matrix: shift(c.matrix, by[0], by[1]) }))),
+    ...gap.map(() => []),
+    ...nextCells.map((list) => list.map((c) => ({ ...c, matrix: shift(c.matrix, width * dir[0], width * dir[1]) }))),
+  ];
+  const kept: EditableLine = { ...line, elements: elements.slice(0, end), stops: stops.slice(0, end + 1) };
+
+  const revision = real.revision + 1;
+  const fresh = new Map(echo?.fresh ?? []);
+  const covers: EchoCover[] = [];
+  for (const [old, glyphs] of [
+    [line, glyphsOf(view, w.cells)],
+    [next, glyphsOf(view, nextCells)],
+  ] as const) {
+    const key = lineKey(old);
+    covers.push({ born: fresh.get(key) ?? -1, revision, quad: lineQuad(old), glyphs });
+    fresh.delete(key);
+  }
+  fresh.set(lineKey(kept), revision);
+  fresh.set(lineKey(wrapped), revision);
+  const predictedEcho: Echo = {
+    page: view.index,
+    since: echo?.since ?? real.revision,
+    fresh,
+    covers: [...(echo?.covers ?? []), ...covers],
+    moves: echo?.moves ?? [],
+    marks: echo?.marks ?? [],
+  };
+  const caret = w.caret <= end ? { line: L, index: w.caret } : { line: N, index: w.caret - m };
+  return {
+    snapshot: { ...real, selection: { page: view.index, anchor: caret, focus: caret }, ghost: null, echo: predictedEcho, dirty: true, predicted: w.added },
+    view: view.withLine(L, kept, chars.slice(0, end)).withLine(N, wrapped, wrappedChars),
   };
 }
 
