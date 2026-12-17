@@ -136,11 +136,30 @@ export interface Snapshot {
    * accepted：確かめて、編集を始めた（保存は元のファイルに上書きせず、別名にする）
    */
   readonly signature?: { readonly locked: boolean; readonly asking: boolean; readonly accepted: boolean };
+  /** つないだ AI の提案（反映を待つ直し。文書には書いていない）。なければ undefined */
+  readonly proposals?: readonly Proposal[];
   /**
    * 開いたときに確かめた署名・時刻印の状態（core の checkSignatures）。broken：署名のあとでファイルが書き換えられて
    * いる。added：署名した版のあとに追記がある（署名した版は保たれている）
    */
   readonly signatureCheck?: "broken" | "added";
+}
+
+/**
+ * つないだ AI の提案の1か所：page（0 から）の字の find の occurrence 番目を replace に。at は今の文書で当たる所（行の境目）。
+ * 前の提案を当てた後でないと見つからない・字の途中なら null
+ */
+export interface Proposal {
+  readonly id: number;
+  /** 同じ依頼の提案は同じ番号（まとめて反映・捨てる） */
+  readonly request: number;
+  /** 提案した AI の名乗った名前 */
+  readonly by: string;
+  readonly page: number;
+  readonly find: string;
+  readonly replace: string;
+  readonly occurrence?: number;
+  readonly at: { readonly from: Position; readonly to: Position } | null;
 }
 
 /** 署名した人が変更を禁じた文書（DocMDP の段階 1） */
@@ -356,6 +375,8 @@ export class EditSession {
     // 版が変わったのに映しを渡さない変更（取り消しなど）は、映しを消す
     const echo = "echo" in change ? change.echo! : this.editor.revision === this.snapshot.revision ? this.snapshot.echo : null;
     this.snapshot = { ...this.snapshot, ...change, echo, revision: this.editor.revision, canUndo: this.editor.canUndo, canRedo: this.editor.canRedo };
+    // 版が変わったら、提案の当たる所を求め直す（提案がなければ何もしない）
+    if (this.proposals.length > 0 && this.locatedAt !== this.editor.revision && !("proposals" in change)) return this.relocate();
     for (const l of this.listeners) l();
     const at = this.snapshot.selection?.page ?? this.snapshot.ghost?.page;
     if (at !== undefined) this.warm(at);
@@ -561,25 +582,90 @@ export class EditSession {
    * 通る：断る判定も、字形の取り寄せも同じ。文書に書いたかは、呼んだ側が版で見る（取り寄せのあいだは busy）
    */
   aiReplace(index: number, find: string, replace: string, occurrence?: number): { status: "sent" | "same" | "page" | "missing" | "boundary" } | { status: "ambiguous"; count: number } {
+    const at = this.locate(index, find, occurrence);
+    if (!("from" in at)) return at;
+    const clean = inputText(replace);
+    if (at.text === clean) return { status: "same" };
+    this.run = null;
+    this.apply(index, { from: at.from, to: at.to, text: clean }, null);
+    return { status: "sent" };
+  }
+
+  /** ページの文（合字は開いた字）の find の occurrence 番目（なければ、ちょうど1つのとき）の、行の境目と、今の字 */
+  private locate(index: number, find: string, occurrence?: number): { from: Position; to: Position; text: string } | { status: "page" | "missing" | "boundary" } | { status: "ambiguous"; count: number } {
     const page = this.page(index);
     if (!page) return { status: "page" };
     const { text, starts } = page.fullText();
     const plain = plainMap(text);
-    const found: number[] = [];
-    for (let at = plain.text.indexOf(find); at >= 0 && find !== ""; at = plain.text.indexOf(find, at + 1)) found.push(at);
-    if (found.length === 0) return { status: "missing" };
-    if (occurrence === undefined && found.length > 1) return { status: "ambiguous", count: found.length };
-    const start = found[(occurrence ?? 1) - 1];
-    if (start === undefined) return { status: "missing" };
+    const start = findIn(plain.text, find, occurrence);
+    if (typeof start !== "number") return start;
     const [a, b] = [plain.at[start]!, plain.at[start + find.length]!];
     const from = positionAt(page, starts, a), to = positionAt(page, starts, b);
     // 行の要素の途中（合字の途中・1つの要素の中）では切れない
     if (a < 0 || b < 0 || !from || !to || offsetOf(page, starts, from) !== a || offsetOf(page, starts, to) !== b) return { status: "boundary" };
-    const clean = inputText(replace);
-    if (text.slice(a, b) === clean) return { status: "same" };
-    this.run = null;
-    this.apply(index, { from, to, text: clean }, null);
-    return { status: "sent" };
+    return { from, to, text: text.slice(a, b) };
+  }
+
+  /** AI の提案（反映を待つ直し）。文書には書かない。反映は aiReplace と同じ入口（worker の aiEdit） */
+  private proposals: Omit<Proposal, "at">[] = [];
+  private proposalId = 0;
+  private proposalRequest = 0;
+  /** 提案の当たる所を、この版で求めた（版が変わったら求め直す） */
+  private locatedAt = -1;
+
+  /**
+   * つないだ AI の1回の依頼を、提案として帳面に載せる（docs/tab-bridge.md）。文書は変えない。続く直しは、前の直しを
+   * 当てた後の字で探す（直接編集と同じ）：字だけで確かめ、見つからない・いくつもあるなら、どれも載せない
+   */
+  propose(by: string, edits: readonly { page: number; find: string; replace: string; occurrence?: number }[]): { request: number; ids: number[] } | { refused: { index: number; code: string; count?: number } } {
+    const texts = new Map<number, string>();
+    for (const [index, e] of edits.entries()) {
+      const page = this.page(e.page);
+      if (!page) return { refused: { index, code: "page" } };
+      const text = texts.get(e.page) ?? plainText(page.fullText().text);
+      const start = findIn(text, e.find, e.occurrence);
+      if (typeof start !== "number") return { refused: { index, code: start.status, ...("count" in start && { count: start.count }) } };
+      texts.set(e.page, text.slice(0, start) + inputText(e.replace) + text.slice(start + e.find.length));
+    }
+    const request = ++this.proposalRequest;
+    const ids = edits.map((e) => {
+      const id = ++this.proposalId;
+      this.proposals.push({ id, request, by, page: e.page, find: e.find, replace: inputText(e.replace), ...(e.occurrence !== undefined && { occurrence: e.occurrence }) });
+      return id;
+    });
+    this.relocate(true);
+    return { request, ids };
+  }
+
+  /** 提案を帳面から外す（反映した・捨てた・AI が取り下げた） */
+  dropProposals(ids: readonly number[]): void {
+    const gone = new Set(ids);
+    const left = this.proposals.filter((p) => !gone.has(p.id));
+    if (left.length === this.proposals.length) return;
+    this.proposals = left;
+    this.relocate(true);
+  }
+
+  /** 提案の直し（並んだ順）。反映は、これを aiEdit に渡す */
+  proposalEdits(ids: readonly number[]): { id: number; page: number; find: string; replace: string; occurrence?: number }[] {
+    const wanted = new Set(ids);
+    return this.proposals.filter((p) => wanted.has(p.id)).map(({ id, page, find, replace, occurrence }) => ({ id, page, find, replace, ...(occurrence !== undefined && { occurrence }) }));
+  }
+
+  /** 依頼 request の提案のうち、まだ帳面にあるもの */
+  pendingOf(request: number): number[] {
+    return this.proposals.filter((p) => p.request === request).map((p) => p.id);
+  }
+
+  /** 提案の当たる所を、今の文書で求め直して見せる（版が変わったときと、帳面が変わったときだけ） */
+  private relocate(changed = false): void {
+    if (!changed && (this.proposals.length === 0 || this.locatedAt === this.editor.revision)) return;
+    this.locatedAt = this.editor.revision;
+    const proposals = this.proposals.map((p) => {
+      const at = this.locate(p.page, p.find, p.occurrence);
+      return { ...p, at: "from" in at ? { from: at.from, to: at.to } : null };
+    });
+    this.set({ proposals: proposals.length ? proposals : undefined });
   }
 
   /** 同じ依頼の続けての直しを、前の直しと1つの取り消しの単位にする（1回の依頼は、1回で取り消せる） */
@@ -1166,4 +1252,12 @@ function missing(chars: readonly string[], similar: boolean): string {
 /** 入れる文字列：改行は段落の切れ目（\n）に、タブなどは空白に（人が打つ・貼る・AI が直す、どれも同じ） */
 function inputText(text: string): string {
   return text.replace(/\r\n?|[\u2028\u2029]/g, "\n").replace(/[\t\v\f]/g, " ");
+}
+
+/** 文字列 text の中の find の occurrence 番目（1 から。なければ、ちょうど1つあるときだけ）の始まり */
+function findIn(text: string, find: string, occurrence?: number): number | { status: "missing" } | { status: "ambiguous"; count: number } {
+  const found: number[] = [];
+  for (let at = text.indexOf(find); at >= 0 && find !== ""; at = text.indexOf(find, at + 1)) found.push(at);
+  if (occurrence === undefined && found.length > 1) return { status: "ambiguous", count: found.length };
+  return found[(occurrence ?? 1) - 1] ?? { status: "missing" };
 }

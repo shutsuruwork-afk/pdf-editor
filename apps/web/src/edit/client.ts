@@ -195,6 +195,21 @@ export class DocWorker {
     return this.ask(id => ({ type: "aiEdit", id, edits }));
   }
 
+  /** AI の1回の依頼を提案として帳面に載せる（文書は変えない） */
+  aiPropose(by: string, edits: readonly AiEdit[]): Promise<{ request: number; ids: number[] } | { refused: { index: number; code: string; count?: number } }> {
+    return this.ask(id => ({ type: "aiPropose", id, by, edits }));
+  }
+
+  /** 提案を反映する（並んだ順に、1つの取り消しの単位で） */
+  acceptProposals(ids: readonly number[]): Promise<AiEdited> {
+    return this.ask(id => ({ type: "proposalAccept", id, ids }));
+  }
+
+  /** 提案を捨てる（ids か、依頼 request のまだ残っているもの）。外した数 */
+  dropProposals(which: { ids: readonly number[] } | { request: number }): Promise<number> {
+    return this.ask(id => ({ type: "proposalDrop", id, ...which }));
+  }
+
   /** AI の直しの取り消し（版 revision のあとに何も直していないときだけ） */
   aiUndo(revision: number): Promise<boolean> {
     return this.ask(id => ({ type: "aiUndo", id, revision }));

@@ -424,7 +424,7 @@ function runCalls(): void {
  * 待つあいだに届いた人の操作は、依頼を終えてから行う（1回の依頼の直しを、1つの取り消しの単位にまとめるため）
  */
 let aiEditing = false;
-async function aiEdit(id: number, edits: readonly AiEdit[]): Promise<void> {
+async function aiEdit(id: number, edits: readonly AiEdit[], proposals?: readonly number[]): Promise<void> {
   const s = session;
   if (!s) return fail(id, new Error("編集の準備ができていません。"));
   const blocked = s.aiBlocked();
@@ -434,6 +434,8 @@ async function aiEdit(id: number, edits: readonly AiEdit[]): Promise<void> {
   let refused: AiEdited["refused"];
   try {
     for (const [index, e] of edits.entries()) {
+      // 反映した提案は、帳面から外す（止まった所から後は残す）
+      if (proposals && index > 0) s.dropProposals([proposals[index - 1]!]);
       const before = s.getSnapshot();
       const r = s.aiReplace(e.page, e.find, e.replace, e.occurrence);
       if (r.status === "same") continue;
@@ -452,6 +454,7 @@ async function aiEdit(id: number, edits: readonly AiEdit[]): Promise<void> {
       if (applied > 0) s.aiJoin();
       applied++;
     }
+    if (proposals && !refused) s.dropProposals(proposals.slice(-1));
     s.aiFinish();
     reply(id, { applied, revision: s.getSnapshot().revision, ...(refused && { refused }) } satisfies AiEdited);
   } catch (e) {
@@ -609,6 +612,31 @@ scope.onmessage = (event: MessageEvent<ToWorker>) => {
     }
     case "aiEdit": {
       whenSettled(() => void aiEdit(m.id, m.edits));
+      return;
+    }
+    case "aiPropose": {
+      whenSettled(() => {
+        if (!session) return fail(m.id, new Error("編集の準備ができていません。"));
+        const blocked = session.aiBlocked();
+        reply(m.id, blocked ? { refused: { index: 0, code: blocked } } : session.propose(m.by, m.edits));
+      });
+      return;
+    }
+    case "proposalAccept": {
+      whenSettled(() => {
+        if (!session) return fail(m.id, new Error("編集の準備ができていません。"));
+        const edits = session.proposalEdits(m.ids);
+        void aiEdit(m.id, edits, edits.map((e) => e.id));
+      });
+      return;
+    }
+    case "proposalDrop": {
+      whenSettled(() => {
+        if (!session) return fail(m.id, new Error("編集の準備ができていません。"));
+        const ids = m.request !== undefined ? session.pendingOf(m.request) : m.ids ?? [];
+        session.dropProposals(ids);
+        reply(m.id, ids.length);
+      });
       return;
     }
     case "aiUndo": {

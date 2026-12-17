@@ -72,6 +72,12 @@ export type ToWorker =
   | { readonly type: "pageText"; readonly id: number; readonly index: number }
   /** つないだ AI の直接編集の1回の依頼（順に直し、1回で取り消せる。答えは AiEdited） */
   | { readonly type: "aiEdit"; readonly id: number; readonly edits: readonly AiEdit[] }
+  /** AI の1回の依頼を提案として帳面に載せる（文書は変えない。答えは { request, ids } か { refused }） */
+  | { readonly type: "aiPropose"; readonly id: number; readonly by: string; readonly edits: readonly AiEdit[] }
+  /** 提案を反映する（並んだ順に、1つの取り消しの単位で。答えは AiEdited） */
+  | { readonly type: "proposalAccept"; readonly id: number; readonly ids: readonly number[] }
+  /** 提案を捨てる（ids か、依頼 request のまだ残っているもの。答えは外した数） */
+  | { readonly type: "proposalDrop"; readonly id: number; readonly ids?: readonly number[]; readonly request?: number }
   /** AI の直しの取り消し（版 revision のあとに何も直していないときだけ。答えは boolean） */
   | { readonly type: "aiUndo"; readonly id: number; readonly revision: number }
   /** ページの写しを頼む（full：前の写しとの違いでなく、すべての行を） */
