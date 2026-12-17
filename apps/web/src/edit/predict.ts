@@ -85,17 +85,8 @@ export function predictTyping(real: Snapshot, view: PageView, palette: TypingPal
       added.push(p);
     }
   }
-  // 行の字（写しに入っていなければ、消す字形も、動かす字も分からない）
-  const cells: (readonly ViewChar[])[] = [];
-  for (const [k, e] of line.elements.entries()) {
-    if (e.kind !== "cell") {
-      cells.push([]);
-      continue;
-    }
-    const chars = view.cellChars(L, k);
-    if (!chars) return null;
-    cells.push(chars);
-  }
+  const cells = lineCells(view, L, line);
+  if (!cells) return null;
   const at = sel.focus.index;
   const dir = line.direction;
   const total = added.reduce((sum, p) => sum + p.advance, 0);
@@ -195,10 +186,93 @@ export function predictTyping(real: Snapshot, view: PageView, palette: TypingPal
     chars = chars.slice(0, end);
     stops = stops.slice(0, end + 1);
   }
-  const predicted: EditableLine = { ...line, elements, stops };
+  return lineReplaced(real, view, echo, L, line, cells, { ...line, elements, stops }, chars, at + added.length, added.length);
+}
 
-  // 映し：予測の行を、今の版より後の形として描く。前の行は、映しが描いている行なら置き換えるだけ、ページの画に
-  // ある行なら、その字形を消す
+/** 行 L の要素ごとの字（写しに入っていなければ、消す字形も、動かす字も分からない：null） */
+function lineCells(view: PageView, L: number, line: EditableLine): (readonly ViewChar[])[] | null {
+  const cells: (readonly ViewChar[])[] = [];
+  for (const [k, e] of line.elements.entries()) {
+    if (e.kind !== "cell") {
+      cells.push([]);
+      continue;
+    }
+    const chars = view.cellChars(L, k);
+    if (!chars) return null;
+    cells.push(chars);
+  }
+  return cells;
+}
+
+/**
+ * キャレットの前の1字を消す（Backspace）予測：worker の編集を待たずに、届いた状態 real のキャレットの行から、前の字を
+ * 抜いた行を映す。寄せ方は、見本（palette）の caretRoom の寄せ方：始まりぞろえは後ろを戻し、終わりぞろえは前を送り、
+ * 中央は半分ずつ、両端ぞろえ（最後でない行）は両端を保って、語の間を同じだけ広げる。
+ * 段落の組み直しが、ほかの行を動かしうるときは予測しない：次の行の頭の語が、空いた幅に入りうる（見本の、折り返さない
+ * 幅に、消す字の幅を足した内に収まる）・行の頭の語を縮めて、前の行に入りうる。消す字は、空白でない1字の要素だけ
+ * （語の区切り・行末のハイフンを消すと、語がつながる）。行に、ほかの字が残らないなら予測しない（字のない段落になる）。
+ * 予測は core の実際の編集と違いうる：違えば、答えが届いたときに本当の形に置き換わる
+ */
+export function predictErase(real: Snapshot, view: PageView, palette: TypingPalette | null): Prediction | null {
+  const sel = real.selection;
+  if (!palette?.room || !sel || !samePosition(sel.anchor, sel.focus)) return null;
+  // 見本は、今のキャレットのもの（前の打鍵の見本は、字を足した後の幅を知らない）
+  if (sel.page !== view.index || palette.page !== view.index || palette.line !== sel.focus.line || palette.index !== sel.focus.index) return null;
+  const echo = real.echo && real.echo.page === view.index ? real.echo : null;
+  const L = sel.focus.line;
+  const line = view.lines[L];
+  const at = sel.focus.index;
+  const gone = line?.elements[at - 1];
+  if (!line || line.locked || at < 1 || gone?.kind !== "cell" || isSpace(gone) || [...gone.text].length !== 1 || /^[-\u2010\u00ad]$/u.test(gone.text)) return null;
+  const n = line.elements.length;
+  if (!line.elements.some((e, k) => k !== at - 1 && e.kind === "cell" && !isSpace(e))) return null;
+  // 消すと語の区切りが2つ続く（1字の語）なら、core が区切りをまとめうる
+  if (isSpace(line.elements[at - 2] ?? gone) && (at === n || isSpace(line.elements[at]!))) return null;
+  const cells = lineCells(view, L, line);
+  if (!cells) return null;
+  const width = line.stops[at]! - line.stops[at - 1]!;
+  if (!(width > 0)) return null;
+  const { anchor, limit } = palette.room;
+  if (!palette.inlineOnly) {
+    const paragraph = view.paragraphs[view.paragraphOf(L)] ?? [];
+    const i = paragraph.indexOf(L);
+    if (i < 0) return null;
+    // 行の頭の語を縮める：前の行に入りうる
+    if (i > 0 && !line.elements.slice(0, at - 1).some(isSpace)) return null;
+    // 次の行の頭の語（区切りまで）が、空いた幅に入りうる
+    const next = view.lines[paragraph[i + 1] ?? -1];
+    if (next) {
+      const k = next.elements.findIndex(isSpace);
+      const word = next.stops[k < 0 ? next.elements.length : k]! - next.stops[0]!;
+      if (word <= limit + width + 1e-6) return null;
+    }
+  }
+  const dir = line.direction;
+  const spaces = line.elements.filter((e, k) => k !== at - 1 && isSpace(e) && k < n - 1).length;
+  if (anchor === "justify" && spaces === 0) return null;
+  const extra = anchor === "justify" ? width / spaces : 0;
+  // 要素ごとの、行の向きに動かす長さ（消す要素は、後ろの要素と同じ）
+  const shifts: number[] = [];
+  let acc = 0;
+  for (let k = 0; k < n; k++) {
+    const after = k >= at - 1;
+    shifts.push(anchor === "end" ? (after ? 0 : width) : anchor === "center" ? (after ? -width / 2 : width / 2) : (after ? -width : 0) + acc);
+    if (extra > 0 && k !== at - 1 && isSpace(line.elements[k]!) && k < n - 1) acc += extra;
+  }
+  const move = (m: ViewChar["matrix"], by: number): ViewChar["matrix"] => [m[0], m[1], m[2], m[3], m[4] + by * dir[0], m[5] + by * dir[1]];
+  const keep = (_: unknown, k: number) => k !== at - 1;
+  const elements = line.elements.map((e, k) => (shifts[k] ? { ...e, start: e.start + shifts[k]! } : e)).filter(keep);
+  const chars = cells.map((list, k) => (shifts[k] ? list.map((c) => ({ ...c, matrix: move(c.matrix, shifts[k]!) })) : list)).filter(keep);
+  const stops = line.stops.map((x, j) => x + shifts[Math.min(j, n - 1)]!).filter(keep);
+  return lineReplaced(real, view, echo, L, line, cells, { ...line, elements, stops }, chars, at - 1, 1);
+}
+
+/**
+ * 行 L（元の字 cells）を、予測の行 predicted（字 chars）に置き換えた状態：予測の行を、今の版より後の形として描く。
+ * 前の行は、映しが描いている行なら置き換えるだけ、ページの画にある行なら、その字形を消す。キャレットは行 L の index、
+ * count は予測している打鍵の数
+ */
+function lineReplaced(real: Snapshot, view: PageView, echo: Echo | null, L: number, line: EditableLine, cells: readonly (readonly ViewChar[])[], predicted: EditableLine, chars: readonly (readonly ViewChar[])[], index: number, count: number): Prediction {
   const revision = real.revision + 1;
   const oldKey = lineKey(line);
   const fresh = new Map(echo?.fresh ?? []);
@@ -214,9 +288,9 @@ export function predictTyping(real: Snapshot, view: PageView, palette: TypingPal
     moves: echo?.moves ?? [],
     marks: echo?.marks ?? [],
   };
-  const caret = { line: L, index: at + added.length };
+  const caret = { line: L, index };
   return {
-    snapshot: { ...real, selection: { page: view.index, anchor: caret, focus: caret }, ghost: null, echo: predictedEcho, dirty: true, predicted: added.length },
+    snapshot: { ...real, selection: { page: view.index, anchor: caret, focus: caret }, ghost: null, echo: predictedEcho, dirty: true, predicted: count },
     view: view.withLine(L, predicted, chars),
   };
 }
@@ -257,16 +331,8 @@ function wrapToNext(w: {
   if (end <= 0 || !next || next.locked || paragraph < 0 || view.paragraphOf(N) !== paragraph) return null;
   const sameWay = (a: Vector, b: Vector) => Math.abs(a[0] - b[0]) < 1e-6 && Math.abs(a[1] - b[1]) < 1e-6;
   if (!sameWay(next.direction, line.direction) || !sameWay(next.normal, line.normal)) return null;
-  const nextCells: (readonly ViewChar[])[] = [];
-  for (const [k, e] of next.elements.entries()) {
-    if (e.kind !== "cell") {
-      nextCells.push([]);
-      continue;
-    }
-    const list = view.cellChars(N, k);
-    if (!list) return null;
-    nextCells.push(list);
-  }
+  const nextCells = lineCells(view, N, next);
+  if (!nextCells) return null;
   const head = nextCells[0]?.[0];
   if (next.elements[0]?.kind !== "cell" || !head) return null;
   let m = end;

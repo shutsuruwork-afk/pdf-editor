@@ -36,6 +36,17 @@ export function lineKey(line: EditableLine): string {
   return `${line.baseline}|${line.stops[0]!}|${line.stops[line.stops.length - 1]!}|${lineString(line)}`;
 }
 
+/**
+ * 画面の流れの、ページの写しの行の lineKey（写しの行は、届いた後に変えない：オブジェクトごとに覚える）。映しは、打つ
+ * たびにページのすべての行の形を見る：字の多いページで、打つたびに作り直さない
+ */
+const viewKeys = new WeakMap<EditableLine, string>();
+export function viewLineKey(line: EditableLine): string {
+  let key = viewKeys.get(line);
+  if (key === undefined) viewKeys.set(line, (key = lineKey(line)));
+  return key;
+}
+
 /** 行の枠（ユーザー空間の4点）。字のはみ出し（アクセント・斜体）のぶん、字の大きさの 0.2 倍だけ広げる */
 export function lineQuad(line: EditableLine): Vector[] {
   const margin = 0.2 * line.line.size;

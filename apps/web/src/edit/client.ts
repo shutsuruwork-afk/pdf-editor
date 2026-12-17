@@ -4,7 +4,7 @@
 import { linePoint, locateLine, nearestStop, neighbourLine, paragraphIndex, textBetween, unpackOutline, type EditableLine, type LineLock, type PageViewData, type PathSegment, type Position, type Vector, type ViewChar } from "@pdf-editor/core";
 import { ordered, plainText } from "./lines";
 import { navDrag, navLine, navMove, navParagraph, navPress, navToEdge, type Nav } from "./navigate";
-import { predictTyping, standIn, type Prediction } from "./predict";
+import { predictErase, predictTyping, standIn, type Prediction } from "./predict";
 import { canChangePaper, type AiEdit, type AiEdited, type DocInfo, type FromWorker, type LocalFontInfo, type RecoveryState, type SentView, type SessionCall, type ViewData, type ToWorker } from "./protocol";
 import type { ProposalState, Snapshot } from "./session";
 
@@ -340,6 +340,8 @@ export class SessionClient {
    * その操作の答えが届けば（違っても、断られても）外す
    */
   private foresight: { seq: number; revision: number; content: number; echo: Snapshot["echo"] } | null = null;
+  /** 映している、前の字を消す予測の操作の番号（なければ 0）。答えが届くまで、後の操作で予測を捨てない */
+  private erased = 0;
 
   constructor(
     private readonly link: Pick<DocWorker, "send" | "onSession">,
@@ -373,6 +375,8 @@ export class SessionClient {
   private receive(m: Extract<FromWorker, { type: "snapshot" | "view" | "ack" | "palette" }>): void {
     if (m.type === "ack") {
       this.done = m.seq;
+      // 消す予測の操作が、文書を変えずに済んだ：届いた状態に戻す
+      if (this.erased > 0 && m.seq >= this.erased) this.dropPrediction();
       // 取り消し・やり直しが何も変えなかった（断られた）：先に見せた戻る先を外し、隠した映しを戻す
       const f = this.foresight;
       if (f && m.seq >= f.seq) {
@@ -390,6 +394,7 @@ export class SessionClient {
       this.palette = { seq: m.seq, palette: m.palette };
       this.used = 0;
       if (m.palette) this.outlines.add(m.palette.outlines);
+      for (const l of this.prepared) l();
       if (this.typed.length > 0) {
         if (this.repredict()) this.changed();
         else this.dropPrediction();
@@ -407,6 +412,9 @@ export class SessionClient {
       }
       for (const v of m.views) this.accept(v);
       this.real = m.snapshot;
+      // 消す予測の操作より前の答え：予測を、その答えまで映したままにする
+      if (this.erased > m.seq) return this.changed();
+      this.erased = 0;
       // ここで先に動かしたキャレット・選択に、worker がまだ追いついていなければ、それを残す
       this.snapshot = m.seq >= this.predicted ? m.snapshot : { ...m.snapshot, selection: this.snapshot.selection, ghost: this.snapshot.ghost, notice: this.snapshot.notice };
       // 答えの届いた打鍵の予測は捨て（その送りは、見本の幅を使った分）、残りを、届いた状態に当て直す（当てられなければ、
@@ -453,7 +461,8 @@ export class SessionClient {
    */
   private call(c: SessionCall, predict?: (() => Nav | undefined) | "neutral"): void {
     // 打鍵の予測のあとの、ほかの操作（消す・動かす・元に戻す…）：予測の上には当てられない。届いた状態に戻して待つ
-    if (predict !== "neutral") this.dropPrediction();
+    // （消す予測は、答えが届くまで映したまま：その答えの後に、この操作の答えが届く）
+    if (predict !== "neutral" && this.erased === 0) this.dropPrediction();
     const seq = ++this.sent;
     if (predict === "neutral") {
       // キャレット・選択を変えない操作：先に動かすのを妨げない
@@ -603,7 +612,7 @@ export class SessionClient {
       this.typed.push({ seq, text, advance });
       if (this.repredict()) this.changed();
       else this.dropPrediction();
-    } else this.dropPrediction();
+    } else if (this.erased === 0) this.dropPrediction();
     this.link.send({ type: "call", seq: ++this.sent, method: "insert", args: [text] } as ToWorker);
     this.unpredicted = this.sent;
   }
@@ -620,9 +629,27 @@ export class SessionClient {
     return this.prediction !== null;
   }
 
+  /** 今の状態の見本が届いたときに呼ぶもの（画面が、次の打鍵の映しを先に用意する：rehearse） */
+  readonly prepared = new Set<() => void>();
+
+  /**
+   * 次の打鍵の映しを先に用意するための、試しの予測（見本の初めの字を1字打ったもの。編集の状態は変えない）：今の
+   * キャレットの見本があり、答えを待つ操作も、映している予測もないときだけ。見本の字形の輪郭も、先に開いておく
+   */
+  rehearse(): Prediction | null {
+    const real = this.real;
+    const view = real.selection ? this.views.get(real.selection.page) : undefined;
+    const palette = this.palette.palette;
+    if (!palette || this.used > 0 || this.done !== this.sent || this.prediction || !view?.current) return null;
+    for (const [, c] of palette.chars) this.outlines.get(c.outline);
+    const first = palette.chars[0]?.[0];
+    return first === undefined ? null : predictTyping(real, view.view, palette, [first], this.used);
+  }
+
   /** 予測をやめて、届いた状態を見せる */
   private dropPrediction(): void {
     this.typed.length = 0;
+    this.erased = 0;
     // 作り直せず prediction が null になっても、画面の状態には前の予測が残っている。
     if (!this.prediction && !this.snapshot.predicted) return;
     this.prediction = null;
@@ -630,8 +657,25 @@ export class SessionClient {
     this.changed();
   }
 
+  /**
+   * 字を消す。キャレットの前の1字を消す（Backspace）なら、worker が先の操作をすべて行い終えていて、今の状態の見本と
+   * 写しがあれば、答えを待たずに、その字を抜いた行を映す（predict.ts の predictErase。予測できなければ、答えを待つ）
+   */
   remove(step: 1 | -1, unit: "element" | "word" = "element"): void {
-    this.call({ method: "remove", args: [step, unit] });
+    const real = this.real;
+    const view = real.selection ? this.views.get(real.selection.page) : undefined;
+    const held = !!real.signature && !real.signature.accepted;
+    const prediction =
+      step === -1 && unit === "element" && !held && this.typed.length === 0 && this.erased === 0 && !this.snapshot.predicted && this.used === 0 && this.done === this.sent && this.done >= this.unpredictable && view?.current
+        ? predictErase(real, view.view, this.palette.palette)
+        : null;
+    if (!prediction) return this.call({ method: "remove", args: [step, unit] });
+    this.prediction = prediction;
+    this.snapshot = prediction.snapshot;
+    this.erased = ++this.sent;
+    this.unpredicted = this.sent;
+    this.changed();
+    this.link.send({ type: "call", seq: this.sent, method: "remove", args: [step, unit] } as ToWorker);
   }
 
   /** 署名が無効になると確かめて、編集を始める */

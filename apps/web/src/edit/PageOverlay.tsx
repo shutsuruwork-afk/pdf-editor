@@ -98,13 +98,23 @@ export function PageOverlay({ session, page, geometry }: Props) {
   useEffect(() => {
     if (geometry.rendered !== null) session.rendered(page, geometry.rendered);
   }, [session, page, geometry.rendered]);
+  // 層の幅（CSS px）：大きさが変わったときに読んでおく（打った直後に読むと、映しを足したばかりの層の配置を、
+  // その場で計算させる：字の多いページで数 ms）
+  const width = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    const el = root.current;
+    if (!el || typeof ResizeObserver !== "function") return;
+    const observer = new ResizeObserver(() => (width.current = el.clientWidth));
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
   // 映しの下地：ページの画の写しに、前の字を消す・後ろへ送ったかたまりを移す、を当てたもの。描く前に用意する
   const echoCanvas = useRef<HTMLCanvasElement>(null);
   useLayoutEffect(() => {
     const target = echoCanvas.current;
     const source = geometry.canvas();
     if (!target) return;
-    const placed = echo && source && root.current ? timed("echo", () => paintEcho(target, source, root.current!.clientWidth, echo)) : null;
+    const placed = echo && source && root.current ? timed("echo", () => paintEcho(target, source, width.current ?? root.current!.clientWidth, echo)) : null;
     target.style.display = placed ? "block" : "none";
     if (!placed) return;
     Object.assign(target.style, { left: `${placed.left}px`, top: `${placed.top}px`, width: `${placed.width}px`, height: `${placed.height}px` });
@@ -211,6 +221,29 @@ export function PageOverlay({ session, page, geometry }: Props) {
     // geometry は描き直すたびに新しい：中身（a〜f と rendered）で比べる
   }, [editor, paragraph, geometry.rendered, a, b, c, d, e, f]);
 
+  // 次の打鍵の映しを、手の空いたときに先に用意する：試しの予測（client の rehearse）を描いて捨て、消す行の字形の
+  // path・行の字の path・色を覚えさせる（打ってから作ると、最初の1字の映しが、そのぶん遅れる）。見本は、キャレットを
+  // 置いた後に届く：届いたら、もう一度
+  useEffect(() => {
+    if (!selection || geometry.rendered === null || typeof requestIdleCallback !== "function") return;
+    let id = 0;
+    const run = () => {
+      id = 0;
+      const p = session.rehearse();
+      if (p?.snapshot.echo && p.view.index === page) drawEcho(p.view, p.snapshot.echo, geometry);
+    };
+    const soon = () => {
+      if (!id) id = requestIdleCallback(run, { timeout: 500 });
+    };
+    soon();
+    session.prepared.add(soon);
+    return () => {
+      session.prepared.delete(soon);
+      if (id) cancelIdleCallback(id);
+    };
+    // geometry は描き直すたびに新しい：中身（a〜f と rendered）で比べる
+  }, [session, page, selection, geometry.rendered, a, b, c, d, e, f]);
+
   // 入力を受ける textarea に、キャレットがある間はフォーカスを置く
   useEffect(() => {
     if (active) input.current?.focus({ preventScroll: true });
@@ -223,9 +256,11 @@ export function PageOverlay({ session, page, geometry }: Props) {
 
   // キャレットが画面の外に出たら、見えるところまで動かす（打っている・キーで動かしているとき）
   const caretKey = caret ? `${caret.top[0].toFixed(1)},${caret.top[1].toFixed(1)},${caret.bottom[1].toFixed(1)}` : "";
+  // （次のこまの描く前に：打った直後のこの場では、映しを足したばかりの層の配置を、その場で計算させる）
   useEffect(() => {
     if (!caretKey || dragging.current || !focused) return;
-    input.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    const id = requestAnimationFrame(() => input.current?.scrollIntoView({ block: "nearest", inline: "nearest" }));
+    return () => cancelAnimationFrame(id);
   }, [caretKey, focused]);
 
   const box = (l: EditableLine, from: number, to: number): string => {

@@ -14,7 +14,7 @@ import { PLAIN_MARGIN, type EditableLine, type Vector } from "@pdf-editor/core";
 import type { PageView } from "./client";
 import type { PageGeometry } from "../view/PdfView";
 import { cssColor, exactColor } from "./color";
-import { lineKey, lineQuad } from "./lines";
+import { lineQuad, viewLineKey } from "./lines";
 import { isStandIn } from "./predict";
 import { rowInk, type RowInk } from "./row-ink";
 import type { Echo } from "./session";
@@ -102,7 +102,7 @@ export function drawEcho(editor: PageView, echo: Echo, geometry: PageGeometry, p
   const pending = echo.covers.filter((c) => c.born <= rendered && c.revision > rendered);
   const moving = echo.moves.filter((m) => m.revision > rendered);
   // 今の版の、ページの画にない行（画の版より後に、今の形になった）。かたまりごと移っただけの行は、画の中で移す
-  const changedAt = editor.lines.flatMap((l, i) => ((echo.fresh.get(lineKey(l)) ?? -1) > rendered ? [i] : []));
+  const changedAt = editor.lines.flatMap((l, i) => ((echo.fresh.get(viewLineKey(l)) ?? -1) > rendered ? [i] : []));
   const changed = changedAt.map((i) => editor.lines[i]!);
   const marking = echo.marks.filter((m) => m.revision > rendered);
   if (pending.length === 0 && moving.length === 0 && changed.length === 0 && marking.length === 0) return null;
@@ -111,7 +111,7 @@ export function drawEcho(editor: PageView, echo: Echo, geometry: PageGeometry, p
   if (pending.length === 1 && changedAt.length === 1 && moving.length === 0 && marking.length === 0) {
     // 続けて打った版が、届いた画の版から1つずつ、この行だけを入れ替えたと分かるときだけ、増えた字の数を渡す
     const covers = predicted ? [] : echo.covers.filter((c) => c.revision > rendered);
-    const edits = covers.length > 1 && echo.fresh.get(lineKey(changed[0]!)) === rendered + covers.length &&
+    const edits = covers.length > 1 && echo.fresh.get(viewLineKey(changed[0]!)) === rendered + covers.length &&
       covers.every((c, i) => c.revision === rendered + i + 1 && (i ? c.born === rendered + i : c.born <= rendered)) ? covers.length : 0;
     const row = rowInk(editor, changedAt[0]!, pending[0]!.quad, geometry, edits);
     if (row) return row;
