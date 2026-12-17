@@ -271,6 +271,9 @@ export function lineGlyphs(text: PageText, line: EditableLine): number[][] | nul
 const same = samePosition;
 const caretAt = (page: number, at: Position): Selection => ({ page, anchor: at, focus: at });
 
+/** 復旧用コピーを消せなかった（編集は戻した） */
+class RecoveryCommitFailure extends Error {}
+
 export class EditSession {
   readonly editor: DocumentEditor;
   private snapshot: Snapshot;
@@ -417,6 +420,8 @@ export class EditSession {
     if (!similar) {
       const names = (result.wantedFonts ?? []).filter((n) => !this.asked.has(n));
       if (names.length > 0 && hasLocalFonts()) {
+        // 取り寄せのあいだに受けた入力は、まだ文書にない：前のコピーは先に消す
+        if (!this.recoveryMutation()) return;
         for (const n of names) this.asked.add(n);
         return this.wait(
           this.addLocalFonts(names).then(
@@ -432,6 +437,7 @@ export class EditSession {
     // 似た書体：候補の書体をまだ読んでいなければ、読んでからもう一度
     const ids = (result.wantedSimilar ?? []).filter((id) => !this.loaded.has(id));
     if (ids.length > 0) {
+      if (!this.recoveryMutation()) return;
       return this.wait(
         this.loadSimilar(ids).then(
           (ok) => (ok ? again(true) : give()),
@@ -575,6 +581,24 @@ export class EditSession {
    * 続きを取り消しの1つの単位にまとめる。similar：書体にない字を、似た書体から補ってよいか（同じ書体を探した
    * あとに、もう一度呼ぶ）
    */
+  /**
+   * 復旧用コピー（docs/recovery.md）：文書を変える前に、前のコピーを消す（変わった後の版と食い違うコピーを残さない）。
+   * 復旧を有効にした文書でだけ worker が置く。present：消すべきコピーがあるか
+   */
+  recoveryBarrier?: { readonly present: () => boolean; readonly invalidate: () => void };
+  private recoveryMutation(): boolean {
+    try {
+      this.recoveryBarrier?.invalidate();
+      return true;
+    } catch {
+      this.recoveryRefused();
+      return false;
+    }
+  }
+  private recoveryRefused(): void {
+    this.set({ notice: this.say("前の復旧用コピーを消せなかったため、この変更は行っていません。") });
+  }
+
   private apply(pageIndex: number, change: { from: Position; to: Position; text: string } | { at: Position; erase: 1 | -1 }, kind: "type" | "erase" | null, similar = false): void {
     const page = this.page(pageIndex);
     const [from, to] = "at" in change ? [change.at, change.at] : [change.from, change.to];
@@ -590,8 +614,20 @@ export class EditSession {
     const revisionBefore = this.editor.revision;
     let result: EditResult;
     try {
-      result = timed("edit", () => ("at" in change ? page.erase(change.at, change.erase) : page.edit(from, to, change.text, similar ? { similar: true } : {})));
+      const edit = () => timed("edit", () => ("at" in change ? page.erase(change.at, change.erase) : page.edit(from, to, change.text, similar ? { similar: true } : {})));
+      const recovery = this.recoveryBarrier;
+      // 何も変えない編集・断られた編集では、今のコピーを消さない。変えた編集は、前のコピーを消してから受け入れる
+      result = recovery
+        ? this.editor.guardedEdit(edit, () => {
+            try {
+              recovery.invalidate();
+            } catch {
+              throw new RecoveryCommitFailure();
+            }
+          }, recovery.present())
+        : edit();
     } catch (e) {
+      if (e instanceof RecoveryCommitFailure) return this.recoveryRefused();
       if (!(e instanceof EditError)) throw e;
       const locked = origin.locked ?? page.lines[to.line]!.locked;
       return this.set({ notice: this.say(locked ? LOCKED[locked] : CANNOT) });
@@ -750,6 +786,7 @@ export class EditSession {
   private refill(pending: Pending & { kind: "emptied" }, text: string, similar = false): void {
     this.run = null;
     const step = this.done[this.done.length - 1];
+    if (step && !this.recoveryMutation()) return;
     if (!step || !this.editor.undo()) return this.show(null);
     const page = this.page(pending.page);
     let result: EditResult | null = null;
@@ -850,6 +887,7 @@ export class EditSession {
   }
 
   undo(): void {
+    if (this.editor.canUndo && !this.recoveryMutation()) return;
     this.run = null;
     if (!this.editor.undo()) return;
     const step = this.done.pop();
@@ -859,6 +897,7 @@ export class EditSession {
   }
 
   redo(): void {
+    if (this.editor.canRedo && !this.recoveryMutation()) return;
     this.run = null;
     if (!this.editor.redo()) return;
     const step = this.undone.pop();
@@ -869,7 +908,8 @@ export class EditSession {
 
   /** 版 revision を保存した（そのあとに編集していれば、まだ保存していない変更がある） */
   saved(revision: number): void {
-    if (this.editor.revision === revision) this.set({ dirty: false });
+    // 保存できたら、復旧用コピーは要らない
+    if (this.editor.revision === revision && this.recoveryMutation()) this.set({ dirty: false });
   }
 
   /**

@@ -1,3 +1,4 @@
+import { RecoveryDoor, RecoveryMode } from "./Recovery";
 import { useMathCopy } from "./math/useMathCopy";
 import { timedAsync } from "./perf";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -49,9 +50,23 @@ export function App() {
   // 文書を切り替えても、同じ画面から別の保存を重ねない。
   const writing = useRef<DocWorker | null>(null);
 
+  /** 文書を離れる前に、復旧用コピーを消す（docs/recovery.md）。消せなければ離れない */
+  async function leave(): Promise<boolean> {
+    const w = current.current;
+    if (!w?.recoveryActive) return true;
+    try {
+      await w.disableRecovery();
+      return true;
+    } catch {
+      window.alert("復旧用コピーを消せなかったため、文書を閉じていません。");
+      return false;
+    }
+  }
+
   /** reroute: 作成画面が開き直せなかった理由。あれば、印があっても通常の編集画面で開く */
   async function load(f: File, handle: Source, reroute?: Reroute) {
     if (dirty.current && !window.confirm("保存していない変更があります。変更を捨てて、別のファイルを開きますか？")) return;
+    if (!(await leave())) return;
     // ファイルはブラウザ内だけで読む。外部には送らない。
     const ticket = ++request.current;
     let data: Uint8Array;
@@ -141,11 +156,12 @@ export function App() {
     current.current=null;
     setStudio(next);
   }} choose={() => void choose()} drop={f => void load(f,null)}
-    picker={<input ref={input} type="file" accept="application/pdf" onChange={onChange} hidden />} />;
+    picker={<><input ref={input} type="file" accept="application/pdf" onChange={onChange} hidden /><RecoveryDoor /></>} />;
 
   /** 最初の画面へ戻る（保存していない変更があれば確かめる） */
-  function back() {
+  async function back() {
     if (dirty.current && !window.confirm("保存していない変更があります。変更を捨てて、最初の画面へ戻りますか？")) return;
+    if (!(await leave())) return;
     dirty.current = false;
     request.current++;
     current.current?.terminate();
@@ -495,6 +511,7 @@ function Workspace({ worker, info, password, name, source, rerouted, writing, on
           {tools}
         </div>
         <div className="topbar-end">
+          {session && !readOnly && !snap.signature?.locked && !info.isEncrypted && !info.recovered && !info.authorSource && <RecoveryMode worker={worker} />}
           <button type="button" className="quiet" onMouseDown={keepFocus} onClick={onChoose}>
             別の PDF
           </button>

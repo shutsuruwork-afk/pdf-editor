@@ -55,6 +55,11 @@ export function canChangePaper(method: SessionCall["method"]): boolean {
 
 /** 画面 → worker。id のあるものには、同じ id で答える */
 export type ToWorker =
+  /** 復旧用コピー（docs/recovery.md）：有効にする・やめて消す・元のPDFと照合して読む・消す */
+  | { readonly type: "recoveryEnable"; readonly id: number }
+  | { readonly type: "recoveryDisable"; readonly id: number }
+  | { readonly type: "recoveryRead"; readonly id: number; readonly source: Uint8Array<ArrayBuffer> }
+  | { readonly type: "recoveryDiscard"; readonly id: number }
   | { readonly type: "load"; readonly id: number; readonly data: Uint8Array; readonly localFonts: boolean }
   | { readonly type: "unlock"; readonly id: number; readonly password: string }
   /** 編集を始める（字を読む表を読み込み、EditSession を作る） */
@@ -75,6 +80,8 @@ export type ToWorker =
 
 /** worker → 画面 */
 export type FromWorker =
+  /** 復旧用コピーの様子：最新の入力を待っている・今の版を残した・この版は残せない */
+  | { readonly type: "recoveryStatus"; readonly state: RecoveryState }
   | { readonly type: "reply"; readonly id: number; readonly value: unknown; readonly error?: string }
   /**
    * 編集の状態が変わった。views は、画面に要るページ（キャレット・映しのあるページ）の、新しくなった写し。stale は、
@@ -113,3 +120,5 @@ export interface LocalFontInfo {
   /** 画面の側で持っているフォントの番号（中身は localFontData で取り寄せる） */
   readonly index: number;
 }
+
+export type RecoveryState = "waiting" | "ready" | "unavailable";

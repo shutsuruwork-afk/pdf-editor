@@ -5,8 +5,9 @@
 import { DocumentEditor, OutlineTable, PdfDocument, PdfError, caretPalette, loadPredefined, pageView, paragraphIndex, predefinedResources, sameViewLine, type CaretPalette, type EditableLine, type PageViewData, type SimilarFit, type SimilarFontFile, type SimilarSamples } from "@pdf-editor/core";
 import { setOnMeasure, timed, timedAsync } from "../perf";
 import { saveFingerprint } from "../save-fingerprint";
+import { deviceRecoveryKey, openRecovery, recoveryFingerprint, recoveryLimit, recoverySlot, sealRecovery, type RecoverySecret, type RecoverySlot } from "./recovery-slot";
 import { lineKey, samePosition } from "./lines";
-import type { DocInfo, FromWorker, LocalFontInfo, SentView, ToWorker } from "./protocol";
+import type { DocInfo, FromWorker, LocalFontInfo, RecoveryState, SentView, ToWorker } from "./protocol";
 import type { FitAnswer, FitRequest } from "./similar-worker";
 import { EditSession } from "./session";
 import { copyMath } from "@pdf-editor/core";
@@ -175,7 +176,80 @@ function rewrite(): Uint8Array {
   const start = performance.now();
   const bytes = timed("rewrite", () => doc!.rewrite());
   cheap = !doc!.isEncrypted && !doc!.recovered && bytes.byteLength <= BUNDLE_LIMIT && performance.now() - start < BUNDLE_MS;
+  offerRecovery(bytes);
   return bytes;
+}
+
+/**
+ * 復旧用コピー（docs/recovery.md）。有効にした文書だけ：版が変わったら、前のコピーを編集の前に消し（EditSession の
+ * recoveryBarrier）、手が止まったら今の版を暗号にして残す。残すバイト列は保存と同じ書き直し（rewrite）：画面を描くための
+ * 書き出しがその版で済んでいれば、それを写して使う（同じ版を書き直さない：worker を余計に止めない）。
+ */
+type Armed = { slot: RecoverySlot; secret: RecoverySecret; fingerprint: Uint8Array<ArrayBuffer>; owner: EditSession; timer?: ReturnType<typeof setTimeout> };
+let recovery: Armed | undefined;
+let recoveryTicket = 0;
+let lastRecoveryStatus: RecoveryState | undefined;
+/** 手が止まってから残すまで（ms） */
+const RECOVERY_IDLE = 650;
+function recoveryStatus(state: RecoveryState): void {
+  if (state === lastRecoveryStatus) return;
+  lastRecoveryStatus = state;
+  post({ type: "recoveryStatus", state });
+}
+/**
+ * 今の版の書き直しを、手が止まったときの復旧用コピーのために写しておく（画面へ渡すと手放すため）。打つたびには
+ * 暗号にも書き込みもしない：打っているあいだ worker を止めない
+ */
+let offered: { revision: number; bytes: Uint8Array<ArrayBuffer> } | undefined;
+function offerRecovery(bytes: Uint8Array): void {
+  const r = recovery;
+  offered = r && !r.slot.hasPacket && r.owner.getSnapshot().dirty ? { revision: r.owner.getSnapshot().revision, bytes: bytes.slice() as Uint8Array<ArrayBuffer> } : undefined;
+}
+function seal(r: Armed, bytes: Uint8Array<ArrayBuffer>): void {
+  const revision = r.owner.getSnapshot().revision;
+  const stamp = r.slot.stamp;
+  void sealRecovery(bytes, r.fingerprint, r.secret).then(
+    (packet) => {
+      if (recovery !== r || r.owner.getSnapshot().revision !== revision) return;
+      if (r.slot.writeIfCurrent(stamp, packet)) {
+        clearTimeout(r.timer);
+        recoveryStatus("ready");
+      }
+    },
+    () => {
+      if (recovery === r && r.slot.stamp === stamp) recoveryStatus("unavailable");
+    },
+  );
+}
+function scheduleRecovery(): void {
+  const r = recovery;
+  if (!r) return;
+  clearTimeout(r.timer);
+  if (!r.owner.getSnapshot().dirty || r.slot.hasPacket) return;
+  const revision = r.owner.getSnapshot().revision;
+  r.timer = setTimeout(() => {
+    if (recovery !== r || r.slot.hasPacket || r.owner.getSnapshot().revision !== revision) return;
+    try {
+      const ready = offered?.revision === revision ? offered.bytes : undefined;
+      offered = undefined;
+      seal(r, ready ?? (timed("recovery-rewrite", () => doc!.rewrite()) as Uint8Array<ArrayBuffer>));
+    } catch {
+      recoveryStatus("unavailable");
+    }
+  }, RECOVERY_IDLE);
+}
+function endRecovery(): void {
+  const r = recovery;
+  if (!r) return;
+  recovery = undefined;
+  offered = undefined;
+  clearTimeout(r.timer);
+  r.owner.recoveryBarrier = undefined;
+  try {
+    r.slot.invalidate();
+  } finally {
+    r.slot.close();
+  }
 }
 
 function displayOf(revision: number): Uint8Array | undefined {
@@ -389,7 +463,10 @@ scope.onmessage = (event: MessageEvent<ToWorker>) => {
           session = new EditSession(d);
           session.similar = similar;
           session.fitAhead = fitAhead;
-          session.subscribe(publish);
+          session.subscribe(() => {
+            publish();
+            scheduleRecovery();
+          });
           reply(m.id, session.getSnapshot());
           // 署名の中身の一致は、最初の状態を返してから確かめる（ファイル全体の要約値を計算するので、待たせない）
           setTimeout(() => session?.verifySignatures());
@@ -399,6 +476,64 @@ scope.onmessage = (event: MessageEvent<ToWorker>) => {
         },
         (e: unknown) => fail(m.id, e),
       );
+      return;
+    }
+    case "recoveryEnable": {
+      const owner = session, d = doc, ticket = ++recoveryTicket;
+      if (recovery || !owner || !d || owner.getSnapshot().signature?.locked || d.isEncrypted || d.recovered || d.data.length > recoveryLimit || hasAuthorSource(d))
+        return fail(m.id, new Error("このPDFには復旧用コピーを作れません。"));
+      void (async () => {
+        const [secret, fingerprint] = await Promise.all([deviceRecoveryKey(true), recoveryFingerprint(d.data as Uint8Array<ArrayBuffer>)]);
+        const slot = await recoverySlot();
+        try {
+          if (ticket !== recoveryTicket || session !== owner || doc !== d || slot.hasPacket)
+            throw new Error("別の復旧用コピーが残っています。先に取り出すか破棄してください。");
+          const r: Armed = { slot, secret, fingerprint, owner };
+          recovery = r;
+          lastRecoveryStatus = undefined;
+          owner.recoveryBarrier = {
+            present: () => slot.hasPacket,
+            invalidate: () => {
+              timed("recovery-invalidate", () => slot.invalidate());
+              recoveryStatus("waiting");
+            },
+          };
+          scheduleRecovery();
+          reply(m.id, true);
+        } catch (e) {
+          slot.close();
+          throw e;
+        }
+      })().catch((e: unknown) => fail(m.id, e));
+      return;
+    }
+    case "recoveryDisable": {
+      recoveryTicket++;
+      try {
+        endRecovery();
+        reply(m.id, true);
+      } catch {
+        fail(m.id, new Error("復旧用コピーを消せませんでした。"));
+      }
+      return;
+    }
+    case "recoveryRead":
+    case "recoveryDiscard": {
+      void (async () => {
+        const slot = await recoverySlot();
+        try {
+          if (m.type === "recoveryDiscard") {
+            slot.invalidate();
+            return reply(m.id, true);
+          }
+          const packet = slot.read();
+          if (!packet) return reply(m.id, null);
+          const data = await openRecovery(packet, await recoveryFingerprint(m.source), "");
+          reply(m.id, data, [data.buffer]);
+        } finally {
+          slot.close();
+        }
+      })().catch(() => fail(m.id, new Error("復旧用コピーか元のPDFを確認できません。")));
       return;
     }
     case "render": {

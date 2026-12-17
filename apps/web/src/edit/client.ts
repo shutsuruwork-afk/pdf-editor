@@ -5,7 +5,7 @@ import { linePoint, locateLine, nearestStop, neighbourLine, paragraphIndex, text
 import { ordered } from "./lines";
 import { navDrag, navLine, navMove, navParagraph, navPress, navToEdge, type Nav } from "./navigate";
 import { predictTyping, standIn, type Prediction } from "./predict";
-import { canChangePaper, type DocInfo, type FromWorker, type LocalFontInfo, type SentView, type SessionCall, type ToWorker } from "./protocol";
+import { canChangePaper, type DocInfo, type FromWorker, type LocalFontInfo, type RecoveryState, type SentView, type SessionCall, type ToWorker } from "./protocol";
 import type { Snapshot } from "./session";
 
 /**
@@ -196,8 +196,26 @@ export class DocWorker {
     return new SessionClient(this, first);
   }
 
+  /** 復旧用コピーを残している（docs/recovery.md）。様子は onRecovery に届く */
+  recoveryActive = false;
+  onRecovery: ((state: RecoveryState | "off") => void) | null = null;
+  async enableRecovery(): Promise<void> {
+    await this.ask((id) => ({ type: "recoveryEnable", id }));
+    this.recoveryActive = true;
+  }
+  /** 復旧用コピーをやめて消す（文書を閉じる・別の文書へ移るとき） */
+  async disableRecovery(): Promise<void> {
+    if (!this.recoveryActive) return;
+    await this.ask((id) => ({ type: "recoveryDisable", id }));
+    this.recoveryActive = false;
+    this.onRecovery?.("off");
+  }
+
   private receive(m: FromWorker): void {
     switch (m.type) {
+      case "recoveryStatus":
+        this.onRecovery?.(m.state);
+        return;
       case "reply": {
         const r = this.replies.get(m.id);
         this.replies.delete(m.id);

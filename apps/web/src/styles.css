@@ -405,3 +405,31 @@ main [data-page] {
   background: #fff;
   box-shadow: 0 0 0 1px var(--accent);
 }
+
+/* クラッシュ時の復旧の切り替え（Recovery.tsx の RecoveryMode）：道具の行の、押した状態で有効を示す小さな切り替え */
+.toolbar .recovery-mode {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  min-width: 0;
+}
+
+.toolbar .recovery-mode button[aria-pressed="true"] {
+  color: #1d4ed8;
+  background: #eef3ff;
+  border-color: #1d4ed8;
+}
+
+.toolbar .recovery-mode small {
+  font-size: 12px;
+  color: #b42318;
+}
+
+.recovery-mode .visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
