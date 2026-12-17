@@ -5,11 +5,11 @@
 // worktree など）と交互に回す（同時に回すと、CPU を奪い合って数字が壊れる）：
 //   COLD_MEASURE=1 npx vitest run test/coldpath.measure.test.ts
 // 環境変数：COLD_FILES（pdf.js のコーパスのファイル名、カンマ区切り）・COLD_PAUSES（開いてから手を動かすまでの ms）・
-// COLD_NET（配信元までの通信を遅くする：往復の ms と、Mbps。例 "40,10"。GitHub Pages から読むときを模す）・COLD_LACK（3字打ったあとに続けて打つ、書体にない字。見えるまでを測る）・COLD_GAP（押してから打ち始めるまでの ms）・COLD_ROUNDS（回数。中央値を出す）・COLD_CHOOSE（画面が出てからファイルを選ぶまでの ms）・COLD_TRACE（計測の印を出す）
+// COLD_NET（配信元までの通信を遅くする：往復の ms と、Mbps。例 "40,10"。GitHub Pages から読むときを模す）・COLD_LACK（3字打ったあとに続けて打つ、書体にない字。見えるまでを測る）・COLD_GAP（押してから打ち始めるまでの ms）・COLD_ROUNDS（回数。中央値を出す）・COLD_CHOOSE（画面が出てからファイルを選ぶまでの ms）・COLD_TRACE（計測の印を出す）・COLD_WRAP（1字目で打った語が次の行へ折り返す行を選ぶ）
 import { appendFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, it } from "vitest";
-import { DocumentEditor, PdfDocument, loadPredefined } from "@pdf-editor/core";
+import { DocumentEditor, PdfDocument, lineText, loadPredefined, type EditableLine } from "@pdf-editor/core";
 import { pdfDir } from "../../../packages/core/test/helpers/corpus";
 import type { Page } from "playwright";
 import { openApp, slot, startApp, upload, type App } from "./helpers/app";
@@ -54,6 +54,12 @@ async function trace(page: Page, label: string, since: number) {
 }
 const revision = (page: Page) => page.evaluate(() => Number(document.querySelector("main")!.getAttribute("data-revision")));
 
+/** 編集の前後の行 before・after で、行 li の終わりの語が次の行の頭へ移っただけか */
+function onlyWrapped(before: readonly EditableLine[], after: readonly EditableLine[], li: number): boolean {
+  const text = (l: EditableLine | undefined) => (l ? lineText(l).trim() : "");
+  return after.length === before.length && after.every((l, j) => j === li || j === li + 1 || text(l) === text(before[j])) && text(after[li + 1]).endsWith(text(before[li + 1])) && text(after[li + 1]) !== text(before[li + 1]);
+}
+
 /** ページ index の、行の終わりに同じ字を打てる行（字の原点・大きさ・字） */
 async function target(data: Uint8Array, index: number) {
   await loadPredefined("all");
@@ -74,6 +80,8 @@ async function target(data: Uint8Array, index: number) {
     for (let k = 0; k < 3 && ok; k++) {
       const r = tried.page(index).edit(pos, pos, c.text);
       ok = r.changed && !!r.position;
+      // COLD_WRAP：1字目で、打った語が次の行の頭へ移るだけの行（ほかの行は変わらない）
+      if (WRAP && k === 0) ok &&= r.position?.line === li + 1 && onlyWrapped(page.lines, tried.page(index).lines, li);
       if (r.position) pos = r.position;
     }
     if (!ok) continue;
@@ -126,6 +134,7 @@ const GAP = Number(process.env.COLD_GAP ?? 200);
 const NET = process.env.COLD_NET ? process.env.COLD_NET.split(",").map(Number) : null;
 /** 続けて打つ、書体にない字（似た書体で補う） */
 const LACK = [...(process.env.COLD_LACK ?? "")];
+const WRAP = !!process.env.COLD_WRAP;
 
 describe.runIf(!!process.env.COLD_MEASURE)("cold path", () => {
   it("measures first-time operations", async () => {
@@ -182,11 +191,12 @@ describe.runIf(!!process.env.COLD_MEASURE)("cold path", () => {
           if (t2) {
             await clickLine(page, 2, t2);
             const pressed = sentAt;
-            r.push((await until(page, '[data-overlay="2"] [data-caret]')) - pressed);
+            const caret = await until(page, '[data-overlay="2"] [data-caret]', 5000).catch(() => NaN);
+            r.push(caret - pressed);
             await trace(page, `click p2 ${Math.round(r[r.length - 1]!)}`, pressed);
             await page.keyboard.press("End");
             await page.waitForTimeout(GAP);
-            r.push(...(await key(page, 2, t2.ch)));
+            r.push(...(Number.isNaN(caret) ? [NaN, NaN] : await key(page, 2, t2.ch)));
           } else r.push(NaN, NaN, NaN);
           if (t1 || t2) {
             const before = await revision(page);
