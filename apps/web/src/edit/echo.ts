@@ -16,6 +16,7 @@ import type { PageGeometry } from "../view/PdfView";
 import { cssColor, exactColor } from "./color";
 import { lineKey, lineQuad } from "./lines";
 import { isStandIn } from "./predict";
+import { rowInk, type RowInk } from "./row-ink";
 import type { Echo } from "./session";
 
 /** ページの画の写しに当てる操作：1つの編集のぶん。消して、飾りの前の範囲を埋めてから、移す */
@@ -89,7 +90,11 @@ function madePath(view: string, key: string, make: () => string): string {
   return d;
 }
 
-export function drawEcho(editor: PageView, echo: Echo, geometry: PageGeometry): EchoDrawing | null {
+/**
+ * 映し。確かめた行の字（row-ink.ts の RowInk：描き直しと画素まで同じ）か、近似の映し（EchoDrawing）。predicted は、
+ * 打った字の予測の写し（predict.ts。続けて打った版をまとめて確かめるのは、worker の答えの写しだけ）
+ */
+export function drawEcho(editor: PageView, echo: Echo, geometry: PageGeometry, predicted = false): EchoDrawing | RowInk | null {
   const rendered = geometry.rendered;
   // ページの画が、基準の版より古い（取り消しのあとなど）：画と基準が合わないので、描き直しを待つ
   if (rendered === null || rendered < echo.since) return null;
@@ -101,6 +106,16 @@ export function drawEcho(editor: PageView, echo: Echo, geometry: PageGeometry): 
   const changed = changedAt.map((i) => editor.lines[i]!);
   const marking = echo.marks.filter((m) => m.revision > rendered);
   if (pending.length === 0 && moving.length === 0 && changed.length === 0 && marking.length === 0) return null;
+  // 1行の字だけが変わった：その行を、ページの画と同じ描き方で描けると確かめてあれば（row-ink.ts）、近似でなく
+  // 描き直しと同じ画を映す。確かめられなければ、これまでの近似の映し
+  if (pending.length === 1 && changedAt.length === 1 && moving.length === 0 && marking.length === 0) {
+    // 続けて打った版が、届いた画の版から1つずつ、この行だけを入れ替えたと分かるときだけ、増えた字の数を渡す
+    const covers = predicted ? [] : echo.covers.filter((c) => c.revision > rendered);
+    const edits = covers.length > 1 && echo.fresh.get(lineKey(changed[0]!)) === rendered + covers.length &&
+      covers.every((c, i) => c.revision === rendered + i + 1 && (i ? c.born === rendered + i : c.born <= rendered)) ? covers.length : 0;
+    const row = rowInk(editor, changedAt[0]!, pending[0]!.quad, geometry, edits);
+    if (row) return row;
+  }
   const [a, b, c, d, e, f] = geometry.toView;
   const toView = (p: Vector): Vector => [a * p[0] + c * p[1] + e, b * p[0] + d * p[1] + f];
   const at = (x: number, y: number) => {

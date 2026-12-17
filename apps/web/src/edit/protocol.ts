@@ -22,7 +22,15 @@ export interface DocInfo {
  * 送るページの写し。行は、同じページの前に送った写し（版 base）に同じ行があれば、その番号で示す（1字打つたびに
  * 変わるのは段落の行だけ：大きなページの、ほかの行を送り直さない）。base がなければ、すべての行を送る
  */
-export interface SentView extends Omit<PageViewData, "lines"> {
+export interface ViewData extends PageViewData {
+  /**
+   * 映しの字を確かめて描けるか（text-only.ts の surface）：single は字だけの一行のページ、text は字だけの小さなページで
+   * 行が離れている、obstructed は手前のもの・切り抜きなどが行に掛かる。undefined は、どれとも決めていない
+   */
+  readonly surface?: "single" | "text" | "obstructed";
+}
+
+export interface SentView extends Omit<ViewData, "lines"> {
   readonly lines: readonly (EditableLine | number)[];
   readonly version: number;
   readonly base: number | null;

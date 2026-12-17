@@ -5,7 +5,7 @@ import { linePoint, locateLine, nearestStop, neighbourLine, paragraphIndex, text
 import { ordered, plainText } from "./lines";
 import { navDrag, navLine, navMove, navParagraph, navPress, navToEdge, type Nav } from "./navigate";
 import { predictTyping, standIn, type Prediction } from "./predict";
-import { canChangePaper, type AiEdit, type AiEdited, type DocInfo, type FromWorker, type LocalFontInfo, type RecoveryState, type SentView, type SessionCall, type ToWorker } from "./protocol";
+import { canChangePaper, type AiEdit, type AiEdited, type DocInfo, type FromWorker, type LocalFontInfo, type RecoveryState, type SentView, type SessionCall, type ViewData, type ToWorker } from "./protocol";
 import type { ProposalState, Snapshot } from "./session";
 
 /**
@@ -18,6 +18,8 @@ const MAX_PREDICTED = 32;
 export const COPY_RESTRICTED = "この文書では、作成者により内容のコピーが制限されています。";
 
 export class PageView {
+  /** 映しの字を確かめて描けるか（protocol.ts の ViewData.surface。row-ink.ts が使う） */
+  readonly surface: ViewData["surface"];
   readonly index: number;
   readonly bounds: readonly [number, number, number, number];
   readonly lines: readonly EditableLine[];
@@ -25,11 +27,12 @@ export class PageView {
   private readonly cells: ReadonlyMap<number, readonly (readonly ViewChar[])[]>;
 
   constructor(
-    data: PageViewData,
+    data: ViewData,
     /** 同じページの、worker が送った写しの版（次の写しは、この版との違いで届く） */
     readonly version: number,
     private readonly outlines: OutlineStore,
   ) {
+    this.surface = data.surface;
     this.index = data.index;
     this.bounds = data.bounds;
     this.lines = data.lines;
@@ -52,7 +55,7 @@ export class PageView {
   withLine(line: number, replaced: EditableLine, chars: readonly (readonly ViewChar[])[]): PageView {
     const lines = this.lines.map((l, i) => (i === line ? replaced : l));
     const cells = new Map(this.cells).set(line, chars);
-    return new PageView({ index: this.index, bounds: this.bounds, lines, paragraphs: this.paragraphs, cells: [...cells], outlines: [] }, this.version, this.outlines);
+    return new PageView({ surface: this.surface, index: this.index, bounds: this.bounds, lines, paragraphs: this.paragraphs, cells: [...cells], outlines: [] }, this.version, this.outlines);
   }
 
   paragraphOf(line: number): number {
