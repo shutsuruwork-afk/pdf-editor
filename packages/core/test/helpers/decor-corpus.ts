@@ -45,7 +45,7 @@ export const cornersOf = (box: readonly number[]): number[] => [box[0]!, box[1]!
  * 部分 bars（どれも、頂点の並び）が、行 lines（page.lines の番号）の字に付いているなら、覆っている字（読む順）。
  * どれかが付いていなければ null。付いている：頂点が、行の向きにそろった矩形（か線分）を作り、行の高さの中にあって、
  * 両端が、要素（字・空白）の境目にそろう（図形は字の大きさの 0.05 倍、注釈は 0.25 倍の内。作り直した数の最後の桁の
- * 分だけ、緩く見る）。half は、線の太さの半分。first は、編集の前の読み取り（付いているかを、初めて決める）：ほかの行の
+ * 分だけ、緩く見る。隣の要素と重なる所では、重なりのどこでも境目）。half は、線の太さの半分。first は、編集の前の読み取り（付いているかを、初めて決める）：ほかの行の
  * 字の中ほどまで覆うもの（2行を囲む枠）は、付いていない。編集の後は、足した行が隣の行に重なっていてもよい
  */
 export function coveredInk(page: PageEditor, lines: Iterable<number>, bars: readonly (readonly number[])[], half: number, kind: "shape" | "annotation", first: boolean): Ink[] | null {
@@ -93,7 +93,11 @@ export function coveredInk(page: PageEditor, lines: Iterable<number>, bars: read
       const to = inside.lastIndexOf(true) + 1;
       if (from < 0 || inside.slice(from, to).includes(false)) continue;
       const tolerance = (kind === "shape" ? 0.05 : 0.25) * size + 1e-6 * Math.max(1, size);
-      if (Math.abs(s0 - elements[from]!.start) > tolerance || Math.abs(s1 - end(to - 1)) > tolerance) continue;
+      // 隣の要素と重なる所（約物を詰めた行：「。」の送りの途中から、次の空白が始まる）では、重なりのどこでも境目
+      const near = (v: number, lo: number, hi: number) => v >= lo - tolerance && v <= hi + tolerance;
+      const [start, last] = [elements[from]!.start, end(to - 1)];
+      const [before, next] = [from > 0 ? end(from - 1) : start, elements[to]?.start ?? last];
+      if (!near(s0, start, Math.max(start, Math.min(before, end(from)))) || !near(s1, Math.min(last, Math.max(next, elements[to - 1]!.start)), last)) continue;
       // ほかの行の字の中ほどまで覆う
       const beside = first && page.lines.some((o, oi) => {
         if (oi === li || o.elements.length === 0 || o.direction[0] * l.direction[0] + o.direction[1] * l.direction[1] < 0.9999) return false;

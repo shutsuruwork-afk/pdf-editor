@@ -4,7 +4,8 @@
 //
 // 見分け方（組む前の配置から読む。作り直した飾りは、字の境目にそろっているので、次の編集でも同じ字に付いていると読める）：
 //   - 図形：経路の部分（m・re ごと）が、どれも、行の向きにそろった矩形か、行の向きの線分。行の高さの中にあり、両端が、
-//     行の要素（字・空白）の境目に、字の大きさの 0.05 倍の内でそろう。
+//     行の要素（字・空白）の境目に、字の大きさの 0.05 倍の内でそろう。隣の要素と重なる所（約物を詰めた行）では、
+//     重なりのどこでも境目。
 //   - 注釈：範囲（/QuadPoints の四角。なければ /Rect）が、行の字の中ほどを覆い、両端が、字の大きさの 0.25 倍の内で、
 //     要素の境目にそろう（リンクの範囲は、字の周りに余白を取ってある）。
 //   - ほかの行の字の中ほどまで覆うもの（2行を囲む枠・地の色）は、その行の飾りではない。
@@ -19,6 +20,10 @@
 //     要素（字か、飾りの掛かった空白）の飾り。段落の始まりでは、すぐ後ろの字の飾り。行の切れ目の所（行の終わりの
 //     空白の後ろ・行の始まり）では、切れ目をまたいで続く飾り（前の字と後ろの字を、同じ飾りか、同じ見た目の飾りが
 //     覆う）だけ：行の端の空白に、飾りが掛かっていたかは、分からない。
+//     段落の終わり（最後の字の後ろの、行の端の空白の後ろ）では、段落の始まりから続く飾り（最後の字と、段落の最初の
+//     字を、同じ飾りか、同じ見た目の飾りが覆う）だけ。間の空白は、元は飾りがなくても、後ろに飾りの字が続くあいだ
+//     だけ、その飾りに入れる（覚える：打った字を消せば、元の飾りに戻る）。段落の終わりに空白を置いて書き出す作り方
+//     では、段落じゅうの下線が、最後の字で止まり、空白には掛からない（#54）。
 //   - 行の切れ目をまたいで続いていた飾り（前の行の最後の字と、次の行の最初の字が、同じ飾りか、同じ見た目の飾りの字）
 //     の、切れ目の空白：前の飾りのもの（行の端の空白には、掛けていないのが普通。同じ行に並べば、間が空く）。
 // 作り直し：行ごとに、飾りの字の続きを、1つの部分にする（端の余白と、ベースラインからの高さは、元のまま）。
@@ -86,6 +91,12 @@ const endOf = (elements: readonly LineElement[], k: number): number => {
   const next = elements[k + 1];
   return blank(e) && next ? next.start : e.start + (e.kind === "gap" ? e.width : e.advance);
 };
+
+/**
+ * 字（か空白）の終わりの境目：送りの終わり end。次の要素が、送りの途中から始まる（約物を詰めた行）なら、次の要素の
+ * 始まり（字の原点より前へは戻らない）
+ */
+const endAt = (e: { readonly start: number }, end: number, next: number | undefined): number => (next !== undefined && next < end ? Math.max(e.start, next) : end);
 
 /** 行の要素の、中ほどの位置と、字（空白でないもの）の数（行ごとに、1回だけ作る：字ごとにリンクのある文書でも、遅くしない） */
 interface Marks {
@@ -236,8 +247,13 @@ function attach(lines: readonly EditableLine[], rect: DecorRect, candidate: Deco
     if (!range) return;
     const [from, to] = range;
     if (m.inks[to]! === m.inks[from]!) return;
-    const [a, b] = [startOf(elements[from]!), endOf(elements, to - 1)];
-    if (Math.abs(rect.s0 - a) > tol || Math.abs(rect.s1 - b) > tol) return;
+    // 隣の要素と重なる所（和文の約物を詰めた行：「。」の送りの途中から、次の空白が始まる）では、重なりのどこでも境目。
+    // 端の余白は、始まりは最初の要素の始まりから、終わりは次の要素の始まりから測る（作り直すときと同じ：endAt）
+    const [a, last] = [startOf(elements[from]!), endOf(elements, to - 1)];
+    const before = from > 0 ? endOf(elements, from - 1) : a;
+    const b = endAt(elements[to - 1]!, last, to < elements.length ? startOf(elements[to]!) : undefined);
+    const near = (v: number, lo: number, hi: number) => v >= lo - tol && v <= hi + tol;
+    if (!near(rect.s0, a, Math.max(a, Math.min(before, endOf(elements, from)))) || !near(rect.s1, b, last)) return;
     const distance = Math.abs(mid - l.baseline);
     if (distance >= nearest) return;
     nearest = distance;
@@ -288,6 +304,11 @@ export interface DecorItems<T> {
   readonly breaks: (a: T, b: T) => boolean;
   /** 飾り（decorations と同じ順）ごとの、覆っていないが飾りの字であるもの（覚えた字）。なければ、ない */
   readonly beyond?: readonly (readonly T[])[];
+  /**
+   * 段落の終わりの空白のうち、元は、どの飾りも掛かっていなかったもの（覚えた空白を含む）：飾りの字ではない。後ろに
+   * 飾りの字が続くときだけ、その飾りが掛かる（間を空けない）
+   */
+  readonly bare?: readonly T[];
 }
 
 /** 作り直す飾り */
@@ -321,6 +342,7 @@ export function redecorate<T>(decorations: readonly Decoration[], direction: Vec
     const set = new Set<T>();
     for (const p of dec.pieces) for (let k = p.from; k < p.to; k++) set.add(items.old(p.line, k));
     for (const x of items.beyond?.[i] ?? []) set.add(x);
+    for (const x of items.bare ?? []) set.delete(x);
     return set;
   });
   /** 項目を覆う飾り */
@@ -372,6 +394,20 @@ export function redecorate<T>(decorations: readonly Decoration[], direction: Vec
     }
     last = k;
   }
+  // 段落の終わりの、元は飾りのなかった空白：後ろに、飾りの字が続くなら、その飾りのもの
+  if (items.bare && items.bare.length > 0) {
+    const lastInk = owned.map((set) => {
+      let m = -1;
+      for (const x of set) if (items.ink(x)) m = Math.max(m, index.get(x) ?? -1);
+      return m;
+    });
+    for (const x of items.bare) {
+      const k = index.get(x);
+      if (k !== undefined) lastInk.forEach((m, i) => {
+        if (k < m) own(i, x);
+      });
+    }
+  }
   /** 読む順で、後ろにある最初の字（なければ -1） */
   const nextInk: number[] = [];
   for (let k = order.length - 1, next = -1; k >= 0; k--) {
@@ -417,7 +453,7 @@ export function redecorate<T>(decorations: readonly Decoration[], direction: Vec
       }
       const next = row.items[to];
       const a = row.at(first);
-      const b = !items.ink(final) && next !== undefined ? row.at(next) : row.at(final) + items.advance(final);
+      const b = !items.ink(final) && next !== undefined ? row.at(next) : endAt({ start: row.at(final) }, row.at(final) + items.advance(final), next === undefined ? undefined : row.at(next));
       const like = piece ? at : Math.min(made.length, dec.pieces.length - 1);
       const model = piece ?? dec.pieces[0]!;
       const rect = { s0: a + (piece ?? dec.pieces[0]!).padStart, s1: b + (piece ?? dec.pieces[dec.pieces.length - 1]!).padEnd, t0: row.baseline + model.rise0, t1: row.baseline + model.rise1 };

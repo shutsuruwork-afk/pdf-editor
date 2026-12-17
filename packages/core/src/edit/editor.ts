@@ -1665,6 +1665,7 @@ export class PageEditor {
       shapes: plan.decor.kept.shapes,
       annotations: plan.decor.kept.annotations,
       beyond: plan.decor.kept.beyond.map((x) => ({ kind: x.kind, index: x.index, chars: x.chars.map(charOf).filter((i) => i >= 0) })).filter((x) => x.chars.length > 0),
+      ...(plan.decor.kept.bare.length > 0 ? { bare: plan.decor.kept.bare.map(charOf).filter((i) => i >= 0) } : {}),
     };
     editor.commit(written?.changes ?? [], { page: this.index, ...unlisted(this.readingFor(plan, rows, prefer, origins, anchors, moved, from.line, to.line, gaps, decor, options.unsent !== undefined || unsent), gone(plan.decor.shapes), gone(plan.decor.annotations)) }, { page: this.index, real: this.fullText().text, edit: options.follow ? { at: 0, removed: "", inserted: "" } : this.textEdit(from, to, text, options.erase ?? 0), held: holding, state: { overlap: plan.overlap, outside: plan.outside, ...(stopped ? { held: stopped } : {}) } });
     editor.hold(this.index, options.follow ? keptGaps.map((g) => ({ ...g, char: moved ? (moved[g.char] ?? -1) : g.char })) : gaps);
@@ -2470,7 +2471,7 @@ function carried(composed: readonly (Composed | null)[], edited: ReadonlySet<num
     const { flow: stored, stalled: left, ...kept } = c;
     const again = (f: StoredFlow | undefined) => (!flows ? undefined : f && moved ? renumberFlow(f, (i) => moved[i] ?? -1, { had: edited, now: grown }) : f);
     const [flow, stalled] = [again(stored), again(left)];
-    const decor = kept.decor && moved && kept.decor.beyond.length > 0 ? { ...kept.decor, beyond: kept.decor.beyond.map((x) => ({ ...x, chars: renumber(x.chars) })).filter((x) => x.chars.length > 0) } : kept.decor;
+    const decor = kept.decor && moved && (kept.decor.beyond.length > 0 || (kept.decor.bare?.length ?? 0) > 0) ? { ...kept.decor, beyond: kept.decor.beyond.map((x) => ({ ...x, chars: renumber(x.chars) })).filter((x) => x.chars.length > 0), ...(kept.decor.bare ? { bare: renumber(kept.decor.bare) } : {}) } : kept.decor;
     out.push({ ...kept, rows, gaps, prefer, ...(origins ? { origins } : {}), ...(anchors ? { anchors } : {}), follows, ...(flow ? { flow } : {}), ...(stalled ? { stalled } : {}), ...(decor ? { decor } : {}) });
     cut = false;
   }
@@ -2715,6 +2716,7 @@ function unlisted(reading: Reading, shapes: readonly number[], annotations: read
       shapes: c.decor.shapes.filter((i) => !goneShapes.has(i)).map(shape),
       annotations: c.decor.annotations.filter((i) => !goneAnnotations.has(i)).map(annotation),
       beyond: c.decor.beyond.filter((x) => !(x.kind === "shape" ? goneShapes : goneAnnotations).has(x.index)).map((x) => ({ ...x, index: (x.kind === "shape" ? shape : annotation)(x.index) })),
+      ...(c.decor.bare ? { bare: c.decor.bare } : {}),
     };
     if (!c.flow && !c.stalled) return decor ? { ...c, decor } : c;
     return { ...c, ...(c.flow ? { flow: reindexFlow(c.flow, shape, annotation) } : {}), ...(c.stalled ? { stalled: reindexFlow(c.stalled, shape, annotation) } : {}), ...(decor ? { decor } : {}) };

@@ -161,6 +161,46 @@ describe("decorations attached to characters", () => {
       expect(tail(through)).toBe("0.5 w 220 698.5 m 244 698.5 l 100 686.5 m 130 686.5 l S");
     });
 
+    it("takes the underline of the whole paragraph to what is added after the blank that ends it, and gives it back when that is erased", () => {
+      // 段落じゅうの下線（行ごとに1つの図形）が、最後の字「.」で止まり、段落の終わりの空白には掛からない（#54）
+      const lines = [...BODY.slice(0, 3), "pppppp qqqq. "];
+      const rules = "0.5 w 100 698.5 m 244 698.5 l S 0.5 w 100 686.5 m 232 686.5 l S 0.5 w 100 674.5 m 232 674.5 l S 0.5 w 100 662.5 m 172 662.5 l S";
+      const content = `${stack(100, 700, lines)} ${rules}`;
+      const end = (editor: DocumentEditor) => ({ line: 3, index: editor.page(0).lines[3]!.elements.length });
+      const pasted = open(content);
+      const at = end(pasted);
+      const r = pasted.page(0).edit(at, at, " xx");
+      expect(read(pasted)[3]).toBe("pppppp qqqq.  xx");
+      // 間の空白（元の空白と、打った空白）にも掛けて、語まで続ける
+      expect(r.decorated).toHaveLength(1);
+      expect(tail(pasted)).toBe(rules.replace("172 662.5", "196 662.5"));
+      // 1字ずつ打っても、同じ
+      const typed = open(content);
+      let caret = end(typed);
+      for (const ch of " xx") caret = typed.page(0).edit(caret, caret, ch).position!;
+      expect(contentOf(typed)).toBe(contentOf(pasted));
+      // 足した語を消せば、下線も元の所（段落の終わりの空白には掛けない）
+      expect(pasted.page(0).edit(at, r.position!, "")).toMatchObject({ changed: true });
+      expect(tail(pasted)).toBe(rules);
+      // 1行の段落は、行の始まりから続く下線だけ。語だけの下線は、段落の終わりの空白の後ろへ受け継がない
+      const word = open(`${stack(100, 700, ["aaaa bbbb "])} 0.5 w 130 698.5 m 154 698.5 l S`);
+      const w = word.page(0).edit({ line: 0, index: 10 }, { line: 0, index: 10 }, "x");
+      expect(w.decorated).toBeUndefined();
+      const whole = open(`${stack(100, 700, ["aaaa bbbb "])} 0.5 w 100 698.5 m 154 698.5 l S`);
+      whole.page(0).edit({ line: 0, index: 10 }, { line: 0, index: 10 }, "x");
+      expect(tail(whole)).toBe("0.5 w 100 698.5 m 166 698.5 l S");
+    });
+
+    it("takes an underline that ends where the next element starts inside the advance of a character for the underline of the character", () => {
+      // 約物を詰めた行のように、空白が「.」の送りの途中（1pt 手前）から始まる。下線は、空白の始まりで止まる
+      const content = "BT /F2 10 Tf 100 700 Td [(aaaa bbbb.) 100 ( )] TJ ET 0.5 w 100 698.5 m 159 698.5 l S";
+      const editor = open(content);
+      const r = insert(editor, "bbbb.", "c", 4);
+      expect(read(editor)[0]).toBe("aaaa bbbbc.");
+      expect(r.decorated).toHaveLength(1);
+      expect(tail(editor)).toBe("0.5 w 100 698.5 m 165 698.5 l S");
+    });
+
     it("underlines what replaces an underlined phrase, words and spaces, typed or pasted", () => {
       const content = `${body} 0.5 w 190 698.5 m 244 698.5 l S`;
       const select = (editor: DocumentEditor) => [find(editor.page(0), "dddd"), find(editor.page(0), "eeee", 4)] as const;

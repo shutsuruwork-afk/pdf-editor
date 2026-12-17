@@ -373,10 +373,12 @@ export interface PlannedDecor {
     readonly shapes: readonly number[];
     readonly annotations: readonly number[];
     readonly beyond: readonly { readonly kind: "shape" | "annotation"; readonly index: number; readonly chars: readonly { readonly placed?: PlacedGlyph; readonly char?: number }[] }[];
+    /** 段落の終わりの、元は飾りのなかった空白（decor.ts の bare。字は、書き戻した後の探し方で） */
+    readonly bare: readonly { readonly placed?: PlacedGlyph; readonly char?: number }[];
   };
 }
 
-const NO_DECOR: PlannedDecor = { shapes: new Map(), annotations: new Map(), drawn: [], left: 0, redrawn: new Set(), kept: { shapes: [], annotations: [], beyond: [] } };
+const NO_DECOR: PlannedDecor = { shapes: new Map(), annotations: new Map(), drawn: [], left: 0, redrawn: new Set(), kept: { shapes: [], annotations: [], beyond: [], bare: [] } };
 
 /**
  * 覚えた飾り（decor.ts）：段落を組み直したときに、字に付いていた図形（PageText の shapes の番号）・注釈（annotations()
@@ -386,6 +388,8 @@ export interface DecorMemory {
   readonly shapes: readonly number[];
   readonly annotations: readonly number[];
   readonly beyond: readonly { readonly kind: "shape" | "annotation"; readonly index: number; readonly chars: readonly number[] }[];
+  /** 段落の終わりの、元は飾りのなかった空白（ページの chars の番号。decor.ts の bare）：後ろに飾りの字が続くときだけ、飾りが掛かる */
+  readonly bare?: readonly number[];
 }
 
 export interface ParagraphPage {
@@ -1439,6 +1443,8 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
   const typed = new Set<Item>(fresh.filter((x) => x.kind === "new" || x.kind === "gap"));
   /** 元の行の終わりの隙間（字のない空白）：文書にはない（編集器が覚えているだけ：line.ts の withHeld） */
   const unwritten = (x: Item | undefined): boolean => x !== undefined && x.kind === "old" && x.e.kind === "gap" && group[x.line]!.line.elements.slice(x.k).every((e) => e.kind === "gap");
+  /** 段落の終わりの、入れた所より前の空白（元の字） */
+  const endBlanks: Item[] = [];
   /** 打った字が受け継ぐ飾り（decor.ts）：消した最初の字。入れただけなら、すぐ前の要素と、行の切れ目をまたぐ前後の字 */
   const inheritance = ((): { from: Item; also: Item | null }[] => {
     const firstRemoved = removed.find((x) => x.kind === "old" && x.e.kind === "cell");
@@ -1457,6 +1463,19 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     for (; a >= 0 && !isInk(stream[a]) && stream[a]!.kind !== "para"; a--) if (stream[a]!.kind === "soft") soft++;
     for (; b < stream.length && !isInk(stream[b]) && stream[b]!.kind !== "para"; b++) if (stream[b]!.kind === "soft") soft++;
     if (soft === 1 && isInk(stream[a]) && isInk(stream[b])) out.push({ from: stream[a]!, also: stream[b]! });
+    // 段落の終わり（最後の字の後ろの、行の端の空白の後ろ）：前の行から続く飾り（前の行の最後の字も、同じ飾りか、
+    // 同じ見た目の飾りが覆う。1行の段落では、最初の字）。間の空白（元の字）は、元は飾りがなくても、後ろに飾りの字が
+    // 続くあいだだけ、その飾りのもの（#54）
+    if (soft === 0 && !isInk(prev) && isInk(stream[a]) && (b >= stream.length || stream[b]!.kind === "para")) {
+      let s = a;
+      while (s > 0 && stream[s - 1]!.kind !== "para" && stream[s - 1]!.kind !== "soft") s--;
+      if (s > 0 && stream[s - 1]!.kind === "soft") {
+        for (s -= 2; s >= 0 && !isInk(stream[s]) && stream[s]!.kind !== "para" && stream[s]!.kind !== "soft"; s--);
+        if (s < 0 || !isInk(stream[s])) s = a;
+      } else while (!isInk(stream[s])) s++;
+      out.push({ from: stream[a]!, also: stream[s]! });
+      for (let k = a + 1; k < lo; k++) if (stream[k]!.kind === "old" && !typed.has(stream[k]!)) endBlanks.push(stream[k]!);
+    }
     return out;
   })();
   /** 元の行ごとの、残る字（消さない字）の、最初と最後（要素の番号。なければ -1） */
@@ -1472,7 +1491,16 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
   }) : [];
   /** 覚えた「覆っていない字」（ページの chars の番号）の、項目 */
   const itemOfChar = new Map<number, Item>();
-  if (attached.beyond.size > 0) group.forEach((g, gi) => g.line.elements.forEach((e, k) => e.kind === "cell" && e.chars.forEach((c) => itemOfChar.set(c, stream[base[gi]! + k]!))));
+  if (attached.beyond.size > 0 || attached.bare.length > 0) group.forEach((g, gi) => g.line.elements.forEach((e, k) => e.kind === "cell" && e.chars.forEach((c) => itemOfChar.set(c, stream[base[gi]! + k]!))));
+  /**
+   * 段落の終わりの、元は飾りのなかった空白（decor.ts の bare）：覚えた空白と、この編集で、後ろに字を入れた空白（どの
+   * 飾りも掛かっていないもの）
+   */
+  const bare = new Set<Item>(attached.bare.flatMap((c) => itemOfChar.get(c) ?? []));
+  if (endBlanks.length > 0 && decorations.length > 0) {
+    const covered = new Set<Item>(decorations.flatMap((dec) => dec.pieces.flatMap((p) => Array.from({ length: p.to - p.from }, (_, k) => stream[base[p.line]! + p.from + k]!))));
+    for (const x of endBlanks) if (!covered.has(x)) bare.add(x);
+  }
   const redone = decorations.length ? planDecor(
     page,
     decorations,
@@ -1502,6 +1530,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
           return true;
         },
         beyond: decorations.map((dec) => (attached.beyond.get(dec) ?? []).flatMap((c) => itemOfChar.get(c) ?? [])),
+        bare: [...bare],
       },
     ),
   ) : { plan: NO_DECOR, shapes: [], annotations: [], beyond: [] };
@@ -2154,7 +2183,13 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     return out;
   });
   // 覚える飾り：覆えなかった字は、書き戻した後の探し方で
-  const decor: PlannedDecor = { ...redone.plan, kept: { shapes: redone.shapes, annotations: redone.annotations, beyond: redone.beyond.map((x) => ({ kind: x.kind, index: x.index, chars: x.items.filter(isCell).map(refOf) })) } };
+  /** 覚える、段落の終わりの空白：組んだ後の行に残るもの */
+  const keptBare = () => {
+    if (bare.size === 0) return [];
+    const present = new Set(rows.flatMap((r) => r.items));
+    return [...bare].filter((x): x is Cell => present.has(x) && isCell(x)).map(refOf);
+  };
+  const decor: PlannedDecor = { ...redone.plan, kept: { shapes: redone.shapes, annotations: redone.annotations, beyond: redone.beyond.map((x) => ({ kind: x.kind, index: x.index, chars: x.items.filter(isCell).map(refOf) })), bare: keptBare() } };
   return { problem: null, patches, rejected, missing: new Map(), caret, caretAt: caretRowAt, lines: composed, shapes: composedShapes, prefer, origins, homes, neighbors, anchors: anchorsOut, open, anchor, added: addedRowsCount, overlap, outside, sent, carried: carriedLines, annotations: carriedAnnotations, graphics: carriedGraphics, borne: borneLines, stretched: stretchedShapes, moved: movedBlocks, stop, decor, flow: flowed, scattered, trailing: last ? trailing : [], last, splits };
 }
 
@@ -2163,7 +2198,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
  * lines の添字）と、その図形（shapes の番号）・図形の運び手（graphics の番号）・注釈（annotations() の番号）、覚えた
  * 「覆っていない字」（ページの chars の番号）。覚えた飾りのある段落（前に組み直した段落）の行には、覚えた飾りだけが付く
  */
-export function attachedDecor(page: ParagraphPage, lines: readonly number[], execution: number, d: Vector, n: Vector): { readonly decorations: readonly Decoration[]; readonly carriers: ReadonlySet<number>; readonly shapes: ReadonlySet<number>; readonly annotations: ReadonlySet<number>; readonly beyond: ReadonlyMap<Decoration, readonly number[]> } {
+export function attachedDecor(page: ParagraphPage, lines: readonly number[], execution: number, d: Vector, n: Vector): { readonly decorations: readonly Decoration[]; readonly carriers: ReadonlySet<number>; readonly shapes: ReadonlySet<number>; readonly annotations: ReadonlySet<number>; readonly beyond: ReadonlyMap<Decoration, readonly number[]>; readonly bare: readonly number[] } {
   // コンテンツの構造（図形の運び手）は、要るときにだけ読む（下の decorCandidates）
   let read: PageGraphics | null | undefined;
   const graphics = (): PageGraphics | null => (read === undefined ? (read = page.graphics?.(execution) ?? null) : read);
@@ -2192,6 +2227,7 @@ export function attachedDecor(page: ParagraphPage, lines: readonly number[], exe
     shapes: new Set(decorations.flatMap((x) => (x.kind === "shape" ? [x.index] : []))),
     annotations: new Set(decorations.flatMap((x) => (x.kind === "annotation" ? [x.index] : []))),
     beyond,
+    bare: [...new Set([...sets.keys()].flatMap((m) => m.bare ?? []))],
   };
 }
 
