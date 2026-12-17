@@ -1974,7 +1974,9 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
       const across = row.slot.baseline - group[model.line]!.line.baseline;
       model.e.chars.forEach((i, k) => {
         const c = chars[i]!;
-        visible(c, along, across);
+        // 空白は何も描かない：切り抜きの外に置いても欠ける字はない（行の終わりが切り抜きの縁にある行に、空白と語を足すと、
+        // 空白だけが縁の外になる。まとめて入れても1字ずつ打っても、語を次の行へ送って組む：監査役の pdf-editor#51 の issue11913）
+        if (isInk(item)) visible(c, along, across);
         const placed: PlacedGlyph = { ...item.glyphs[k]!, pen: shift(c, along, across), edited: true };
         if (k === 0) placedNew.set(item, placed);
         (placedAll.get(item) ?? placedAll.set(item, []).get(item)!).push(placed);
