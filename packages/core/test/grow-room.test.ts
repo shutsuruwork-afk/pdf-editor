@@ -174,4 +174,20 @@ describe("a line that grows past what it covered", () => {
       expect(form("/F 2 /Rect [120 696 270 712]").page(0).edit(at, at, "Smithsonian")).toMatchObject({ changed: true });
     });
   });
+
+  it("joins two cells of a row without pulling the rows below up into it (#51)", () => {
+    // 表の行ごとに、記号（ZapfDingbats）と名前が同じベースラインに並ぶ（pdf.js の ZapfDingbats.pdf）。名前の段落を前の
+    // 段落（記号）とつないでも、行は1つのまま：下の行を上へ詰めると、つないだ行に重なる
+    const rows = ["a184", "a197", "a185", "a194", "a198"]
+      .map((k, i) => `BT /F3 11 Tf 1 0 0 1 63.89 ${315.8 - 13.2 * i} Tm (\\365) Tj /F1 11 Tf 1 0 0 1 86.65 ${315.8 - 13.2 * i} Tm (${k}) Tj ET`)
+      .join(" ");
+    const editor = open(rows, { 12: "<< /Type /Font /Subtype /Type1 /BaseFont /ZapfDingbats >>" }, "<< /Font << /F1 10 0 R /F3 12 0 R >> >>");
+    const below = editor.page(0).lines.slice(6).map((l) => l.baseline);
+    const r = editor.page(0).erase({ line: 5, index: 0 }, -1);
+    expect(r).toMatchObject({ changed: true });
+    expect(r.sent ?? 0).toBe(0);
+    const page = editor.page(0);
+    expect(lineText(page.lines[4]!)).toBe("\u27b5 a185");
+    expect(page.lines.slice(5).map((l) => l.baseline)).toEqual(below);
+  });
 });

@@ -149,6 +149,12 @@ export interface Composition {
    * （監査役の pdf-editor#50）
    */
   readonly homes?: readonly HomeBand[];
+  /**
+   * 段落の場所に元からかかっていたほかの行（読んだ行の帯）。伸びた所の検査は、これらの行の中にある行を、新しく重なった
+   * とは見ない。行の読み方は編集のたびに読み直すので、続けて直すうちに、元は段落の場所にかかる1行だった字が、場所に
+   * かからない別の行に分かれることがある：元の行の帯で見る（監査役の pdf-editor#51：perf_text_labels の重なる札）
+   */
+  readonly neighbors?: readonly HomeBand[];
 }
 
 /** 段落の場所の帯：ベースライン・字の始まり・終わり・上・下（行の向きと行送りの向きの座標） */
@@ -431,6 +437,8 @@ export interface ParagraphPlan {
   readonly origins: readonly (readonly { readonly ref: { readonly placed?: PlacedGlyph; readonly char?: number }; readonly baseline: number }[])[];
   /** 組み直した段落の場所（Composition.homes）：前に覚えたもの、なければこの編集の前の行の帯 */
   readonly homes: readonly HomeBand[];
+  /** 段落の場所に元からかかっていたほかの行の帯（Composition.neighbors）：前に覚えたもの、なければこの編集の前に読んだもの */
+  readonly neighbors: readonly HomeBand[];
   /** 組み直した後の段落ごとの、字の元の文書での場所（Composition.anchors。prefer と同じ表し方） */
   readonly anchors: readonly (readonly { readonly ref: { readonly placed?: PlacedGlyph; readonly char?: number }; readonly at: Anchor }[])[];
   /**
@@ -746,7 +754,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     const lines = page.paragraphs[p]!;
     lines.forEach((index, k) => group.push({ line: page.lines[index]!, index, para: p - pa, first: k === 0, last: k === lines.length - 1 }));
   }
-  const failed = (problem: ReflowProblem): ParagraphPlan => ({ problem, patches: new Map(), rejected: [], missing: new Map(), caret: [0, 0], caretAt: { line: 0, index: 0 }, lines: [], shapes: [], prefer: [], origins: [], homes: [], anchors: [], open: 0, anchor: [0, 0], added: 0, overlap: false, outside: false, sent: 0, carried: new Map(), annotations: new Map(), graphics: new Map(), borne: new Map(), stretched: new Map(), moved: [], stop: null, decor: NO_DECOR, flow: null, scattered: false, trailing: [], last: null, splits: [] });
+  const failed = (problem: ReflowProblem): ParagraphPlan => ({ problem, patches: new Map(), rejected: [], missing: new Map(), caret: [0, 0], caretAt: { line: 0, index: 0 }, lines: [], shapes: [], prefer: [], origins: [], homes: [], neighbors: [], anchors: [], open: 0, anchor: [0, 0], added: 0, overlap: false, outside: false, sent: 0, carried: new Map(), annotations: new Map(), graphics: new Map(), borne: new Map(), stretched: new Map(), moved: [], stop: null, decor: NO_DECOR, flow: null, scattered: false, trailing: [], last: null, splits: [] });
   if (group.some((g) => g.line.locked)) return failed("locked");
   const d = group[0]!.line.direction;
   const n = group[0]!.line.normal;
@@ -836,6 +844,21 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
         const [a, b] = [l.stops[0]!, l.stops[l.stops.length - 1]!];
         homes.push([l.baseline, Math.min(a, b), Math.max(a, b), l.ascent, l.descent]);
       }
+  }
+  // 段落の場所に元からかかっていたほかの行：覚えたもの、なければ今の行のうち、今の段落の行の帯にかかるもの
+  const neighbors: HomeBand[] = [];
+  const mine = new Set(group.map((g) => g.index));
+  for (let p = 0; p < count; p++) {
+    const memo = memos[p] ?? page.composition?.(pa + p) ?? null;
+    if (memo?.homes) {
+      neighbors.push(...(memo.neighbors ?? []));
+      continue;
+    }
+    const bands: Band[] = linesOf(p).flatMap((g) => (g.line.stops.length === 0 ? [] : [{ slot: g.line, start: Math.min(g.line.stops[0]!, g.line.stops[g.line.stops.length - 1]!), end: Math.max(g.line.stops[0]!, g.line.stops[g.line.stops.length - 1]!) }]));
+    page.lines.forEach((l, i) => {
+      if (mine.has(i) || l.stops.length === 0 || !bands.some((h) => lineHits(page, i, h, d, n))) return;
+      neighbors.push([l.baseline, Math.min(l.stops[0]!, inkEnd(l)), Math.max(l.stops[0]!, inkEnd(l)), l.ascent, l.descent]);
+    });
   }
   // 字と字の間のふつうの間隔：段落（元の）の全体で測ったもの（組みの形に覚えたもの。なければ今の行で）と、行が決まった
   // 字間で組んであれば、その行のもの
@@ -1543,9 +1566,11 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
   const columnStart = Math.min(...columnLines.map((l) => l.stops[0] ?? 0));
   const columnEnd = Math.max(...columnLines.map(inkEnd));
   const tailTop = tail.length > 0 ? tail[0]!.line.baseline : rest;
-  const inTail = (slot: Slot) => slot.baseline >= tailTop - tiny && slot.start < columnEnd + slot.pitch && slot.end > columnStart - slot.pitch;
+  // 列の行か：行の場所（slot）と、組んだ字の範囲（start〜end）の広い方で見る。同じベースラインに並ぶ2つの段落を
+  // つなぐと、行の場所は前の段落の行（列の外）のままでも、字は列まで並ぶ（#51：ZapfDingbats の表の記号と名前）
+  const inTail = (r: Row) => r.slot.baseline >= tailTop - tiny && Math.min(r.slot.start, r.start) < columnEnd + r.slot.pitch && Math.max(r.slot.end, r.end) > columnStart - r.slot.pitch;
   const inkRows = rows.filter((r) => r.items.some(isInk));
-  const tailRows = inkRows.filter((r) => inTail(r.slot)).sort((a, b) => a.slot.baseline - b.slot.baseline);
+  const tailRows = inkRows.filter((r) => inTail(r)).sort((a, b) => a.slot.baseline - b.slot.baseline);
   // 組んだ後の、この列の最後の行。字が1つも残らなければ、最初の行の場所は残す（画面が、そこにキャレットを残す）。
   // この列に行が残らなければ（前の段だけに収まった）、列の最初の行の1つ上
   const after = tailRows.length > 0 ? tailRows[tailRows.length - 1]!.slot.baseline : inkRows.length === 0 ? tailTop : tailTop - tailPitch;
@@ -1829,7 +1854,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     if (carriedLines.size + borneLines.size + carriedGraphics.size + carriedAnnotations.size + stretchedShapes.size > size0) scattered = true;
   }
   /** 落ち着いていない行（足したままの行）か */
-  const unsettled = (r: Row): boolean => (settledBottom !== null && inTail(r.slot) ? r.slot.baseline > settledBottom + tiny : r.slot.added);
+  const unsettled = (r: Row): boolean => (settledBottom !== null && inTail(r) ? r.slot.baseline > settledBottom + tiny : r.slot.added);
   /** 運ぶ字（ページの chars の番号）→ 行送りの向きに動かす長さ */
   const carry = new Map<number, number>();
   if (carriedLines.size > 0) {
@@ -2037,9 +2062,12 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     // 伸びたのは字のある所だけを見る（前後の空白の字は描かれない）
     const ink = r.items.filter(isInk).map((i) => [r.at.get(i)!, r.at.get(i)! + advanceOf(i)] as const);
     const extent = [Math.min(...ink.map((x) => x[0])), Math.max(...ink.map((x) => x[1]))] as const;
-    return grownRoom(page, r.slot, extent, d, n, own, attached.shapes, { carried: movedLines, sentShape, sentImage, stretched: (i) => stretchedShapes.get(i), sentAnnotations: carriedAnnotations, attachedAnnotations: attached.annotations }, homes);
+    return grownRoom(page, r.slot, extent, d, n, own, attached.shapes, { carried: movedLines, sentShape, sentImage, stretched: (i) => stretchedShapes.get(i), sentAnnotations: carriedAnnotations, attachedAnnotations: attached.annotations }, homes, neighbors);
   });
-  const overlap = addedRows.some((r) => overlaps(page, r, d, n, own, movedLines, sentShape, sentImage, (i) => stretchedShapes.get(i), attached.shapes)) || grown.some((g) => g.overlap);
+  // 足した行が注釈に入るか（#35・#51：折り返して足した行が、次の行の記入欄に入る）。元の段落の場所にかかっていた注釈は数えない
+  const homeBoxes = homes.map(([baseline, start, end, ascent, descent]) => bandBox({ slot: { baseline, ascent, descent }, start, end }, d, n));
+  const addedNotes = (r: Row) => annotationHit(page, [bandBox(r, d, n)], homeBoxes, 0.05 * Math.abs(r.slot.ascent + r.slot.descent), carriedAnnotations, attached.annotations);
+  const overlap = addedRows.some((r) => overlaps(page, r, d, n, own, movedLines, sentShape, sentImage, (i) => stretchedShapes.get(i), attached.shapes) || addedNotes(r)) || grown.some((g) => g.overlap);
   const outside = addedRows.some((r) => leaves(page, r, d, n)) || grown.some((g) => g.outside);
 
   // キャレットのある行の終わりの、文書に書けない隙間
@@ -2120,7 +2148,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
   });
   // 覚える飾り：覆えなかった字は、書き戻した後の探し方で
   const decor: PlannedDecor = { ...redone.plan, kept: { shapes: redone.shapes, annotations: redone.annotations, beyond: redone.beyond.map((x) => ({ kind: x.kind, index: x.index, chars: x.items.filter(isCell).map(refOf) })) } };
-  return { problem: null, patches, rejected, missing: new Map(), caret, caretAt: caretRowAt, lines: composed, shapes: composedShapes, prefer, origins, homes, anchors: anchorsOut, open, anchor, added: addedRowsCount, overlap, outside, sent, carried: carriedLines, annotations: carriedAnnotations, graphics: carriedGraphics, borne: borneLines, stretched: stretchedShapes, moved: movedBlocks, stop, decor, flow: flowed, scattered, trailing: last ? trailing : [], last, splits };
+  return { problem: null, patches, rejected, missing: new Map(), caret, caretAt: caretRowAt, lines: composed, shapes: composedShapes, prefer, origins, homes, neighbors, anchors: anchorsOut, open, anchor, added: addedRowsCount, overlap, outside, sent, carried: carriedLines, annotations: carriedAnnotations, graphics: carriedGraphics, borne: borneLines, stretched: stretchedShapes, moved: movedBlocks, stop, decor, flow: flowed, scattered, trailing: last ? trailing : [], last, splits };
 }
 
 /**
@@ -2850,6 +2878,8 @@ export function grownRoom(
   } = {},
   /** 段落の場所（Composition.homes）：元はこの段落の場所だった帯 */
   places: readonly HomeBand[] = [],
+  /** 段落の場所に元からかかっていたほかの行（Composition.neighbors）：この帯の中の行は、元から重なっていた */
+  neighbors: readonly HomeBand[] = [],
 ): { overlap: boolean; outside: boolean } {
   const tol = 0.05 * Math.abs(slot.ascent + slot.descent);
   const [a, b] = extent;
@@ -2865,17 +2895,25 @@ export function grownRoom(
       if (l && l.stops.length > 0) homes.push({ slot: l, start: Math.min(l.stops[0]!, l.stops[l.stops.length - 1]!), end: Math.max(l.stops[0]!, l.stops[l.stops.length - 1]!) });
     }
   }
-  // 伸びた所：行の元の場所（同じベースラインの元の帯。なければ今の帯）の外
-  const covers = homes.filter((h) => places.length > 0 && Math.abs(h.slot.baseline - slot.baseline) <= tol);
+  // 伸びた所：行の元の場所（同じベースラインの元の帯）の外。段落の場所を覚えていても、そのベースラインに元の帯のない
+  // 行（後ろを送って場所を空けた、足した行）と、覚えていない行は、今の行の帯の外
+  const covers = places.length > 0 ? homes.filter((h) => Math.abs(h.slot.baseline - slot.baseline) <= tol) : [];
+  const added = places.length > 0 && covers.length === 0;
   const was: readonly Band[] = covers.length > 0 ? covers : [{ slot, start: slot.start, end: slot.end }];
+  // 伸びた所の帯の高さは、元の行のもの（1字ずつ打つと、行の高さが打った字で変わることがある：まとめて入れたときと
+  // 同じ帯で見る）
+  const band = covers.length > 0 ? { ...slot, ascent: covers[0]!.slot.ascent, descent: covers[0]!.slot.descent } : slot;
   const slices: Band[] = [];
   let from = a;
   for (const [s0, s1] of was.map((h) => [Math.min(h.start, h.end), Math.max(h.start, h.end)] as const).sort((x, y) => x[0] - y[0])) {
-    if (s0 > from + tol && Math.min(s0, b) > from) slices.push({ slot, start: from, end: Math.min(s0, b) });
+    if (s0 > from + tol && Math.min(s0, b) > from) slices.push({ slot: band, start: from, end: Math.min(s0, b) });
     from = Math.max(from, s1);
   }
-  if (b > from + tol) slices.push({ slot, start: from, end: b });
-  if (slices.length === 0) return { overlap: false, outside: false };
+  if (b > from + tol) slices.push({ slot: band, start: from, end: b });
+  // 足した行の場所は流れ（flow.ts）が空けたが、流れは記入欄などの注釈を動かさないことがある：注釈は行の全体で見る
+  // （#51：160F-2019 の折り返した語が、次の行の記入欄に入る）
+  const noted: Band[] = added ? [{ slot, start: a, end: b }] : slices;
+  if (noted.length === 0) return { overlap: false, outside: false };
   const touching = new Set(attached);
   const homeBoxes = homes.map((h) => bandBox(h, d, n));
   for (const box of homeBoxes) {
@@ -2887,13 +2925,14 @@ export function grownRoom(
   // 元の行の帯に、元から重なっていた行の字も、新しく重なったのではない
   const before = new Set(own);
   page.lines.forEach((_, i) => {
-    if (!before.has(i) && homes.some((h) => lineHits(page, i, h, d, n))) before.add(i);
+    if (before.has(i)) return;
+    if (homes.some((h) => lineHits(page, i, h, d, n)) || neighbors.some((h) => within(page.lines[i]!, h, tol))) before.add(i);
   });
   own = before;
   return {
     overlap:
       slices.some((r) => overlaps(page, r, d, n, own, moved.carried, moved.sentShape, moved.sentImage, moved.stretched, touching)) ||
-      annotationHit(page, slices.map((r) => bandBox(r, d, n)), homeBoxes, tol, moved.sentAnnotations, moved.attachedAnnotations),
+      annotationHit(page, noted.map((r) => bandBox(r, d, n)), homeBoxes, tol, moved.sentAnnotations, moved.attachedAnnotations),
     outside: !was.some((h) => leaves(page, h, d, n)) && slices.some((r) => leaves(page, r, d, n)),
   };
 }
@@ -2909,6 +2948,14 @@ function segmentMeets(box: Box, x0: number, y0: number, x1: number, y1: number):
     return u0 < u1;
   };
   return clip(x0 - x1, x0 - box[0]) && clip(x1 - x0, box[2] - x0) && clip(y0 - y1, y0 - box[1]) && clip(y1 - y0, box[3] - y0);
+}
+
+/** 行 l（字の始まり〜字の終わり、上〜下）が、帯 h の中にあるか（tol の余裕） */
+function within(l: EditableLine, h: HomeBand, tol: number): boolean {
+  if (l.stops.length === 0) return false;
+  const [baseline, start, end, ascent, descent] = h;
+  const [a, b] = [Math.min(l.stops[0]!, inkEnd(l)), Math.max(l.stops[0]!, inkEnd(l))];
+  return a >= start - tol && b <= end + tol && l.baseline - l.ascent >= baseline - ascent - tol && l.baseline + l.descent <= baseline + descent + tol;
 }
 
 /** 帯（行送りの向きの ascent〜descent、行の向きの start〜end）を囲む四角（ユーザー空間） */
