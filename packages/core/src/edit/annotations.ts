@@ -5,6 +5,8 @@
 // 動く。分からない種類・辞書を置き換えられない注釈は、動かせない（流れを止める）。
 
 import type { PdfDocument } from "../document";
+import { parseContent, writeContent, type ContentOp } from "../content/parse";
+import { PAINT } from "../content/program";
 import { PdfDict, PdfName, PdfRef, PdfStream, PdfString, type PdfObject } from "../objects";
 import type { Box } from "../text/extract";
 
@@ -191,78 +193,272 @@ export function reshapedAnnotation(doc: PdfDocument, annot: PdfDict, quads: read
 /** 外観を、四角から作り直せる注釈の種類（§12.5.6.10：文字に付ける注釈） */
 export const REDRAWN_KINDS: ReadonlySet<string> = new Set(["Highlight", "Underline", "StrikeOut", "Squiggly"]);
 
+/** 作り直した外観の、描く単位（塗る・線を引く命令1つ）：頂点と制御点を囲む矩形（ユーザー空間）・塗るか・線を引くか・線の太さの半分 */
+export interface RedrawnBlock {
+  readonly box: Box;
+  readonly fill: boolean;
+  readonly stroke: boolean;
+  readonly half: number;
+}
+
+/** 行列（a b c d e f。点は [x y 1] × 行列） */
+type Affine = readonly [number, number, number, number, number, number];
+const IDENTITY: Affine = [1, 0, 0, 1, 0, 0];
+/** a のあとに b */
+const then = (a: Affine, b: Affine): Affine => [a[0] * b[0] + a[1] * b[2], a[0] * b[1] + a[1] * b[3], a[2] * b[0] + a[3] * b[2], a[2] * b[1] + a[3] * b[3], a[4] * b[0] + a[5] * b[2] + b[4], a[4] * b[1] + a[5] * b[3] + b[5]];
+const apply = (m: Affine, x: number, y: number): [number, number] => [x * m[0] + y * m[2] + m[4], x * m[1] + y * m[3] + m[5]];
+const invert = (m: Affine): Affine => {
+  const det = m[0] * m[3] - m[1] * m[2];
+  return [m[3] / det, -m[1] / det, -m[2] / det, m[0] / det, (m[2] * m[5] - m[3] * m[4]) / det, (m[1] * m[4] - m[0] * m[5]) / det];
+};
+/** 傾き・回転のない行列（矩形が矩形に移る）で、つぶれない */
+const upright = (m: Affine) => m[1] === 0 && m[2] === 0 && m[0] !== 0 && m[3] !== 0;
+
+/** 経路の命令（§8.5.2）の座標の数 */
+const PATH_ARGS: Readonly<Record<string, number>> = { m: 2, l: 2, c: 6, v: 4, y: 4, h: 0, re: 4 };
+const FILLS = new Set(["f", "F", "f*", "B", "B*", "b", "b*"]);
+const STROKES = new Set(["S", "s", "B", "B*", "b", "b*"]);
+/** 外観の中で、そのまま写してよい状態の命令（色・線の形・不透明度。パターンの色は、パターンの空間が動かないので除く） */
+const STATES = new Set(["w", "J", "j", "M", "d", "ri", "i", "gs", "rg", "RG", "g", "G", "k", "K", "cs", "CS", "sc", "SC", "scn", "SCN"]);
+
 /**
- * 文字に付ける注釈（§12.5.6.10：蛍光ペン・下線・取り消し線・波線）の辞書を、範囲を quads に替え、外観（/AP の /N）を、
- * その四角で作り直したもの（範囲は reshapedAnnotation のもの）。四角が2つ以上の外観は、伸び縮みさせても新しい四角に
- * 重ならない（#34）。外観は、表示ソフトが /AP のないときに描くものと同じ作り（pdf.js の作り方に合わせる）：
- *   - 蛍光ペン：四角ごとに、/C の色で塗る（/CA の不透明度で、下の字に乗算する）。
- *   - 下線：四角の下の辺から、線の太さ（/BS /W、なければ 1）の 1.3 倍の内側に、下の辺と同じ向きの線。
- *   - 取り消し線：四角の左右の辺の中ほどを結ぶ線。
- *   - 波線：四角の下の辺に沿って、高さの 1/6 の幅で上下する折れ線。
- * 色と不透明度は、元の外観が1つの色（DeviceGray・RGB・CMYK）で描いていたなら、その色（paint：/C と違う色で描いた
- * 外観も、同じ見た目のまま）。なければ /C と /CA。
- * 外観の BBox は /Rect と同じ：ページの上に、そのまま描かれる。色が読めなければ null。points は、描いた図形の頂点
- * （ユーザー空間。書き戻しの確かめに使う）
+ * 文字に付ける注釈（§12.5.6.10）の辞書を、範囲を quads に替え、外観（/AP の /N）を、元の描き方のまま新しい四角に
+ * 合わせて作り直したもの（#34・#55）。四角が2つ以上の外観は、伸び縮みさせても新しい四角に重ならない。
+ *
+ * 元の外観は、四角ごとに描く単位（経路と、塗る・線を引く命令）を持つ作りのときだけ作り直す：
+ *   - 外観は、フォームが1つか、状態の命令とフォーム1つの Do だけのフォームを重ねたもの（傾き・回転のない行列）。
+ *     いちばん内のフォームは、状態の命令（色・線の形・不透明度）と、経路と、塗る・線を引く命令だけ。
+ *   - 描く単位は、どれも元の四角1つの高さの帯に入る（2つの行をまたいで1つの輪郭で塗る外観は、作り直さない）。
+ * 新しい四角ごとに、元の四角が同じなら、その描く単位をそのまま。違えば、手本（高さのいちばん近い元の四角。同じなら
+ * 前のもの）の描く単位を移す：縦は四角の下の辺から、横は、四角の中ほどより左の点は左の辺から、右の点は右の辺から
+ * の隔たりを保つ（端の丸み・はみ出し・線の高さ・太さが元のまま）。高さが違えば、隔たりを高さの比で伸び縮みさせる。
+ * /Rect は、描いたものを囲む矩形（線の太さを含む）。どのフォームの BBox も、それを囲む。作り直せなければ null
  */
-export function redrawnAnnotation(doc: PdfDocument, annot: PdfDict, quads: readonly (readonly number[])[], paint0?: { readonly values: readonly number[]; readonly alpha: number }): { readonly dict: PdfDict; readonly points: readonly number[]; readonly fill: boolean } | null {
+export function redrawnAnnotation(doc: PdfDocument, annot: PdfDict, quads: readonly (readonly number[])[]): { readonly dict: PdfDict; readonly blocks: readonly RedrawnBlock[]; readonly rect: Box } | null {
   const kind = doc.resolve(annot.get("Subtype"));
   if (!(kind instanceof PdfName) || !REDRAWN_KINDS.has(kind.name)) return null;
-  const listed = doc.resolve(annot.get("C"));
-  const color = paint0 ? [...paint0.values] : Array.isArray(listed) ? listed.map((x) => doc.resolve(x)) : null;
-  const paint = color?.length === 3 ? "rg" : color?.length === 1 ? "g" : color?.length === 4 ? "k" : null;
-  if (!color || !paint || !color.every((v): v is number => typeof v === "number" && v >= 0 && v <= 1)) return null;
-  const opacity = doc.resolve(annot.get("CA"));
-  const alpha = paint0 ? paint0.alpha : typeof opacity === "number" && opacity >= 0 && opacity <= 1 ? opacity : 1;
-  const border = doc.resolve(annot.get("BS"));
-  const w = border instanceof PdfDict ? doc.resolve(border.get("W")) : undefined;
-  const width = typeof w === "number" && w > 0 ? w : 1;
-  const out = reshapedAnnotation(doc, annot, quads);
-  const rect = out.get("Rect") as number[];
-  const round = (v: number) => Math.round(v * 1e9) / 1e9 + 0;
-  const num = (v: number) => {
-    const s = round(v).toFixed(9).replace(/\.?0+$/, "");
-    return s === "-0" ? "0" : s;
+  const ap = doc.resolve(annot.get("AP"));
+  const normal = ap instanceof PdfDict ? ap.get("N") : undefined;
+  const top = doc.resolve(normal);
+  const rect0 = pairs(doc, annot.get("Rect"));
+  const flat = pairs(doc, annot.get("QuadPoints"));
+  if (!(top instanceof PdfStream) || !rect0 || rect0.length !== 4 || !flat || flat.length % 8 !== 0 || flat.length === 0) return null;
+  /** 四角の矩形（x0 x1 y0 y1）。辺が軸にそろわなければ null */
+  const square = (q: readonly number[]): [number, number, number, number] | null => {
+    const xs = [q[0]!, q[2]!, q[4]!, q[6]!];
+    const ys = [q[1]!, q[3]!, q[5]!, q[7]!];
+    const [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+    const tol = 1e-6 * Math.max(1, ...xs.map(Math.abs), ...ys.map(Math.abs));
+    const on = (v: number, a: number, b: number) => Math.abs(v - a) <= tol || Math.abs(v - b) <= tol;
+    return xs.every((v) => on(v, x0, x1)) && ys.every((v) => on(v, y0, y1)) && x1 > x0 && y1 > y0 ? [x0, x1, y0, y1] : null;
   };
-  const fill = kind.name === "Highlight";
-  /** 四角ごとの折れ線（頂点。/QuadPoints の頂点の順は、左上・右上・左下・右下）と、閉じるか */
-  const paths = quads.map((q): { points: number[]; closed: boolean } => {
-    const [tl, tr, bl, br] = [0, 2, 4, 6].map((k) => [q[k]!, q[k + 1]!] as const) as [readonly [number, number], readonly [number, number], readonly [number, number], readonly [number, number]];
-    if (fill) return { points: [...tl, ...tr, ...br, ...bl], closed: true };
-    // 下の辺から上の辺への向き（単位）と、四角の高さ
-    const [ux, uy] = [tl[0] - bl[0], tl[1] - bl[1]];
-    const height = Math.hypot(ux, uy) || 1;
-    const [nx, ny] = [ux / height, uy / height];
-    if (kind.name === "Underline") {
-      const lift = 1.3 * width;
-      return { points: [bl[0] + nx * lift, bl[1] + ny * lift, br[0] + nx * lift, br[1] + ny * lift], closed: false };
+  const olds = Array.from({ length: flat.length / 8 }, (_, k) => square(flat.slice(8 * k, 8 * k + 8)));
+  const news = quads.map(square);
+  if (olds.some((x) => !x) || news.some((x) => !x)) return null;
+  const was = olds as [number, number, number, number][];
+  const now = news as [number, number, number, number][];
+
+  // フォームの重なり：外へ向かって、フォームの行列と Do の所の cm を重ねる
+  const matrixOf = (form: PdfStream): Affine | null => {
+    const m = form.dict.get("Matrix") === undefined ? IDENTITY : pairs(doc, form.dict.get("Matrix"));
+    return m && m.length === 6 ? (m as unknown as Affine) : null;
+  };
+  const boxOf = (form: PdfStream) => {
+    const b = pairs(doc, form.dict.get("BBox"));
+    return b && b.length === 4 ? b : null;
+  };
+  // §12.5.5 の算法 8.1：外観の BBox を行列で移した矩形を、/Rect に合わせる
+  const m0 = matrixOf(top);
+  const b0 = boxOf(top);
+  if (!m0 || !b0 || !upright(m0)) return null;
+  const corners = [apply(m0, b0[0]!, b0[1]!), apply(m0, b0[2]!, b0[3]!)];
+  const [bx0, bx1, by0, by1] = [Math.min(corners[0]![0], corners[1]![0]), Math.max(corners[0]![0], corners[1]![0]), Math.min(corners[0]![1], corners[1]![1]), Math.max(corners[0]![1], corners[1]![1])];
+  const [rx0, ry0, rx1, ry1] = [Math.min(rect0[0]!, rect0[2]!), Math.min(rect0[1]!, rect0[3]!), Math.max(rect0[0]!, rect0[2]!), Math.max(rect0[1]!, rect0[3]!)];
+  if (!(bx1 > bx0 && by1 > by0)) return null;
+  const sx = (rx1 - rx0) / (bx1 - bx0);
+  const sy = (ry1 - ry0) / (by1 - by0);
+  const fit: Affine = [sx, 0, 0, sy, rx0 - sx * bx0, ry0 - sy * by0];
+  const chain: { form: PdfStream; ops: ContentOp[]; inner: Affine; name: string | null; resources: PdfDict | null }[] = [];
+  let form: PdfStream = top;
+  let total: Affine = then(m0, fit);
+  for (let depth = 0; ; depth++) {
+    if (depth > 4) return null;
+    let ops: ContentOp[];
+    try {
+      ops = parseContent(doc.decodeStream(form));
+    } catch {
+      return null;
     }
-    if (kind.name === "StrikeOut") return { points: [(tl[0] + bl[0]) / 2, (tl[1] + bl[1]) / 2, (tr[0] + br[0]) / 2, (tr[1] + br[1]) / 2], closed: false };
-    // 波線：下の辺に沿って、高さの 1/6 ずつ進み、下の辺と、その 1/6 上を交互に通る
-    const step = height / 6;
-    const [ex, ey] = [br[0] - bl[0], br[1] - bl[1]];
-    const length = Math.hypot(ex, ey);
-    const [dx, dy] = length > 0 ? [ex / length, ey / length] : [1, 0];
-    const points: number[] = [];
-    const count = Math.max(1, Math.ceil(length / step));
-    for (let k = 0; k <= count; k++) {
-      const along = Math.min(length, k * step);
-      const up = k % 2 === 1 ? step : 0;
-      points.push(bl[0] + dx * along + nx * up, bl[1] + dy * along + ny * up);
+    const does = ops.filter((o) => o.operator === "Do");
+    if (does.length === 0) {
+      chain.push({ form, ops, inner: total, name: null, resources: null });
+      break;
     }
-    return { points, closed: false };
+    // 状態の命令と、フォーム1つの Do だけ
+    if (does.length !== 1 || !ops.every((o) => ["q", "Q", "gs", "cm", "Do"].includes(o.operator))) return null;
+    let cm: Affine = IDENTITY;
+    for (const o of ops) {
+      if (o.operator === "Do") break;
+      if (o.operator === "cm") {
+        const n = o.operands.map((x) => doc.resolve(x));
+        if (n.length !== 6 || !n.every((x) => typeof x === "number")) return null;
+        cm = then(n as unknown as Affine, cm);
+      }
+    }
+    const name = does[0]!.operands[0];
+    const resources = doc.resolve(form.dict.get("Resources"));
+    const xobjects = resources instanceof PdfDict ? doc.resolve(resources.get("XObject")) : null;
+    const child = name instanceof PdfName && xobjects instanceof PdfDict ? doc.resolve(xobjects.get(name.name)) : null;
+    if (!(child instanceof PdfStream) || !(resources instanceof PdfDict)) return null;
+    const subtype = doc.resolve(child.dict.get("Subtype"));
+    const inner = matrixOf(child);
+    if (!(subtype instanceof PdfName) || subtype.name !== "Form" || !inner || !upright(cm) || !upright(inner)) return null;
+    chain.push({ form, ops, inner: total, name: (name as PdfName).name, resources });
+    total = then(then(inner, cm), total);
+    form = child;
+  }
+  const leaf = chain[chain.length - 1]!;
+  if (!upright(total)) return null;
+  const back = invert(total);
+
+  // いちばん内のフォームを、描く単位に分ける
+  interface Unit { readonly state: ContentOp[]; readonly path: ContentOp[]; readonly paint: ContentOp; readonly width: number; box: [number, number, number, number] }
+  const prefix: ContentOp[] = [];
+  const units: Unit[] = [];
+  let state: ContentOp[] = [];
+  let path: ContentOp[] = [];
+  let width = 1;
+  for (const o of leaf.ops) {
+    const n = o.operands.map((x) => doc.resolve(x));
+    if (STATES.has(o.operator)) {
+      if (path.length > 0) return null;
+      // パターンの色（名前のある scn）は、パターンの空間がフォームに付くので、描く単位を動かすと模様がずれる
+      if ((o.operator === "scn" || o.operator === "SCN") && n.some((x) => x instanceof PdfName)) return null;
+      if (o.operator === "w" && typeof n[0] === "number") width = n[0];
+      (units.length === 0 ? prefix : state).push(o);
+      continue;
+    }
+    if (o.operator in PATH_ARGS) {
+      if (n.length !== PATH_ARGS[o.operator] || !n.every((x) => typeof x === "number" && Number.isFinite(x))) return null;
+      path.push(o);
+      continue;
+    }
+    if (PAINT.has(o.operator) && path.length > 0) {
+      // 部分（m・re から）ごとに、同じ命令で描く単位に分ける（離れた部分を1つの命令で描いた外観も、四角ごとに）。
+      // 塗りの部分どうしが重なると、分けて塗ったときの塗り方（偶奇・非零）が変わる：重なる部分は分けない
+      const parts: ContentOp[][] = [];
+      for (const p of path) {
+        if (p.operator === "m" || p.operator === "re" || parts.length === 0) parts.push([]);
+        parts[parts.length - 1]!.push(p);
+      }
+      const made = parts.map((part) => {
+        const pts: number[] = [];
+        for (const p of part) {
+          const v = p.operands.map((x) => doc.resolve(x) as number);
+          if (p.operator === "re") pts.push(...apply(total, v[0]!, v[1]!), ...apply(total, v[0]! + v[2]!, v[1]! + v[3]!));
+          else for (let k = 0; k + 1 < v.length; k += 2) pts.push(...apply(total, v[k]!, v[k + 1]!));
+        }
+        const xs = pts.filter((_, k) => k % 2 === 0);
+        const ys = pts.filter((_, k) => k % 2 === 1);
+        return { path: part, box: [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)] as [number, number, number, number] };
+      });
+      const meets = (a: readonly number[], b: readonly number[]) => a[0]! < b[1]! && b[0]! < a[1]! && a[2]! < b[3]! && b[2]! < a[3]!;
+      const apart = made.every((a, i) => made.every((b, j) => i === j || !meets(a.box, b.box)));
+      const groups = apart ? made : [{ path, box: made.reduce((u, x) => [Math.min(u[0], x.box[0]), Math.max(u[1], x.box[1]), Math.min(u[2], x.box[2]), Math.max(u[3], x.box[3])] as [number, number, number, number], made[0]!.box) }];
+      groups.forEach((g, i) => units.push({ state: i === 0 ? state : [], path: g.path, paint: o, width: width * Math.max(Math.abs(total[0]), Math.abs(total[3])), box: g.box }));
+      [state, path] = [[], []];
+      continue;
+    }
+    return null;
+  }
+  if (path.length > 0 || state.length > 0 || units.length === 0) return null;
+  // 描く単位を、元の四角に割り当てる：高さの帯の重なりがいちばん大きい四角。2つの四角の帯に大きくかかる単位
+  // （2つの行を1つの輪郭で塗る）は、作り直さない
+  const owners = was.map((): Unit[] => []);
+  for (const u of units) {
+    // （線は、太さの半分まで外も、その単位の描くもの）
+    const half = STROKES.has(u.paint.operator) ? u.width / 2 : 0;
+    const overlap = was.map((q) => Math.min(u.box[3] + half, q[3]) - Math.max(u.box[2] - half, q[2]));
+    const best = overlap.indexOf(Math.max(...overlap));
+    const q = was[best]!;
+    if (!(overlap[best]! > 0) || u.box[1] < q[0] || u.box[0] > q[1] || u.box[3] - u.box[2] > 1.5 * (q[3] - q[2])) return null;
+    if (overlap.some((v, k) => k !== best && v > 0.25 * Math.min(q[3] - q[2], was[k]![3] - was[k]![2]))) return null;
+    owners[best]!.push(u);
+  }
+  const models = was.map((q, k) => k).filter((k) => owners[k]!.length > 0);
+  // 新しい四角ごとの描く単位
+  const round = (v: number) => Math.round(v * 1e6) / 1e6 + 0;
+  const written: ContentOp[] = [...prefix];
+  const blocks: RedrawnBlock[] = [];
+  const near = (a: readonly number[], b: readonly number[]) => a.every((v, k) => Math.abs(v - b[k]!) <= 1e-6 * Math.max(1, Math.abs(v)));
+  now.forEach((r, i) => {
+    const same = was.findIndex((q, k) => owners[k]!.length > 0 && near(q, r));
+    const t = same >= 0 ? same : models.reduce((best, k) => {
+      const [d, e] = [Math.abs(was[k]![3] - was[k]![2] - (r[3] - r[2])), Math.abs(was[best]![3] - was[best]![2] - (r[3] - r[2]))];
+      return d < e - 1e-9 || (Math.abs(d - e) <= 1e-9 && Math.abs(k - i) < Math.abs(best - i)) ? k : best;
+    }, models[0]!);
+    const q = was[t]!;
+    const k = (r[3] - r[2]) / (q[3] - q[2]);
+    const middle = (q[0] + q[1]) / 2;
+    const move = (x: number, y: number): [number, number] => (same >= 0 ? [x, y] : [x < middle ? r[0] + (x - q[0]) * k : r[1] + (x - q[1]) * k, r[2] + (y - q[2]) * k]);
+    for (const u of owners[t]!) {
+      written.push(...u.state);
+      const pts: number[] = [];
+      for (const p of u.path) {
+        const v = p.operands.map((x) => doc.resolve(x) as number);
+        let out: number[];
+        if (p.operator === "re") {
+          const [a, b] = [move(...apply(total, v[0]!, v[1]!)), move(...apply(total, v[0]! + v[2]!, v[1]! + v[3]!))];
+          const [la, lb] = [apply(back, ...a), apply(back, ...b)];
+          out = [round(la[0]), round(la[1]), round(lb[0] - la[0]), round(lb[1] - la[1])];
+          pts.push(...apply(total, out[0]!, out[1]!), ...apply(total, out[0]! + out[2]!, out[1]! + out[3]!));
+        } else {
+          out = [];
+          for (let j = 0; j + 1 < v.length; j += 2) {
+            const l = apply(back, ...move(...apply(total, v[j]!, v[j + 1]!)));
+            out.push(round(l[0]), round(l[1]));
+            pts.push(...apply(total, round(l[0]), round(l[1])));
+          }
+        }
+        written.push({ operator: p.operator, operands: out, start: 0, end: 0 });
+      }
+      written.push(u.paint);
+      const xs = pts.filter((_, j) => j % 2 === 0);
+      const ys = pts.filter((_, j) => j % 2 === 1);
+      blocks.push({ box: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)], fill: FILLS.has(u.paint.operator), stroke: STROKES.has(u.paint.operator), half: STROKES.has(u.paint.operator) ? u.width / 2 : 0 });
+    }
   });
-  const path = paths.map(({ points, closed }) => points.map((v, k) => (k % 2 === 0 ? num(v) : `${num(v)} ${k === 1 ? "m" : "l"}`)).join(" ") + (closed ? " h" : "")).join("\n");
-  const content = fill ? `/R0 gs ${color.map(num).join(" ")} ${paint}\n${path}\nf\n` : `/R0 gs ${color.map(num).join(" ")} ${paint.toUpperCase()} ${num(width)} w\n${path}\nS\n`;
-  const state = new Map<string, PdfObject>([["Type", new PdfName("ExtGState")], [fill ? "ca" : "CA", alpha]]);
-  if (fill) state.set("BM", new PdfName("Multiply"));
-  const form = new PdfDict(new Map<string, PdfObject>([
-    ["Type", new PdfName("XObject")],
-    ["Subtype", new PdfName("Form")],
-    ["BBox", [...rect]],
-    ["Resources", new PdfDict(new Map([["ExtGState", new PdfDict(new Map([["R0", new PdfDict(state)]]))]]))],
-  ]));
-  const ref = doc.createObject(new PdfStream(form, new TextEncoder().encode(content), 0));
-  const map = new Map(out.map);
+  // 描いたものを囲む矩形（線の太さを含む）が、/Rect と、どのフォームの BBox にもなる
+  const rect: Box = [Math.min(...blocks.map((b) => b.box[0] - b.half)), Math.min(...blocks.map((b) => b.box[1] - b.half)), Math.max(...blocks.map((b) => b.box[2] + b.half)), Math.max(...blocks.map((b) => b.box[3] + b.half))].map(round) as unknown as Box;
+  /** フォームの空間（そのフォームの内容の空間 → ユーザー空間の行列 m）での、rect を囲む矩形 */
+  const boxIn = (m: Affine) => {
+    const inv = invert(m);
+    const [a, b] = [apply(inv, rect[0], rect[1]), apply(inv, rect[2], rect[3])];
+    return [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[0], b[0]), Math.max(a[1], b[1])].map(round);
+  };
+  const copy = (f: PdfStream, box: number[], extra: [string, PdfObject][], data: Uint8Array) => {
+    const map = new Map(f.dict.map);
+    for (const key of ["Filter", "DecodeParms", "Length", "DL"]) map.delete(key);
+    map.set("BBox", box);
+    for (const [key, value] of extra) map.set(key, value);
+    return doc.createObject(new PdfStream(new PdfDict(map), data, 0));
+  };
+  // いちばん外のフォームの行列に、算法 8.1 の合わせ（fit）を畳み込む：BBox を行列で移した矩形が /Rect と同じになり、
+  // 合わせは何もしない。どのフォームの中身の空間も、ユーザー空間へは元と同じ行列で移る
+  const folded = (level: number): [string, PdfObject][] => (level === 0 ? [["Matrix", [...chain[0]!.inner].map(round)]] : []);
+  const last = chain.length - 1;
+  let ref = copy(leaf.form, boxIn(total), folded(last), writeContent(written));
+  for (let level = last - 1; level >= 0; level--) {
+    const outer = chain[level]!;
+    const listed = doc.resolve(outer.resources!.get("XObject"));
+    const xobjects = new PdfDict(new Map(listed instanceof PdfDict ? listed.map : []));
+    xobjects.map.set(outer.name!, ref);
+    const resources = new PdfDict(new Map(outer.resources!.map));
+    resources.map.set("XObject", xobjects);
+    ref = copy(outer.form, boxIn(outer.inner), [["Resources", resources], ...folded(level)], writeContent(outer.ops));
+  }
+  const map = new Map(reshapedAnnotation(doc, annot, quads).map);
+  map.set("Rect", [...rect]);
   map.set("AP", new PdfDict(new Map([["N", ref]])));
-  return { dict: new PdfDict(map), points: paths.flatMap((x) => x.points.map(round)), fill };
+  return { dict: new PdfDict(map), blocks, rect };
 }
