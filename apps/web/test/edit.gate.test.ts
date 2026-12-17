@@ -1276,8 +1276,8 @@ describe("editing text in place in a real browser", () => {
       await h.context.close();
     }
 
-    // 外観を持つ、四角が2つの蛍光ペン（1行目の終わりの語と、2行目の始めの語）：語と一緒には動かせない。元の所に
-    // 残して、知らせる
+    // 外観を持つ、四角が2つの蛍光ペン（1行目の終わりの語と、2行目の始めの語）：外観を、元の行ごとの描き方のまま
+    // 作り直して、語と一緒に動かす（#34・#55）。元の所には残さない（知らせも出ない）
     {
       const l = await openEditor(
         { init: NO_PICKER },
@@ -1289,9 +1289,9 @@ describe("editing text in place in a real browser", () => {
       );
       await l.page.mouse.click(...(await at(l.page, 1, 36.6, 173)));
       await type(l.page, 1, "a");
-      await notice(l.page).filter({ hasText: "文字と一緒に動かせないものがありました" }).waitFor();
       const saved = new DocumentEditor(PdfDocument.load(new Uint8Array((await download(l.page)).data))).page(0).annotations();
-      expect(saved.map((a) => a.box.map((v) => Math.round(v)))).toEqual([[20, 155, 115, 180]]);
+      expect(saved.map((a) => a.quads?.map((q) => q.map((v) => Math.round(v))))).toEqual([[[108, 180, 122, 180, 108, 167, 122, 167], [20, 168, 33, 168, 20, 155, 33, 155]]]);
+      expect(await notice(l.page).filter({ hasText: "動かせないもの" }).count()).toBe(0);
       expect(l.problems).toEqual([]);
       await l.context.close();
     }
