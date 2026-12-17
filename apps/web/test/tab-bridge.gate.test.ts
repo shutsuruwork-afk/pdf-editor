@@ -3,7 +3,8 @@
 // - 人が「つなぐ」を押すまで、AI は何も頼めない（確かめの窓に、AI の名乗った名前と合言葉が出る）
 // - つないだら、AI が許された PDF を OS の窓なしに開き、人が直した字も含めてページの字を読める
 // - 保存は、人が「保存も任せる」を選んだときだけ、開いたファイルそのものに書く。人の Ctrl+S も同じファイルに書く
-// - 字を直せるのは、人が「字の直しも任せる」を選んだときだけ。1回の依頼は「元に戻す」1回で戻り、断る判定は人と同じ
+// - AI の直しは、既定では提案（右の一覧と紙面の黄色い印。人が反映するまで文書は変わらない。反映は「元に戻す」1回で戻る）。
+//   人が「直接直す」を選んだときだけ、直接直す。1回の依頼は「元に戻す」1回で戻り、断る判定は人と同じ。「直させない」もある
 // - 人が「切る」を押せば、もう頼めない。橋渡しの配ったページでなければ、窓は出ない
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -82,11 +83,12 @@ describe("tab bridge", () => {
       await expect.poll(() => card.innerText()).toContain("「Test Agent」");
       expect(await card.innerText()).toContain(status.code);
       await card.getByLabel("保存も任せる").check();
+      await card.getByLabel("直させない").check();
       await card.getByRole("button", { name: "つなぐ" }).click();
       await expect.poll(async () => (await bridge.tool("tab_status")).connected).toBe(true);
 
       expect(await bridge.tool("tab_files")).toEqual({ files: ["letter.pdf"], total: 1 });
-      expect(await bridge.tool("tab_open", { name: "letter.pdf" })).toEqual({ document: { name: "letter.pdf", pages: 2, pageInView: 1, unsaved: false } });
+      expect(await bridge.tool("tab_open", { name: "letter.pdf" })).toEqual({ document: { name: "letter.pdf", pages: 2, pageInView: 1, unsaved: false, proposals: 0 } });
       await waitRendered(page, 1);
       expect(await bridge.tool("tab_read", { page: 1 })).toEqual({ page: 1, pages: 2, text: "Hello World\nQuick brown fox jumps over", offset: 0, total: 38 });
       expect(await bridge.tool("tab_read", { page: 2, offset: 7, limit: 2 })).toEqual({ page: 2, pages: 2, text: "pa", offset: 7, total: 11, next: 9 });
@@ -137,9 +139,9 @@ describe("tab bridge", () => {
       const s = await openApp({ ...app, url }, { width: 700, height: 600 });
       const { page } = s;
       const card = page.getByRole("dialog", { name: "AI をこのタブにつなぐ" });
-      await card.getByLabel("字の直しも任せる").check();
+      await card.getByLabel("直接直す").check();
       await card.getByRole("button", { name: "つなぐ" }).click();
-      await expect.poll(async () => (await bridge.tool("tab_status")).editAllowed).toBe(true);
+      await expect.poll(async () => (await bridge.tool("tab_status")).edit).toBe("direct");
       await bridge.tool("tab_open", { name: "direct.pdf" });
       await waitRendered(page, 1);
       expect(await page.getByRole("status").filter({ hasText: "が直接編集中" }).count()).toBe(1);
@@ -171,9 +173,77 @@ describe("tab bridge", () => {
       // 人が後で直したら、AI は自分の直しを取り消せない
       expect(await bridge.tool("tab_undo")).toMatchObject({ issue: { code: "changed" } });
 
-      // 人が直接編集をやめたら、もう直せない
-      await page.getByRole("button", { name: "直接編集をやめる" }).click();
-      expect(await bridge.tool("tab_edit", { edits: [{ page: 1, find: "World", replace: "There" }] })).toMatchObject({ issue: { code: "direct" } });
+      // 人が提案に戻したら、もう直接は直せない（提案になる）
+      await page.getByRole("button", { name: "提案に戻す" }).click();
+      expect(await bridge.tool("tab_edit", { edits: [{ page: 1, find: "World", replace: "There" }] })).toMatchObject({ proposed: 1 });
+      expect((await bridge.tool("tab_read", { page: 1 })).text).toBe("Hello World\nQuick brown fox jumps over");
+      expect(s.problems.filter((p) => !/^(POST|PUT) http:\/\/127\.0\.0\.1:\d+\/_bridge\/(answer|close|file\/[a-f0-9]{32})$/.test(p))).toEqual([]);
+      await s.context.close();
+    } finally {
+      bridge.close();
+    }
+  });
+
+  it("lists the AI's edits as proposals the human applies or drops, marked in yellow, without changing the document until then", async () => {
+    writeFileSync(join(docs, "proposal.pdf"), sample());
+    const bridge = await startBridge();
+    try {
+      const { url } = await bridge.tool("tab_status");
+      const s = await openApp({ ...app, url }, { width: 900, height: 600 });
+      const { page } = s;
+      // 既定は提案
+      await page.getByRole("dialog", { name: "AI をこのタブにつなぐ" }).getByRole("button", { name: "つなぐ" }).click();
+      await expect.poll(async () => (await bridge.tool("tab_status")).edit).toBe("proposal");
+      await bridge.tool("tab_open", { name: "proposal.pdf" });
+      await waitRendered(page, 1);
+      const ledger = page.getByRole("complementary", { name: "AI の提案" });
+      const text = async (n: number) => (await bridge.tool("tab_read", { page: n })).text;
+
+      // 載せるだけで、文書は変えない。続く直しは前の直しの後の字で探す（直接と同じ）
+      expect(await bridge.tool("tab_edit", { edits: [{ page: 1, find: "brown", replace: "red" }, { page: 1, find: "red fox", replace: "red cat" }, { page: 2, find: "Second", replace: "Next" }] }))
+        .toMatchObject({ proposed: 3 });
+      expect(await text(1)).toBe("Hello World\nQuick brown fox jumps over");
+      expect(await bridge.tool("tab_status")).toMatchObject({ document: { unsaved: false, proposals: 3 } });
+      await expect.poll(() => ledger.locator("[data-proposal-entry]").count()).toBe(3);
+      await expect.poll(() => page.getByRole("status").filter({ hasText: "3 か所の直しの提案があります" }).count()).toBe(1);
+      // 紙面の黄色い印：今の字に当たる所だけ（2つめは1つめを反映した後の字）
+      await expect.poll(() => page.locator('[data-overlay] [data-proposal]').count()).toBeGreaterThan(0);
+      const first = await ledger.locator("[data-proposal-entry]").first().getAttribute("data-proposal-entry");
+      expect(await page.locator(`[data-proposal="${first}"]`).count()).toBe(1);
+      expect(await page.getByRole("button", { name: "元に戻す" }).isDisabled()).toBe(true);
+      // 見つからない直しのある依頼は、どれも載せない
+      expect(await bridge.tool("tab_edit", { edits: [{ page: 1, find: "Hello", replace: "Hi" }, { page: 1, find: "nowhere", replace: "x" }] }))
+        .toMatchObject({ proposed: 0, refused: { index: 2, code: "missing" } });
+      expect(await ledger.locator("[data-proposal-entry]").count()).toBe(3);
+
+      // 人が「すべて反映」：人の編集と同じ入口で直し、「元に戻す」1回でまとめて戻る
+      await ledger.getByRole("button", { name: "すべて反映" }).click();
+      await expect.poll(() => text(1)).toBe("Hello World\nQuick red cat jumps over");
+      expect(await text(2)).toBe("Next page");
+      await expect.poll(() => ledger.count()).toBe(0);
+      expect(await page.locator("[data-proposal]").count()).toBe(0);
+      await page.getByRole("button", { name: "元に戻す" }).click();
+      await expect.poll(() => text(1)).toBe("Hello World\nQuick brown fox jumps over");
+      expect(await text(2)).toBe("Second page");
+      expect(await page.getByRole("button", { name: "元に戻す" }).isDisabled()).toBe(true);
+
+      // 1か所だけ反映・捨てる
+      expect(await bridge.tool("tab_edit", { edits: [{ page: 1, find: "brown", replace: "red" }, { page: 1, find: "jumps", replace: "leaps" }] })).toMatchObject({ proposed: 2 });
+      await expect.poll(() => ledger.locator("[data-proposal-entry]").count()).toBe(2);
+      await ledger.locator("[data-proposal-entry]").nth(1).getByRole("button", { name: "反映" }).click();
+      await expect.poll(() => text(1)).toBe("Hello World\nQuick brown fox leaps over");
+      await expect.poll(() => ledger.locator("[data-proposal-entry]").count()).toBe(1);
+      await ledger.getByRole("button", { name: "捨てる", exact: true }).click();
+      await expect.poll(() => ledger.count()).toBe(0);
+      expect(await text(1)).toBe("Hello World\nQuick brown fox leaps over");
+
+      // AI は、まだ残っている自分の提案を取り下げられる
+      expect(await bridge.tool("tab_edit", { edits: [{ page: 1, find: "World", replace: "There" }] })).toMatchObject({ proposed: 1 });
+      await expect.poll(() => ledger.count()).toBe(1);
+      expect(await bridge.tool("tab_undo")).toEqual({ withdrawn: 1 });
+      await expect.poll(() => ledger.count()).toBe(0);
+      expect(await bridge.tool("tab_undo")).toMatchObject({ issue: { code: "changed" } });
+      expect(await text(1)).toBe("Hello World\nQuick brown fox leaps over");
       expect(s.problems.filter((p) => !/^(POST|PUT) http:\/\/127\.0\.0\.1:\d+\/_bridge\/(answer|close|file\/[a-f0-9]{32})$/.test(p))).toEqual([]);
       await s.context.close();
     } finally {
