@@ -532,3 +532,130 @@ main [data-page] {
   align-items: flex-start;
   margin: 4px 0;
 }
+
+/* つないだ AI の提案（tab-bridge.tsx の ProposalLedger と、紙面の黄色い印）。反映するまで文書は変えない */
+.proposal-mark {
+  fill: rgba(255, 214, 0, 0.35);
+  stroke: #e0a800;
+  stroke-width: 1;
+}
+
+.proposal-ledger {
+  position: sticky;
+  top: var(--bar);
+  flex: none;
+  width: 280px;
+  height: calc(100vh - var(--bar) - var(--status));
+  box-sizing: border-box;
+  overflow-y: auto;
+  /* 下に浮かぶ「つないでいる」の札に隠れない */
+  padding: 12px 12px 64px;
+  background: #fffdf2;
+  border-left: 1px solid #e6d9a0;
+  font-size: 13px;
+}
+
+.proposal-ledger h2 {
+  margin: 0 0 4px;
+  font-size: 14px;
+}
+
+.proposal-ledger .count {
+  display: inline-block;
+  min-width: 1.4em;
+  padding: 0 4px;
+  border-radius: 8px;
+  background: #e0a800;
+  color: #fff;
+  font-size: 12px;
+  text-align: center;
+}
+
+.proposal-ledger .hint {
+  margin: 0 0 8px;
+  color: #666;
+}
+
+.proposal-ledger .issue {
+  margin: 0 0 8px;
+  color: #a33;
+}
+
+.proposal-request header {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 8px 0 4px;
+}
+
+.proposal-request .by {
+  flex: 1;
+  font-weight: 600;
+}
+
+.proposal-request ol {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.proposal-request li {
+  padding: 6px 0;
+  border-top: 1px solid #efe6bf;
+}
+
+.proposal-where {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: none;
+  background: none;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.proposal-where .page {
+  margin-right: 6px;
+  color: #666;
+}
+
+.proposal-where del {
+  color: #a33;
+}
+
+.proposal-where ins {
+  text-decoration: none;
+  background: rgba(255, 214, 0, 0.35);
+}
+
+.proposal-where .note {
+  display: block;
+  color: #888;
+}
+
+.proposal-ledger button {
+  font: inherit;
+}
+
+.proposal-actions {
+  display: flex;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.proposal-request li.unplaced .proposal-where {
+  opacity: 0.7;
+}
+
+.tab-bridge-mode {
+  margin: 6px 0;
+  padding: 0;
+  border: none;
+}
+
+.tab-bridge-mode legend {
+  padding: 0;
+  color: #666;
+  font-size: 13px;
+}

@@ -40,6 +40,12 @@ export interface BridgeDocument {
   edit(edits: readonly AiEdit[]): Promise<AiEdited>;
   /** AI の直しの取り消し（版 revision のあとに何も直していないときだけ） */
   undo(revision: number): Promise<boolean>;
+  /** AI の1回の依頼を提案として帳面に載せる（文書は変えない） */
+  propose(by: string, edits: readonly AiEdit[]): Promise<{ request: number; ids: number[] } | { refused: { index: number; code: string; count?: number } }>;
+  /** 依頼 request の、まだ残っている提案を取り下げる。取り下げた数 */
+  withdraw(request: number): Promise<number>;
+  /** まだ反映も捨ても済んでいない提案の数 */
+  readonly proposals: number;
   /** 人に知らせる（上の帯） */
   notify(text: string): void;
 }
@@ -110,6 +116,9 @@ class BridgeFile {
   }
 }
 
+/** AI の直しの受け方：提案（人が反映する。既定）・直接・直させない */
+type EditMode = "proposal" | "direct" | "off";
+
 type Request = { id: number; op: "status" | "open" | "read" | "save" | "edit" | "undo"; file?: string; name?: string; page?: number; offset?: number; limit?: number; edits?: AiEdit[] };
 
 /** AI の直しが止まった理由を、AI が次の手を決められる言葉に */
@@ -129,12 +138,12 @@ class Link {
   private readonly events: EventSource;
   private session = "";
   /** 直接編集を任されているか（人が「直接編集をやめる」を押したら false） */
-  direct: boolean;
-  /** AI の最後の依頼の後の版（tab_undo が、そのあとに何も直していないかを確かめる） */
-  private lastEdit = -1;
-  constructor(private readonly offer: BridgeOffer, save: boolean, direct: boolean, private readonly host: () => BridgeHost, onEnd: () => void) {
-    this.direct = direct;
-    this.events = new EventSource(`/_bridge/events?key=${offer.key}${save ? "&save=1" : ""}${direct ? "&edit=1" : ""}`);
+  mode: EditMode;
+  /** AI の最後の依頼：直接なら、その後の版（tab_undo が、そのあとに何も直していないかを確かめる）。提案なら、依頼の番号 */
+  private last: { kind: "direct"; revision: number } | { kind: "proposal"; request: number } | null = null;
+  constructor(private readonly offer: BridgeOffer, save: boolean, mode: EditMode, private readonly host: () => BridgeHost, onEnd: () => void) {
+    this.mode = mode;
+    this.events = new EventSource(`/_bridge/events?key=${offer.key}${save ? "&save=1" : ""}${mode !== "off" ? "&edit=1" : ""}`);
     this.events.addEventListener("hello", (e) => { this.session = (JSON.parse((e as MessageEvent).data) as { session: string }).session; });
     this.events.onmessage = (e) => void this.answer(JSON.parse(e.data) as Request);
     // 切れたら、つなぎ直さない（つなぐのは人だけ。鍵も1回きり）
@@ -161,14 +170,14 @@ class Link {
   }
 
   private summary(d: BridgeDocument | null) {
-    return d && { name: d.name, pages: d.pages, pageInView: d.page + 1, unsaved: d.dirty };
+    return d && { name: d.name, pages: d.pages, pageInView: d.page + 1, unsaved: d.dirty, proposals: d.proposals };
   }
 
   private async run(m: Request): Promise<unknown> {
     const host = this.host();
     switch (m.op) {
       case "status":
-        return { document: this.summary(host.document()) };
+        return { document: this.summary(host.document()), edit: this.mode };
       case "open": {
         const handle = new BridgeFile(m.name!, m.file!, () => this.session);
         const file = await handle.getFile();
@@ -191,15 +200,26 @@ class Link {
         return { page: m.page, pages: doc.pages, text: text.slice(offset, end), offset, total: text.length, ...(end < text.length && { next: end }) };
       }
       case "edit": {
-        if (!this.direct) throw refuse("direct", "人が直接編集をやめました。直してほしい所は人に伝えてください。");
+        if (this.mode === "off") throw refuse("direct", "人が直しを任せていません。直してほしい所は人に伝えてください。");
         const doc = host.document();
         if (!doc?.ready) throw refuse("document", "タブで文書を開いていないか、編集の準備ができていません。");
         const edits = m.edits!.map((e) => ({ ...e, page: e.page - 1 }));
         const bad = edits.findIndex((e) => e.page >= doc.pages);
         if (bad >= 0) throw refuse("page", `${bad + 1} 番目の直し：ページは 1〜${doc.pages} です。`);
+        if (this.mode === "proposal") {
+          // 提案：帳面に載せるだけ。反映するのは人
+          const put = await doc.propose(this.offer.client, edits);
+          if ("refused" in put) {
+            const r = put.refused;
+            return { proposed: 0, refused: { index: r.index + 1, code: r.code, next: EDIT_ISSUES[r.code] ?? "提案できませんでした。", ...(r.count !== undefined && { count: r.count }) } };
+          }
+          this.last = { kind: "proposal", request: put.request };
+          doc.notify(`「${this.offer.client}」から ${put.ids.length} か所の直しの提案があります。右の一覧で反映するか捨ててください。`);
+          return { proposed: put.ids.length, note: "人が反映するまで文書は変わりません。tab_status の document.proposals が、まだ残っている提案の数です。tab_undo で、この提案を取り下げられます。" };
+        }
         const done = await doc.edit(edits);
         if (done.applied > 0) {
-          this.lastEdit = done.revision;
+          this.last = { kind: "direct", revision: done.revision };
           doc.notify(`「${this.offer.client}」が ${done.applied} か所を直しました。「元に戻す」1回で取り消せます。`);
         }
         const r = done.refused;
@@ -210,10 +230,18 @@ class Link {
       }
       case "undo": {
         const doc = host.document();
-        if (!doc?.ready || this.lastEdit < 0 || !(await doc.undo(this.lastEdit))) {
+        const last = this.last;
+        if (doc?.ready && last?.kind === "proposal") {
+          const withdrawn = await doc.withdraw(last.request);
+          this.last = null;
+          if (withdrawn === 0) throw refuse("changed", "その提案は、人がもう反映したか捨てました。反映した直しを戻すのは人の「元に戻す」です。");
+          doc.notify(`「${this.offer.client}」が提案を取り下げました。`);
+          return { withdrawn };
+        }
+        if (!doc?.ready || last?.kind !== "direct" || !(await doc.undo(last.revision))) {
           throw refuse("changed", "取り消せる直しがないか、あとで人か AI が直しています。人に「元に戻す」を頼んでください。");
         }
-        this.lastEdit = -1;
+        this.last = null;
         doc.notify(`「${this.offer.client}」が直しを取り消しました。`);
         return { undone: true };
       }
@@ -236,14 +264,17 @@ class Link {
 export function TabBridge({ offer, host }: { offer: BridgeOffer; host: () => BridgeHost }) {
   const [state, setState] = useState<"asking" | "linked" | "ended">("asking");
   const [save, setSave] = useState(false);
-  const [direct, setDirect] = useState(false);
+  const [mode, setMode] = useState<EditMode>("proposal");
   const [link, setLink] = useState<Link | null>(null);
   if (state === "ended") return null;
   if (state === "linked") {
     return (
       <div className="tab-bridge linked" role="status">
-        <span>{direct ? `「${offer.client}」が直接編集中` : `「${offer.client}」とつないでいます`}{save ? "（保存も任せる）" : ""}</span>
-        {direct && <button type="button" className="quiet" onClick={() => { if (link) link.direct = false; setDirect(false); }}>直接編集をやめる</button>}
+        <span>
+          {mode === "direct" ? `「${offer.client}」が直接編集中` : `「${offer.client}」とつないでいます${mode === "proposal" ? "（直しは提案）" : ""}`}
+          {save ? "（保存も任せる）" : ""}
+        </span>
+        {mode === "direct" && <button type="button" className="quiet" onClick={() => { if (link) link.mode = "proposal"; setMode("proposal"); }}>提案に戻す</button>}
         <button type="button" className="quiet" onClick={() => { link?.close(); setState("ended"); }}>切る</button>
       </div>
     );
@@ -252,22 +283,112 @@ export function TabBridge({ offer, host }: { offer: BridgeOffer; host: () => Bri
     <div className="tab-bridge" role="dialog" aria-label="AI をこのタブにつなぐ">
       <p>「{offer.client}」がこのタブにつなぎたいと言っています。</p>
       <p>合言葉 <strong className="tab-bridge-code">{offer.code}</strong>：AI が伝えた合言葉と同じときだけ、つないでください。</p>
-      <p className="hint">つなぐと、AI はこのタブで、起動した人が許した PDF を開き、字を読めます。読んだ字は AI に渡ります。直すのと保存は、下で選んだときだけです。</p>
-      <label className="option">
-        <input type="checkbox" checked={direct} onChange={(e) => setDirect(e.target.checked)} />
-        字の直しも任せる（直接編集。1回の依頼は「元に戻す」1回で取り消せます）
-      </label>
+      <p className="hint">つなぐと、AI はこのタブで、起動した人が許した PDF を開き、字を読めます。読んだ字は AI に渡ります。直し方と保存は、下で選んだとおりです。</p>
+      <fieldset className="tab-bridge-mode">
+        <legend>AI の直し</legend>
+        <label className="option">
+          <input type="radio" name="tab-bridge-mode" checked={mode === "proposal"} onChange={() => setMode("proposal")} />
+          提案として出す（人が見て反映する）
+        </label>
+        <label className="option">
+          <input type="radio" name="tab-bridge-mode" checked={mode === "direct"} onChange={() => setMode("direct")} />
+          直接直す（1回の依頼は「元に戻す」1回で取り消せます）
+        </label>
+        <label className="option">
+          <input type="radio" name="tab-bridge-mode" checked={mode === "off"} onChange={() => setMode("off")} />
+          直させない（読むだけ）
+        </label>
+      </fieldset>
       <label className="option">
         <input type="checkbox" checked={save} onChange={(e) => setSave(e.target.checked)} />
         保存も任せる（開いたファイルへの上書き）
       </label>
       <div className="tab-bridge-actions">
         <button type="button" className="primary" onClick={() => {
-          setLink(new Link(offer, save, direct, host, () => setState("ended")));
+          setLink(new Link(offer, save, mode, host, () => setState("ended")));
           setState("linked");
         }}>つなぐ</button>
         <button type="button" className="quiet" onClick={() => setState("ended")}>つながない</button>
       </div>
     </div>
+  );
+}
+
+/** 提案の一覧の1か所（EditSession の Proposal から、一覧に要るものだけ） */
+export interface LedgerEntry {
+  readonly id: number;
+  readonly request: number;
+  readonly by: string;
+  readonly page: number;
+  readonly find: string;
+  readonly replace: string;
+  /** 今の文書で当たる所があるか（前の提案を当てた後でないと見つからない・字が変わった、なら false） */
+  readonly found: boolean;
+}
+
+/** 反映が止まった理由を、人に */
+const ACCEPT_ISSUES: Record<string, string> = {
+  missing: "今の字には当たりませんでした（字が変わったか、同じ依頼の前の直しが先です）。",
+  ambiguous: "同じ字がページにいくつもあり、どこか決められませんでした。",
+  boundary: "字の途中（合字の途中など）に当たるため、反映できませんでした。",
+  unwritable: "文書に書けない直しでした（行の終わりの空白だけ、など）。",
+};
+
+/**
+ * つないだ AI の提案の一覧（docs/tab-bridge.md「提案」）。依頼ごとにまとめ、1か所ずつか依頼ごとに、反映する・捨てる。
+ * 反映は AI の直接編集と同じ入口（人が選んで打ち替えたのと同じ判定）で、押した1回が1回の取り消しの単位
+ */
+export function ProposalLedger({ entries, accept, drop, go }: {
+  entries: readonly LedgerEntry[];
+  accept(ids: readonly number[]): Promise<AiEdited>;
+  drop(ids: readonly number[]): Promise<number>;
+  /** そのページを見せる */
+  go(page: number): void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [issue, setIssue] = useState<string | null>(null);
+  const requests = [...new Set(entries.map((e) => e.request))].map((r) => entries.filter((e) => e.request === r));
+  const run = (task: () => Promise<unknown>) => {
+    setBusy(true);
+    setIssue(null);
+    void task().finally(() => setBusy(false));
+  };
+  const apply = (ids: readonly number[]) => run(async () => {
+    const r = await accept(ids);
+    // 断った理由（"refused"）は上の帯にも出ている
+    if (r.refused) setIssue((r.applied > 0 ? `${r.applied}か所を反映し、そこで止めました。` : "") + (r.refused.reason ?? ACCEPT_ISSUES[r.refused.code] ?? "反映できませんでした。"));
+  });
+  return (
+    <aside className="proposal-ledger" aria-label="AI の提案">
+      <h2>AI の提案 <span className="count">{entries.length}</span></h2>
+      <p className="hint">反映するまで文書は変わりません。反映は「元に戻す」1回で戻せます。</p>
+      {issue && <p className="issue" role="status">{issue}</p>}
+      {requests.map((list) => (
+        <section key={list[0]!.request} className="proposal-request" aria-label={`${list[0]!.by} の提案`}>
+          <header>
+            <span className="by">{list[0]!.by}</span>
+            <button type="button" className="quiet" disabled={busy} onClick={() => apply(list.map((e) => e.id))}>すべて反映</button>
+            <button type="button" className="quiet" disabled={busy} onClick={() => run(() => drop(list.map((e) => e.id)))}>すべて捨てる</button>
+          </header>
+          <ol>
+            {list.map((e) => (
+              <li key={e.id} data-proposal-entry={e.id} className={e.found ? undefined : "unplaced"}>
+                <button type="button" className="proposal-where" onClick={() => go(e.page)} title={`${e.page + 1}ページを見る`}>
+                  <span className="page">{e.page + 1}ページ</span>
+                  <del>{e.find}</del>
+                  <span aria-hidden="true">→</span>
+                  <ins>{e.replace || "（消す）"}</ins>
+                  {!e.found && <span className="note">今の字には当たりません（同じ依頼の前の直しの後に当たるか、字が変わりました）</span>}
+                </button>
+                <span className="proposal-actions">
+                  <button type="button" disabled={busy || !e.found} onClick={() => apply([e.id])}>反映</button>
+                  <button type="button" className="quiet" disabled={busy} onClick={() => run(() => drop([e.id]))}>捨てる</button>
+                </span>
+              </li>
+            ))}
+          </ol>
+        </section>
+      ))}
+    </aside>
   );
 }

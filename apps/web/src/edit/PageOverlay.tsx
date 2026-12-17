@@ -3,7 +3,7 @@
 // 編集した行を描いて見せる：echo.ts）。入力は、キャレットの位置に置いた見えない
 // textarea で受ける（IME の候補の窓がキャレットのそばに出る。変換中の文字列は、その textarea を見せて表示する）。
 import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import type { EditableLine, Vector } from "@pdf-editor/core";
+import type { EditableLine, Position, Vector } from "@pdf-editor/core";
 import type { PageGeometry } from "../view/PdfView";
 import { drawEcho, paintEcho, warmColors } from "./echo";
 import { timed } from "../perf";
@@ -38,6 +38,8 @@ interface PageSnapshot {
   readonly echo: Snapshot["echo"];
   readonly predicted: Snapshot["predicted"];
   readonly view: PageView | null;
+  /** つないだ AI の提案（このページに当たる所があるときだけ。ほかのページは undefined：提案が変わっても描き直さない） */
+  readonly proposals: Snapshot["proposals"];
 }
 
 function pageSnapshot(session: SessionClient, page: number, visible: boolean, before: PageSnapshot | null): PageSnapshot {
@@ -46,7 +48,8 @@ function pageSnapshot(session: SessionClient, page: number, visible: boolean, be
   const ghost = s.ghost?.page === page ? s.ghost : null;
   const echo = s.echo?.page === page ? s.echo : null;
   const mine = !!(selection || ghost || echo);
-  const next: PageSnapshot = { revision: visible || mine ? s.revision : -1, selection, ghost, echo, predicted: mine ? s.predicted : undefined, view: session.known(page) };
+  const proposals = s.proposals?.some((p) => p.page === page && p.at) ? s.proposals : undefined;
+  const next: PageSnapshot = { revision: visible || mine ? s.revision : -1, selection, ghost, echo, predicted: mine ? s.predicted : undefined, view: session.known(page), proposals };
   if (before && (Object.keys(next) as (keyof PageSnapshot)[]).every((k) => before[k] === next[k])) return before;
   return next;
 }
@@ -115,7 +118,7 @@ export function PageOverlay({ session, page, geometry }: Props) {
 
   const selection = snap.selection?.page === page ? snap.selection : null;
   const ghost = snap.ghost?.page === page ? snap.ghost : null;
-  const editor = selection || hover ? session.page(page) : null;
+  const editor = selection || hover || snap.proposals ? session.page(page) : null;
   /** キャレットのある行 */
   const line = selection ? (editor?.lines[selection.focus.line] ?? null) : null;
   const active = !!(selection && line) || !!ghost;
@@ -126,17 +129,20 @@ export function PageOverlay({ session, page, geometry }: Props) {
    * 選択の、行ごとの範囲（行の向きの座標）。行の後ろの切れ目まで選んでいる行は、行の終わりの少し先まで塗る
    * （切れ目だけを選んでいても、見える）
    */
-  const selected: { line: EditableLine; from: number; to: number; key: number }[] = [];
-  if (selection && editor && !collapsed) {
-    const [from, to] = ordered(selection);
-    for (let i = from.line; i <= to.line; i++) {
+  const spans = (from: Position, to: Position): { line: EditableLine; from: number; to: number; key: number }[] => {
+    const out: { line: EditableLine; from: number; to: number; key: number }[] = [];
+    for (let i = from.line; editor && i <= to.line; i++) {
       const l = editor.lines[i];
       if (!l) continue;
       const a = l.stops[i === from.line ? from.index : 0]!;
       const b = l.stops[i === to.line ? to.index : l.elements.length]! + (i < to.line ? 0.25 * l.line.size : 0);
-      if (a < b) selected.push({ line: l, from: a, to: b, key: i });
+      if (a < b) out.push({ line: l, from: a, to: b, key: i });
     }
-  }
+    return out;
+  };
+  const selected = selection && !collapsed ? spans(...ordered(selection)) : [];
+  /** AI の提案の当たる所（黄色の印。反映まで文書は変えない：docs/tab-bridge.md） */
+  const proposed = (snap.proposals ?? []).flatMap((p) => (p.page === page && p.at ? spans(p.at.from, p.at.to).map((s) => ({ ...s, id: p.id })) : []));
 
   // キャレット（上端・下端。表示の座標）
   let caret: { top: Vector; bottom: Vector } | null = null;
@@ -360,6 +366,9 @@ export function PageOverlay({ session, page, geometry }: Props) {
           return <polygon key={i} className="paragraph-active" data-paragraph-line="" points={box(l, l.stops[0]!, l.stops[l.stops.length - 1]!)} />;
         })}
         {selection && line && <polygon className="line-active" points={box(line, line.stops[0]!, line.stops[line.stops.length - 1]!)} />}
+        {proposed.map((s) => (
+          <polygon key={`${s.id}:${s.key}`} className="proposal-mark" data-proposal={s.id} points={box(s.line, s.from, s.to)} />
+        ))}
         {selected.map((s) => (
           <polygon key={s.key} className="selection" data-selection="" points={box(s.line, s.from, s.to)} />
         ))}

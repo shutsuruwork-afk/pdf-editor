@@ -16,7 +16,7 @@ import { rerouteFor, saveTarget, signedSaveTarget, type Reroute } from "./rerout
 import { canChooseDestination, canPickFile, pickFile, requireCurrent, saveFile, SaveTargets, type SaveHandle } from "./save";
 import { PdfView, type PageGeometry, type ShownDocument } from "./view/PdfView";
 import { PageRail, useCurrentPage, useWide } from "./shell/PageRail";
-import { bridgeOffer, TabBridge, type BridgeDocument, type BridgeHost } from "./tab-bridge";
+import { bridgeOffer, ProposalLedger, TabBridge, type BridgeDocument, type BridgeHost } from "./tab-bridge";
 
 /** 橋渡し（packages/core/scripts/tab-mcp.mjs）が配ったページなら、AI をこのタブにつなぐ鍵（ほかでは null） */
 const BRIDGE = bridgeOffer();
@@ -527,9 +527,12 @@ function Workspace({ worker, info, password, name, source, rerouted, writing, on
       save: () => save(false, true),
       edit: (edits) => worker.aiEdit(edits),
       undo: (revision) => worker.aiUndo(revision),
+      propose: (by, edits) => worker.aiPropose(by, edits),
+      withdraw: (request) => worker.dropProposals({ request }),
+      proposals: snap.proposals?.length ?? 0,
       notify: (text) => session?.notify(text),
     };
-  }, [bridge, info, name, pages.length, page, snap.dirty, session, worker, save]);
+  }, [bridge, info, name, pages.length, page, snap.dirty, snap.proposals, session, worker, save]);
   useEffect(() => () => {
     if (bridge) bridge.current = null;
   }, [bridge]);
@@ -624,6 +627,14 @@ function Workspace({ worker, info, password, name, source, rerouted, writing, on
               focus={snap.selection?.page ?? null} onDocument={setOnScreen} />
           )}
         </main>
+        {snap.proposals && (
+          <ProposalLedger
+            entries={snap.proposals.map(({ id, request, by, page, find, replace, at }) => ({ id, request, by, page, find, replace, found: !!at }))}
+            accept={(ids) => worker.acceptProposals(ids)}
+            drop={(ids) => worker.dropProposals({ ids })}
+            go={go}
+          />
+        )}
       </div>
       <StatusLine>
         <span className={snap.dirty ? "state dirty" : "state"}>{state}</span>
