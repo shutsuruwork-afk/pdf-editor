@@ -512,6 +512,51 @@ export class DocumentEditor {
   }
 
   /**
+   * ページ index の描かれ方が、印 point（historyPoint：その時の文書の変更の記録）の時と今とで同じか。ページの辞書と、
+   * そこから届くオブジェクト（内容・資源・注釈。親のページ木から受け継ぐ資源と大きさも）が、どれもその時と同じ値なら
+   * 同じ（同じ文書の版ごとに描いた画は、同じものになる）。画面は、前の版で描いたページの画を、今の版の画として
+   * 使ってよいかを決めるのに使う（ほかのページを直したあと、まだ描き直していないページに打つとき）。分からなければ false
+   */
+  sameDrawing(index: number, point: object): boolean {
+    const then = point as ChangeMark;
+    if (!(then?.changes instanceof Map) || this.doc.recovered) return false;
+    const now = then === this.mark ? then : this.doc.changeMark();
+    const entry = this.pages[index];
+    if (!entry) return false;
+    const same = (num: number) => then.changes.get(num)?.value === now.changes.get(num)?.value;
+    if (entry.ref && !same(entry.ref.num)) return false;
+    const seen = new Set<number>();
+    const stack: PdfObject[] = [entry.dict];
+    // 受け継ぐ属性（§7.7.3.4）：親の資源・大きさ・向き。親そのもの（ほかのページを持つ）はたどらない
+    for (const key of ["Resources", "MediaBox", "CropBox", "Rotate"]) {
+      const v = inherited(this.doc, entry.dict, key);
+      if (v !== undefined) stack.push(v);
+    }
+    let parent = entry.dict.get("Parent");
+    for (let depth = 0; parent instanceof PdfRef && depth < 64; depth++) {
+      if (!same(parent.num)) return false;
+      const node = this.doc.getObject(parent.num, parent.gen);
+      parent = node instanceof PdfDict ? node.get("Parent") : undefined;
+    }
+    while (stack.length > 0) {
+      const o = stack.pop()!;
+      if (o instanceof PdfRef) {
+        if (seen.has(o.num)) continue;
+        if (seen.size >= 50_000 || !same(o.num)) return false;
+        seen.add(o.num);
+        const v = this.doc.getObject(o.num, o.gen);
+        if (v !== null) stack.push(v);
+      } else if (Array.isArray(o)) {
+        for (const x of o) stack.push(x);
+      } else if (o instanceof PdfDict || o instanceof PdfStream) {
+        // 親（ページ木・フォームの欄の木）と、注釈が指す自分のページは、たどらない（ほかのページへ広がる）
+        for (const [k, x] of (o instanceof PdfStream ? o.dict : o).map) if (k !== "Parent" && k !== "P" && k !== "Length") stack.push(x);
+      }
+    }
+    return true;
+  }
+
+  /**
    * 書き戻した後の確かめに要る、ページの字と注釈。ページの編集器（すべての行の、編集できる行）は作らない：編集の
    * あとは読み方を覚えてから編集器を作るので、確かめのために作ると、1回の編集で2度作ることになる（字の多いページで重い）
    */

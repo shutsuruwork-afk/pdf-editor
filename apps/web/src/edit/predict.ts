@@ -185,7 +185,7 @@ export function predictTyping(real: Snapshot, view: PageView, palette: TypingPal
     }
     // 行末から後ろの語を、次の行の頭へ移して映す（打った字の語ごと折り返すときも）
     if (wrap !== undefined && end < elements.length) {
-      const wrapped = wrapToNext({ real, view, echo, L, line, cells, elements, chars, stops, end, caret: at + added.length, added: added.length, limit: wrap });
+      const wrapped = wrapToNext({ real, view, echo, since: echo?.since ?? paperSince(palette, real.revision), L, line, cells, elements, chars, stops, end, caret: at + added.length, added: added.length, limit: wrap });
       if (wrapped) return wrapped;
     }
     if (end <= at + added.length) return null;
@@ -208,7 +208,7 @@ export function predictTyping(real: Snapshot, view: PageView, palette: TypingPal
   const cover: EchoCover = { born: born ?? -1, revision, quad: lineQuad(line), glyphs: glyphsOf(view, cells) };
   const predictedEcho: Echo = {
     page: view.index,
-    since: echo?.since ?? real.revision,
+    since: echo?.since ?? paperSince(palette, real.revision),
     fresh,
     covers: [...(echo?.covers ?? []), cover],
     moves: echo?.moves ?? [],
@@ -236,6 +236,8 @@ function wrapToNext(w: {
   real: Snapshot;
   view: PageView;
   echo: Echo | null;
+  /** 映しの since（predictTyping と同じ） */
+  since: number;
   L: number;
   line: EditableLine;
   /** 行 L の元の字（消す字形） */
@@ -323,7 +325,7 @@ function wrapToNext(w: {
   fresh.set(lineKey(wrapped), revision);
   const predictedEcho: Echo = {
     page: view.index,
-    since: echo?.since ?? real.revision,
+    since: w.since,
     fresh,
     covers: [...(echo?.covers ?? []), ...covers],
     moves: echo?.moves ?? [],
@@ -337,6 +339,11 @@ function wrapToNext(w: {
 }
 
 /** 行の字の字形（ユーザー空間の輪郭。session.ts の lineGlyphs と同じ形）。字形の分からない字があれば null */
+/** 映しの since：見本が今の版のものなら、そのページの画が使える、いちばん古い版（TypingPalette.paper） */
+function paperSince(palette: TypingPalette, revision: number): number {
+  return palette.paper?.revision === revision ? Math.min(palette.paper.since, revision) : revision;
+}
+
 function glyphsOf(view: PageView, cells: readonly (readonly ViewChar[])[]): number[][] | null {
   const out: number[][] = [];
   for (const list of cells) {

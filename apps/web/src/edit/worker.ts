@@ -5,7 +5,7 @@
 import { DocumentEditor, OutlineTable, PdfDocument, PdfError, caretPalette, loadPredefined, pageView, paragraphIndex, predefinedResources, sameViewLine, type CaretPalette, type EditableLine, type PageViewData, type SimilarFit, type SimilarFontFile, type SimilarSamples } from "@pdf-editor/core";
 import { setOnMeasure, timed, timedAsync } from "../perf";
 import { lineKey, samePosition } from "./lines";
-import type { DocInfo, FromWorker, LocalFontInfo, SentView, ToWorker } from "./protocol";
+import type { DocInfo, FromWorker, LocalFontInfo, SentView, ToWorker, TypingPalette } from "./protocol";
 import type { FitAnswer, FitRequest } from "./similar-worker";
 import { EditSession } from "./session";
 import { copyMath } from "@pdf-editor/core";
@@ -150,17 +150,21 @@ function fitAhead(samples: SimilarSamples, fonts: readonly SimilarFontFile[]): P
 }
 
 /** キャレット（選択が1点）で打つ字の見本（画面が、打った字を先に映すのに使う）と、それを作った編集器・キャレット */
-let lastPalette: { editor: object; line: number; index: number; palette: CaretPalette | null } | null = null;
-function paletteOf(snapshot: ReturnType<EditSession["getSnapshot"]>): ReturnType<typeof caretPalette> {
+let lastPalette: { editor: object; line: number; index: number; palette: TypingPalette | null } | null = null;
+function paletteOf(snapshot: ReturnType<EditSession["getSnapshot"]>): TypingPalette | null {
   const sel = snapshot.selection;
   if (!sel || !samePosition(sel.anchor, sel.focus)) return null;
   const page = session!.page(sel.page);
   if (!page) return null;
   const { line, index } = sel.focus;
-  if (lastPalette?.editor === page && lastPalette.line === line && lastPalette.index === index) return lastPalette.palette;
-  const palette = timed("palette", () => typingPalette(page, line, index, outlines, session!.editor.encoders));
-  lastPalette = { editor: page, line, index, palette };
-  return palette;
+  let palette: TypingPalette | null;
+  if (lastPalette?.editor === page && lastPalette.line === line && lastPalette.index === index) palette = lastPalette.palette;
+  else {
+    palette = timed("palette", () => typingPalette(page, line, index, outlines, session!.editor.encoders));
+    lastPalette = { editor: page, line, index, palette };
+  }
+  // ページの画が、どの版からのものなら映せるか（届いた画の版は、見本を作った後にも変わる：毎回求める）
+  return palette && { ...palette, paper: { since: session!.paperSince(sel.page), revision: snapshot.revision } };
 }
 
 // 書き出しの計算が往復を待つより短ければ、状態と一緒に渡す。送るのは新しい版ごとに1回。

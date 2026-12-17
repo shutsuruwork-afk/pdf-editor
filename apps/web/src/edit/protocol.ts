@@ -97,7 +97,11 @@ export type FromWorker =
   | { readonly type: "localFontData"; readonly id: number; readonly index: number };
 
 /** 図の送りを試さなかった見本は、行内に幅が足りるときにだけ使う。 */
-export type TypingPalette = CaretPalette & { readonly inlineOnly?: true };
+/**
+ * paper：キャレットのページの、版 revision の紙面と同じ画の、いちばん古い版 since（EditSession.paperSince）。画の届いた
+ * 版がこれ以上なら、打った字を、描き直しを待たずに映せる
+ */
+export type TypingPalette = CaretPalette & { readonly inlineOnly?: true; readonly paper?: { readonly since: number; readonly revision: number } };
 
 export interface LocalFontInfo {
   readonly postscriptName: string;

@@ -110,6 +110,8 @@ export interface EchoMove {
 
 /** これより多くの行を消すことになったら、映さずに描き直しを待つ（打つたびの手間が、行の数だけ増える） */
 const MAX_COVERS = 256;
+/** 覚えておく、版ごとの印の数（画の届いている版の印は、ほかに残す） */
+const POINTS = 64;
 
 export interface Snapshot {
   /** 文書の版（変わるたびに増える） */
@@ -318,6 +320,7 @@ export class EditSession {
 
   constructor(readonly doc: PdfDocument) {
     this.editor = new DocumentEditor(doc);
+    this.points.set(this.editor.revision, this.editor.historyPoint);
     // 目録の JSON は、書体ごとに持つ字が違う（和文の書体だけがかなを持つ）：字ごとの値の表として渡す
     this.editor.setSimilarIndex(similarFonts.fonts as readonly SimilarSignature[]);
     // 変更を禁じた文書・編集を禁じた書体を含む文書は、開いたときに知らせる（字を押してから知るのでなく）。書体の
@@ -345,6 +348,7 @@ export class EditSession {
   readonly getSnapshot = (): Snapshot => this.snapshot;
 
   private set(change: Partial<Snapshot>): void {
+    this.remember();
     // 版が変わったのに映しを渡さない変更（取り消しなど）は、映しを消す
     const echo = "echo" in change ? change.echo! : this.editor.revision === this.snapshot.revision ? this.snapshot.echo : null;
     this.snapshot = { ...this.snapshot, ...change, echo, revision: this.editor.revision, canUndo: this.editor.canUndo, canRedo: this.editor.canRedo };
@@ -582,6 +586,8 @@ export class EditSession {
     const shapes = page.lines.map((l) => ({ key: lineKey(l), line: l }));
     const textBefore = page.text;
     const revisionBefore = this.editor.revision;
+    // 続けて編集し始めるなら、ページの画がどの版からのものなら映せるか（ほかのページを直しただけの版の画でもよい）
+    const paperSince = this.snapshot.echo?.page === pageIndex ? revisionBefore : this.paperSince(pageIndex);
     let result: EditResult;
     try {
       result = timed("edit", () => ("at" in change ? page.erase(change.at, change.erase) : page.edit(from, to, change.text, similar ? { similar: true } : {})));
@@ -630,16 +636,39 @@ export class EditSession {
     this.pending = next;
     // 送ったものを、かたまりで言い表せない編集（ほかの段落の流れのものも動いた：EditResult.scattered）は、映さない：
     // 描き直しを待つ（映しがなければ、打つ手が止まるのを待たない）
-    const echo = result.scattered ? null : timed("echo", () => this.echoed(pageIndex, revisionBefore, shapes, textBefore, after, result.moved ?? [], result.decorated ?? []));
+    const echo = result.scattered ? null : timed("echo", () => this.echoed(pageIndex, paperSince, shapes, textBefore, after, result.moved ?? [], result.decorated ?? []));
     this.set({ selection, ghost, notice: this.told(result), dirty: true, echo });
   }
 
   /** ページの画（pdf.js が描いたもの）が、どの版まで届いたか（ページ → 版）。画面が知らせる */
   private readonly drawn = new Map<number, number>();
+  /** 版ごとの、文書の変更の記録の印（DocumentEditor.historyPoint）：前の版で描いたページの画を、今も使えるか確かめる */
+  private readonly points = new Map<number, object>();
 
   /** ページ page の画が、版 revision のものになった（画面が、描き直しが届くたびに呼ぶ） */
   rendered(page: number, revision: number): void {
     this.drawn.set(page, revision);
+  }
+
+  /** 今の版の印を覚える。画が届いている版の印と、新しい POINTS 版の印だけを残す */
+  private remember(): void {
+    this.points.set(this.editor.revision, this.editor.historyPoint);
+    if (this.points.size <= POINTS) return;
+    const keep = new Set(this.drawn.values());
+    const newest = [...this.points.keys()].sort((a, b) => b - a).slice(0, POINTS);
+    for (const r of [...this.points.keys()]) if (!keep.has(r) && !newest.includes(r)) this.points.delete(r);
+  }
+
+  /**
+   * ページ page の、今の版の紙面と同じ画の、いちばん古い版：届いている画の版から今まで、そのページの描かれ方が変わって
+   * いなければ、その版（ほかのページを直しただけなら、描き直しを待たずに、その画の上に映せる）。でなければ今の版
+   */
+  paperSince(page: number): number {
+    const revision = this.editor.revision;
+    const drawn = this.drawn.get(page);
+    if (drawn === undefined || drawn >= revision) return revision;
+    const point = this.points.get(drawn);
+    return point && this.editor.sameDrawing(page, point) ? drawn : revision;
   }
 
   /**
@@ -663,7 +692,7 @@ export class EditSession {
    *   消して描き直す（画の中の字が欠けない）
    * - ページの画が届いた版より前の操作は、もう要らない：忘れる
    */
-  private echoed(page: number, before: number, shapes: readonly { key: string; line: EditableLine }[], textBefore: PageText, after: PageEditor | null, moved: NonNullable<EditResult["moved"]>, decorated: NonNullable<EditResult["decorated"]>): Echo | null {
+  private echoed(page: number, paper: number, shapes: readonly { key: string; line: EditableLine }[], textBefore: PageText, after: PageEditor | null, moved: NonNullable<EditResult["moved"]>, decorated: NonNullable<EditResult["decorated"]>): Echo | null {
     if (decorated.some((x) => !x.plain || exactColor(x.color) === null)) return null;
     // 飾りの、変わった部分（同じ所に残る部分は、画のまま）
     const quadKey = (q: readonly Vector[]) => q.map((p) => `${p[0].toFixed(4)},${p[1].toFixed(4)}`).join(" ");
@@ -691,7 +720,7 @@ export class EditSession {
     const revision = this.editor.revision;
     const drawn = this.drawn.get(page) ?? -1;
     const shown = this.snapshot.echo?.page === page ? this.snapshot.echo : null;
-    const since = shown?.since ?? before;
+    const since = shown?.since ?? paper;
     const lines = after?.lines ?? [];
     const byText = new Map<string, number[]>();
     lines.forEach((l, j) => {
