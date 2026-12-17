@@ -206,4 +206,23 @@ describe("page views", () => {
     expect(seen["bottom"]).toEqual([false, true, false, true, true, true]);
     expect(seen["alone at the bottom"]).toEqual([true, true]);
   });
+
+  it("gives no room past where a growing line would enter a form field, as the edit itself decides (#35)", () => {
+    // 見出し「Name:」の右に入力欄。行が伸びるだけで折り返さなくても、欄に入る字は断られる：その手前までが幅で、1字
+    // 越えると断られる（画面は、断られる字を先に映さない）
+    const objects = {
+      30: "<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /Rect [120 696 270 712] /AP << /N 31 0 R >> >>",
+      31: ["/Type /XObject /Subtype /Form /BBox [0 0 150 16]", "0 G 0.5 0 0 149.5 15.5 re S"] as [string, string],
+    };
+    const form = () => open("BT /F1 12 Tf 72 700 Td (Name:) Tj ET", objects, undefined, "30 0 R");
+    const e = form();
+    const adv = (556 / 1000) * 12;
+    const at = { line: 0, index: "Name:".length };
+    const room = caretRoom(e.page(0), at, e.encoders, "a", adv)!;
+    const fit = Math.floor(room.limit / adv + 1e-9);
+    expect(room.full).toBe(true);
+    expect(fit).toBeLessThan(32);
+    if (fit >= 1) expect(form().page(0).edit(at, at, "a".repeat(fit))).toMatchObject({ changed: true });
+    expect(form().page(0).edit(at, at, "a".repeat(fit + 1))).toMatchObject({ changed: false, refused: "room" });
+  });
 });
