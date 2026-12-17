@@ -9,7 +9,7 @@ import type { Matrix } from "../text/extract";
 import type { Vector } from "../text/layout";
 import type { FontEncoders } from "./encode";
 import type { EditableLine } from "./line";
-import { lacksRoom, planParagraphEdit, widestPlan, type ParagraphPage, type Position } from "./paragraph";
+import { lacksRoom, planParagraphEdit, widestPlan, type ParagraphPage, type ParagraphPlan, type Position } from "./paragraph";
 
 /** 写しの字：描くのに要るものだけ */
 export interface ViewChar {
@@ -224,6 +224,12 @@ export interface CaretRoom {
    * EditResult.refused の "room"）。画面は、その字を先に映さない（映すと、断られて消える）
    */
   readonly full?: boolean;
+  /**
+   * 幅を1字越えると、行の終わりの語（キャレットの語も）が、同じ段落の次の行の頭へ移るだけ（始まりぞろえ。ほかの行は
+   * 変わらず、行は増えない）なら、その段落の行の終わりの限り（行の向きの座標）。画面は、打った語が折り返すとき、次の行が
+   * この内に収まる間だけ、移した形を先に映す（apps/web の predict.ts）
+   */
+  readonly wrap?: number;
 }
 
 /** 幅を確かめる、足す字の数の上限（2 のべき） */
@@ -279,8 +285,30 @@ export function caretRoom(page: ParagraphPage, pos: Position, encoders: FontEnco
   // 2 のべきの間を詰める
   for (let step = fit / 2; step >= 1 && fit < ROOM_PROBES; step /= 2) if (fits(fit + step)) fit += step;
   /** 幅を1字越えた編集は、足す行が収まらずに断られるか */
-  const full = fit < ROOM_PROBES && lacksRoom(widestPlan((widen) => planParagraphEdit(page, pos, pos, probe.repeat(fit + 1), encoders, 0, widen ? { widen: true } : {})).plan);
-  return { limit: fit * advance, anchor: fit === 0 ? "start" : (anchor ?? "start"), ...(full ? { full: true } : {}) };
+  const over = fit < ROOM_PROBES ? widestPlan((widen) => planParagraphEdit(page, pos, pos, probe.repeat(fit + 1), encoders, 0, widen ? { widen: true } : {})) : null;
+  const full = !!over && lacksRoom(over.plan);
+  const wrap = over && !full && !over.widen ? wrapsToNext(over.plan, base, at, eps) : null;
+  return { limit: fit * advance, anchor: fit === 0 ? "start" : (anchor ?? "start"), ...(full ? { full: true } : {}), ...(wrap !== null ? { wrap } : {}) };
+}
+
+/**
+ * 幅を1字越えた計画 plan が、キャレットの行 at の終わりの語を次の行の頭へ移すだけか（元の組み base と比べる）：
+ * 行の数・ベースライン・行の始まりは同じ、ほかの行の終わりも同じ。キャレットの行は縮み、次の行は伸び、キャレットは
+ * その2行のどちらか。どちらも同じ始まりぞろえの段落で、語の間を広げない。そうなら、その段落の行の終わりの限り
+ */
+function wrapsToNext(plan: ParagraphPlan, base: { readonly lines: readonly { readonly baseline: number; readonly start: number; readonly end: number }[] }, at: number, eps: number): number | null {
+  if (plan.problem || plan.rejected.length > 0 || plan.added !== 0 || plan.lines.length !== base.lines.length || (plan.caretAt.line !== at && plan.caretAt.line !== at + 1)) return null;
+  const [a, b] = [plan.lines[at], plan.lines[at + 1]];
+  if (!a || !b || a.paragraph !== b.paragraph || a.stretch !== 1 || b.stretch !== 1) return null;
+  for (let j = 0; j < plan.lines.length; j++) {
+    const [p, q] = [plan.lines[j]!, base.lines[j]!];
+    if (Math.abs(p.baseline - q.baseline) > eps || Math.abs(p.start - q.start) > eps) return null;
+    if (j !== at && j !== at + 1 && Math.abs(p.end - q.end) > eps) return null;
+  }
+  if (!(a.end < base.lines[at]!.end - eps && b.end > base.lines[at + 1]!.end + eps)) return null;
+  const shape = plan.shapes[b.paragraph];
+  if (!shape || shape.align !== "start" || shape.measure === null) return null;
+  return b.start + shape.measure;
 }
 
 const NONE: readonly number[] = [];
