@@ -5,7 +5,7 @@
 // 動く。分からない種類・辞書を置き換えられない注釈は、動かせない（流れを止める）。
 
 import type { PdfDocument } from "../document";
-import { PdfDict, PdfName, PdfRef, PdfString, type PdfObject } from "../objects";
+import { PdfDict, PdfName, PdfRef, PdfStream, PdfString, type PdfObject } from "../objects";
 import type { Box } from "../text/extract";
 
 export interface PlacedAnnotation {
@@ -186,4 +186,83 @@ export function reshapedAnnotation(doc: PdfDocument, annot: PdfDict, quads: read
   if (redundant) map.delete("QuadPoints");
   else if (annot.get("QuadPoints") !== undefined || quads.length > 1) map.set("QuadPoints", flat);
   return new PdfDict(map);
+}
+
+/** 外観を、四角から作り直せる注釈の種類（§12.5.6.10：文字に付ける注釈） */
+export const REDRAWN_KINDS: ReadonlySet<string> = new Set(["Highlight", "Underline", "StrikeOut", "Squiggly"]);
+
+/**
+ * 文字に付ける注釈（§12.5.6.10：蛍光ペン・下線・取り消し線・波線）の辞書を、範囲を quads に替え、外観（/AP の /N）を、
+ * その四角で作り直したもの（範囲は reshapedAnnotation のもの）。四角が2つ以上の外観は、伸び縮みさせても新しい四角に
+ * 重ならない（#34）。外観は、表示ソフトが /AP のないときに描くものと同じ作り（pdf.js の作り方に合わせる）：
+ *   - 蛍光ペン：四角ごとに、/C の色で塗る（/CA の不透明度で、下の字に乗算する）。
+ *   - 下線：四角の下の辺から、線の太さ（/BS /W、なければ 1）の 1.3 倍の内側に、下の辺と同じ向きの線。
+ *   - 取り消し線：四角の左右の辺の中ほどを結ぶ線。
+ *   - 波線：四角の下の辺に沿って、高さの 1/6 の幅で上下する折れ線。
+ * 色と不透明度は、元の外観が1つの色（DeviceGray・RGB・CMYK）で描いていたなら、その色（paint：/C と違う色で描いた
+ * 外観も、同じ見た目のまま）。なければ /C と /CA。
+ * 外観の BBox は /Rect と同じ：ページの上に、そのまま描かれる。色が読めなければ null。points は、描いた図形の頂点
+ * （ユーザー空間。書き戻しの確かめに使う）
+ */
+export function redrawnAnnotation(doc: PdfDocument, annot: PdfDict, quads: readonly (readonly number[])[], paint0?: { readonly values: readonly number[]; readonly alpha: number }): { readonly dict: PdfDict; readonly points: readonly number[]; readonly fill: boolean } | null {
+  const kind = doc.resolve(annot.get("Subtype"));
+  if (!(kind instanceof PdfName) || !REDRAWN_KINDS.has(kind.name)) return null;
+  const listed = doc.resolve(annot.get("C"));
+  const color = paint0 ? [...paint0.values] : Array.isArray(listed) ? listed.map((x) => doc.resolve(x)) : null;
+  const paint = color?.length === 3 ? "rg" : color?.length === 1 ? "g" : color?.length === 4 ? "k" : null;
+  if (!color || !paint || !color.every((v): v is number => typeof v === "number" && v >= 0 && v <= 1)) return null;
+  const opacity = doc.resolve(annot.get("CA"));
+  const alpha = paint0 ? paint0.alpha : typeof opacity === "number" && opacity >= 0 && opacity <= 1 ? opacity : 1;
+  const border = doc.resolve(annot.get("BS"));
+  const w = border instanceof PdfDict ? doc.resolve(border.get("W")) : undefined;
+  const width = typeof w === "number" && w > 0 ? w : 1;
+  const out = reshapedAnnotation(doc, annot, quads);
+  const rect = out.get("Rect") as number[];
+  const round = (v: number) => Math.round(v * 1e9) / 1e9 + 0;
+  const num = (v: number) => {
+    const s = round(v).toFixed(9).replace(/\.?0+$/, "");
+    return s === "-0" ? "0" : s;
+  };
+  const fill = kind.name === "Highlight";
+  /** 四角ごとの折れ線（頂点。/QuadPoints の頂点の順は、左上・右上・左下・右下）と、閉じるか */
+  const paths = quads.map((q): { points: number[]; closed: boolean } => {
+    const [tl, tr, bl, br] = [0, 2, 4, 6].map((k) => [q[k]!, q[k + 1]!] as const) as [readonly [number, number], readonly [number, number], readonly [number, number], readonly [number, number]];
+    if (fill) return { points: [...tl, ...tr, ...br, ...bl], closed: true };
+    // 下の辺から上の辺への向き（単位）と、四角の高さ
+    const [ux, uy] = [tl[0] - bl[0], tl[1] - bl[1]];
+    const height = Math.hypot(ux, uy) || 1;
+    const [nx, ny] = [ux / height, uy / height];
+    if (kind.name === "Underline") {
+      const lift = 1.3 * width;
+      return { points: [bl[0] + nx * lift, bl[1] + ny * lift, br[0] + nx * lift, br[1] + ny * lift], closed: false };
+    }
+    if (kind.name === "StrikeOut") return { points: [(tl[0] + bl[0]) / 2, (tl[1] + bl[1]) / 2, (tr[0] + br[0]) / 2, (tr[1] + br[1]) / 2], closed: false };
+    // 波線：下の辺に沿って、高さの 1/6 ずつ進み、下の辺と、その 1/6 上を交互に通る
+    const step = height / 6;
+    const [ex, ey] = [br[0] - bl[0], br[1] - bl[1]];
+    const length = Math.hypot(ex, ey);
+    const [dx, dy] = length > 0 ? [ex / length, ey / length] : [1, 0];
+    const points: number[] = [];
+    const count = Math.max(1, Math.ceil(length / step));
+    for (let k = 0; k <= count; k++) {
+      const along = Math.min(length, k * step);
+      const up = k % 2 === 1 ? step : 0;
+      points.push(bl[0] + dx * along + nx * up, bl[1] + dy * along + ny * up);
+    }
+    return { points, closed: false };
+  });
+  const path = paths.map(({ points, closed }) => points.map((v, k) => (k % 2 === 0 ? num(v) : `${num(v)} ${k === 1 ? "m" : "l"}`)).join(" ") + (closed ? " h" : "")).join("\n");
+  const content = fill ? `/R0 gs ${color.map(num).join(" ")} ${paint}\n${path}\nf\n` : `/R0 gs ${color.map(num).join(" ")} ${paint.toUpperCase()} ${num(width)} w\n${path}\nS\n`;
+  const state = new Map<string, PdfObject>([["Type", new PdfName("ExtGState")], [fill ? "ca" : "CA", alpha]]);
+  if (fill) state.set("BM", new PdfName("Multiply"));
+  const form = new PdfDict(new Map<string, PdfObject>([
+    ["Type", new PdfName("XObject")],
+    ["Subtype", new PdfName("Form")],
+    ["BBox", [...rect]],
+    ["Resources", new PdfDict(new Map([["ExtGState", new PdfDict(new Map([["R0", new PdfDict(state)]]))]]))],
+  ]));
+  const ref = doc.createObject(new PdfStream(form, new TextEncoder().encode(content), 0));
+  const map = new Map(out.map);
+  map.set("AP", new PdfDict(new Map([["N", ref]])));
+  return { dict: new PdfDict(map), points: paths.flatMap((x) => x.points.map(round)), fill };
 }
