@@ -2,7 +2,7 @@
 // 文字はページの画（pdf.js が描いたもの）そのもので、ここには置かない（打った直後だけ、描き直しが届くまで、
 // 編集した行を描いて見せる：echo.ts）。入力は、キャレットの位置に置いた見えない
 // textarea で受ける（IME の候補の窓がキャレットのそばに出る。変換中の文字列は、その textarea を見せて表示する）。
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { EditableLine, Vector } from "@pdf-editor/core";
 import type { PageGeometry } from "../view/PdfView";
 import { drawEcho, paintEcho, warmColors } from "./echo";
@@ -11,6 +11,7 @@ import { COPY_RESTRICTED, PageView, type SessionClient } from "./client";
 import { ordered } from "./lines";
 import { paperPress } from "./paper-press";
 import type { Snapshot } from "./session";
+import { TextLayer } from "./TextLayer";
 
 /** 行の枠から、これだけ離れたところまでを行の上とみなす（CSS px） */
 const REACH = 5;
@@ -103,6 +104,10 @@ export function PageOverlay({ session, page, geometry }: Props) {
     Object.assign(target.style, { left: `${placed.left}px`, top: `${placed.top}px`, width: `${placed.width}px`, height: `${placed.height}px` });
     // （geometry.canvas は、同じ版なら同じ画を返す）
   }, [echo]);
+
+  // ページの字の層（読むためのもの）は、打った字の映しと同じ描き直しでは変えない：映しを先に出し、層は後から（React の
+  // 急がない描き直し）。打つたびに層を一緒に描き直すと、論文で、打ってから最初に変わるまでが 15ms ほど延びた
+  const words = useDeferredValue(visible ? snap.view : null);
 
   const selection = snap.selection?.page === page ? snap.selection : null;
   const ghost = snap.ghost?.page === page ? snap.ghost : null;
@@ -325,6 +330,7 @@ export function PageOverlay({ session, page, geometry }: Props) {
       // ページの画とずれる）
       style={{ position: "absolute", inset: 0, overflow: "clip", cursor: hover ? (hover.locked ? "not-allowed" : "text") : "default", userSelect: "none", WebkitUserSelect: "none" }}
     >
+      {words && <TextLayer lines={words.lines} paragraphs={words.paragraphs} page={page} a={a} b={b} c={c} d={d} e={e} f={f} />}
       {echo && <canvas ref={echoCanvas} data-echo-picture="" style={{ position: "absolute", display: "none", pointerEvents: "none" }} aria-hidden="true" />}
       <svg width="100%" height="100%" style={{ position: "absolute", inset: 0, pointerEvents: "none" }} aria-hidden="true">
         {echo && (

@@ -433,3 +433,30 @@ main [data-page] {
   clip-path: inset(50%);
   white-space: nowrap;
 }
+
+/* ページの字の層（edit/TextLayer.tsx）：見えない字。読む・探す・押す場所を知るためのもの（見えるのはページの画） */
+.text-layer {
+  position: absolute;
+  inset: 0;
+  color: transparent;
+  opacity: 0;
+  contain: strict;
+  font-family: sans-serif;
+  white-space: pre;
+}
+
+.text-line {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: block;
+  width: max-content;
+  transform-origin: 0 0;
+}
+
+.text-word,
+.text-gap {
+  display: inline-block;
+  height: 100%;
+  vertical-align: top;
+}
