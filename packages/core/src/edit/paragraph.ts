@@ -24,6 +24,7 @@ import type { FontGlyph, PdfFont } from "../font/font";
 import { glyphAdvance, type Box, type PageShape, type PageText, type TextChar, type TextRun } from "../text/extract";
 import { drawsNothing, type TextLayout, type Vector } from "../text/layout";
 import { findDecorations, redecorate, type DecorCandidate, type DecorChange, type DecorRect, type Decoration } from "./decor";
+import { REDRAWN_KINDS } from "./annotations";
 import { codeBytes, type FontEncoders } from "./encode";
 import { flowBelow, jointExceeds, jointShifts, type Flow, type FlowAnnotation, type FlowHome, type FlowOrigin, type FlowProp, type FlowRef, type FlowStop, type JointFlow, type JointShifts } from "./flow";
 import { subpaths, type PageGraphics } from "./graphics";
@@ -43,7 +44,8 @@ export type ReflowProblem =
   | "container" // 段落の字が、複数のコンテンツ（ページとフォームなど）にまたがる
   | "direction" // 段落の行の向きがそろっていない
   | "clip" // 動かした先で、字が切り抜かれる（行ごとに切り抜いて描いた文書など）
-  | "size"; // 字の大きさの違う段落（柱・見出しと本文）どうしを、段落の切れ目を消してつなぐことになる
+  | "size" // 字の大きさの違う段落（柱・見出しと本文）どうしを、段落の切れ目を消してつなぐことになる
+  | "decor"; // 字に付いた飾り（外観を持つ注釈）を、字と一緒に動かせない（外観を作り直せない注釈の四角が、2つ以上になる）
 
 /** 組み直した後の行 */
 export interface ComposedLine {
@@ -365,6 +367,8 @@ export interface PlannedDecor {
   readonly annotations: ReadonlyMap<number, readonly (readonly number[])[]>;
   readonly drawn: readonly { readonly shape: number; readonly from: readonly (readonly [Vector, Vector, Vector, Vector])[]; readonly to: readonly (readonly [Vector, Vector, Vector, Vector])[] }[];
   readonly left: number;
+  /** 外観を、新しい四角に合わせて作り直す注釈（annotations() の番号。annotations にある四角で描く） */
+  readonly redrawn: ReadonlySet<number>;
   readonly kept: {
     readonly shapes: readonly number[];
     readonly annotations: readonly number[];
@@ -372,7 +376,7 @@ export interface PlannedDecor {
   };
 }
 
-const NO_DECOR: PlannedDecor = { shapes: new Map(), annotations: new Map(), drawn: [], left: 0, kept: { shapes: [], annotations: [], beyond: [] } };
+const NO_DECOR: PlannedDecor = { shapes: new Map(), annotations: new Map(), drawn: [], left: 0, redrawn: new Set(), kept: { shapes: [], annotations: [], beyond: [] } };
 
 /**
  * 覚えた飾り（decor.ts）：段落を組み直したときに、字に付いていた図形（PageText の shapes の番号）・注釈（annotations()
@@ -1501,6 +1505,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
       },
     ),
   ) : { plan: NO_DECOR, shapes: [], annotations: [], beyond: [] };
+  if (redone.refused) return failed("decor");
 
   function caretOf(): { point: Vector; line: number; index: number } {
     // 入れた文字列の終わり：前の要素の終わり。前が段落・行の切れ目なら、後ろの要素の行の始まり
@@ -2251,7 +2256,7 @@ const DECOR_ANNOTATIONS = new Set(["Link", "Highlight", "Underline", "StrikeOut"
  * 作り直す飾りを、書き戻す形に。覚えるもの（kept）の「覆えなかった字」は、項目のまま返す（beyond：字の、書き戻した
  * 後の探し方は、字を置いてから決まる）
  */
-function planDecor(page: ParagraphPage, decorations: readonly Decoration[], follow: boolean, d: Vector, n: Vector, changes: readonly DecorChange<Item>[]): { readonly plan: Omit<PlannedDecor, "kept">; readonly shapes: readonly number[]; readonly annotations: readonly number[]; readonly beyond: readonly { readonly kind: "shape" | "annotation"; readonly index: number; readonly items: readonly Item[] }[] } {
+function planDecor(page: ParagraphPage, decorations: readonly Decoration[], follow: boolean, d: Vector, n: Vector, changes: readonly DecorChange<Item>[]): { readonly refused?: true; readonly plan: Omit<PlannedDecor, "kept">; readonly shapes: readonly number[]; readonly annotations: readonly number[]; readonly beyond: readonly { readonly kind: "shape" | "annotation"; readonly index: number; readonly items: readonly Item[] }[] } {
   const attached = { shape: new Set(decorations.filter((x) => x.kind === "shape").map((x) => x.index)), annotation: new Set(decorations.filter((x) => x.kind === "annotation").map((x) => x.index)) };
   const kept = () => ({ shapes: [...attached.shape].sort((a, b) => a - b), annotations: [...attached.annotation].sort((a, b) => a - b) });
   if (changes.length === 0) return { plan: NO_DECOR, ...kept(), beyond: [] };
@@ -2265,6 +2270,7 @@ function planDecor(page: ParagraphPage, decorations: readonly Decoration[], foll
   const annotations = new Map<number, readonly (readonly number[])[]>();
   const drawn: { shape: number; from: (readonly [Vector, Vector, Vector, Vector])[]; to: (readonly [Vector, Vector, Vector, Vector])[] }[] = [];
   const beyond: { kind: "shape" | "annotation"; index: number; items: readonly Item[] }[] = [];
+  const redrawn = new Set<number>();
   let left = 0;
   const quad = (r: DecorRect, half: number): readonly [Vector, Vector, Vector, Vector] => [point2(d, n, r.s0, r.t0 - half), point2(d, n, r.s1, r.t0 - half), point2(d, n, r.s1, r.t1 + half), point2(d, n, r.s0, r.t1 + half)];
   const near = (u: number, v: number) => Math.abs(u - v) <= 1e-9 * Math.max(1, Math.abs(u), Math.abs(v));
@@ -2286,12 +2292,15 @@ function planDecor(page: ParagraphPage, decorations: readonly Decoration[], foll
       drawn.push({ shape: dec.index, from: dec.pieces.map((x) => quad(x.rect, dec.half)), to: change.rects.map((r) => quad(r, dec.half)) });
       continue;
     }
-    // 外観を持つ注釈は、範囲（/Rect）に合わせて描かれる：四角は1つ
-    if (page.annotations?.()[dec.index]?.drawn) {
-      // 元から四角が2つ以上：動かせない（元の所に残す。もう、字に付いていない）
-      if (dec.pieces.length !== 1) {
-        left++;
-        attached.annotation.delete(dec.index);
+    // 外観を持つ注釈は、範囲（/Rect）に合わせて描かれる：外観を伸び縮みさせて動かせるのは、四角が1つのまま
+    const note = page.annotations?.()[dec.index];
+    if (note?.drawn && change.rects.length > 0) {
+      // 四角が2つ以上になる・2つ以上だった：外観を、新しい四角で作り直す（蛍光ペン）。作り直せなければ、断る（元の所に
+      // 残して編集を通すと、飾りの字が変わる：#34）
+      if (dec.pieces.length !== 1 || (change.rects.length > 1 && redrawable(page, note))) {
+        if (!redrawable(page, note)) return { refused: true, plan: NO_DECOR, ...kept(), beyond: [] };
+        redrawn.add(dec.index);
+        annotations.set(dec.index, change.parts.map((x) => x.points));
         continue;
       }
       // 行をまたぐ：いちばん長い部分（同じ長さなら、前のもの）へ動かし、覆えなかった字を覚える
@@ -2310,7 +2319,18 @@ function planDecor(page: ParagraphPage, decorations: readonly Decoration[], foll
     }
     annotations.set(dec.index, change.parts.map((x) => x.points));
   }
-  return { plan: { shapes, annotations, drawn, left }, ...kept(), beyond };
+  return { plan: { shapes, annotations, drawn, left, redrawn }, ...kept(), beyond };
+}
+
+/**
+ * 外観を、四角から作り直せる注釈：文字に付ける注釈（§12.5.6.10：蛍光ペン・下線・取り消し線・波線）で、外観が図形だけ
+ * （字・画像を描かない）。作り直す外観は、annotations.ts の redrawnAnnotation
+ */
+function redrawable(page: ParagraphPage, note: FlowAnnotation): boolean {
+  if (!REDRAWN_KINDS.has(note.subtype ?? "") || !note.ref) return false;
+  const ref = note.ref;
+  const mine = (x: { readonly annotation: { readonly num: number; readonly gen: number } | null }) => x.annotation !== null && x.annotation.num === ref.num && x.annotation.gen === ref.gen;
+  return !page.text.runs.some((r) => r.count > 0 && mine(r)) && !page.text.images.some(mine);
 }
 
 /**
