@@ -659,3 +659,18 @@ main [data-page] {
   color: #666;
   font-size: 13px;
 }
+
+.proposal-strike {
+  stroke: #c0392b;
+  stroke-width: 1.5;
+}
+
+/* 直した後の字（反映する前）。黄色の帯の上に濃い字：黄色の字そのものは白い紙で読めない */
+.proposal-text {
+  fill: #4a3a00;
+  stroke: #ffe066;
+  stroke-width: 0.45em;
+  stroke-linejoin: round;
+  paint-order: stroke;
+  font-family: sans-serif;
+}

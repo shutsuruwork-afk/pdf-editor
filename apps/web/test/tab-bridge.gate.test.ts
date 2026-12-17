@@ -3,7 +3,7 @@
 // - 人が「つなぐ」を押すまで、AI は何も頼めない（確かめの窓に、AI の名乗った名前と合言葉が出る）
 // - つないだら、AI が許された PDF を OS の窓なしに開き、人が直した字も含めてページの字を読める
 // - 保存は、人が「保存も任せる」を選んだときだけ、開いたファイルそのものに書く。人の Ctrl+S も同じファイルに書く
-// - AI の直しは、既定では提案（右の一覧と紙面の黄色い印。人が反映するまで文書は変わらない。反映は「元に戻す」1回で戻る）。
+// - AI の直しは、既定では提案（右の一覧と、紙面の黄色い印・取り消し線・直した後の字。人が反映するまで文書は変わらない。反映は「元に戻す」1回で戻る）。
 //   人が「直接直す」を選んだときだけ、直接直す。1回の依頼は「元に戻す」1回で戻り、断る判定は人と同じ。「直させない」もある
 // - 人が「切る」を押せば、もう頼めない。橋渡しの配ったページでなければ、窓は出ない
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
@@ -210,6 +210,8 @@ describe("tab bridge", () => {
       await expect.poll(() => page.locator('[data-overlay] [data-proposal]').count()).toBeGreaterThan(0);
       const first = await ledger.locator("[data-proposal-entry]").first().getAttribute("data-proposal-entry");
       expect(await page.locator(`[data-proposal="${first}"]`).count()).toBe(1);
+      // 今の字に取り消し線、直した後の字を黄色の帯で行の上に（紙面の字は、反映するまで動かさない）
+      expect(await page.locator(`[data-proposal="${first}"] [data-proposal-text]`).textContent()).toBe("red");
       expect(await page.getByRole("button", { name: "元に戻す" }).isDisabled()).toBe(true);
       // 見つからない直しのある依頼は、どれも載せない
       expect(await bridge.tool("tab_edit", { edits: [{ page: 1, find: "Hello", replace: "Hi" }, { page: 1, find: "nowhere", replace: "x" }] }))

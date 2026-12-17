@@ -141,8 +141,14 @@ export function PageOverlay({ session, page, geometry }: Props) {
     return out;
   };
   const selected = selection && !collapsed ? spans(...ordered(selection)) : [];
-  /** AI の提案の当たる所（黄色の印。反映まで文書は変えない：docs/tab-bridge.md） */
-  const proposed = (snap.proposals ?? []).flatMap((p) => (p.page === page && p.at ? spans(p.at.from, p.at.to).map((s) => ({ ...s, id: p.id })) : []));
+  /**
+   * AI の提案（反映まで文書は変えない：docs/tab-bridge.md）。今の字に取り消し線、直した後の字は黄色の帯にして行の上に
+   * 描く（紙面の字は動かさない。組み直した形は反映してから）
+   */
+  const proposed = (snap.proposals ?? []).flatMap((p) => {
+    const parts = p.page === page && p.at ? spans(p.at.from, p.at.to) : [];
+    return parts.length ? [{ id: p.id, parts, replace: p.replace }] : [];
+  });
 
   // キャレット（上端・下端。表示の座標）
   let caret: { top: Vector; bottom: Vector } | null = null;
@@ -366,8 +372,32 @@ export function PageOverlay({ session, page, geometry }: Props) {
           return <polygon key={i} className="paragraph-active" data-paragraph-line="" points={box(l, l.stops[0]!, l.stops[l.stops.length - 1]!)} />;
         })}
         {selection && line && <polygon className="line-active" points={box(line, line.stops[0]!, line.stops[line.stops.length - 1]!)} />}
-        {proposed.map((s) => (
-          <polygon key={`${s.id}:${s.key}`} className="proposal-mark" data-proposal={s.id} points={box(s.line, s.from, s.to)} />
+        {proposed.map((p) => (
+          <g key={p.id} data-proposal={p.id}>
+            {p.parts.map((s) => {
+              const y = s.line.baseline - s.line.ascent * 0.35;
+              const [a, b] = [toView(PageView.point(s.line, s.from, y)), toView(PageView.point(s.line, s.to, y))];
+              return (
+                <g key={s.key}>
+                  <polygon className="proposal-mark" points={box(s.line, s.from, s.to)} />
+                  <line className="proposal-strike" x1={a[0]} y1={a[1]} x2={b[0]} y2={b[1]} />
+                </g>
+              );
+            })}
+            {p.replace && (() => {
+              // 直した後の字：最初の行の頭の上に、行と同じ向きで（行の字の大きさの 0.8 倍）
+              const l = p.parts[0]!.line, from = p.parts[0]!.from;
+              const at = toView(PageView.point(l, from, l.baseline - l.ascent - l.line.size * 0.15));
+              const ahead = toView(PageView.point(l, from + 1, l.baseline - l.ascent - l.line.size * 0.15));
+              const angle = (Math.atan2(ahead[1] - at[1], ahead[0] - at[0]) * 180) / Math.PI;
+              return (
+                <text className="proposal-text" data-proposal-text="" x={at[0]} y={at[1]} fontSize={l.line.size * 0.8 * unit}
+                  transform={angle ? `rotate(${angle.toFixed(2)} ${at[0].toFixed(2)} ${at[1].toFixed(2)})` : undefined}>
+                  {p.replace.replace(/\n/g, " ⏎ ")}
+                </text>
+              );
+            })()}
+          </g>
         ))}
         {selected.map((s) => (
           <polygon key={s.key} className="selection" data-selection="" points={box(s.line, s.from, s.to)} />
