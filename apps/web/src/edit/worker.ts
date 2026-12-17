@@ -435,7 +435,7 @@ async function aiEdit(id: number, edits: readonly AiEdit[], proposals?: readonly
   try {
     for (const [index, e] of edits.entries()) {
       // 反映した提案は、帳面から外す（止まった所から後は残す）
-      if (proposals && index > 0) s.dropProposals([proposals[index - 1]!]);
+      if (proposals && index > 0) s.dropProposals([proposals[index - 1]!], "applied");
       const before = s.getSnapshot();
       const r = s.aiReplace(e.page, e.find, e.replace, e.occurrence);
       if (r.status === "same") continue;
@@ -454,7 +454,7 @@ async function aiEdit(id: number, edits: readonly AiEdit[], proposals?: readonly
       if (applied > 0) s.aiJoin();
       applied++;
     }
-    if (proposals && !refused) s.dropProposals(proposals.slice(-1));
+    if (proposals && !refused) s.dropProposals(proposals.slice(-1), "applied");
     s.aiFinish();
     reply(id, { applied, revision: s.getSnapshot().revision, ...(refused && { refused }) } satisfies AiEdited);
   } catch (e) {
@@ -634,9 +634,13 @@ scope.onmessage = (event: MessageEvent<ToWorker>) => {
       whenSettled(() => {
         if (!session) return fail(m.id, new Error("編集の準備ができていません。"));
         const ids = m.request !== undefined ? session.pendingOf(m.request) : m.ids ?? [];
-        session.dropProposals(ids);
+        session.dropProposals(ids, m.request !== undefined ? "withdrawn" : "dropped");
         reply(m.id, ids.length);
       });
+      return;
+    }
+    case "proposalStates": {
+      whenSettled(() => (session ? reply(m.id, session.proposalStates(m.ids)) : fail(m.id, new Error("編集の準備ができていません。"))));
       return;
     }
     case "aiUndo": {

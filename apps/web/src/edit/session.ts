@@ -162,6 +162,9 @@ export interface Proposal {
   readonly at: { readonly from: Position; readonly to: Position } | null;
 }
 
+/** 提案の行方：まだ帳面にある・人が反映した・人が捨てた・AI が取り下げた */
+export type ProposalState = "pending" | "applied" | "dropped" | "withdrawn";
+
 /** 署名した人が変更を禁じた文書（DocMDP の段階 1） */
 export const SIGNATURE_LOCKED = "署名した人が変更を禁じているため、表示のみです。";
 /** 署名のあとで書き換えられた文書 */
@@ -615,6 +618,8 @@ export class EditSession {
   private proposalRequest = 0;
   /** 提案の当たる所を、この版で求めた（版が変わったら求め直す） */
   private locatedAt = -1;
+  /** 帳面から外した提案の行方（AI が tab_status で知る。番号だけなので、文書を閉じるまで持っても小さい） */
+  private settled = new Map<number, ProposalState>();
 
   /**
    * つないだ AI の1回の依頼を、提案として帳面に載せる（docs/tab-bridge.md）。文書は変えない。続く直しは、前の直しを
@@ -640,13 +645,20 @@ export class EditSession {
     return { request, ids };
   }
 
-  /** 提案を帳面から外す（反映した・捨てた・AI が取り下げた） */
-  dropProposals(ids: readonly number[]): void {
+  /** 提案を帳面から外す（why：反映した・人が捨てた・AI が取り下げた） */
+  dropProposals(ids: readonly number[], why: Exclude<ProposalState, "pending">): void {
     const gone = new Set(ids);
     const left = this.proposals.filter((p) => !gone.has(p.id));
     if (left.length === this.proposals.length) return;
+    for (const p of this.proposals) if (gone.has(p.id)) this.settled.set(p.id, why);
     this.proposals = left;
     this.relocate(true);
+  }
+
+  /** 提案の行方（並んだ順。知らない番号は dropped：開き直した文書の提案など） */
+  proposalStates(ids: readonly number[]): ProposalState[] {
+    const pending = new Set(this.proposals.map((p) => p.id));
+    return ids.map((id) => (pending.has(id) ? "pending" : (this.settled.get(id) ?? "dropped")));
   }
 
   /** 提案の直し（並んだ順）。反映は、これを aiEdit に渡す */

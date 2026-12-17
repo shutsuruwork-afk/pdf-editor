@@ -78,6 +78,8 @@ export type ToWorker =
   | { readonly type: "proposalAccept"; readonly id: number; readonly ids: readonly number[] }
   /** 提案を捨てる（ids か、依頼 request のまだ残っているもの。答えは外した数） */
   | { readonly type: "proposalDrop"; readonly id: number; readonly ids?: readonly number[]; readonly request?: number }
+  /** 提案の行方（答えは ProposalState の並び） */
+  | { readonly type: "proposalStates"; readonly id: number; readonly ids: readonly number[] }
   /** AI の直しの取り消し（版 revision のあとに何も直していないときだけ。答えは boolean） */
   | { readonly type: "aiUndo"; readonly id: number; readonly revision: number }
   /** ページの写しを頼む（full：前の写しとの違いでなく、すべての行を） */

@@ -6,7 +6,7 @@ import { ordered, plainText } from "./lines";
 import { navDrag, navLine, navMove, navParagraph, navPress, navToEdge, type Nav } from "./navigate";
 import { predictTyping, standIn, type Prediction } from "./predict";
 import { canChangePaper, type AiEdit, type AiEdited, type DocInfo, type FromWorker, type LocalFontInfo, type RecoveryState, type SentView, type SessionCall, type ToWorker } from "./protocol";
-import type { Snapshot } from "./session";
+import type { ProposalState, Snapshot } from "./session";
 
 /**
  * ページの写し：行・段落と、映しで描く行の字（描くのに要るものだけ）。行は、ページの字の番号を持たない
@@ -208,6 +208,11 @@ export class DocWorker {
   /** 提案を捨てる（ids か、依頼 request のまだ残っているもの）。外した数 */
   dropProposals(which: { ids: readonly number[] } | { request: number }): Promise<number> {
     return this.ask(id => ({ type: "proposalDrop", id, ...which }));
+  }
+
+  /** 提案の行方（並んだ順） */
+  proposalStates(ids: readonly number[]): Promise<ProposalState[]> {
+    return this.ask(id => ({ type: "proposalStates", id, ids }));
   }
 
   /** AI の直しの取り消し（版 revision のあとに何も直していないときだけ） */
