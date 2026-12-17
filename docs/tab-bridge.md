@@ -28,7 +28,7 @@ node packages/core/scripts/tab-mcp.mjs --allow ~/書類/見積 [--allow ほか�
 
 | 道具 | すること |
 |---|---|
-| `tab_status` | URL・合言葉・つないでいるか・保存を任されたか・直し方（`edit`：`proposal`・`direct`・`off`）・開いている文書（名前・ページ数・見ているページ・保存していない変更・残っている提案の数） |
+| `tab_status` | URL・合言葉・つないでいるか・保存を任されたか・直し方（`edit`：`proposal`・`direct`・`off`）・開いている文書（名前・ページ数・見ているページ・保存していない変更・残っている提案の数・この AI の提案の行方 `requests`：新しい依頼から10件、直しごとに `pending`・`applied`・`dropped`・`withdrawn`） |
 | `tab_files` | 開ける PDF の名前（`--allow` のフォルダからの相対。深さ 3 まで・2000 件まで。隠しファイル・リンクは出さない） |
 | `tab_open {name}` | その名前の PDF をタブで開く（人が選んだのと同じ）。保存していない変更があれば開かない |
 | `tab_read {page, offset?, limit?}` | ページの字（読む順。段落の切れ目は改行。合字は開く）。保存していない編集も入る。字の書き出しを禁じた文書は断る |
@@ -82,6 +82,9 @@ node packages/core/scripts/tab-mcp.mjs --allow ~/書類/見積 [--allow ほか�
   1回が「元に戻す」1回の単位。反映した提案から一覧を外し、断った所から後は残す。捨てる・AI の取り下げ（`tab_undo`）は
   一覧から外すだけ。
 - 提案は保存しない（タブを閉じる・別の PDF を開くと消える）。
+- AI は、出した提案の行方（人が反映した・捨てた・まだ一覧にある・自分で取り下げた）を `tab_status` の
+  `document.requests` で知る（`EditSession.proposalStates`。帳面から外した提案の行方は、文書を閉じるまで覚えている）。
+  反映を待つあいだ、AI が同じ直しを出し直したり、捨てられた直しを直接編集で入れ直したりしないため。
 
 ## 作り
 

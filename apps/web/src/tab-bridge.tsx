@@ -3,6 +3,7 @@
 // では何もしない。つなぐのも切るのも人だけ：AI は、人が「つなぐ」を押すまで何も頼めない。
 import { useState } from "react";
 import type { AiEdit, AiEdited } from "./edit/protocol";
+import type { ProposalState } from "./edit/session";
 import type { SaveHandle } from "./save";
 
 export interface BridgeOffer {
@@ -46,6 +47,8 @@ export interface BridgeDocument {
   withdraw(request: number): Promise<number>;
   /** まだ反映も捨ても済んでいない提案の数 */
   readonly proposals: number;
+  /** 提案の行方（並んだ順） */
+  states(ids: readonly number[]): Promise<ProposalState[]>;
   /** 人に知らせる（上の帯） */
   notify(text: string): void;
 }
@@ -118,6 +121,8 @@ class BridgeFile {
 
 /** AI の直しの受け方：提案（人が反映する。既定）・直接・直させない */
 type EditMode = "proposal" | "direct" | "off";
+/** tab_status で行方を返す、AI の提案の依頼の数（新しいものから） */
+const REQUESTS = 10;
 
 type Request = { id: number; op: "status" | "open" | "read" | "save" | "edit" | "undo"; file?: string; name?: string; page?: number; offset?: number; limit?: number; edits?: AiEdit[] };
 
@@ -141,6 +146,8 @@ class Link {
   mode: EditMode;
   /** AI の最後の依頼：直接なら、その後の版（tab_undo が、そのあとに何も直していないかを確かめる）。提案なら、依頼の番号 */
   private last: { kind: "direct"; revision: number } | { kind: "proposal"; request: number } | null = null;
+  /** この AI の出した提案（新しい順に REQUESTS まで。開いた文書ごと）：行方を tab_status で返す */
+  private requests: { opened: object; ids: number[] }[] = [];
   constructor(private readonly offer: BridgeOffer, save: boolean, mode: EditMode, private readonly host: () => BridgeHost, onEnd: () => void) {
     this.mode = mode;
     this.events = new EventSource(`/_bridge/events?key=${offer.key}${save ? "&save=1" : ""}${mode !== "off" ? "&edit=1" : ""}`);
@@ -173,11 +180,25 @@ class Link {
     return d && { name: d.name, pages: d.pages, pageInView: d.page + 1, unsaved: d.dirty, proposals: d.proposals };
   }
 
+  /**
+   * 今の文書に、この AI が出した提案の行方（新しい依頼から）。requests[i].edits[j] は、その依頼の j 番目の直しが
+   * pending（まだ一覧にある）・applied（人が反映した）・dropped（人が捨てた）・withdrawn（tab_undo で取り下げた）か
+   */
+  private async outcomes(doc: BridgeDocument) {
+    const mine = this.requests.filter((r) => r.opened === doc.opened);
+    if (mine.length === 0 || !doc.ready) return {};
+    const states = await doc.states(mine.flatMap((r) => r.ids));
+    let at = 0;
+    return { requests: mine.map((r) => ({ edits: states.slice(at, (at += r.ids.length)) })) };
+  }
+
   private async run(m: Request): Promise<unknown> {
     const host = this.host();
     switch (m.op) {
-      case "status":
-        return { document: this.summary(host.document()), edit: this.mode };
+      case "status": {
+        const doc = host.document();
+        return { document: doc && { ...this.summary(doc), ...(await this.outcomes(doc)) }, edit: this.mode };
+      }
       case "open": {
         const handle = new BridgeFile(m.name!, m.file!, () => this.session);
         const file = await handle.getFile();
@@ -214,8 +235,9 @@ class Link {
             return { proposed: 0, refused: { index: r.index + 1, code: r.code, next: EDIT_ISSUES[r.code] ?? "提案できませんでした。", ...(r.count !== undefined && { count: r.count }) } };
           }
           this.last = { kind: "proposal", request: put.request };
+          this.requests = [{ opened: doc.opened, ids: put.ids }, ...this.requests].slice(0, REQUESTS);
           doc.notify(`「${this.offer.client}」から ${put.ids.length} か所の直しの提案があります。右の一覧で反映するか捨ててください。`);
-          return { proposed: put.ids.length, note: "人が反映するまで文書は変わりません。tab_status の document.proposals が、まだ残っている提案の数です。tab_undo で、この提案を取り下げられます。" };
+          return { proposed: put.ids.length, note: "人が反映するまで文書は変わりません。tab_status の document.requests[0].edits が、この依頼の直しごとの行方（pending・applied・dropped・withdrawn）です。tab_undo で、残っている提案を取り下げられます。" };
         }
         const done = await doc.edit(edits);
         if (done.applied > 0) {

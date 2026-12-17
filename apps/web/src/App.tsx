@@ -530,6 +530,7 @@ function Workspace({ worker, info, password, name, source, rerouted, writing, on
       propose: (by, edits) => worker.aiPropose(by, edits),
       withdraw: (request) => worker.dropProposals({ request }),
       proposals: snap.proposals?.length ?? 0,
+      states: (ids) => worker.proposalStates(ids),
       notify: (text) => session?.notify(text),
     };
   }, [bridge, info, name, pages.length, page, snap.dirty, snap.proposals, session, worker, save]);

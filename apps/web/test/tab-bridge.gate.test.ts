@@ -203,7 +203,7 @@ describe("tab bridge", () => {
       expect(await bridge.tool("tab_edit", { edits: [{ page: 1, find: "brown", replace: "red" }, { page: 1, find: "red fox", replace: "red cat" }, { page: 2, find: "Second", replace: "Next" }] }))
         .toMatchObject({ proposed: 3 });
       expect(await text(1)).toBe("Hello World\nQuick brown fox jumps over");
-      expect(await bridge.tool("tab_status")).toMatchObject({ document: { unsaved: false, proposals: 3 } });
+      expect(await bridge.tool("tab_status")).toMatchObject({ document: { unsaved: false, proposals: 3, requests: [{ edits: ["pending", "pending", "pending"] }] } });
       await expect.poll(() => ledger.locator("[data-proposal-entry]").count()).toBe(3);
       await expect.poll(() => page.getByRole("status").filter({ hasText: "3 か所の直しの提案があります" }).count()).toBe(1);
       // 紙面の黄色い印：今の字に当たる所だけ（2つめは1つめを反映した後の字）
@@ -221,6 +221,8 @@ describe("tab bridge", () => {
       await expect.poll(() => text(1)).toBe("Hello World\nQuick red cat jumps over");
       expect(await text(2)).toBe("Next page");
       await expect.poll(() => ledger.count()).toBe(0);
+      // AI は、人が反映したか捨てたかを tab_status で知る
+      expect((await bridge.tool("tab_status")).document.requests).toEqual([{ edits: ["applied", "applied", "applied"] }]);
       expect(await page.locator("[data-proposal]").count()).toBe(0);
       await page.getByRole("button", { name: "元に戻す" }).click();
       await expect.poll(() => text(1)).toBe("Hello World\nQuick brown fox jumps over");
@@ -236,12 +238,14 @@ describe("tab bridge", () => {
       await ledger.getByRole("button", { name: "捨てる", exact: true }).click();
       await expect.poll(() => ledger.count()).toBe(0);
       expect(await text(1)).toBe("Hello World\nQuick brown fox leaps over");
+      expect((await bridge.tool("tab_status")).document.requests).toEqual([{ edits: ["dropped", "applied"] }, { edits: ["applied", "applied", "applied"] }]);
 
       // AI は、まだ残っている自分の提案を取り下げられる
       expect(await bridge.tool("tab_edit", { edits: [{ page: 1, find: "World", replace: "There" }] })).toMatchObject({ proposed: 1 });
       await expect.poll(() => ledger.count()).toBe(1);
       expect(await bridge.tool("tab_undo")).toEqual({ withdrawn: 1 });
       await expect.poll(() => ledger.count()).toBe(0);
+      expect((await bridge.tool("tab_status")).document.requests[0]).toEqual({ edits: ["withdrawn"] });
       expect(await bridge.tool("tab_undo")).toMatchObject({ issue: { code: "changed" } });
       expect(await text(1)).toBe("Hello World\nQuick brown fox leaps over");
       expect(s.problems.filter((p) => !/^(POST|PUT) http:\/\/127\.0\.0\.1:\d+\/_bridge\/(answer|close|file\/[a-f0-9]{32})$/.test(p))).toEqual([]);
