@@ -534,6 +534,16 @@ export class EditSession {
     return sel && page ? plainText(page.textBetween(...ordered(sel))) : "";
   }
 
+  /**
+   * ページの文（読む順。段落の切れ目は改行。合字は開く）。保存していない編集も入れて読む。文書が字の書き出しを
+   * 禁じていれば "copy"、読めないページは "page"（タブにつないだ AI が読む：apps/web/src/tab-bridge.tsx）
+   */
+  pageText(index: number): string | "copy" | "page" {
+    if (!this.doc.mayCopy) return "copy";
+    const page = this.page(index);
+    return page ? plainText(page.fullText().text) : "page";
+  }
+
   /** 文字列を入れる（選択があれば置き換える）。改行は、段落の切れ目 */
   insert(text: string): void {
     if (this.heldBySignature(() => this.insert(text))) return;

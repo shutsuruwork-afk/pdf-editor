@@ -190,6 +190,11 @@ export class DocWorker {
     return this.ask(id => ({ type: "originalHash", id }));
   }
 
+  /** ページの文（EditSession.pageText）。先に送った編集を行ってから読む */
+  pageText(index: number): Promise<string | "copy" | "page"> {
+    return this.ask(id => ({ type: "pageText", id, index }));
+  }
+
   /** 編集を始める */
   async start(similar: boolean): Promise<SessionClient> {
     const first = await this.ask<Snapshot>((id) => ({ type: "start", id, similar }));

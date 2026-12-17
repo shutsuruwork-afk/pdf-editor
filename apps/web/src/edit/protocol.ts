@@ -68,6 +68,8 @@ export type ToWorker =
   | { readonly type: "render"; readonly id: number }
   /** 実際に開いたバイト列の照合用。上書きするときにだけ調べる。 */
   | { readonly type: "originalHash"; readonly id: number }
+  /** ページの文（EditSession.pageText）。先に送った操作を行ってから読む */
+  | { readonly type: "pageText"; readonly id: number; readonly index: number }
   /** ページの写しを頼む（full：前の写しとの違いでなく、すべての行を） */
   | { readonly type: "page"; readonly index: number; readonly full?: boolean }
   | { readonly type: "mathCopy"; readonly id: number; readonly revision: number; readonly page: number; readonly range: import("@pdf-editor/core").MathSelection }

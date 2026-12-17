@@ -416,6 +416,14 @@ function runCalls(): void {
     if (s.busy) return void waitFor(s);
     if (!published) post({ type: "ack", seq });
   }
+  for (const run of afterCalls.splice(0)) run();
+}
+
+/** 溜めた操作を行い終えてから答える頼み（先に送った編集の後の文書を読む） */
+const afterCalls: (() => void)[] = [];
+function whenSettled(run: () => void): void {
+  if (session && (calls.length > 0 || session.busy)) afterCalls.push(run);
+  else run();
 }
 
 /** 取り寄せが済む（やり直す・知らせる）のを待って、その操作の答えを送り、溜めた操作を続ける */
@@ -553,6 +561,17 @@ scope.onmessage = (event: MessageEvent<ToWorker>) => {
       void originalHash.then(hash => reply(m.id, hash), error => {
         originalHash = undefined;
         fail(m.id, error);
+      });
+      return;
+    }
+    case "pageText": {
+      whenSettled(() => {
+        if (!session) return fail(m.id, new Error("編集の準備ができていません。"));
+        try {
+          reply(m.id, session.pageText(m.index));
+        } catch (e) {
+          fail(m.id, e);
+        }
       });
       return;
     }
