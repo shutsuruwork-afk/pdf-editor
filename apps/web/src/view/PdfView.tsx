@@ -105,7 +105,7 @@ export function PdfView({ data, password, pages, source, revision = 0, overlay, 
   const [width, setWidth] = useState(0);
 
   // 文書（と開くための情報）をまたがない。一つの画面を離れたら解析用のワーカーも手放す。
-  const scope = useMemo<{ reader?: Reader }>(() => ({}), [source, password]);
+  const scope = useMemo<{ reader?: Reader; generation: number }>(() => ({ generation: 0 }), [source, password]);
   const [retry, setRetry] = useState(0);
   useEffect(() => {
     if (focus !== null) scope.reader?.prepare();
@@ -120,24 +120,31 @@ export function PdfView({ data, password, pages, source, revision = 0, overlay, 
 
   useEffect(() => {
     let cancelled = false;
+    // 読み手が壊れて読み直すとき、片づけた読み込みの失敗は、次の effect より先に届きうる。それで紙面と入力欄を
+    // 消すと、読み直しのあいだに打った字を受け取れない（入力が欠ける）。読み直しを決めた時点で、この回の答えは捨てる
+    const generation = scope.generation;
+    const stopped = () => cancelled || generation !== scope.generation;
     let opened: Opened | null = null;
     // 同じ文書の次の版なら、読み込めるまで前の版を見せておく
     setState((s) => (s.status === "ready" && source !== undefined && s.scope === scope ? s : { status: "loading" }));
     (async () => {
       const pdfjs = await import("./pdfjs");
-      if (cancelled) return;
-      if (source !== undefined) scope.reader ??= new pdfjs.Reader(() => setRetry((n) => n + 1));
+      if (stopped()) return;
+      if (source !== undefined) scope.reader ??= new pdfjs.Reader(() => {
+        scope.generation++;
+        setRetry((n) => n + 1);
+      });
       opened = (scope.reader ?? pdfjs).open(data, password);
       const o = opened;
       const { pdf, slots } = await timedAsync("pdfjs-open", async () => {
         const pdf = await o.promise;
         return { pdf, slots: await layout(pdf, pages) };
       });
-      if (cancelled) return;
+      if (stopped()) return;
       setState({ status: "ready", pdfjs, opened, pdf, slots, revision, scope });
     })().catch((err: unknown) => {
       void opened?.destroy();
-      if (!cancelled) setState({ status: "error", message: err instanceof Error ? err.message : String(err) });
+      if (!stopped()) setState({ status: "error", message: err instanceof Error ? err.message : String(err) });
     });
     return () => {
       cancelled = true;
