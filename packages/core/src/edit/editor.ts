@@ -21,7 +21,7 @@ import { forbidsEditing, inspectFonts, type ForbiddingFont } from "../font/licen
 import { parseSfnt } from "../font/sfnt";
 import { SimilarFont, similarFontFrom, similarScript, type SimilarFit, type SimilarScript, type SimilarSignature } from "../font/similar";
 import { PdfDict, PdfName, PdfRef, PdfStream, type PdfObject } from "../objects";
-import { pageAnnotations, reshapedAnnotation, shiftedAnnotation, type PlacedAnnotation } from "./annotations";
+import { pageAnnotations, redrawnAnnotation, reshapedAnnotation, shiftedAnnotation, type PlacedAnnotation } from "./annotations";
 import { TextExtractor, inherited, type Box, type PageText, type TextChar, type TextExecution, type TextRun } from "../text/extract";
 import { formatName } from "../writer";
 import { BLACK, sameColor, type Color } from "../text/color";
@@ -1529,10 +1529,11 @@ export class PageEditor {
     // 落ち着かせるのは、行を残したときと同じ流れが読めたときだけ（今の配置から読み直した流れでは、動かさない）
     if (options.follow && (plan.problem || plan.rejected.length > 0 || !plan.flow?.resumed)) return { changed: false, rejected: [], caret: here, index: from.index, position: from };
     if (plan.problem) {
-      // 段落として組み直せない：1行の中の編集なら、行を伸び縮みさせて直す
+      // 段落として組み直せない：1行の中の編集なら、行を伸び縮みさせて直す。字に付いた飾りを動かせないなら、行の中でも
+      // 字は動く：断る
       let [a, b] = [Math.min(from.index, to.index), Math.max(from.index, to.index)];
       if (options.erase && from.line === to.line && a === b) [a, b] = [Math.max(0, a + Math.min(0, options.erase)), Math.min(origin.elements.length, b + Math.max(0, options.erase))];
-      if (from.line === to.line && !/[\r\n]/.test(text) && (!options.erase || a < b)) {
+      if (plan.problem !== "decor" && from.line === to.line && !/[\r\n]/.test(text) && (!options.erase || a < b)) {
         const r = this.replace(from.line, { from: a, to: b, text }, { ...(options.supplement === undefined ? {} : { supplement: options.supplement }), ...(options.similar ? { similar: true } : {}) });
         if (!r.changed) return { ...r, position: { line: from.line, index: Math.min(r.index, origin.elements.length) } };
         // 書き戻した後の行は、読み直したもの：キャレットの点にある行の、いちばん近い境目。行の字をすべて消したら、
@@ -2112,7 +2113,7 @@ export class PageEditor {
     annotations: ReadonlyMap<number, readonly [number, number]> = new Map(),
     graphics: ReadonlyMap<number, readonly [number, number]> = new Map(),
     stretched: { readonly shapes: ReadonlyMap<number, { readonly level: number; readonly by: number }>; readonly normal: Vector } = { shapes: new Map(), normal: [0, -1] },
-    decor: Pick<PlannedDecor, "shapes" | "annotations"> = { shapes: new Map(), annotations: new Map() },
+    decor: Pick<PlannedDecor, "shapes" | "annotations" | "redrawn"> = { shapes: new Map(), annotations: new Map(), redrawn: new Set() },
   ): { changes: Change[]; placedAt: Map<PlacedGlyph, number>; gone: ReadonlySet<string> } | null {
     const { editor, text } = this;
     const doc = editor.doc;
@@ -2190,7 +2191,11 @@ export class PageEditor {
       }
     }
     // 字に付いた注釈：範囲を、字の所へ。字が残らなければ、ページの注釈の並び（/Annots）から外す
-    const reshaped = [...decor.annotations].map(([index, quads]) => ({ annotation: this.annotations()[index]!, quads }));
+    const reshaped = [...decor.annotations].map(([index, quads]) => ({ annotation: this.annotations()[index]!, quads, redraw: decor.redrawn.has(index) }));
+    /** 外観を作り直した注釈（参照の「番号 世代」） */
+    const redrawn = new Set(reshaped.filter((x) => x.redraw && x.quads.length > 0).map((x) => `${x.annotation.ref?.num} ${x.annotation.ref?.gen}`));
+    /** 作り直した外観の図形の頂点と、塗りか（線か） */
+    const painted = new Map<string, { readonly points: readonly number[]; readonly fill: boolean }>();
     const gone = new Set(reshaped.filter((x) => x.quads.length === 0).map((x) => `${x.annotation.ref?.num} ${x.annotation.ref?.gen}`));
     const extra: Change[] = [];
     if (gone.size > 0) {
@@ -2202,11 +2207,24 @@ export class PageEditor {
       else page.map.set("Annots", rest);
     }
     const changes: Change[] = [{ ref: pageRef, before: doc.getObject(pageRef.num, pageRef.gen), after: page }, ...extra];
-    for (const { annotation, quads } of reshaped) {
+    for (const { annotation, quads, redraw } of reshaped) {
       const ref = annotation.ref;
       const before = ref ? doc.getObject(ref.num, ref.gen) : null;
       if (!ref || !(before instanceof PdfDict)) throw new EditError("an annotation cannot follow its text");
-      if (quads.length > 0) changes.push({ ref, before, after: reshapedAnnotation(doc, before, quads) });
+      if (quads.length === 0) continue;
+      if (!redraw) {
+        changes.push({ ref, before, after: reshapedAnnotation(doc, before, quads) });
+        continue;
+      }
+      // 元の外観の色：図形がどれも同じ1つの色（装置の色空間）で描いていれば、その色
+      const drawnBy = text.shapes.filter((x) => x.annotation?.num === ref.num && x.annotation.gen === ref.gen && !x.hidden && !x.throughText);
+      const paints = drawnBy.flatMap((x) => [x.fill, x.stroke].filter((y) => y !== null && y.alpha > 0));
+      const first = paints[0];
+      const device = first && ["DeviceGray", "DeviceRGB", "DeviceCMYK"].includes(first.color.space) && paints.every((y) => sameColor(y!.color, first.color) && y!.alpha === first.alpha);
+      const made = redrawnAnnotation(doc, before, quads, device ? { values: first.color.values, alpha: first.alpha } : undefined);
+      if (!made) throw new EditError("the appearance of an annotation cannot be redrawn");
+      painted.set(`${ref.num} ${ref.gen}`, { points: made.points, fill: made.fill });
+      changes.push({ ref, before, after: made.dict });
     }
     const sent = [...annotations].map(([index, by]) => ({ annotation: this.annotations()[index]!, by }));
     for (const { annotation, by } of sent) {
@@ -2230,12 +2248,12 @@ export class PageEditor {
       if (now.length === was.length) {
         was.forEach((a, i) => {
           const to = now[i]!.box;
-          if (!a.drawn || !a.ref || !placed.has(a) || !(a.box[2] > a.box[0]) || !(a.box[3] > a.box[1])) return;
+          if (!a.drawn || !a.ref || !placed.has(a) || redrawn.has(`${a.ref.num} ${a.ref.gen}`) || !(a.box[2] > a.box[0]) || !(a.box[3] > a.box[1])) return;
           const [sx, sy] = [(to[2] - to[0]) / (a.box[2] - a.box[0]), (to[3] - to[1]) / (a.box[3] - a.box[1])];
           fitted.set(`${a.ref.num} ${a.ref.gen}`, [sx, sy, to[0] - sx * a.box[0], to[1] - sy * a.box[1]]);
         });
       }
-      let problem = verifyWritten(text, after.text, patches, placedAt, shifts, borne, { fitted, gone });
+      let problem = verifyWritten(text, after.text, patches, placedAt, shifts, borne, { fitted, gone, redrawn: painted });
       // 注釈：送ったものは、送った先に。字に付いたものは、決めた範囲に（字が残らなければ、ない）。ほかは、元のまま
       if (!problem && now.length !== was.length) problem = "the annotations of the page changed";
       for (let i = 0; i < was.length && !problem; i++) {
@@ -2737,15 +2755,19 @@ export function verifyWritten(
   placedAt: Map<PlacedGlyph, number>,
   sent: ReadonlyMap<string, readonly [number, number]> = new Map(),
   borne: SentGraphics = { shapes: new Map(), images: new Map(), executions: new Map() },
-  reshaped: { readonly fitted: ReadonlyMap<string, Fit>; readonly gone: ReadonlySet<string> } = { fitted: new Map(), gone: new Set() },
+  reshaped: { readonly fitted: ReadonlyMap<string, Fit>; readonly gone: ReadonlySet<string>; readonly redrawn?: ReadonlyMap<string, { readonly points: readonly number[]; readonly fill: boolean }> } = { fitted: new Map(), gone: new Set() },
 ): string | null {
   if (!after.complete) return "the page is not read to the end";
   const { fitted, gone } = reshaped;
+  /** 外観を作り直した注釈の、新しい図形 */
+  const repainted = (annotation: PdfRef | null) => (annotation === null ? undefined : reshaped.redrawn?.get(`${annotation.num} ${annotation.gen}`));
   /** ページから外した注釈の外観のもの */
   const dropped = (annotation: PdfRef | null) => annotation !== null && gone.has(`${annotation.num} ${annotation.gen}`);
   /** 実行の番号（before）の、後の番号：外した注釈の外観の実行の分だけ、詰まる */
   const executionAfter: number[] = [];
-  before.executions.forEach((x, e) => (executionAfter[e] = e === 0 ? 0 : executionAfter[e - 1]! + (dropped(before.executions[e - 1]!.annotation) ? 0 : 1)));
+  // （外観を作り直した注釈の、外観の中のフォームの実行も、なくなる）
+  const gonePart = (x: TextExecution) => dropped(x.annotation) || (x.caller !== null && repainted(x.annotation) !== undefined);
+  before.executions.forEach((x, e) => (executionAfter[e] = e === 0 ? 0 : executionAfter[e - 1]! + (gonePart(before.executions[e - 1]!) ? 0 : 1)));
   const shift = (by: readonly [number, number] | undefined): Fit | undefined => (by ? [1, 1, by[0], by[1]] : undefined);
   /** 送った・範囲を替えた注釈の外観のものなら、ページの上での移り方 */
   const fitOf = (annotation: PdfRef | null): Fit | undefined => {
@@ -2830,13 +2852,28 @@ export function verifyWritten(
   // 図形：数・色・不透明度・範囲・切り抜きが元のまま（送った注釈の外観のものは、範囲と切り抜きが、送った分だけ先）
   const boxes = (fit: Fit | undefined) => (x: readonly number[] | null, y: readonly number[] | null) =>
     x === null || y === null ? x === y : x.every((v, k) => (fit ? near(y[k]!, v, fit[2 + (k % 2)]!, fit[k % 2]!) : v === y[k]));
-  const removed = before.shapes.filter((x, i) => dropped(x.annotation) || borne.redrawn?.get(i)?.length === 0).length;
-  if (after.shapes.length !== before.shapes.length - removed) return `${after.shapes.length} shapes, expected ${before.shapes.length - removed}`;
+  // 外観を作り直した注釈：図形は1つ（曲線のない塗りか線）で、辺の端は、どれも描いた頂点、頂点は、どれも辺の端
+  for (const [key, { points, fill }] of reshaped.redrawn ?? []) {
+    const made = after.shapes.filter((x) => x.annotation !== null && `${x.annotation.num} ${x.annotation.gen}` === key);
+    const scale = Math.max(1, ...points.map(Math.abs));
+    const has = (list: readonly number[], x: number, y: number) => {
+      for (let k = 0; k + 1 < list.length; k += 2) if (Math.abs(list[k]! - x) <= 1e-9 * scale && Math.abs(list[k + 1]! - y) <= 1e-9 * scale) return true;
+      return false;
+    };
+    const b = made[0];
+    let ok = made.length === 1 && b !== undefined && (b.fill !== null) === fill && (b.stroke !== null) === !fill && b.curves === 0;
+    for (let k = 0; ok && k + 1 < b!.lines.length; k += 2) ok = has(points, b!.lines[k]!, b!.lines[k + 1]!);
+    for (let k = 0; ok && k + 1 < points.length; k += 2) ok = has(b!.lines, points[k]!, points[k + 1]!);
+    if (!ok) return `the appearance of annotation ${key} is not redrawn as planned`;
+  }
+  const later = reshaped.redrawn?.size ? after.shapes.filter((x) => !repainted(x.annotation)) : after.shapes;
+  const removed = before.shapes.filter((x, i) => dropped(x.annotation) || repainted(x.annotation) || borne.redrawn?.get(i)?.length === 0).length;
+  if (later.length !== before.shapes.length - removed) return `${later.length} shapes, expected ${before.shapes.length - removed}`;
   for (let i = 0, j = 0; i < before.shapes.length; i++) {
     const a = before.shapes[i]!;
     const redrawn = borne.redrawn?.get(i);
-    if (dropped(a.annotation) || (redrawn && redrawn.length === 0)) continue;
-    const b = after.shapes[j++]!;
+    if (dropped(a.annotation) || repainted(a.annotation) || (redrawn && redrawn.length === 0)) continue;
+    const b = later[j++]!;
     const paint = (x: { color: Color; alpha: number } | null, y: { color: Color; alpha: number } | null) => (x === null || y === null ? x === y : sameColor(x.color, y.color) && x.alpha === y.alpha);
     if (redrawn) {
       // 作り直した図形：色・切り抜きは元のまま。辺の端は、どれも書いた頂点で、書いた頂点は、どれも辺の端。範囲は、
