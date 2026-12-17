@@ -183,9 +183,14 @@ export class DocWorker {
     return this.ask((id) => ({ type: "unlock", id, password }));
   }
 
-  /** 描く・保存するバイト列（前の版を残さない書き直し）と、その版・中身の版（Snapshot.content） */
+  /** 描くバイト列（前の版を残さない書き直し）と、その版・中身の版（Snapshot.content） */
   render(): Promise<{ data: Uint8Array; revision: number; content: number }> {
     return this.ask((id) => ({ type: "render", id }));
+  }
+
+  /** 先に送った入力が済んでいる版だけを書き出す（保存は描画と違って、途中の版を使わない）。 */
+  save(): Promise<{ data: Uint8Array; revision: number; content: number } | { pendingInput: true }> {
+    return this.ask((id) => ({ type: "save", id }));
   }
 
   /** 上書きする先が、開いたときの内容かを確かめるための値。 */

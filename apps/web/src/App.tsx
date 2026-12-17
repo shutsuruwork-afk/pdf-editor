@@ -426,6 +426,7 @@ function Workspace({ worker, info, password, name, source, rerouted, writing, on
   const saveName = target.name;
   const files = useMemo(() => new SaveTargets(source, () => worker.originalHash()), [source, worker]);
   const [saving, setSaving] = useState(false);
+  const [savePending, setSavePending] = useState<{ readonly previousNotice?: number } | null>(null);
   /** 保存する。only：開いたファイルへの上書きだけ（つないだ AI の保存。保存先を選ぶ窓・ダウンロードにしない）。答えは AI に返す */
   const save = useCallback(
     async (choose = false, only = false): Promise<{ status: "saved"; name: string } | { status: "refused"; message: string }> => {
@@ -440,11 +441,17 @@ function Workspace({ worker, info, password, name, source, rerouted, writing, on
         session.notify("文字の変換を確定してから保存してください。");
         return refused("人が文字の変換を確定していません。");
       }
+      setSavePending(null);
       const guard = worker.saveGuard();
       writing.current = worker;
       setSaving(true);
       try {
-        const written = await worker.render();
+        const written = await worker.save();
+        if ("pendingInput" in written) {
+          // 文書の worker への知らせは保留中の入力の後まで表示されない。保存を見送ったことはその場で伝える。
+          if (guard()) setSavePending({ previousNotice: session.getSnapshot().notice?.id });
+          return refused("先に打った字の処理が終わっていません。終わってから、もう一度保存してください。");
+        }
         const current = () => guard() && session.getSnapshot().revision === written.revision && !composing();
         requireCurrent(current);
         // 署名のある文書を直したら、署名した元のファイルには上書きしない（最初の保存は別名）
@@ -511,6 +518,11 @@ function Workspace({ worker, info, password, name, source, rerouted, writing, on
     const timer = setTimeout(() => setDismissed(id), 8000);
     return () => clearTimeout(timer);
   }, [snap.notice]);
+  useEffect(() => {
+    if (!savePending) return;
+    const timer = setTimeout(() => setSavePending(null), 8000);
+    return () => clearTimeout(timer);
+  }, [savePending]);
   const notice = snap.notice && snap.notice.id !== dismissed ? snap.notice : null;
   const [rerouteSeen, setRerouteSeen] = useState(false);
 
@@ -615,7 +627,12 @@ function Workspace({ worker, info, password, name, source, rerouted, writing, on
             <button type="button" className="quiet" onMouseDown={keepFocus} onClick={() => session.declineSignature()}>やめる</button>
           </div>
         )}
-        {notice && (
+        {savePending ? (
+          <p className="notice" role="status">
+            保存しませんでした。入力の処理が終わってから、もう一度保存してください。
+            {notice && notice.id !== savePending.previousNotice && <><br />{notice.text}</>}
+          </p>
+        ) : notice && (
           <p className={notice.tone === "info" ? "notice info" : "notice"} role="status">
             {notice.text}
           </p>

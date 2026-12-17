@@ -73,8 +73,10 @@ export type ToWorker =
   | { readonly type: "unlock"; readonly id: number; readonly password: string }
   /** 編集を始める（字を読む表を読み込み、EditSession を作る） */
   | { readonly type: "start"; readonly id: number; readonly similar: boolean }
-  /** 描く・保存するバイト列（前の版を残さない書き直し） */
+  /** 描画用：編集の途中なら、書ける所までの版でよい。 */
   | { readonly type: "render"; readonly id: number }
+  /** 利用者の保存用：先に送られた編集が終わっていなければ書き出さない。 */
+  | { readonly type: "save"; readonly id: number }
   /** 実際に開いたバイト列の照合用。上書きするときにだけ調べる。 */
   | { readonly type: "originalHash"; readonly id: number }
   /** ページの文（EditSession.pageText）。先に送った操作を行ってから読む */
