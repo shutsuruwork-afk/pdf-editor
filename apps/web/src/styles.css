@@ -441,6 +441,7 @@ main [data-page] {
   color: transparent;
   opacity: 0;
   contain: strict;
+  will-change: transform;
   font-family: sans-serif;
   white-space: pre;
 }

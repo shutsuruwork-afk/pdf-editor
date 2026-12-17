@@ -105,9 +105,13 @@ export function PageOverlay({ session, page, geometry }: Props) {
     // （geometry.canvas は、同じ版なら同じ画を返す）
   }, [echo]);
 
-  // ページの字の層（読むためのもの）は、打った字の映しと同じ描き直しでは変えない：映しを先に出し、層は後から（React の
-  // 急がない描き直し）。打つたびに層を一緒に描き直すと、論文で、打ってから最初に変わるまでが 15ms ほど延びた
-  const words = useDeferredValue(visible ? snap.view : null);
+  // ページの字の層（読むためのもの）は、打っているあいだ（映し・打った字の予測があるあいだ）は変えず、描き直しが届いて
+  // 落ち着いてから、急がない描き直し（React の useDeferredValue）で変える。打つたびに層を変えると、組み直しで多くの行が
+  // 変わる段落では、打つたびの主スレッドの仕事が延びた（監査の 4-2 字を打つ：細かい字のページ 23→35ms）
+  const typing = !!snap.echo || !!snap.predicted;
+  const settled = useRef<PageView | null>(null);
+  if (!typing || !settled.current) settled.current = visible ? snap.view : null;
+  const words = useDeferredValue(settled.current);
 
   const selection = snap.selection?.page === page ? snap.selection : null;
   const ghost = snap.ghost?.page === page ? snap.ghost : null;
@@ -330,7 +334,7 @@ export function PageOverlay({ session, page, geometry }: Props) {
       // ページの画とずれる）
       style={{ position: "absolute", inset: 0, overflow: "clip", cursor: hover ? (hover.locked ? "not-allowed" : "text") : "default", userSelect: "none", WebkitUserSelect: "none" }}
     >
-      {words && <TextLayer lines={words.lines} paragraphs={words.paragraphs} page={page} a={a} b={b} c={c} d={d} e={e} f={f} />}
+      {words && <TextLayer lines={words.lines} paragraphs={words.paragraphs} pending={words !== snap.view} page={page} a={a} b={b} c={c} d={d} e={e} f={f} />}
       {echo && <canvas ref={echoCanvas} data-echo-picture="" style={{ position: "absolute", display: "none", pointerEvents: "none" }} aria-hidden="true" />}
       <svg width="100%" height="100%" style={{ position: "absolute", inset: 0, pointerEvents: "none" }} aria-hidden="true">
         {echo && (

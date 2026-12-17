@@ -53,7 +53,7 @@ async function open(width = 300 * PX + 200) {
   const s = await openApp(app, { width, height: 600, permissions: ["clipboard-read", "clipboard-write"] });
   await upload(s.page, "words.pdf", sample());
   await waitRendered(s.page, 1);
-  await s.page.locator('[data-text-layer="1"]').waitFor({ state: "attached" });
+  await s.page.locator('[data-text-layer="1"][data-complete]').waitFor({ state: "attached" });
   return s;
 }
 
