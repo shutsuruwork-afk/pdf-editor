@@ -1,0 +1,188 @@
+// 人が見ているタブにつなぐ橋渡し（scripts/bridge/tab.mjs、docs/tab-bridge.md）：つなげる相手の確かめ方。
+// 本物のタブとの往復は apps/web の tab-bridge.gate.test.ts。ここは、ブラウザの代わりに HTTP で頼み、断ることを確かめる。
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { request, type IncomingMessage } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createHash } from "node:crypto";
+import { afterEach, beforeEach, expect, it } from "vitest";
+// @ts-expect-error 型のない .mjs（MCP の入口と同じものを試す）
+import { options, tabBridge } from "../scripts/bridge/tab.mjs";
+
+type Bridge = { url: string; code: string; call: (name: string, args: object) => Promise<any>; spec: { onClient: (c: object) => void }; close: () => void };
+
+let dir: string;
+let bridge: Bridge;
+const sha = (b: Buffer | string) => createHash("sha256").update(b).digest("hex");
+
+beforeEach(async () => {
+  dir = mkdtempSync(join(tmpdir(), "tab-bridge-"));
+  mkdirSync(join(dir, "app/assets"), { recursive: true });
+  writeFileSync(join(dir, "app/index.html"), '<!doctype html><html><head><script type="module" src="/pdf-editor/assets/a.js"></script></head><body></body></html>');
+  writeFileSync(join(dir, "app/assets/a.js"), "export {}");
+  mkdirSync(join(dir, "docs/sub"), { recursive: true });
+  writeFileSync(join(dir, "docs/a.pdf"), "%PDF-1.7 a");
+  writeFileSync(join(dir, "docs/sub/b.PDF"), "%PDF-1.7 b");
+  writeFileSync(join(dir, "docs/notes.txt"), "no");
+  writeFileSync(join(dir, "secret.pdf"), "%PDF-1.7 secret");
+  symlinkSync(join(dir, "secret.pdf"), join(dir, "docs/link.pdf"));
+  bridge = await tabBridge(options(["--allow", join(dir, "docs"), "--app", join(dir, "app")]));
+});
+afterEach(() => {
+  bridge?.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+/** 橋渡しへの HTTP の頼み（ブラウザが付ける Sec-Fetch-Site と Host を、試しごとに変える） */
+function http(path: string, { method = "GET", headers = {}, body }: { method?: string; headers?: Record<string, string>; body?: string | Buffer } = {}): Promise<{ status: number; headers: IncomingMessage["headers"]; body: string; res: IncomingMessage }> {
+  const u = new URL(bridge.url);
+  return new Promise((done, fail) => {
+    const req = request({ host: "127.0.0.1", port: u.port, path, method, headers: { host: u.host, ...headers } }, (res) => {
+      if (res.headers["content-type"] === "text/event-stream") return done({ status: res.statusCode!, headers: res.headers, body: "", res });
+      const chunks: Buffer[] = [];
+      res.on("data", (c) => chunks.push(c));
+      res.on("end", () => done({ status: res.statusCode!, headers: res.headers, body: Buffer.concat(chunks).toString("utf8"), res }));
+    });
+    req.on("error", fail);
+    req.end(body);
+  });
+}
+const same = { "sec-fetch-site": "same-origin" };
+const pageKey = async () => /content="([a-f0-9]{32})"/.exec((await http("/pdf-editor/")).body)![1]!;
+
+/** つないだタブの代わり：頼みを受け取り、answer で答える */
+async function connect(save = false) {
+  const r = await http(`/_bridge/events?key=${await pageKey()}${save ? "&save=1" : ""}`, { headers: same });
+  expect(r.status).toBe(200);
+  const queue: any[] = [];
+  let wake: (() => void) | null = null;
+  let text = "";
+  let session = "";
+  r.res.setEncoding("utf8");
+  r.res.on("data", (c: string) => {
+    text += c;
+    for (let i; (i = text.indexOf("\n\n")) >= 0; text = text.slice(i + 2)) {
+      const block = text.slice(0, i);
+      const data = /^data: (.*)$/m.exec(block)?.[1];
+      if (!data) continue;
+      if (block.startsWith("event: hello")) session = JSON.parse(data).session;
+      else queue.push(JSON.parse(data));
+      wake?.();
+    }
+  });
+  const next = async () => {
+    while (!queue.length) await new Promise<void>((w) => (wake = w));
+    return queue.shift();
+  };
+  while (!session) await new Promise((w) => setTimeout(w, 5));
+  const auth = { ...same, "x-bridge-session": session };
+  const answer = (body: object) => http("/_bridge/answer", { method: "POST", headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify(body) });
+  return { r, next, answer, auth, session };
+}
+
+it("refuses to start without an allowed folder or with unknown flags", () => {
+  expect(() => options([])).toThrow();
+  expect(() => options(["--allow"])).toThrow();
+  expect(() => options(["--allow", dir, "--save"])).toThrow();
+  expect(() => options(["--allow", dir, "--port", "99999"])).toThrow();
+});
+
+it("serves the app with a single-use key, the AI's escaped name and the pairing code, and refuses framing", async () => {
+  bridge.spec.onClient({ name: 'Evil"><script>x</script>', version: "1" });
+  const r = await http("/pdf-editor/");
+  expect(r.status).toBe(200);
+  expect(r.headers["x-frame-options"]).toBe("DENY");
+  expect(r.headers["content-security-policy"]).toContain("frame-ancestors 'none'");
+  expect(r.headers["cache-control"]).toBe("no-store");
+  expect(r.body).toContain(`data-code="${bridge.code}"`);
+  expect(r.body).not.toContain("<script>x</script>");
+  expect(r.body).toContain("Evil&#34;&#62;&#60;script&#62;");
+  expect((await http("/pdf-editor/assets/a.js")).status).toBe(200);
+  for (const p of ["/pdf-editor/../secret.pdf", "/pdf-editor/%2e%2e/secret.pdf", "/pdf-editor/assets/../../secret.pdf", "/secret.pdf"]) {
+    expect((await http(p)).status, p).toBe(404);
+  }
+  expect((await http("/pdf-editor/", { method: "POST" })).status).toBe(405);
+});
+
+it("accepts a connection only from its own page: same origin, its Host, an unused key", async () => {
+  const key = await pageKey();
+  // 名前を付け替えた別の出どころ（DNS の付け替え）
+  expect((await http(`/_bridge/events?key=${key}`, { headers: { ...same, host: "evil.example:80" } })).status).toBe(421);
+  // ほかのページ・ブラウザの外
+  expect((await http(`/_bridge/events?key=${key}`, { headers: { "sec-fetch-site": "cross-site" } })).status).toBe(403);
+  expect((await http(`/_bridge/events?key=${key}`)).status).toBe(403);
+  expect((await http(`/_bridge/events?key=${"0".repeat(32)}`, { headers: same })).status).toBe(403);
+  const ok = await http(`/_bridge/events?key=${key}`, { headers: same });
+  expect(ok.status).toBe(200);
+  ok.res.destroy();
+  await new Promise((w) => setTimeout(w, 50));
+  // 鍵は1回きり
+  expect((await http(`/_bridge/events?key=${key}`, { headers: same })).status).toBe(403);
+});
+
+it("lets one tab at a time connect, and answers only with that tab's session", async () => {
+  const tab = await connect();
+  expect((await http(`/_bridge/events?key=${await pageKey()}`, { headers: same })).status).toBe(409);
+  expect((await http("/_bridge/answer", { method: "POST", headers: { ...same, "x-bridge-session": "0".repeat(32) }, body: "{}" })).status).toBe(403);
+  expect((await http("/_bridge/answer", { method: "POST", headers: { "x-bridge-session": tab.session }, body: "{}" })).status).toBe(403);
+  const status = bridge.call("tab_status", {});
+  const m = await tab.next();
+  expect(m).toMatchObject({ op: "status" });
+  expect((await tab.answer({ id: m.id, value: { document: { name: "a.pdf", pages: 1 } } })).status).toBe(204);
+  expect(await status).toMatchObject({ connected: true, code: bridge.code, document: { name: "a.pdf" } });
+  // 同じ頼みに2度は答えられない
+  expect((await tab.answer({ id: m.id, value: {} })).status).toBe(409);
+});
+
+it("opens only allowed PDFs by name, never a path, a symlink or another file type", async () => {
+  expect(await bridge.call("tab_files", {})).toEqual({ files: ["a.pdf", "sub/b.PDF"], total: 2 });
+  await expect(bridge.call("tab_open", { name: "a.pdf" })).rejects.toMatchObject({ info: { code: "tab" } });
+  const tab = await connect();
+  for (const name of [join(dir, "secret.pdf"), "../secret.pdf", "link.pdf", "notes.txt", "sub/../a.pdf"]) {
+    await expect(bridge.call("tab_open", { name }), name).rejects.toMatchObject({ info: { code: "file" } });
+  }
+  await expect(bridge.call("tab_open", { name: "a.pdf", path: "/etc" })).rejects.toMatchObject({ info: { code: "input" } });
+  const opening = bridge.call("tab_open", { name: "sub/b.PDF" });
+  const m = await tab.next();
+  expect(m).toMatchObject({ op: "open", name: "b.PDF" });
+  expect((await http(`/_bridge/file/${m.file}`, { headers: same })).status).toBe(403);
+  const got = await http(`/_bridge/file/${m.file}`, { headers: tab.auth });
+  expect(got.body).toBe("%PDF-1.7 b");
+  expect(got.headers.etag).toBe(`"${sha("%PDF-1.7 b")}"`);
+  expect((await http(`/_bridge/file/${"0".repeat(32)}`, { headers: tab.auth })).status).toBe(404);
+  await tab.answer({ id: m.id, value: { document: { name: "b.PDF", pages: 1 } } });
+  expect(await opening).toEqual({ document: { name: "b.PDF", pages: 1 } });
+});
+
+it("writes the opened file only over the content the tab last read, and saves only when the human allowed it", async () => {
+  let tab = await connect();
+  await expect(bridge.call("tab_save", {})).rejects.toMatchObject({ info: { code: "permission" } });
+  const opening = bridge.call("tab_open", { name: "a.pdf" });
+  const m = await tab.next();
+  await tab.answer({ id: m.id, value: {} });
+  await opening;
+  const path = join(dir, "docs/a.pdf");
+  const put = (etag: string | null, body = "%PDF-1.7 new") => http(`/_bridge/file/${m.file}`, { method: "PUT", headers: { ...tab.auth, ...(etag && { "if-match": `"${etag}"` }) }, body });
+  expect((await put(null)).status).toBe(428);
+  expect((await put(sha("other"))).status).toBe(412);
+  expect(readFileSync(path, "utf8")).toBe("%PDF-1.7 a");
+  const r = await put(sha("%PDF-1.7 a"));
+  expect(r.status).toBe(204);
+  expect(readFileSync(path, "utf8")).toBe("%PDF-1.7 new");
+  expect(r.headers.etag).toBe(`"${sha("%PDF-1.7 new")}"`);
+  // 人がタブを閉じたら、待っている頼みは断られ、ファイルにも届かない
+  const reading = bridge.call("tab_read", { page: 1 });
+  await tab.next();
+  tab.r.res.destroy();
+  await expect(reading).rejects.toMatchObject({ info: { code: "tab" } });
+  expect((await put(sha("%PDF-1.7 new"), "late")).status).toBe(403);
+  // 保存を任せてつなぎ直せば、保存を頼める
+  tab = await connect(true);
+  const saving = bridge.call("tab_save", {}).catch((x: any) => x.info);
+  const s = await tab.next();
+  expect(s).toMatchObject({ op: "save" });
+  await tab.answer({ id: s.id, issue: { code: "unsaved", next: "x".repeat(900) } });
+  const e = await saving;
+  expect(e.code).toBe("unsaved");
+  expect(e.next.length).toBe(500);
+});

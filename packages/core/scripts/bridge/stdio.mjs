@@ -7,8 +7,9 @@ import { parse,record,own,failure,inputLimit } from "./guard.mjs";
 const modern="2026-07-28", legacy="2025-11-25";
 const supported=[modern,legacy];
 const tag=k=>"io.modelcontextprotocol/"+k;
-const serverInfo={name:"pdf-editor-local",version:"1.0.0"};
 const capabilities={tools:{}};
+/** The authoring workspace's tools. Another local bridge (tab.mjs) passes its own. */
+const authoring={catalog,tools,instructions,serverInfo:{name:"pdf-editor-local",version:"1.0.0"}};
 const jsonrpc="2.0";
 const error=(id,code,message,data)=>({jsonrpc,...(id!==null && {id}),error:{code,message,...(data && {data})}});
 const invalid=id=>error(id,-32602,"Invalid params");
@@ -19,7 +20,7 @@ const cache={ttlMs:0,cacheScope:"private"};
 const exact=(obj,names)=>Object.keys(obj).every(k=>names.includes(k));
 const implementation=x=>record(x) && typeof x.name==="string" && typeof x.version==="string";
 
-function dispatch(call) {
+function dispatch(call,{catalog,tools,instructions,serverInfo,onClient}) {
   let phase="new"; // applies only to legacy requests
   return async function request({id,method,params:p={}}) {
     const ok=result=>({jsonrpc,id,result});
@@ -28,6 +29,7 @@ function dispatch(call) {
       if (phase!=="new" || typeof p.protocolVersion!=="string" || !record(p.capabilities)
         || !implementation(p.clientInfo)) return invalid(id);
       phase="pending";
+      onClient?.(p.clientInfo);
       return ok({protocolVersion:legacy,serverInfo,capabilities,instructions});
     }
     if (method==="notifications/initialized" && id===undefined) {
@@ -40,6 +42,7 @@ function dispatch(call) {
     if (versioned) {
       if (typeof ver!=="string" || !record(caps) || (client!==undefined && !implementation(client))) return invalid(id);
       if (ver!==modern) return error(id,-32022,"Unsupported protocol version",{requested:ver,supported:[modern]});
+      if (client!==undefined) onClient?.(client);
     } else if (phase!=="ready" && !(method==="ping" && phase==="pending")) return invalid(id);
     const result=v=>ok(versioned ? {resultType:"complete",_meta:{[tag("serverInfo")]:serverInfo},...v} : v);
     if (method==="ping" && !versioned) return result({});
@@ -61,8 +64,8 @@ function dispatch(call) {
 /** One complete message per UTF-8 line, never an arbitrary command. Serialize
  * transactions. Cancellation can suppress a queued request or an in-flight
  * report, not roll back a synchronous operation already committed. */
-export async function serve(call,input=process.stdin,output=process.stdout) {
-  const execute=dispatch(call);
+export async function serve(call,input=process.stdin,output=process.stdout,spec=authoring) {
+  const execute=dispatch(call,spec);
   const waiting=new Map();
   const buf=Buffer.alloc(inputLimit);
   let length=0,oversize=false,count=0,bytes=0;
