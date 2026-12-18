@@ -87,6 +87,8 @@ export class PdfDocument {
   /** 編集：オブジェクト番号 → 新しい値。保存すると、元のバイト列の後ろに追記される。 */
   private readonly changes = new Map<number, { gen: number; value: PdfObject }>();
   private nextNumber = 0;
+  /** 変更の記録を変えた回数（changeCount） */
+  private tally = 0;
 
   private constructor(
     readonly data: Uint8Array,
@@ -543,12 +545,21 @@ export class PdfDocument {
     return this.changes.size > 0;
   }
 
+  /**
+   * 変更の記録（置き換えた値・作ったオブジェクト・印に戻したこと）を変えた回数。読むだけ：同じ値なら、その間に記録は
+   * 変わっていない（DocumentEditor.contentPoint が、記録が印のときのままかを見るのに使う）
+   */
+  get changeCount(): number {
+    return this.tally;
+  }
+
   /** 既存の間接オブジェクトの値を置き換える。 */
   setObject(ref: PdfRef, value: PdfObject): void {
     if (this.encryptionObjects.has(ref.num)) throw new PdfError("the encryption dictionary cannot be changed");
     const gen = this.currentGeneration(ref.num);
     if (gen === null || gen !== ref.gen) throw new PdfError(`object ${ref.num} ${ref.gen} does not exist`);
     this.changes.set(ref.num, { gen, value });
+    this.tally++;
   }
 
   /**
@@ -565,6 +576,7 @@ export class PdfDocument {
     this.changes.clear();
     for (const [num, change] of mark.changes) this.changes.set(num, change);
     this.nextNumber = mark.next;
+    this.tally++;
   }
 
   /** 新しい間接オブジェクトを作り、その参照を返す。 */
@@ -572,6 +584,7 @@ export class PdfDocument {
     if (this.nextNumber === 0) this.nextNumber = this.firstUnusedNumber();
     const num = this.nextNumber++;
     this.changes.set(num, { gen: 0, value });
+    this.tally++;
     return new PdfRef(num, 0);
   }
 

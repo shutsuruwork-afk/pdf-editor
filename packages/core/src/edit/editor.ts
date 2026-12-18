@@ -451,6 +451,11 @@ export class DocumentEditor {
   private readonly done: Step[] = [];
   /** 文書の変更の記録の、最後の編集（取り消し・やり直し）の後の印。次の編集の「前」になる */
   private mark: ChangeMark;
+  /**
+   * 文書の変更の記録が、印 mark のときのものそのままだったときの、記録を変えた回数（PdfDocument.changeCount）。今の回数と
+   * 同じなら、文書の中身は印のときのまま（contentPoint）。分からなければ -1
+   */
+  private markedAt: number;
   private readonly undone: Step[] = [];
   /**
    * 文書に書かずに覚えた直し（覚えた隙間：行の終わりに打った空白など）の後の文と、その直しの前の文書の文
@@ -490,6 +495,7 @@ export class DocumentEditor {
 
   constructor(readonly doc: PdfDocument) {
     this.mark = doc.changeMark();
+    this.markedAt = doc.changeCount;
     const checked = inspectFonts(doc);
     this.license = checked.license;
     this.extractor = editingReader(new TextExtractor(doc));
@@ -550,6 +556,25 @@ export class DocumentEditor {
    * through undo/redo; the caller can attach non-document serialization data
    * with a WeakMap, without keeping another copy of the edit history. */
   get historyPoint():object { return this.mark; }
+
+  /**
+   * 文書の中身の印：文書の変更の記録が、履歴の点（historyPoint）のときのものそのままなら、その点。違う・分からない
+   * （点の後に記録を変えた・読み直した文書）なら null。同じ点の中身は、書き直すと（ID の後ろ半分のほか）同じバイト列。
+   * 読むだけの値（編集の判断には使わない）
+   */
+  get contentPoint(): object | null {
+    return !this.doc.recovered && this.doc.changeCount === this.markedAt ? this.mark : null;
+  }
+
+  /** 取り消すと戻る履歴の点（取り消したあとの historyPoint。読み直した文書でなければ contentPoint も）。取り消すものがなければ null。読むだけ */
+  get undoPoint(): object | null {
+    return this.done.at(-1)?.marks.before ?? null;
+  }
+
+  /** やり直すと戻る履歴の点（やり直したあとの historyPoint。読み直した文書でなければ contentPoint も）。やり直すものがなければ null。読むだけ */
+  get redoPoint(): object | null {
+    return this.undone.at(-1)?.marks.after ?? null;
+  }
 
   get canUndo(): boolean {
     return this.done.length > 0;
@@ -628,6 +653,7 @@ export class DocumentEditor {
   guardedEdit<T extends { readonly changed: boolean }>(edit: () => T, beforeAccept: () => void, checkpoint: boolean): T {
     const revision = this.revision;
     const mark = this.mark;
+    const exact = this.doc.changeCount === this.markedAt;
     const saved = checkpoint
       ? {
           document: this.doc.changeMark(), done: this.done.slice(), undone: this.undone.slice(), readings: new Map(this.readings),
@@ -642,6 +668,8 @@ export class DocumentEditor {
       if (saved) {
         this.doc.restoreChanges(saved.document);
         this.mark = mark;
+        // 戻した記録は、編集の前のもの：その時に印のままだったなら、今も印のまま
+        this.markedAt = exact ? this.doc.changeCount : -1;
         this.done.length = this.undone.length = 0;
         for (const step of saved.done) this.done.push(step);
         for (const step of saved.undone) this.undone.push(step);
@@ -709,6 +737,7 @@ export class DocumentEditor {
   private restoreMark(mark: ChangeMark): void {
     this.doc.restoreChanges(mark);
     this.mark = mark;
+    this.markedAt = this.doc.changeCount;
   }
 
   /**
@@ -943,9 +972,11 @@ export class DocumentEditor {
   commit(changes: Change[], reading?: { readonly page: number } & Reading, edited?: { readonly page: number; readonly real: string; readonly edit: TextEdit; readonly held: boolean; readonly state: SettledState }): void {
     const after: Reading | null = reading ? { pins: reading.pins, composed: reading.composed } : null;
     const marks = { before: this.mark, after: this.doc.changeMark() };
+    const markedAt = this.doc.changeCount;
     const text = edited ? { ...this.textAfter(edited.page, edited.real, edited.edit, edited.held), state: edited.state } : undefined;
     this.unwritten = null;
     this.mark = marks.after;
+    this.markedAt = markedAt;
     const step: Step = { changes, reading: reading && after ? [{ page: reading.page, before: this.reading(reading.page), after }] : [], marks, ...(text ? { text } : {}) };
     if (reading && after) {
       this.readings.set(reading.page, after);
