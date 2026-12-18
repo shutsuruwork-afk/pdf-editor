@@ -97,6 +97,8 @@ export type ToWorker =
   | { readonly type: "page"; readonly index: number; readonly full?: boolean }
   | { readonly type: "mathCopy"; readonly id: number; readonly revision: number; readonly page: number; readonly range: import("@pdf-editor/core").MathSelection }
   | { readonly type: "similar"; readonly value: boolean }
+  /** IME の変換が始まった（文書は変えない：和文の似た書体を先に読む。EditSession.readAheadComposing） */
+  | { readonly type: "composing" }
   /** EditSession の操作。seq は送った順の番号（worker は、どこまで行ったかを snapshot・ack で返す） */
   | ({ readonly type: "call"; readonly seq: number } & SessionCall)
   /** パソコンのフォントの問い合わせへの答え（localFonts の要求に） */

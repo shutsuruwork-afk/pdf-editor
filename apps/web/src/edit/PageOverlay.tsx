@@ -598,6 +598,7 @@ export function PageOverlay({ session, page, geometry }: Props) {
             nativeComposing.current = true;
             nativeInputs.set(session, { input: ev.currentTarget });
             setComposing(true);
+            session.composing();
           }}
           onCompositionEnd={(ev) => {
             const native = nativeInputs.get(session);

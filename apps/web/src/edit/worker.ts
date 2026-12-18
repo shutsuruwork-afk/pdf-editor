@@ -725,6 +725,10 @@ scope.onmessage = (event: MessageEvent<ToWorker>) => {
       if (session) session.similar = m.value;
       return;
     }
+    case "composing": {
+      session?.readAheadComposing();
+      return;
+    }
     case "call": {
       calls.push(m);
       runCalls();
