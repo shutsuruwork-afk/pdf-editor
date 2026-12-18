@@ -12,3 +12,4 @@ export * from "./view";
 export * from "./kerning";
 export * from "./script";
 export * from "./form";
+export * from "./sheets";
