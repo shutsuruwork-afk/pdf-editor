@@ -381,6 +381,19 @@ describe("editing a paragraph: alignment", () => {
     expect(contentOf(editor)).toBe(content);
   });
 
+  it("sets a space put after the blank that ends a paragraph without word spaces as wide as the blank of its font (pdf-editor#58)", () => {
+    // 語の間のない、端までそろった段落（和文のように）。最後の行は、空白の字（6pt）で終わる
+    const lines = ["aaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbb", "cccc. "];
+    const end = (editor: DocumentEditor) => ({ line: 2, index: editor.page(0).lines[2]!.elements.length });
+    // 足した字は、元の空白の送りの後ろから。足した空白も、同じ幅
+    for (const [text, x] of [["xx", 136], [" xx", 142], ["  xx", 148]] as const) {
+      const editor = open(stack(100, 700, lines));
+      const at = end(editor);
+      expect(editor.page(0).edit(at, at, text)).toMatchObject({ changed: true });
+      expect(where(editor, "xx"), text).toEqual([x, 676]);
+    }
+  });
+
   it("keeps the lines of a centered paragraph centered", () => {
     const at = (x: number, y: number, s: string) => `BT /F2 10 Tf ${x} ${y} Td (${s}) Tj ET`;
     // 中央が 294 の2行（幅 108 と 84）

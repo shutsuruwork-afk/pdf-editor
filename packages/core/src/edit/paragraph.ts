@@ -2719,8 +2719,11 @@ function shapeOf(page: ParagraphPage, lines: readonly EditableLine[], stretch: n
   // そろって広がっている（最後の行の語の間と違う）とき
   const bodyOf = (l: EditableLine, k: number) => start(l) - (k === 0 ? indent : 0);
   const extent = lines.map((l, k) => inkEnd(l) - bodyOf(l, k));
-  // 語の間のふつうの幅：空いていない語の間（幅のない空白の字の後ろに、見えない字を置いた文書がある）は数えない
-  let space = median(all.filter((v) => v > 0.01 * size)) ?? 0.28 * size;
+  // 語の間のふつうの幅：空いていない語の間（幅のない空白の字の後ろに、見えない字を置いた文書がある）は数えない。
+  // 語の間のない段落（和文）では、段落にある空白の字（行の終わりの空白も）の送り：その書体の空白の幅で、作者が空白を
+  // 打てば、この幅になる（#58）。空白の字もなければ、字の大きさの 0.28 倍
+  const blanks = lines.flatMap((l) => l.elements.flatMap((e) => (e.kind === "cell" && e.text === " " && e.advance > 0.01 * size ? [e.advance] : [])));
+  let space = median(all.filter((v) => v > 0.01 * size)) ?? median(blanks) ?? 0.28 * size;
   let shrink = 1;
   if (align === "start" && lines.length >= 2) {
     const inner = extent.slice(0, -1);
