@@ -2,7 +2,7 @@
 // すべて worker で行い、画面の流れは、ページの写し（PageViewData）と編集の状態（Snapshot）を受け取って描くだけ
 // （画面を固まらせない：docs/decisions.md 2026-12-07）。
 import type { CaretPalette, EditableLine, PageViewData } from "@pdf-editor/core";
-import type { Snapshot } from "./session";
+import type { CutSource, Snapshot } from "./session";
 
 /** 開いた文書のこと（App の見出しに出す） */
 export interface DocInfo {
@@ -48,7 +48,7 @@ export type SessionCall =
   | { readonly method: "moveLine"; readonly args: [step: 1 | -1, extend: boolean] }
   | { readonly method: "selectParagraph"; readonly args: [] }
   | { readonly method: "insert"; readonly args: [text: string] }
-  | { readonly method: "remove"; readonly args: [step: 1 | -1, unit: "element" | "word"] }
+  | { readonly method: "remove"; readonly args: [step: 1 | -1, unit: "element" | "word", copied?: CutSource] }
   | { readonly method: "acceptSignature"; readonly args: [] }
   | { readonly method: "declineSignature"; readonly args: [] }
   | { readonly method: "undo"; readonly args: [] }

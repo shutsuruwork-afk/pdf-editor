@@ -6,7 +6,7 @@ import { ordered, plainText } from "./lines";
 import { navDrag, navLine, navMove, navParagraph, navPress, navToEdge, type Nav } from "./navigate";
 import { predictErase, predictTyping, standIn, type Prediction } from "./predict";
 import { canChangePaper, type AiEdit, type AiEdited, type DocInfo, type FromWorker, type LocalFontInfo, type RecoveryState, type SentView, type SessionCall, type ViewData, type ToWorker } from "./protocol";
-import type { ProposalState, Snapshot } from "./session";
+import type { CutSource, ProposalState, Snapshot } from "./session";
 
 /**
  * ページの写し：行・段落と、映しで描く行の字（描くのに要るものだけ）。行は、ページの字の番号を持たない
@@ -666,6 +666,18 @@ export class SessionClient {
    * 字を消す。キャレットの前の1字を消す（Backspace）なら、worker が先の操作をすべて行い終えていて、今の状態の見本と
    * 写しがあれば、答えを待たずに、その字を抜いた行を映す（predict.ts の predictErase。予測できなければ、答えを待つ）
    */
+  /** 切り取る字：今の選択と、その版・字（クリップボードに置く字）。選んでいなければ null */
+  selectedForCut(): CutSource | null {
+    const { selection, revision } = this.snapshot;
+    const text = this.selectedText();
+    return selection && text ? { selection, revision, text } : null;
+  }
+
+  /** 切り取り：クリップボードに置いた字が、worker が行うときにも選んだままのときだけ消す */
+  cutCopied(copied: CutSource): void {
+    this.call({ method: "remove", args: [1, "element", copied] });
+  }
+
   remove(step: 1 | -1, unit: "element" | "word" = "element"): void {
     const real = this.real;
     const view = real.selection ? this.views.get(real.selection.page) : undefined;
