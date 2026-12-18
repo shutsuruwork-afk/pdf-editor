@@ -255,6 +255,42 @@ describe("a page continued on a page added after it", () => {
     expect(editor.doc.save()).toEqual(bytes);
   });
 
+  it("lays the ground of the page under what is sent on to the added page", () => {
+    // ページの地の色（ページの全体）と、下地の画像（本文を含む）。本文の脇の罫線・上の隅の図・隅の小さな画像は、地でない
+    const ground = "0.9 0.9 1 rg 0 0 600 800 re f q 400 0 0 780 90 0 cm /Im1 Do Q";
+    const beside = "0.5 w 80 0 m 80 800 l S 0 0 1 rg 500 700 50 50 re f q 30 0 0 30 20 740 cm /Im1 Do Q";
+    const image = "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8";
+    const editor = open(`${ground} ${beside} ${CONTENT}`, { 12: [image, "x"] }, "<< /Font << /F1 10 0 R /F2 11 0 R >> /XObject << /Im1 12 0 R >> >>");
+    const bytes = editor.doc.save();
+    const drawings = () => {
+      const doc = PdfDocument.load(editor.doc.rewrite());
+      return doc.getPages().map((p) => {
+        const text = new DocumentEditor(doc).extractor.page(p.dict);
+        return [text.shapes.map((x) => x.box.map(round)), text.images.map((x) => x.box!.map(round))];
+      });
+    };
+    const all = [[[0, 0, 600, 800], [80, 0, 80, 800], [500, 700, 550, 750]], [[90, 0, 490, 780], [20, 740, 50, 770]]];
+    expect(drawings()).toEqual([all]);
+    expect(insert(editor, "nnnn oo", " pppp qqqq rrrr ssss", 7)).toMatchObject({ changed: true, added: 1, sent: 12, sheets: { before: 1, after: 2 } });
+    expect(saved(editor)).toEqual([[...TOP, "24:pppp qqqq rrrr ssss"], ["60:Last line"]]);
+    // 続きのページにも、地の色と下地の画像（元のページと同じ所に、同じ命令で）。ほかのものは、元のページにだけ
+    expect(drawings()).toEqual([all, [[[0, 0, 600, 800]], [[90, 0, 490, 780]]]]);
+    // 編集器の見る1枚の上では、地は1つ（元のページのもの）：続きのページの分を、ものとして数えない
+    expect(editor.page(0).text.shapes).toHaveLength(3);
+    expect(editor.page(0).text.images).toHaveLength(2);
+    // 続きのページの行を直しても、地は、そのまま
+    expect(insert(editor, "Last line", "The ")).toMatchObject({ changed: true });
+    expect(saved(editor)).toEqual([[...TOP, "24:pppp qqqq rrrr ssss"], ["60:The Last line"]]);
+    expect(drawings()).toEqual([all, [[[0, 0, 600, 800]], [[90, 0, 490, 780]]]]);
+    // 足したものを消す：ページも、文書も、元に戻る
+    let page = editor.page(0);
+    expect(page.edit(find(page, "The Last"), find(page, "The Last", 4), "")).toMatchObject({ changed: true });
+    page = editor.page(0);
+    expect(page.edit(find(page, "nnnn oo", 7), find(page, "ssss", 4), "")).toMatchObject({ changed: true, sheets: { before: 2, after: 1 } });
+    expect(drawings()).toEqual([all]);
+    expect(editor.doc.save()).toEqual(bytes);
+  });
+
   it("does not divide a page from a column that is followed by another", () => {
     // 2つの欄（左 100〜、右 300〜。どちらも 60〜12）。左の欄の続きを次のページへ送ると、読む順が、左の欄 → 次の
     // ページ → 右の欄、になる：分けずに、ページの下で止まる（足す行が収まらなければ、断る）
