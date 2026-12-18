@@ -48,19 +48,28 @@ it("fills a text field and a checkbox on the page, one undo step each", async ()
   await expect.poll(() => agree.isChecked()).toBe(false);
   await expect.poll(() => name.inputValue()).toBe("Hanako");
 
-  // 欄の書体で書けない字は入れず、理由を出す。欄は文書の値に戻る
+  // 欄の書体（Helvetica）にない字は、同梱のゴシック体で書き、初めてのときだけ小さく知らせる。ページの字にも出る
   await name.click();
   await page.keyboard.press("ControlOrMeta+a");
-  await page.keyboard.type("山田");
+  await page.keyboard.insertText("山田 Hanako");
   await page.keyboard.press("Enter");
-  await page.getByText("欄の書体で書けない字があります：「山田」").waitFor();
-  await expect.poll(() => name.inputValue()).toBe("Hanako");
+  await page.getByText("「山」「田」は、欄の書体に字形がないため、BIZ UDGothicで書きました。").waitFor();
+  await expect.poll(() => name.inputValue()).toBe("山田 Hanako");
+  await expect.poll(() => page.locator('[data-text-layer="1"]').innerText(), { timeout: 10_000 }).toContain("山田 Hanako");
+
+  // どの書体にもない字は入れず、理由を出す。欄は文書の値に戻る
+  await name.click();
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.insertText("\u{1F600}");
+  await page.keyboard.press("Enter");
+  await page.getByText("欄の書体で書けない字があります：「\u{1F600}」").waitFor();
+  await expect.poll(() => name.inputValue()).toBe("山田 Hanako");
 
   // Escape は打った字を捨てる
   await name.click();
   await page.keyboard.type("XYZ");
   await page.keyboard.press("Escape");
-  await expect.poll(() => name.inputValue()).toBe("Hanako");
+  await expect.poll(() => name.inputValue()).toBe("山田 Hanako");
   expect(s.problems).toEqual([]);
   await s.context.close();
 });

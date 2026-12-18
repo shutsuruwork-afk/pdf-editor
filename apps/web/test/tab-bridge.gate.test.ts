@@ -340,8 +340,8 @@ describe("tab bridge", () => {
       const listed = await bridge.tool("tab_fields");
       expect(listed).toMatchObject({ total: 2, fields: [{ name: "name", kind: "text", caption: "Name", value: "", page: 1 }, { name: "agree", kind: "checkbox", value: false, options: ["Yes"] }] });
 
-      // 欄の書体で書けない字・選べない値は、人の記入と同じく断る（どれも載せない）
-      expect(await bridge.tool("tab_fill", { fills: [{ name: "name", value: "山田" }] })).toMatchObject({ proposed: 0, refused: { index: 1, code: "font" } });
+      // 欄の書体にも、補う同梱の書体にもない字・選べない値は、人の記入と同じく断る（どれも載せない）
+      expect(await bridge.tool("tab_fill", { fills: [{ name: "name", value: "\u{1F600}" }] })).toMatchObject({ proposed: 0, refused: { index: 1, code: "font" } });
       expect(await bridge.tool("tab_fill", { fills: [{ name: "name", value: "Kim", checked: true }] })).toMatchObject({ issue: { code: "value" } });
 
       // 提案：一覧と紙面の欄の黄色い印に入れる値。文書は変えない

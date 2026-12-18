@@ -463,7 +463,14 @@ async function aiEdit(id: number, edits: readonly AiEdit[], proposals?: readonly
       const before = s.getSnapshot();
       if ("field" in e) {
         // 記入欄：人が欄に入れたのと同じ入口（断る判定は core）。注意の要る記入はない
-        const f = s.fill(e.field, e.value);
+        let f = s.fill(e.field, e.value);
+        if (f.status === "sent") {
+          // 補う書体を取り寄せてから入れた：入れたかは版で、断った理由は知らせで
+          while (s.busy) await s.busy;
+          if (session !== s) return;
+          const after = s.getSnapshot();
+          f = after.revision !== before.revision ? { status: "filled", field: after.form?.find((x) => x.name === e.field)! } : { status: "refused", reason: "font", ...(after.notice && after.notice !== before.notice && { detail: after.notice.text }) };
+        }
         if (f.status === "same") continue;
         if (f.status !== "filled") {
           refused = { index, code: f.status === "refused" ? f.reason : f.status, ...(f.status === "refused" && f.detail !== undefined && { reason: f.detail }) };
@@ -672,7 +679,13 @@ scope.onmessage = (event: MessageEvent<ToWorker>) => {
         if (!session) return fail(m.id, new Error("編集の準備ができていません。"));
         // 提案は文書を変えない：確かめる前の署名でも帳面に載せる（反映するときに、人が確かめる）
         const blocked = session.aiBlocked();
-        reply(m.id, blocked && blocked !== "signature" ? { refused: { index: 0, code: blocked } } : session.propose(m.by, m.edits));
+        if (blocked && blocked !== "signature") return reply(m.id, { refused: { index: 0, code: blocked } });
+        // 記入は、欄の書体にない字を補う書体を読んでから確かめる（文書は変えない）
+        const s = session;
+        void s.readyFills(m.edits).then(
+          () => (session === s ? reply(m.id, s.propose(m.by, m.edits)) : fail(m.id, new Error("文書が替わりました。"))),
+          (e) => fail(m.id, e),
+        );
       });
       return;
     }

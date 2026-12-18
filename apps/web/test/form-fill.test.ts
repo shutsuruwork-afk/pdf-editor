@@ -36,7 +36,10 @@ it("fills a field as one undo step, and the page text shows it", () => {
   expect(snap.canUndo).toBe(true);
   expect(s.pageText(0)).toContain("Hanako");
   expect(s.fill("name", "Hanako")).toMatchObject({ status: "same" });
+  // 似た書体で補う切り替えを切っていれば、欄の書体にない字は断る（入っていれば、同梱のゴシック体を取り寄せて書く：gate）
+  s.similar = false;
   expect(s.fill("name", "山田")).toEqual({ status: "refused", reason: "font", detail: "山田" });
+  s.similar = true;
   expect(s.getSnapshot().revision).toBe(1);
   s.undo();
   expect(s.getSnapshot().canUndo).toBe(false);

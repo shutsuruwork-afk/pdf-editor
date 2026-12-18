@@ -231,8 +231,11 @@ export function fieldText(f: FormField, value: FormField["value"] | FieldValue =
 export type FillOutcome =
   | { readonly status: "filled" | "same"; readonly field: FormField }
   | { readonly status: "refused"; readonly reason: FillRefusal; readonly detail?: string }
-  /** 署名のある文書：人が確かめるのを待つ（確かめたら入れる）・前の復旧用コピーを消せなかった */
-  | { readonly status: "held" | "recovery" };
+  /**
+   * 署名のある文書：人が確かめるのを待つ（確かめたら入れる）・前の復旧用コピーを消せなかった・欄の書体にない字を補う
+   * 書体を取り寄せてから入れる（sent。入れたか断ったかは、busy が済んでから版と知らせで）
+   */
+  | { readonly status: "held" | "recovery" | "sent" };
 
 /**
  * 1つの直しで、組み直しが何をしたか（core の EditResult から、AI が次の手を決めるのに要るものだけ）：段落に足した行の数・
@@ -763,6 +766,27 @@ export class EditSession {
   private settled = new Map<number, ProposalState>();
 
   /**
+   * 記入の提案を確かめる前に、欄の書体にない字を補う書体（の部分）を読んでおく（読まないと、その書体に字があるかを
+   * 確かめられない：propose が、どの書体にもない字を載せてしまう）。読めなければ、そのまま（確かめで断る）
+   */
+  async readyFills(edits: readonly AiChange[]): Promise<void> {
+    if (!this.similar) return;
+    for (let round = 0; round < 3; round++) {
+      const wanted = new Set<string>();
+      for (const e of edits) {
+        if (!("field" in e)) continue;
+        try {
+          this.editor.fill(e.field, e.value, () => false, FORM_FALLBACK);
+        } catch (x) {
+          if (!(x instanceof FillError)) throw x;
+          for (const k of x.wanted ?? []) if (!this.loaded.has(k)) wanted.add(k);
+        }
+      }
+      if (wanted.size === 0 || !(await this.loadSimilar([...wanted]).catch(() => false))) return;
+    }
+  }
+
+  /**
    * つないだ AI の1回の依頼を、提案として帳面に載せる（docs/tab-bridge.md）。文書は変えない。続く直しは、前の直しを
    * 当てた後の字で探す（直接編集と同じ）：字だけで確かめ、見つからない・いくつもあるなら、どれも載せない
    */
@@ -938,10 +962,11 @@ export class EditSession {
   /** 記入欄に value を入れられるか（文書は変えない）。入れられれば null、だめなら理由 */
   private checkFill(name: string, value: FieldValue): FillRefusal | null {
     try {
-      this.editor.fill(name, value, () => false);
+      this.editor.fill(name, value, () => false, this.similar ? FORM_FALLBACK : []);
       return null;
     } catch (e) {
-      if (e instanceof FillError) return e.reason;
+      // 補う書体をまだ読んでいないだけなら、入れられるとみる（提案の前に readyFills で読む。反映するときにも取り寄せる）
+      if (e instanceof FillError) return e.reason === "font" && e.wanted?.length ? null : e.reason;
       throw e;
     }
   }
@@ -962,12 +987,21 @@ export class EditSession {
       return { status: "held" };
     }
     let mutated = true;
-    let r: { readonly changed: boolean; readonly field: FormField };
+    let r: { readonly changed: boolean; readonly field: FormField; readonly fallback?: ReadonlyMap<string, string> };
     try {
-      // 入れられると分かってから、前の復旧用コピーを消す（断る記入で消さない）
-      r = this.editor.fill(name, value, () => (mutated = this.recoveryMutation()));
+      // 入れられると分かってから、前の復旧用コピーを消す（断る記入で消さない）。欄の書体にない字は、似た書体で補う
+      // 切り替え（similar）が入っていれば、同梱のゴシック体の字形で書く
+      r = this.editor.fill(name, value, () => (mutated = this.recoveryMutation()), this.similar ? FORM_FALLBACK : []);
     } catch (e) {
       if (!(e instanceof FillError)) throw e;
+      // 補う書体（の部分）をまだ読んでいなければ、読んでからもう一度（取り寄せのあいだの操作は、その後に行う）
+      const wanted = (e.wanted ?? []).filter((k) => !this.loaded.has(k));
+      if (e.reason === "font" && wanted.length > 0) {
+        const revision = this.editor.revision;
+        const give = () => this.set({ notice: this.say(fillRefused("font", e.detail)) });
+        this.wait(this.loadSimilar(wanted).then((ok) => (!ok ? give() : this.editor.revision === revision ? void this.fill(name, value) : undefined), give));
+        return { status: "sent" };
+      }
       this.set({ notice: this.say(fillRefused(e.reason, e.detail)) });
       return { status: "refused", reason: e.reason, ...(e.detail !== undefined && { detail: e.detail }) };
     }
@@ -979,7 +1013,11 @@ export class EditSession {
     this.effect = null;
     this.done.push({ before: this.snapshot.selection, after: null, ghost: null, pending: null });
     this.undone.length = 0;
-    this.set({ selection: null, ghost: null, notice: null, dirty: true });
+    // 補った字は、文書ごとに初めてのときだけ小さく知らせる（字の編集の似た書体と同じ）
+    const used = this.toldSimilar ? [] : [...(r.fallback ?? [])];
+    if (used.length > 0) this.toldSimilar = true;
+    const notice = used.length > 0 ? this.say(`${used.map(([c]) => `「${c}」`).join("")}は、欄の書体に字形がないため、${[...new Set(used.map(([, t]) => t))].join("・")}で書きました。${SIMILAR_SWITCH}`, "info") : null;
+    this.set({ selection: null, ghost: null, notice, dirty: true });
     return { status: "filled", field: r.field };
   }
 
@@ -1543,6 +1581,8 @@ const hasLocalFonts = () => typeof (globalThis as { queryLocalFonts?: unknown })
 const normalize = (name: string) => name.replace(/[^A-Za-z0-9]/g, "").toLowerCase();
 
 /** 似た書体で補った知らせに添える、切り替えの場所（知らせは文書ごとに1回だけなので、そのときに伝える） */
+/** 記入欄の書体にない字を書く同梱の書体（先のものから。かな・漢字・欧字のあるゴシック体） */
+const FORM_FALLBACK = ["bizudgothic/BIZUDGothic-Regular.ttf"];
 const SIMILAR_SWITCH = "下の「書体にない字を似た書体で補う」で切り替えられます。";
 
 /**
