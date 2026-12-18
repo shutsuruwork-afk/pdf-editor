@@ -3,7 +3,7 @@
 // ここは操作を編集に結ぶだけ。
 import { DocumentEditor, EditError, checkSignatures, docMdpLevel, isSigned, PLAIN_MARGIN, PageEditor, PdfError, textSpacePath, type EditResult, type EditableLine, type LineLock, type PageText, type PdfDocument, type Position, type ReflowProblem, offsetOf, positionAt, type SimilarFit, type SimilarFontFile, type SimilarSamples, type SimilarSignature, type Vector, bestFit } from "@pdf-editor/core";
 import { exactColor } from "./color";
-import { lineKey, lineQuad, lineString, ordered, plainMap, plainText, samePosition } from "./lines";
+import { changedPart, findIn, lineEndHyphens, lineKey, lineQuad, lineString, ordered, plainMap, plainText, samePosition } from "./lines";
 import { navDrag, navLine, navMove, navParagraph, navPress, navToEdge, wordEdge, type Nav } from "./navigate";
 
 // 行の形・選択の小さな関数は lines.ts（画面の流れでも使う）
@@ -176,6 +176,10 @@ export interface Proposal {
   readonly find: string;
   readonly replace: string;
   readonly occurrence?: number;
+  /** find と replace の、頭と終わりの同じ字の数（見せる・印を付けるのは、その間の変わる所。lines.ts の changedPart） */
+  readonly head: number;
+  readonly tail: number;
+  /** 今の文書で、変わる所の当たる所（行の境目）。字だけを足す直しは from と to が同じ */
   readonly at: { readonly from: Position; readonly to: Position } | null;
 }
 
@@ -643,18 +647,24 @@ export class EditSession {
   }
 
   /** ページの文（合字は開いた字）の find の occurrence 番目（なければ、ちょうど1つのとき）の、行の境目と、今の字 */
-  private locate(index: number, find: string, occurrence?: number): { from: Position; to: Position; text: string } | { status: "page" | "missing" | "boundary" } | { status: "ambiguous"; count: number } {
+  /** part：変わる所だけ（頭と終わりの同じ字を除く。そこで切れなければ、全体） */
+  private locate(index: number, find: string, occurrence?: number, part?: { head: number; tail: number }): { from: Position; to: Position; text: string } | { status: "page" | "missing" | "boundary" } | { status: "ambiguous"; count: number } {
     const page = this.page(index);
     if (!page) return { status: "page" };
     const { text, starts } = page.fullText();
     const plain = plainMap(text);
-    const start = findIn(plain.text, find, occurrence);
-    if (typeof start !== "number") return start;
-    const [a, b] = [plain.at[start]!, plain.at[start + find.length]!];
-    const from = positionAt(page, starts, a), to = positionAt(page, starts, b);
-    // 行の要素の途中（合字の途中・1つの要素の中）では切れない
-    if (a < 0 || b < 0 || !from || !to || offsetOf(page, starts, from) !== a || offsetOf(page, starts, to) !== b) return { status: "boundary" };
-    return { from, to, text: text.slice(a, b) };
+    const hit = findIn(plain.text, find, occurrence, lineEndHyphens(text, starts, plain.at));
+    if (!("from" in hit)) return hit;
+    const cut = (x: number, y: number) => {
+      const [a, b] = [plain.at[x]!, plain.at[y]!];
+      const from = positionAt(page, starts, a), to = positionAt(page, starts, b);
+      // 行の要素の途中（合字の途中・1つの要素の中）では切れない
+      if (a < 0 || b < 0 || !from || !to || offsetOf(page, starts, from) !== a || offsetOf(page, starts, to) !== b) return null;
+      return { from, to, text: text.slice(a, b) };
+    };
+    // 変わる所だけ（行の終わりのハイフンをまたいで当たったときは、字の数が合わないので全体）
+    const narrow = part && hit.to - hit.from === find.length ? cut(hit.from + part.head, hit.to - part.tail) : null;
+    return narrow ?? cut(hit.from, hit.to) ?? { status: "boundary" };
   }
 
   /** AI の提案（反映を待つ直し）。文書には書かない。反映は aiReplace と同じ入口（worker の aiEdit） */
@@ -671,19 +681,29 @@ export class EditSession {
    * 当てた後の字で探す（直接編集と同じ）：字だけで確かめ、見つからない・いくつもあるなら、どれも載せない
    */
   propose(by: string, edits: readonly { page: number; find: string; replace: string; occurrence?: number }[]): { request: number; ids: number[] } | { refused: { index: number; code: string; count?: number } } {
-    const texts = new Map<number, string>();
+    // ページごとの、前の直しを当てた後の文と、その行の終わりのハイフンの位置
+    const texts = new Map<number, { text: string; soft: number[] }>();
     for (const [index, e] of edits.entries()) {
       const page = this.page(e.page);
       if (!page) return { refused: { index, code: "page" } };
-      const text = texts.get(e.page) ?? plainText(page.fullText().text);
-      const start = findIn(text, e.find, e.occurrence);
-      if (typeof start !== "number") return { refused: { index, code: start.status, ...("count" in start && { count: start.count }) } };
-      texts.set(e.page, text.slice(0, start) + inputText(e.replace) + text.slice(start + e.find.length));
+      const { text, soft } = texts.get(e.page) ?? (() => {
+        const full = page.fullText(), plain = plainMap(full.text);
+        return { text: plain.text, soft: lineEndHyphens(full.text, full.starts, plain.at) };
+      })();
+      const hit = findIn(text, e.find, e.occurrence, soft);
+      if (!("from" in hit)) return { refused: { index, code: hit.status, ...("count" in hit && { count: hit.count }) } };
+      const put = inputText(e.replace);
+      const delta = put.length - (hit.to - hit.from);
+      texts.set(e.page, {
+        text: text.slice(0, hit.from) + put + text.slice(hit.to),
+        soft: soft.filter((s) => s < hit.from || s >= hit.to).map((s) => (s >= hit.to ? s + delta : s)),
+      });
     }
     const request = ++this.proposalRequest;
     const ids = edits.map((e) => {
       const id = ++this.proposalId;
-      this.proposals.push({ id, request, by, page: e.page, find: e.find, replace: inputText(e.replace), ...(e.occurrence !== undefined && { occurrence: e.occurrence }) });
+      const replace = inputText(e.replace);
+      this.proposals.push({ id, request, by, page: e.page, find: e.find, replace, ...changedPart(e.find, replace), ...(e.occurrence !== undefined && { occurrence: e.occurrence }) });
       return id;
     });
     this.relocate(true);
@@ -722,7 +742,7 @@ export class EditSession {
     if (!changed && (this.proposals.length === 0 || this.locatedAt === this.editor.revision)) return;
     this.locatedAt = this.editor.revision;
     const proposals = this.proposals.map((p) => {
-      const at = this.locate(p.page, p.find, p.occurrence);
+      const at = this.locate(p.page, p.find, p.occurrence, p);
       return { ...p, at: "from" in at ? { from: at.from, to: at.to } : null };
     });
     this.set({ proposals: proposals.length ? proposals : undefined });
@@ -1332,12 +1352,4 @@ function missing(chars: readonly string[], similar: boolean): string {
 /** 入れる文字列：改行は段落の切れ目（\n）に、タブなどは空白に（人が打つ・貼る・AI が直す、どれも同じ） */
 function inputText(text: string): string {
   return text.replace(/\r\n?|[\u2028\u2029]/g, "\n").replace(/[\t\v\f]/g, " ");
-}
-
-/** 文字列 text の中の find の occurrence 番目（1 から。なければ、ちょうど1つあるときだけ）の始まり */
-function findIn(text: string, find: string, occurrence?: number): number | { status: "missing" } | { status: "ambiguous"; count: number } {
-  const found: number[] = [];
-  for (let at = text.indexOf(find); at >= 0 && find !== ""; at = text.indexOf(find, at + 1)) found.push(at);
-  if (occurrence === undefined && found.length > 1) return { status: "ambiguous", count: found.length };
-  return found[(occurrence ?? 1) - 1] ?? { status: "missing" };
 }

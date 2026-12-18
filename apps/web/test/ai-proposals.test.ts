@@ -81,3 +81,25 @@ it("tells when a direct edit needs care, and takes it back without leaving it to
   expect(text()).toBe(before);
   expect(s.getSnapshot().canUndo).toBe(false);
 });
+
+// 行の終わりで語を切ったハイフン（core が、つないだ語がページのほかの所にないので残したもの）：AI は、ハイフンのない語でも
+// ハイフンのある語でも探せる（論文の「funda-mental」を「fundamental」で）
+it("finds a word split by a hyphen at the end of a line, with or without the hyphen", () => {
+  const lines = ["The theory isolates funda-", "mental losses in bends and", "rings of many kinds here."];
+  const s = new EditSession(PdfDocument.load(makePdf([
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F2 5 0 R >> >> >>",
+    { dict: "", stream: `BT /F2 10 Tf 100 700 Td ${lines.map((l, i) => `${i ? "0 -12 Td " : ""}(${l}) Tj`).join(" ")} ET` },
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>",
+  ])));
+  expect(s.pageText(0)).toContain("funda-mental");
+  expect(s.propose("Agent", [{ page: 0, find: "fundamental losses", replace: "basic losses" }, { page: 0, find: "funda-mental", replace: "x" }]))
+    .toEqual({ refused: { index: 1, code: "missing" } });
+  expect(s.propose("Agent", [{ page: 0, find: "funda-mental", replace: "basic" }])).toMatchObject({ request: 1 });
+  expect(s.getSnapshot().proposals!.map((p) => !!p.at)).toEqual([true]);
+  expect(s.aiReplace(0, "fundamental", "basic")).toEqual({ status: "sent" });
+  expect(s.pageText(0)).toContain("isolates basic losses");
+  // 直した後は、もうない
+  expect(s.aiReplace(0, "fundamental", "x")).toEqual({ status: "missing" });
+});

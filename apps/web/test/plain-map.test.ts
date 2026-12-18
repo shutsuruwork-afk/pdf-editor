@@ -1,6 +1,6 @@
 // 開いた字（合字を開く）で探した所を、文書の字の位置に戻す（src/edit/lines.ts の plainMap。AI の直接編集が使う）
 import { expect, it } from "vitest";
-import { plainMap, plainText } from "../src/edit/lines";
+import { changedPart, findIn, lineEndHyphens, plainMap, plainText } from "../src/edit/lines";
 
 it("maps each opened character back to the document text, and marks the inside of an opened ligature", () => {
   const raw = "of \uFB01ve \uFB03x";
@@ -13,4 +13,27 @@ it("maps each opened character back to the document text, and marks the inside o
   expect([at[start], at[start + 4]]).toEqual([3, 6]);
   // "ive" は合字の途中から始まる：切れない
   expect(at[text.indexOf("ive")]).toBe(-1);
+});
+
+it("finds across a hyphen at the end of a line only, and counts each place once", () => {
+  // 「funda-」で終わる行と「mental」で始まる行。行の中のハイフン（state-of）は、抜いて探さない
+  const text = "state-of funda-mental and fundamental";
+  const starts = [0, 15];
+  const soft = lineEndHyphens(text, starts, plainMap(text).at);
+  expect(soft).toEqual([14]);
+  expect(findIn(text, "fundamental", undefined, soft)).toEqual({ status: "ambiguous", count: 2 });
+  expect(findIn(text, "fundamental", 1, soft)).toEqual({ from: 9, to: 21 });
+  expect(findIn(text, "fundamental", 2, soft)).toEqual({ from: 26, to: 37 });
+  expect(findIn(text, "funda-mental", undefined, soft)).toEqual({ from: 9, to: 21 });
+  expect(findIn(text, "stateof", undefined, soft)).toEqual({ status: "missing" });
+});
+
+it("tells the part of an edit that changes, keeping the shared head and tail", () => {
+  expect(changedPart("主な評価軸（案）", "主な評価軸（最終案）")).toEqual({ head: 6, tail: 2 });
+  expect(changedPart("brown", "red")).toEqual({ head: 0, tail: 0 });
+  // 字を足すだけ・消すだけ：同じ字は重ねて数えない
+  expect(changedPart("aa", "aaa")).toEqual({ head: 2, tail: 0 });
+  expect(changedPart("red fox", "fox")).toEqual({ head: 0, tail: 3 });
+  // サロゲートの組は割らない（𠮷 と 𠮟 は、上の半分が同じ）
+  expect(changedPart("x𠮷", "x𠮟")).toEqual({ head: 1, tail: 0 });
 });
