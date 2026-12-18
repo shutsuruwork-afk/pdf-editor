@@ -1,18 +1,14 @@
 // 注釈（ISO 32000-2 §12.5）。読める幾何と描ける外観の両方を同じ座標から作る。
 // 付箋の文字は利用者が開く /Contents。アイコンをページに焼き込まない。
 import type { PdfDocument } from "../document";
-import { PdfDict, PdfName, PdfString, type PdfObject, type PdfRef } from "../objects";
+import { PdfDict, PdfName, textStringOf, type PdfObject, type PdfRef, type PdfString } from "../objects";
 import { inherited } from "../text/extract";
 import { CannotAdd, check, dict, form, name, numbers, point, positive, rgb, strokes, type Mark } from "./primitives";
 import type { AddedArea, AddedAnnotation, AddBox, AddColor, PageAddition } from "./types";
 
 function text(s: string): PdfString {
   check(typeof s === "string" && !/\p{Cs}/u.test(s), "注釈の文字列が不正です。");
-  const data = new Uint8Array(s.length * 2 + 2);
-  const v = new DataView(data.buffer);
-  v.setUint16(0, 0xfeff);
-  for (let i = 0; i < s.length; i++) v.setUint16(i * 2 + 2, s.charCodeAt(i));
-  return new PdfString(data, true);
+  return textStringOf(s);
 }
 
 function dimensions(rect: AddBox): number[] {

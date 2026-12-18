@@ -12,6 +12,18 @@ export class PdfString {
   ) {}
 }
 
+/**
+ * 字の列を、テキスト文字列（§7.9.2.2）にする：UTF-16BE（先頭に FE FF）。対になっていないサロゲートは書けないので、
+ * 呼ぶ側が先に断る
+ */
+export function textStringOf(s: string): PdfString {
+  const data = new Uint8Array(s.length * 2 + 2);
+  const v = new DataView(data.buffer);
+  v.setUint16(0, 0xfeff);
+  for (let i = 0; i < s.length; i++) v.setUint16(i * 2 + 2, s.charCodeAt(i));
+  return new PdfString(data, true);
+}
+
 export class PdfRef {
   constructor(
     readonly num: number,

@@ -37,6 +37,7 @@ import { pageGraphics } from "./picture";
 import { carrierShift, moveGraphics, readGraphics, redrawPath, stretchPath, type PageGraphics } from "./graphics";
 import { attachedDecor, flowMatches, grownRoom, jointHome, jointOf, lacksRoom, offsetOf, pageText, planParagraphEdit, positionAt, stuckDecor, textBetween, waitingExtent, widestPlan, type FlowEntry, type WaitingParagraph, type ComposedLine, type Composition, type DecorMemory, type FlowMemory, type MovedBlock, type ParagraphPlan, type PlannedDecor, type Position, type ReflowProblem } from "./paragraph";
 import { EditError, patchContent, type PlacedGlyph } from "./patch";
+import { fillChanges, readForm, type FieldValue, type FormField, type FormReading } from "./form";
 import { linePoint, locateLine, nearestStop, neighbourLine, paragraphIndex } from "./view";
 
 /** 字に付いた注釈の外観を、元の描き方のまま作り直せない：編集を断る（EditResult.refused の "decor"） */
@@ -704,6 +705,39 @@ export class DocumentEditor {
     }
     for (const c of changes) this.doc.setObject(c.ref, c.after);
     this.refresh(changes);
+  }
+
+  /** 文書の記入欄（src/edit/form.ts）。保存していない記入も入れて読む */
+  form(): FormReading {
+    return readForm(this.doc);
+  }
+
+  /**
+   * 記入欄 name に value を入れる：取り消しの1つの単位・1つの版（字の編集と同じ履歴）。今と同じ値なら何も変えず
+   * changed は false。入れられなければ FillError（文書は変えない。作りかけた外観も消す）
+   */
+  fill(name: string, value: FieldValue): { readonly changed: boolean; readonly field: FormField } {
+    let made: { changes: Change[]; field: FormField };
+    const count = this.doc.changeCount;
+    // 作りかけた外観を消す（何も作っていなければ、記録に触らない：記録が印のときのままか、を変えない）
+    const undoMade = () => {
+      if (this.doc.changeCount !== count) this.restoreMark(this.mark);
+    };
+    try {
+      made = fillChanges(this.doc, name, value);
+    } catch (e) {
+      undoMade();
+      throw e;
+    }
+    if (made.changes.length === 0) {
+      undoMade();
+      return { changed: false, field: made.field };
+    }
+    this.unwritten = null;
+    this.pageCodes.clear();
+    this.apply(made.changes);
+    this.commit(made.changes);
+    return { changed: true, field: made.field };
   }
 
   /** apply した置き換えを戻す（確かめて合わなかったとき） */

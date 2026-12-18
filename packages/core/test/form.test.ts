@@ -1,0 +1,208 @@
+import { describe, expect, it } from "vitest";
+import { DocumentEditor, FillError, PdfDict, PdfDocument, PdfName, PdfStream, TextExtractor, readForm } from "../src";
+import { PdfBuilder } from "./helpers/build";
+
+// 記入欄（§12.7）：欄を読み、値を入れ、外観を作る。取り消しは字の編集と同じ履歴。
+function formPdf(opts: { xfa?: "static" | "dynamic" } = {}): Uint8Array {
+  const b = new PdfBuilder();
+  const fields = "[10 0 R 11 0 R 12 0 R 13 0 R 16 0 R 17 0 R 20 0 R 21 0 R 22 0 R 23 0 R 24 0 R]";
+  const xfa = opts.xfa ? " /XFA 30 0 R" : "";
+  b.obj(1, `<< /Type /Catalog /Pages 2 0 R /AcroForm 5 0 R${opts.xfa === "dynamic" ? " /NeedsRendering true" : ""} >>`)
+    .obj(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+    .obj(3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [10 0 R 11 0 R 12 0 R 14 0 R 15 0 R 16 0 R 18 0 R 19 0 R 20 0 R 21 0 R 22 0 R 23 0 R 24 0 R] >>")
+    .obj(4, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
+    .obj(5, `<< /Fields ${fields} /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 4 0 R >> >>${xfa} >>`)
+    // 文字の欄（人に見せる名前、中央そろえ、自動の大きさ）
+    .obj(10, "<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /TU (Your name) /Q 1 /Rect [72 700 272 720] /P 3 0 R /MK << /BC [0 0 1] >> >>")
+    // 複数行
+    .obj(11, "<< /Type /Annot /Subtype /Widget /FT /Tx /T (notes) /Ff 4096 /DA (/Helv 10 Tf 0 0 1 rg) /Rect [72 600 272 660] /P 3 0 R >>")
+    // 升目（/MaxLen 5、Comb）
+    .obj(12, "<< /Type /Annot /Subtype /Widget /FT /Tx /T (zip) /Ff 16777216 /MaxLen 5 /Rect [72 560 172 580] /P 3 0 R >>")
+    // 親（addr）の子 city：2か所に表示
+    .obj(13, "<< /T (addr) /Kids [25 0 R] >>")
+    .obj(25, "<< /T (city) /FT /Tx /Parent 13 0 R /Kids [14 0 R 15 0 R] >>")
+    .obj(14, "<< /Type /Annot /Subtype /Widget /Parent 25 0 R /Rect [300 700 500 720] /P 3 0 R >>")
+    .obj(15, "<< /Type /Annot /Subtype /Widget /Parent 25 0 R /Rect [300 660 500 680] /P 3 0 R >>")
+    .obj(16, "<< /Type /Annot /Subtype /Widget /FT /Btn /T (agree) /V /Off /AS /Off /Rect [72 520 84 532] /P 3 0 R /AP << /N << /Yes 26 0 R /Off 27 0 R >> >> >>")
+    // ラジオ（S・M）。いったん選んだら外せない
+    .obj(17, "<< /FT /Btn /T (size) /Ff 49152 /V /S /Kids [18 0 R 19 0 R] >>")
+    .obj(18, "<< /Type /Annot /Subtype /Widget /Parent 17 0 R /AS /S /Rect [72 480 84 492] /P 3 0 R /AP << /N << /S 26 0 R /Off 27 0 R >> >> >>")
+    .obj(19, "<< /Type /Annot /Subtype /Widget /Parent 17 0 R /AS /Off /Rect [100 480 112 492] /P 3 0 R /AP << /N << /M 26 0 R /Off 27 0 R >> >> >>")
+    // 組み合わせボックス（書き出し値と表示名）
+    .obj(20, "<< /Type /Annot /Subtype /Widget /FT /Ch /T (color) /Ff 131072 /Opt [[(r) (Red)] [(g) (Green)]] /Rect [300 520 400 540] /P 3 0 R >>")
+    // 複数を選べる一覧
+    .obj(21, "<< /Type /Annot /Subtype /Widget /FT /Ch /T (langs) /Ff 2097152 /Opt [(en) (ja) (fr)] /Rect [300 420 400 480] /P 3 0 R >>")
+    .obj(22, "<< /Type /Annot /Subtype /Widget /FT /Tx /T (id) /Ff 1 /V (A-1) /Rect [300 380 400 400] /P 3 0 R >>")
+    .obj(23, "<< /Type /Annot /Subtype /Widget /FT /Sig /T (sig) /Rect [300 340 400 360] /P 3 0 R >>")
+    .obj(24, "<< /Type /Annot /Subtype /Widget /FT /Btn /T (go) /Ff 65536 /Rect [300 300 400 320] /P 3 0 R >>")
+    .stream(26, "/Type /XObject /Subtype /Form /BBox [0 0 12 12]", new TextEncoder().encode("0 0 12 12 re f"))
+    .stream(27, "/Type /XObject /Subtype /Form /BBox [0 0 12 12]", new Uint8Array());
+  if (opts.xfa) b.stream(30, "", new TextEncoder().encode("<xdp:xdp/>"));
+  b.xrefTable(`<< /Size ${opts.xfa ? 31 : 28} /Root 1 0 R >>`);
+  return b.bytes();
+}
+
+function open(opts?: { xfa?: "static" | "dynamic" }) {
+  const doc = PdfDocument.load(formPdf(opts));
+  return { doc, editor: new DocumentEditor(doc) };
+}
+
+/** 保存して開き直した文書 */
+function reopened(doc: PdfDocument): PdfDocument {
+  return PdfDocument.load(doc.rewrite());
+}
+
+/** ページの字（欄の外観の中の字も入る） */
+function pageText(doc: PdfDocument): string {
+  const page = doc.getPages()[0]!.dict;
+  return new TextExtractor(doc).page(page).chars.map((c) => c.text).join("");
+}
+
+/** ページの i 番目の注釈 */
+function annot(doc: PdfDocument, i: number): PdfDict {
+  const annots = doc.resolve(doc.getPages()[0]!.dict.get("Annots")) as unknown[];
+  return doc.resolve(annots[i] as never) as PdfDict;
+}
+
+function refusal(f: () => unknown): string | null {
+  try {
+    f();
+    return null;
+  } catch (e) {
+    if (e instanceof FillError) return e.reason;
+    throw e;
+  }
+}
+
+describe("form fields", () => {
+  it("reads every field with its full name, kind, value and choices", () => {
+    const { doc } = open();
+    const form = readForm(doc);
+    expect(form.xfa).toBe("none");
+    const by = new Map(form.fields.map((f) => [f.name, f]));
+    expect([...by.keys()]).toEqual(["name", "notes", "zip", "addr.city", "agree", "size", "color", "langs", "id", "sig", "go"]);
+    expect(by.get("name")).toMatchObject({ kind: "text", label: "Your name", value: "", multiline: false, refusal: null, widgets: [{ page: 0, rect: [72, 700, 272, 720] }] });
+    expect(by.get("zip")).toMatchObject({ maxLength: 5 });
+    expect(by.get("addr.city")!.widgets).toHaveLength(2);
+    expect(by.get("agree")).toMatchObject({ kind: "checkbox", value: false, options: [{ value: "Yes", label: "Yes" }] });
+    expect(by.get("size")).toMatchObject({ kind: "radio", value: "S", options: [{ value: "S" }, { value: "M" }] });
+    expect(by.get("color")).toMatchObject({ kind: "choice", editable: false, multiple: false, options: [{ value: "r", label: "Red" }, { value: "g", label: "Green" }] });
+    expect(by.get("langs")).toMatchObject({ kind: "choice", multiple: true });
+    expect(by.get("id")).toMatchObject({ value: "A-1", readOnly: true, refusal: "readonly" });
+    expect(by.get("sig")!.refusal).toBe("signature");
+    expect(by.get("go")!.refusal).toBe("button");
+  });
+
+  it("fills a text field: the value, an appearance in the field's font, one undo step", () => {
+    const { doc, editor } = open();
+    const r = editor.fill("name", "Hanako Yamada");
+    expect(r).toMatchObject({ changed: true, field: { value: "Hanako Yamada" } });
+    expect(editor.canUndo).toBe(true);
+    const again = reopened(doc);
+    expect(readForm(again).fields.find((f) => f.name === "name")!.value).toBe("Hanako Yamada");
+    expect(pageText(again)).toContain("Hanako Yamada");
+    // 外観は欄の書体を資源に持ち、/Tx の印で囲む（§12.7.4.3）
+    const n = again.resolve((again.resolve(annot(again, 0).get("AP")) as PdfDict).get("N")) as PdfStream;
+    const content = new TextDecoder().decode(again.decodeStream(n));
+    expect(content.startsWith("/Tx BMC")).toBe(true);
+    expect(content).toMatch(/\/Helv [\d.]+ Tf/);
+    expect(content).toContain("0 0 1 RG");
+
+    expect(editor.undo()).toBe(true);
+    expect(readForm(doc).fields.find((f) => f.name === "name")!.value).toBe("");
+    expect(pageText(doc)).not.toContain("Hanako");
+    expect(editor.redo()).toBe(true);
+    expect(pageText(doc)).toContain("Hanako Yamada");
+  });
+
+  it.runIf(process.env.FORM_SHOT)("draws (for a look)", async () => {
+    const { doc, editor } = open();
+    editor.fill("name", "Hanako Yamada");
+    editor.fill("notes", "first line\nsecond line that is long enough to wrap inside the field width");
+    editor.fill("zip", "12345");
+    editor.fill("addr.city", "Tokyo");
+    editor.fill("agree", true);
+    editor.fill("size", "M");
+    editor.fill("color", "Green");
+    editor.fill("langs", ["fr", "en"]);
+    (await import("node:fs")).writeFileSync(process.env.FORM_SHOT!, doc.rewrite());
+  });
+
+  it("does nothing for the same value", () => {
+    const { editor } = open();
+    expect(editor.fill("name", "")).toMatchObject({ changed: false });
+    expect(editor.canUndo).toBe(false);
+  });
+
+  it("wraps a multi-line field and spaces a comb field into its cells", () => {
+    const { doc, editor } = open();
+    editor.fill("notes", "first line\nsecond line that is long enough to wrap inside the field width");
+    editor.fill("zip", "12345");
+    const text = pageText(reopened(doc));
+    expect(text).toContain("first line");
+    expect(text).toContain("12345");
+  });
+
+  it("fills one field shown in two places", () => {
+    const { doc, editor } = open();
+    editor.fill("addr.city", "Tokyo");
+    expect(pageText(reopened(doc)).match(/Tokyo/g)).toHaveLength(2);
+  });
+
+  it("checks boxes and radio buttons by their states", () => {
+    const { doc, editor } = open();
+    editor.fill("agree", true);
+    editor.fill("size", "M");
+    const again = reopened(doc);
+    const by = new Map(readForm(again).fields.map((f) => [f.name, f]));
+    expect(by.get("agree")!.value).toBe(true);
+    expect(by.get("size")!.value).toBe("M");
+    const as = (i: number) => (annot(again, i).get("AS") as PdfName).name;
+    expect([as(5), as(6), as(7)]).toEqual(["Yes", "Off", "M"]);
+    // いったん選んだラジオは外せない（NoToggleToOff）
+    expect(refusal(() => editor.fill("size", "Off"))).toBe("option");
+  });
+
+  it("picks choices by export value or label; a list keeps its selected indices", () => {
+    const { doc, editor } = open();
+    expect(editor.fill("color", "Green").field.value).toBe("g");
+    expect(editor.fill("langs", ["fr", "en"]).field.value).toEqual(["fr", "en"]);
+    const again = reopened(doc);
+    expect(pageText(again)).toContain("Green");
+    expect(annot(again, 9).get("I")).toEqual([0, 2]);
+    expect(refusal(() => editor.fill("color", "Blue"))).toBe("option");
+  });
+
+  it("refuses without changing the document", () => {
+    const { doc, editor } = open();
+    const before = doc.changeCount;
+    const cases: [string, unknown, string][] = [
+      ["nothing", "x", "missing"],
+      ["id", "B-2", "readonly"],
+      ["sig", "x", "signature"],
+      ["go", "x", "button"],
+      ["zip", "123456", "length"],
+      ["name", "a\nb", "lines"],
+      ["name", "山田", "font"],
+      ["agree", "Maybe", "option"],
+      ["agree", ["Yes"], "value"],
+    ];
+    for (const [name, value, reason] of cases) expect(refusal(() => editor.fill(name, value as never)), name).toBe(reason);
+    expect(doc.changeCount).toBe(before);
+    expect(editor.canUndo).toBe(false);
+  });
+
+  it("drops a static XFA description when filling, and refuses a dynamic XFA form", () => {
+    const fixed = open({ xfa: "static" });
+    expect(readForm(fixed.doc).xfa).toBe("static");
+    fixed.editor.fill("name", "Kim");
+    const again = reopened(fixed.doc);
+    expect((again.resolve(again.catalog!.get("AcroForm")) as PdfDict).get("XFA")).toBeUndefined();
+    fixed.editor.undo();
+    expect((fixed.doc.resolve(fixed.doc.catalog!.get("AcroForm")) as PdfDict).get("XFA")).toBeDefined();
+
+    const dynamic = open({ xfa: "dynamic" });
+    expect(readForm(dynamic.doc).fields[0]!.refusal).toBe("xfa");
+    expect(refusal(() => dynamic.editor.fill("name", "Kim"))).toBe("xfa");
+  });
+});
