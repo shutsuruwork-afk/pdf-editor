@@ -76,8 +76,9 @@
   `addSimilarPart` で。キャレットを置いたら、その行の書体の候補の土台を先に読み、届いたものから手伝いの worker
   （`src/edit/similar-worker.ts`。開いて少し後に起こす）で手本に合わせておく（`EditSession.readAhead`・`fitSoon`。core の
   `similarJobAt`・`fitSimilar`・`bestFit`・`rememberSimilarFit`。結果は1字目で合わせたときと同じ。文書の worker の流れは
-  止めない）。補ったら小さく知らせる（`Notice.tone = "info"`）：文書ごとに初めて補ったときだけ、切り替えの場所を
-  添えて（`toldSimilar`。ユーザーの判断、`docs/decisions.md` 2026-12-15）。同梱の書体の目録は
+  止めない）。補ったら小さく知らせる（`Notice.tone = "info"`）：使い始めて初めて補ったときだけ、切り替えの場所を
+  添えて（`toldSimilar`。知らせたら `Notice.similar` で画面がブラウザに覚え、次に始めるときに渡す。ユーザーの判断、
+  pdf-editor#45・`docs/decisions.md` 2026-12-18）。同梱の書体の目録は
   `src/edit/similar-fonts.json`（gate の `similar-fonts` が書体から作ったものと同じか確かめる）。書体は、`vite.config.ts`
   が `scripts/fonts.mts` の置き場所から読み、土台と部分に分けて（core の `subsetTrueType`。輪郭と送り幅は元のまま）
   配信先の `fonts/<置き場>/base.ttf`・`<番号>.ttf` に置く。置き場と部分の一覧は `fonts/parts.json`（ライセンスの

@@ -72,7 +72,7 @@ export type ToWorker =
   | { readonly type: "load"; readonly id: number; readonly data: Uint8Array; readonly localFonts: boolean }
   | { readonly type: "unlock"; readonly id: number; readonly password: string }
   /** 編集を始める（字を読む表を読み込み、EditSession を作る） */
-  | { readonly type: "start"; readonly id: number; readonly similar: boolean }
+  | { readonly type: "start"; readonly id: number; readonly similar: boolean; readonly toldSimilar?: boolean }
   /** 描画用：編集の途中なら、書ける所までの版でよい。 */
   | { readonly type: "render"; readonly id: number }
   /** 利用者の保存用：先に送られた編集が終わっていなければ書き出さない。 */

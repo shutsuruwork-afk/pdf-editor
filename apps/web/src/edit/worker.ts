@@ -549,6 +549,7 @@ scope.onmessage = (event: MessageEvent<ToWorker>) => {
         () => {
           session = new EditSession(d);
           session.similar = similar;
+          session.toldSimilar = m.toldSimilar === true;
           session.fitAhead = fitAhead;
           session.subscribe(() => {
             publish();

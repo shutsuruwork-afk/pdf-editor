@@ -264,9 +264,9 @@ export class DocWorker {
     return this.ask(id => ({ type: "pageText", id, index }));
   }
 
-  /** 編集を始める */
-  async start(similar: boolean): Promise<SessionClient> {
-    const first = await this.ask<Snapshot>((id) => ({ type: "start", id, similar }));
+  /** 編集を始める（toldSimilar：似た書体で補ったことを、前に知らせた） */
+  async start(similar: boolean, toldSimilar = false): Promise<SessionClient> {
+    const first = await this.ask<Snapshot>((id) => ({ type: "start", id, similar, toldSimilar }));
     return new SessionClient(this, first);
   }
 

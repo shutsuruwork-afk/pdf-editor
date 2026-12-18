@@ -301,6 +301,8 @@ function whenIdle(run: () => void): () => void {
 }
 
 const SIMILAR_KEY = "pdf-editor.similar";
+/** 似た書体で補ったことを知らせた（使い始めの1回だけ知らせる：ユーザーの判断、pdf-editor#45） */
+const TOLD_SIMILAR_KEY = "pdf-editor.similar-told";
 
 /** 即時の映しがあるときに、最後の編集から描き直しまで待つ時間（ms） */
 const ECHO_WAIT = 350;
@@ -363,7 +365,7 @@ function Workspace({ worker, info, password, name, source, rerouted, writing, on
     // 見るだけのときは、編集を始めない（保存も取り消しもない）
     if (readOnly) return;
     let cancelled = false;
-    worker.start(initialSimilar.current).then(
+    worker.start(initialSimilar.current, localStorage.getItem(TOLD_SIMILAR_KEY) !== null).then(
       (s) => {
         if (!cancelled) setSession(s);
       },
@@ -532,6 +534,7 @@ function Workspace({ worker, info, password, name, source, rerouted, writing, on
   const [dismissed, setDismissed] = useState(0);
   useEffect(() => {
     if (!snap.notice) return;
+    if (snap.notice.similar) localStorage.setItem(TOLD_SIMILAR_KEY, "1");
     const id = snap.notice.id;
     const timer = setTimeout(() => setDismissed(id), 8000);
     return () => clearTimeout(timer);
