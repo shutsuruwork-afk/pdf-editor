@@ -254,6 +254,61 @@ describe("a page continued on a page added after it", () => {
     expect(pages[0]!.join(" ")).toContain("Last line");
     expect(pages[1]!.join(" ")).not.toContain("Last line");
     expect(pages.flat().join(" ")).toContain("eight");
+    // 右の欄を分けた後でも、左の欄は、同じに直せる（左の欄のものは、元のページに残る）：直す順によらない
+    expect(insert(right, "nnnn oo", " pppp qqqq rrrr ssss", 7)).toMatchObject({ changed: true, added: 1, sent: 0, held: "page", sheets: { before: 2, after: 2 } });
+    const left = open(content);
+    insert(left, "nnnn oo", " pppp qqqq rrrr ssss", 7);
+    expect(insert(left, "five", " and six and seven and eight", 4)).toMatchObject({ changed: true, sheets: { before: 1, after: 2 } });
+    expect(drawn(left)).toEqual(drawn(right));
+    expect(saved(left)[0]).toEqual(expect.arrayContaining(["24:pppp qqqq rrrr ssssRight column four", "12:Last lineRight column five and"]));
+  });
+
+  it("sends the things of a column that is followed by another down its own page, while the last column goes on to the added page", () => {
+    // 左の欄の段落の下に、ページの下まで場所がある：左の欄の行は、元のページの上で送られ、右の欄（最後の欄）の続きは、
+    // 続きのページへ。どちらを先に直しても、同じ
+    const RIGHT = ["Right column one", "Right column two", "Right column three", "Right column four", "Right column five"];
+    const content = `${stack(100, 60, BODY.slice(0, 2))} BT /F2 10 Tf 100 24 Td (Left end) Tj ET ${stack(300, 60, RIGHT)}`;
+    const growLeft = (e: DocumentEditor) => insert(e, "iiiiiii", " kkkk llll mmmm nnnn", 7);
+    const growRight = (e: DocumentEditor) => insert(e, "five", " and six and seven and eight", 4);
+    const [lr, rl] = [open(content), open(content)];
+    // 左：「Left end」は、本文の下の端（10）を越えて、ページの下の端までの間へ（次のページへは行かない）
+    expect(growLeft(lr)).toMatchObject({ changed: true, added: 1, sent: 12 });
+    expect([lr.page(0).sheetCount, saved(lr)[0]!.includes("12:Left endRight column five")]).toEqual([1, true]);
+    expect(growRight(lr)).toMatchObject({ changed: true, sheets: { before: 1, after: 2 } });
+    expect(growRight(rl)).toMatchObject({ changed: true, sheets: { before: 1, after: 2 } });
+    expect(growLeft(rl)).toMatchObject({ changed: true, added: 1, sent: 12, sheets: { before: 2, after: 2 } });
+    expect(drawn(rl)).toEqual(drawn(lr));
+    const pages = saved(lr);
+    expect(pages).toHaveLength(2);
+    expect(pages[0]!.join(" ")).toContain("Left end");
+    expect(pages[1]!.join(" ")).not.toContain("Left end");
+    // 戻すと、元の文書
+    const bytes = open(content).doc.save();
+    while (rl.undo());
+    expect(rl.doc.save()).toEqual(bytes);
+  });
+
+  it("leaves the lines waiting when what follows cannot be divided onto the added page", () => {
+    // 段落の下に、背の高い図（100〜200、40〜100）と、最後の行。図の横（左の余白）に、流れの外の行（Note：30）。
+    // 1行目・2行目は送れる（最後の行は続きのページへ、図は元のページの上で）。3行目で、図が本文の下の端を越える：
+    // 図を続きのページへ送ると、切れ目が、流れの外の行（Note）より上に来る。分けられない：行は、足したまま待つ
+    const content = `${stack(100, 160, BODY)} 100 40 100 60 re f BT /F2 10 Tf 100 12 Td (Last line) Tj ET BT /F2 10 Tf 20 30 Td (Note) Tj ET`;
+    const editor = open(content);
+    const figure = () => editor.page(0).text.shapes[0]!.box.map(round);
+    expect(insert(editor, "nnnn oo", " pppp qqqq rrrr ssss", 7)).toMatchObject({ changed: true, added: 1, sent: 12, sheets: { before: 1, after: 2 } });
+    expect(insert(editor, "ssss", " tttt uuuu vvvv wwww", 4)).toMatchObject({ changed: true, added: 1, sent: 12, sheets: { before: 2, after: 2 } });
+    expect(figure()).toEqual([100, 16, 200, 76]);
+    const before = drawn(editor);
+    const r = insert(editor, "wwww", " xxxx yyyy zzzz", 4);
+    expect(r).toMatchObject({ changed: true, added: 1, sent: 0, held: "split", overlap: false, sheets: { before: 2, after: 2 } });
+    expect(figure()).toEqual([100, 16, 200, 76]);
+    expect(saved(editor)).toEqual([["160:aaaa bbbb cccc dddd eeee", "148:ffff gggg hhhh iiiiiii", "136:kkkk llll mmmm nnnn oo", "124:pppp qqqq rrrr ssss tttt", "112:uuuu vvvv wwww xxxx yyyy", "100:zzzz", "30:Note"], ["160:Last line"]]);
+    // 足す行が、図に重なるところまで来たら、断る（理由は、分けられないこと）
+    expect(insert(editor, "zzzz", " 1111 2222 3333 4444 5555", 4)).toMatchObject({ changed: true, added: 1, sent: 0, held: "split" });
+    expect(insert(editor, "5555", " 6666 7777 8888 9999 0000", 4)).toMatchObject({ changed: false, refused: "room", overlap: true, held: "split" });
+    // 足した行を消すと、送ってあった所に戻る
+    expect(remove(editor, " xxxx", "5555")).toMatchObject({ changed: true });
+    expect(drawn(editor)).toEqual(before);
   });
 
   it("falls back to an edit within the page when the pages cannot be written", () => {
