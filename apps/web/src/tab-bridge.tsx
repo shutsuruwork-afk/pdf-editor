@@ -46,7 +46,7 @@ export interface BridgeDocument {
    * ページ page（0 から）の部品（EditSession.pageParts）。box は shot の region と同じ測り方（左上 0・右下 1）。字の書き出しを
    * 禁じた文書は "copy"、読めないページは "page"
    */
-  parts(page: number): Promise<{ text: string; box: readonly [number, number, number, number]; locked?: string; why?: string }[] | "copy" | "page">;
+  parts(page: number): Promise<{ version: number; parts: { text: string; box: readonly [number, number, number, number]; locked?: string; why?: string }[] } | "copy" | "page">;
   /** ページ page（0 から）の上のユーザー空間の矩形を、shot の region と同じ測り方に（描けないページは null） */
   regions(page: number, rects: readonly (readonly [number, number, number, number])[]): Promise<(readonly [number, number, number, number])[] | null>;
   /** 記入欄の一覧（EditSession.fields。page は 0 から） */
@@ -54,11 +54,12 @@ export interface BridgeDocument {
   /** 開いたファイルへの上書き保存（別の保存先を選ぶ窓は出さない） */
   save(): Promise<{ status: "saved"; name: string } | { status: "refused"; message: string }>;
   /** AI（by）の直接編集の1回の依頼（EditSession.aiReplace を順に。1回で取り消せる。注意の要る直しから後は提案に回す） */
-  edit(edits: readonly AiEdit[], by: string): Promise<AiEdited>;
+  /** version：部品の名前で指す直し（AiPartChange）を読んだ版 */
+  edit(edits: readonly AiEdit[], by: string, version?: number): Promise<AiEdited>;
   /** AI の直しの取り消し（版 revision のあとに何も直していないときだけ） */
   undo(revision: number): Promise<boolean>;
   /** AI の1回の依頼を提案として帳面に載せる（文書は変えない） */
-  propose(by: string, edits: readonly AiEdit[]): Promise<{ request: number; ids: number[] } | { refused: { index: number; code: string; count?: number } }>;
+  propose(by: string, edits: readonly AiEdit[], version?: number): Promise<{ request: number; ids: number[]; order?: number[] } | { refused: { index: number; code: string; count?: number } }>;
   /** 依頼 request の、まだ残っている提案を取り下げる。取り下げた数 */
   withdraw(request: number): Promise<number>;
   /** まだ反映も捨ても済んでいない提案の数 */
@@ -142,18 +143,23 @@ const REQUESTS = 10;
 
 /** tab_fill の1か所：value（文字の欄・一つ選ぶ選択・ラジオ）、checked（チェック）、values（複数選べる選択）のどれか1つ */
 type Fill = { name: string; value?: string; checked?: boolean; values?: string[] };
-type Request = { id: number; op: "status" | "open" | "read" | "save" | "edit" | "undo" | "fields" | "fill" | "shot" | "parts"; file?: string; name?: string; page?: number; offset?: number; limit?: number; region?: [number, number, number, number]; width?: number; edits?: (AiEdit & { page: number })[]; fills?: Fill[] };
+type Request = { id: number; op: "status" | "open" | "read" | "save" | "edit" | "undo" | "fields" | "fill" | "shot" | "parts"; file?: string; name?: string; page?: number; offset?: number; limit?: number; region?: [number, number, number, number]; width?: number; edits?: { page?: number; part?: string; find?: string; replace: string; occurrence?: number }[]; version?: number; fills?: Fill[] };
 
 /** AI の直しが止まった理由を、AI が次の手を決められる言葉に */
 const EDIT_ISSUES: Record<string, string> = {
-  missing: "その字はそのページにありません（数が多すぎる番目も）。tab_read で今の字を読み直してください。",
-  ambiguous: "その字はページに何度もあります。occurrence で何番目かを指してください。",
+  missing: "その字はそのページ（部品の名前で指したときは、その段落）にありません（数が多すぎる番目も）。tab_read で今の字を読み直してください。",
+  ambiguous: "その字はページ（部品の名前で指したときは、その段落）に何度もあります。occurrence で何番目かを指してください。",
   boundary: "字の途中（合字の途中など）では切れません。前後の字を含めて指してください。",
   page: "そのページの字は読めませんでした。",
   unwritable: "その直しは文書に書けませんでした（行の終わりの空白だけ、など）。",
   restricted: "この文書は変更が禁じられています。",
   signature: "この文書には署名があります。人の画面に署名の確認を出しました。人が「確認して編集する」を押したら、もう一度頼んでください。",
   copy: "この文書は字の書き出しが禁じられているため、字を探して直せません。",
+  stale: "読んだ後で文書が変わったため、部品の名前が古くなりました。tab_parts で読み直し、その version で頼んでください。",
+  part: "その部品はページにありません。tab_parts の name を使ってください。",
+  overlap: "同じ所に重なる直しがあります。1つにまとめてください。",
+  mixed: "部品の名前で指す直しと、page と find で指す直しは、別の依頼にしてください。",
+  version: "部品の名前で指すときは、tab_parts の version を一緒に渡してください。",
 };
 
 /** 記入欄に入れられない理由を、AI が次の手を決められる言葉に：人への知らせと同じ文（`FILL_REFUSED`）に、次の手を足す */
@@ -312,19 +318,20 @@ class Link {
         const doc = await until(() => { const d = host.document(); return d?.ready ? d : null; }, 30_000);
         if (!doc) throw refuse("document", "タブで文書を開いていないか、編集の準備ができていません。tab_open で開いてください。");
         if (m.page! > doc.pages) throw refuse("page", `ページは 1〜${doc.pages} です。`);
-        const parts = await doc.parts(m.page! - 1);
-        if (parts === "copy") throw refuse("copy", "この文書は作った人が字の書き出しを禁じているため、読めません。");
-        if (parts === "page") throw refuse("page", "このページは読めませんでした。");
+        const read = await doc.parts(m.page! - 1);
+        if (read === "copy") throw refuse("copy", "この文書は作った人が字の書き出しを禁じているため、読めません。");
+        if (read === "page") throw refuse("page", "このページは読めませんでした。");
+        const parts = read.parts;
         const offset = m.offset ?? 0, end = Math.min(parts.length, offset + (m.limit ?? 100));
         return {
-          page: m.page, pages: doc.pages,
+          page: m.page, pages: doc.pages, version: read.version,
           parts: parts.slice(offset, end).map((p, i) => ({
             name: `p${m.page}.b${offset + i + 1}`, kind: "text", box: p.box,
             text: [...p.text].length > PART_SAMPLE ? [...p.text].slice(0, PART_SAMPLE).join("") + "…" : p.text, length: p.text.length,
             ...(p.locked && { editable: false, why: p.locked === "annotation" ? `${p.why} 記入欄は tab_fields・tab_fill で。` : p.why }),
           })),
           offset, total: parts.length, ...(end < parts.length && { next: end }),
-          note: "部品はページの段落（読む順）。name はこの版の中だけの名前。box は場所（tab_shot の region と同じ測り方）。text は頭だけ：全文は tab_read（段落は改行で分かれ、同じ順）。",
+          note: "部品はページの段落（読む順）。name は version の版の中だけの名前（tab_edit に part と version で渡すと、その段落の中を直せる。find を省くと段落の文の全体）。box は場所（tab_shot の region と同じ測り方）。text は頭だけ：全文は tab_read（段落は改行で分かれ、同じ順）。",
         };
       }
       case "fill":
@@ -341,23 +348,34 @@ class Link {
           const bad = m.fills!.findIndex((f) => [f.value, f.checked, f.values].filter((v) => v !== undefined).length !== 1);
           if (bad >= 0) throw refuse("value", `${bad + 1} 番目：${FILL_ISSUES.value}`);
         } else {
-          edits = m.edits!.map((e) => ({ ...e, page: e.page - 1 }));
-          const bad = m.edits!.findIndex((e) => e.page > doc.pages);
+          // 部品の名前（p3.b12）は、ページと段落の番号に（どちらも 0 から）。名前で指すなら、読んだ版が要る
+          edits = m.edits!.map((e) => {
+            const named = e.part !== undefined ? /^p(\d+)\.b(\d+)$/.exec(e.part) : null;
+            return named
+              ? { page: +named[1]! - 1, part: +named[2]! - 1, ...(e.find !== undefined && { find: e.find }), replace: e.replace, ...(e.occurrence !== undefined && { occurrence: e.occurrence }) }
+              : { page: e.page! - 1, find: e.find!, replace: e.replace, ...(e.occurrence !== undefined && { occurrence: e.occurrence }) };
+          });
+          const bad = edits.findIndex((e) => "page" in e && e.page >= doc.pages);
           if (bad >= 0) throw refuse("page", `${bad + 1} 番目の直し：ページは 1〜${doc.pages} です。`);
+          if (edits.some((e) => "part" in e) && m.version === undefined) throw refuse("version", EDIT_ISSUES.version!);
         }
+        // 部品の名前で指した直しを直した順（1 から。ページごとに後ろから）
+        const ordered = (order: readonly number[] | undefined) => order && { order: order.map((i) => i + 1) };
         if (this.mode === "proposal") {
           // 提案：帳面に載せるだけ。反映するのは人
-          const put = await doc.propose(this.offer.client, edits);
+          const put = await doc.propose(this.offer.client, edits, m.version);
           if ("refused" in put) {
             const r = put.refused;
             return { proposed: 0, refused: { index: r.index + 1, code: r.code, next: ISSUES[r.code] ?? "提案できませんでした。", ...(r.count !== undefined && { count: r.count }) } };
           }
           this.last = { kind: "proposal", request: put.request };
-          this.requests = [{ opened: doc.opened, ids: put.ids }, ...this.requests].slice(0, REQUESTS);
+          // 行方（document.requests の edits）は、AI の渡した順に（部品の名前で指したら、直す順と違う）
+          const ids = put.order ? put.ids.map((_, i) => put.ids[put.order!.indexOf(i)]!) : put.ids;
+          this.requests = [{ opened: doc.opened, ids }, ...this.requests].slice(0, REQUESTS);
           doc.notify(`「${this.offer.client}」から ${put.ids.length} か所の${noun}の提案があります。右の一覧で反映するか捨ててください。`);
-          return { proposed: put.ids.length, note: "人が反映するまで文書は変わりません。tab_status の document.requests[0].edits が、この依頼の直しごとの行方（pending・applied・dropped・withdrawn）です。tab_undo で、残っている提案を取り下げられます。" };
+          return { proposed: put.ids.length, ...ordered(put.order), note: "人が反映するまで文書は変わりません。tab_status の document.requests[0].edits が、この依頼の直しごとの行方（pending・applied・dropped・withdrawn）です。tab_undo で、残っている提案を取り下げられます。" };
         }
-        const done = await doc.edit(edits, this.offer.client);
+        const done = await doc.edit(edits, this.offer.client, m.version);
         const turned = done.proposed;
         if (done.applied > 0) this.last = { kind: "direct", revision: done.revision };
         if (turned) {
@@ -373,7 +391,7 @@ class Link {
         if (r?.reason && !filling) doc.notify(`「${this.offer.client}」の直しは入れませんでした：${r.reason}`);
         const refused = r && { index: r.index + 1, code: r.code, next: (filling ? ISSUES[r.code] : r.reason ?? ISSUES[r.code]) ?? "直せませんでした。", ...(filling && r.reason && { reason: r.reason }), ...(r.count !== undefined && { count: r.count }) };
         return {
-          applied: done.applied, ...(refused && { refused }),
+          applied: done.applied, ...ordered(done.order), ...(refused && { refused }),
           // 組み直しが何をしたか（行を足した・後ろを送った・似た書体で補った…）。字を入れ替えただけの直しは載せない
           ...(done.effects && { effects: done.effects.map((e) => ({ edit: e.index + 1, ...e.effect })) }),
           ...(turned && { proposed: turned.ids.length, caution: { index: turned.index + 1, reason: turned.reason, next: "注意の要る直しなので、そこから後は直さずに提案に回しました。人が反映するまで文書は変わりません。行方は tab_status の document.requests[0].edits です。" } }),

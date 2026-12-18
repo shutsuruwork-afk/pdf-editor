@@ -2,7 +2,8 @@
 // - 画像は MCP の image（PNG）で返り、範囲と幅の指定どおりの大きさ
 // - 直した直後に頼んでも、直した後の版で描く（画面が描き終えるのを待つ）。元に戻せば元の画像
 // - 範囲・ページの誤りは、次の手を添えて断る
-// - 見取り図（tab_parts）：段落ごとの名前・場所（region と同じ測り方）・文の頭。その場所をそのまま region に渡せる
+// - 見取り図（tab_parts）：段落ごとの名前・場所（region と同じ測り方）・文の頭。その場所をそのまま region に渡せる。
+//   名前と版で直せる（段落の全体も）。版が変われば古い名前は断る
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
@@ -79,6 +80,12 @@ it("shows the AI the part of the page it asks for, drawn after its own edit, and
     expect(b).toBeLessThan(map.parts[1].box[1]);
     expect((await bridge.call("tab_shot", { page: 1, region: map.parts[0].box })).content[0]).toMatchObject({ type: "image" });
     expect(await bridge.tool("tab_parts", { page: 2 })).toMatchObject({ issue: { code: "page" } });
+
+    // 部品の名前で直す：読んだ版の名前で。段落の文の全体も（find を省く）。版が変われば古い名前は断る
+    expect(await bridge.tool("tab_edit", { version: map.version, edits: [{ part: "p1.b1", find: "o", occurrence: 2, replace: "0" }, { part: "p1.b2", replace: "Slow red cat" }] })).toMatchObject({ applied: 2, order: [2, 1] });
+    expect((await bridge.tool("tab_read", { page: 1 })).text).toBe("Hello W0rld\nSlow red cat");
+    expect(await bridge.tool("tab_edit", { version: map.version, edits: [{ part: "p1.b1", replace: "Hi" }] })).toMatchObject({ applied: 0, refused: { index: 1, code: "stale" } });
+    await bridge.tool("tab_undo");
 
     // 誤った範囲・ページは断る
     expect(await bridge.tool("tab_shot", { page: 1, region: [0.5, 0, 0.4, 1] })).toMatchObject({ issue: { code: "region" } });

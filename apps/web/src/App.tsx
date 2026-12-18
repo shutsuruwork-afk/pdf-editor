@@ -583,10 +583,10 @@ function Workspace({ worker, info, password, name, source, rerouted, writing, on
       read: (index) => worker.pageText(index),
       fields: (index) => worker.fields(index),
       parts: async (index) => {
-        const parts = await worker.pageParts(index);
-        if (typeof parts === "string") return parts;
-        const boxes = await regionsOn(index, parts.map((p) => p.box));
-        return boxes ? parts.map((p, i) => ({ ...p, box: boxes[i]! })) : "page";
+        const read = await worker.pageParts(index);
+        if (typeof read === "string") return read;
+        const boxes = await regionsOn(index, read.parts.map((p) => p.box));
+        return boxes ? { version: read.version, parts: read.parts.map((p, i) => ({ ...p, box: boxes[i]! })) } : "page";
       },
       regions: regionsOn,
       shot: async (index, region, width) => {
@@ -603,9 +603,9 @@ function Workspace({ worker, info, password, name, source, rerouted, writing, on
         }
       },
       save: () => save(false, true),
-      edit: (edits, by) => worker.aiEdit(edits, by),
+      edit: (edits, by, version) => worker.aiEdit(edits, by, version),
       undo: (revision) => worker.aiUndo(revision),
-      propose: (by, edits) => worker.aiPropose(by, edits),
+      propose: (by, edits, version) => worker.aiPropose(by, edits, version),
       withdraw: (request) => worker.dropProposals({ request }),
       proposals: snap.proposals?.length ?? 0,
       states: (ids) => worker.proposalStates(ids),
