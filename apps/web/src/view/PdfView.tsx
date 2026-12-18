@@ -7,7 +7,8 @@
 // 取り消し・やり直しで文書が前の中身にそっくり戻ったら（編集の状態の content）、直しているページは、その中身を前に描いた
 // 画を、描き直しを待たずに上に重ねて見せる（同じ中身・同じ大きさと倍率なら、描き直しと画素まで同じ）。描き直しが
 // 届けば外す。
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { paperDensity, watchPaperDensity } from "./paper-density";
 import type { Opened, PDFDocumentProxy, Reader } from "./pdfjs";
 import { timedAsync } from "../perf";
 
@@ -148,6 +149,8 @@ const FOCUS_WAIT = 1500;
 
 export function PdfView({ data, password, pages, source, revision = 0, content = revision, ahead = null, hold, divided, overlay, focus = null, onDocument }: PdfViewProps) {
   const [state, setState] = useState<State>({ status: "loading" });
+  // 画面の画素比（窓を別の画面へ動かす・ブラウザの拡大）。変われば、近くの紙をその画素比で描き直す（文書は読み直さない）
+  const density = useSyncExternalStore(watchPaperDensity, paperDensity);
   const first = useRef(new FirstDrawn());
   // 直しているページは、描き方を決めるときに読む（変わっただけでは、描き直さない）
   const focused = useRef(focus);
@@ -248,7 +251,7 @@ export function PdfView({ data, password, pages, source, revision = 0, content =
     const scale = Math.min(MAX_SCALE, width / widest);
     // 枠は、元のページと、その何枚目かで見分ける：続きのページが増え・減りしても、ほかのページの枠（と画）は、そのまま
     body = framesNow(state.slots, divided).map((slot) => (
-      <PageSlot key={`${slot.page}.${slot.sheet}`} pdfjs={state.pdfjs} pdf={state.pdf} data={state.data} openSide={openSide} slot={slot} scale={scale} revision={state.revision} content={state.content}
+      <PageSlot key={`${slot.page}.${slot.sheet}`} pdfjs={state.pdfjs} pdf={state.pdf} data={state.data} openSide={openSide} slot={slot} scale={scale} density={density} revision={state.revision} content={state.content}
         ahead={focus === slot.page ? ahead : null} hold={hold} pictures={pictures} overlay={overlay} focus={focused} first={first.current} />
     ));
   }
@@ -342,10 +345,12 @@ function release(canvas: HTMLCanvasElement): void {
 }
 
 /** 画の画素の比（画面の画素の比。canvas の画素数の上限を超えるなら下げる）。描くときと、前の画を探すときに使う */
-const ratioOf = (cssWidth: number, cssHeight: number) => Math.min(window.devicePixelRatio || 1, Math.sqrt(MAX_CANVAS_PIXELS / (cssWidth * cssHeight)));
+const ratioOf = (density: number, cssWidth: number, cssHeight: number) => Math.min(density, Math.sqrt(MAX_CANVAS_PIXELS / (cssWidth * cssHeight)));
 
 interface PageSlotProps {
   pdfjs: PdfJs;
+  /** 画面の画素比（paperDensity） */
+  density: number;
   pdf: PDFDocumentProxy;
   /** pdf のバイト列 */
   data: Uint8Array;
@@ -371,7 +376,7 @@ interface PageSlotProps {
  * 200ページの本では、行を押すだけで全ページの枠を作り直していた（監査 #53）。上の層（PageOverlay）は、自分のページに
  * 関わる状態だけを自分で見る
  */
-const PageSlot = memo(function PageSlot({ pdfjs, pdf, data, openSide, slot, scale, revision, content, ahead, hold, pictures, overlay, focus, first }: PageSlotProps) {
+const PageSlot = memo(function PageSlot({ pdfjs, pdf, data, openSide, slot, scale, density, revision, content, ahead, hold, pictures, overlay, focus, first }: PageSlotProps) {
   // 枠の名前：元のページは、その番号（1 から）。続きのページは「元のページの番号.何枚目か」（元のページの番号は、
   // 続きのページが増えても変わらない）
   const number = slot.sheet === 0 ? `${slot.page + 1}` : `${slot.page + 1}.${slot.sheet}`;
@@ -387,7 +392,7 @@ const PageSlot = memo(function PageSlot({ pdfjs, pdf, data, openSide, slot, scal
   const cssHeight = slot.height * scale;
   const { index } = slot;
   // 描き方：これが同じで中身が同じなら、同じ画素に描ける
-  const key = `${index} ${scale} ${ratioOf(cssWidth, cssHeight)} ${cssWidth} ${cssHeight} ${slot.transform.join(" ")}`;
+  const key = `${index} ${scale} ${ratioOf(density, cssWidth, cssHeight)} ${cssWidth} ${cssHeight} ${slot.transform.join(" ")}`;
 
   // 前に描いた画を上に重ねて見せる：文書の今の版（ahead）が、見えている画の版より新しく、その中身を同じ描き方で前に描いた
   // 画があるときだけ。描き直しが届いたら（ページの画を替えると一緒に外れる）、まだ要るなら重ね直す
@@ -444,7 +449,7 @@ const PageSlot = memo(function PageSlot({ pdfjs, pdf, data, openSide, slot, scal
         const started = performance.now();
         const page = await pdf.getPage(index + 1);
         if (stopped) return;
-        const ratio = ratioOf(cssWidth, cssHeight);
+        const ratio = ratioOf(density, cssWidth, cssHeight);
         const viewport = page.getViewport({ scale: scale * ratio });
         const canvas = document.createElement("canvas");
         canvas.width = Math.round(viewport.width);
@@ -484,7 +489,7 @@ const PageSlot = memo(function PageSlot({ pdfjs, pdf, data, openSide, slot, scal
       cancel();
     };
     // data は pdf と一緒に替わる
-  }, [near, pdfjs, pdf, index, scale, cssWidth, cssHeight, revision, content, key, pictures, number, slot.page, focus, first, hold]);
+  }, [near, pdfjs, pdf, index, scale, density, cssWidth, cssHeight, revision, content, key, pictures, number, slot.page, focus, first, hold]);
 
   // 見えている画と同じ描き方で、別のバイト列のこのページを描く（PageGeometry.drawAlike）
   const drawAlike = useCallback((bytes: Uint8Array) => {
@@ -501,7 +506,7 @@ const PageSlot = memo(function PageSlot({ pdfjs, pdf, data, openSide, slot, scal
         if (stopped) return null;
         const page = await pdf.getPage(index + 1);
         if (stopped) return null;
-        const viewport = page.getViewport({ scale: scale * ratioOf(cssWidth, cssHeight) });
+        const viewport = page.getViewport({ scale: scale * ratioOf(density, cssWidth, cssHeight) });
         const canvas = document.createElement("canvas");
         canvas.width = Math.round(viewport.width);
         canvas.height = Math.round(viewport.height);
@@ -526,7 +531,7 @@ const PageSlot = memo(function PageSlot({ pdfjs, pdf, data, openSide, slot, scal
         stop();
       },
     };
-  }, [openSide, index, key, scale, cssWidth, cssHeight]);
+  }, [openSide, index, key, scale, density, cssWidth, cssHeight]);
 
   // 足されたばかりのページ（provisional）は、画を待っている
   const state = index === null ? (slot.provisional ? "pending" : "missing") : status;
