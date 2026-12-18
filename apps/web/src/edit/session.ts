@@ -1,7 +1,7 @@
 // 編集の状態：どの行のどこにキャレット（選択）があるか、取り消しの履歴、利用者への知らせ。
 // 文字の書き換えそのもの（どの命令をどう書き直すか・段落をどう組み直すか）は core の DocumentEditor が行う。
 // ここは操作を編集に結ぶだけ。
-import { DocumentEditor, EditError, checkSignatures, docMdpLevel, isSigned, PLAIN_MARGIN, PageEditor, PdfError, textSpacePath, type EditResult, type EditableLine, type LineLock, type PageText, type PdfDocument, type Position, type ReflowProblem, offsetOf, positionAt, type SimilarFit, type SimilarFontFile, type SimilarSamples, type SimilarSignature, type Vector, bestFit } from "@pdf-editor/core";
+import { DocumentEditor, EditError, FillError, captionOf, checkSignatures, type FieldValue, type FillRefusal, type FormField, type FormReading, docMdpLevel, isSigned, PLAIN_MARGIN, PageEditor, PdfError, textSpacePath, type EditResult, type EditableLine, type LineLock, type PageText, type PdfDocument, type Position, type ReflowProblem, offsetOf, positionAt, type SimilarFit, type SimilarFontFile, type SimilarSamples, type SimilarSignature, type Vector, bestFit } from "@pdf-editor/core";
 import { exactColor } from "./color";
 import { changedPart, findIn, lineEndHyphens, lineKey, lineQuad, lineString, ordered, plainMap, plainText, samePosition } from "./lines";
 import { navDrag, navLine, navMove, navParagraph, navPress, navToEdge, wordEdge, type Nav } from "./navigate";
@@ -173,7 +173,10 @@ export interface Snapshot {
  * つないだ AI の提案の1か所：page（0 から）の字の find の occurrence 番目を replace に。at は今の文書で当たる所（行の境目）。
  * 前の提案を当てた後でないと見つからない・字の途中なら null
  */
-export interface Proposal {
+export type Proposal = TextProposal | FieldProposal;
+
+export interface TextProposal {
+  readonly kind: "text";
   readonly id: number;
   /** 同じ依頼の提案は同じ番号（まとめて反映・捨てる） */
   readonly request: number;
@@ -189,6 +192,41 @@ export interface Proposal {
   /** 今の文書で、変わる所の当たる所（行の境目）。字だけを足す直しは from と to が同じ */
   readonly at: { readonly from: Position; readonly to: Position } | null;
 }
+
+/**
+ * つないだ AI の提案の1か所：記入欄 field に value を入れる。at は今の文書の欄の最初の場所（ページ 0 から・矩形。ユーザー
+ * 空間）。欄がなくなった・入れられなくなったら null。shown・was は、一覧に見せる入れる値と今の値（文字列にしたもの）
+ */
+export interface FieldProposal {
+  readonly kind: "field";
+  readonly id: number;
+  readonly request: number;
+  readonly by: string;
+  readonly field: string;
+  readonly value: FieldValue;
+  readonly label: string | null;
+  readonly shown: string;
+  readonly was: string;
+  readonly at: { readonly page: number; readonly rect: readonly [number, number, number, number] } | null;
+}
+
+/** AI の直しの1か所：ページの字の置き換えか、記入欄に値を入れること（tab-bridge.tsx の tab_edit・tab_fill） */
+export type AiChange = { readonly page: number; readonly find: string; readonly replace: string; readonly occurrence?: number } | { readonly field: string; readonly value: FieldValue };
+
+/** 欄の値を、人と AI に見せる文字にする（チェック：✓・空。ラジオ・選択：表示名） */
+export function fieldText(f: FormField, value: FormField["value"] | FieldValue = f.value): string {
+  if (typeof value === "boolean") return value ? "✓" : "";
+  const label = (v: string) => f.options?.find((o) => o.value === v)?.label ?? v;
+  if (Array.isArray(value)) return value.map(label).join(", ");
+  return value === null ? "" : label(value as string);
+}
+
+/** 記入欄に入れた結果（EditSession.fill） */
+export type FillOutcome =
+  | { readonly status: "filled" | "same"; readonly field: FormField }
+  | { readonly status: "refused"; readonly reason: FillRefusal; readonly detail?: string }
+  /** 署名のある文書：人が確かめるのを待つ（確かめたら入れる）・前の復旧用コピーを消せなかった */
+  | { readonly status: "held" | "recovery" };
 
 /**
  * 1つの直しで、組み直しが何をしたか（core の EditResult から、AI が次の手を決めるのに要るものだけ）：段落に足した行の数・
@@ -707,7 +745,7 @@ export class EditSession {
   }
 
   /** AI の提案（反映を待つ直し）。文書には書かない。反映は aiReplace と同じ入口（worker の aiEdit） */
-  private proposals: Omit<Proposal, "at">[] = [];
+  private proposals: (Omit<TextProposal, "at"> | Pick<FieldProposal, "kind" | "id" | "request" | "by" | "field" | "value">)[] = [];
   private proposalId = 0;
   private proposalRequest = 0;
   /** 提案の当たる所を、この版で求めた（版が変わったら求め直す） */
@@ -719,10 +757,16 @@ export class EditSession {
    * つないだ AI の1回の依頼を、提案として帳面に載せる（docs/tab-bridge.md）。文書は変えない。続く直しは、前の直しを
    * 当てた後の字で探す（直接編集と同じ）：字だけで確かめ、見つからない・いくつもあるなら、どれも載せない
    */
-  propose(by: string, edits: readonly { page: number; find: string; replace: string; occurrence?: number }[]): { request: number; ids: number[] } | { refused: { index: number; code: string; count?: number } } {
+  propose(by: string, edits: readonly AiChange[]): { request: number; ids: number[] } | { refused: { index: number; code: string; count?: number } } {
     // ページごとの、前の直しを当てた後の文と、その行の終わりのハイフンの位置
     const texts = new Map<number, { text: string; soft: number[] }>();
     for (const [index, e] of edits.entries()) {
+      if ("field" in e) {
+        // 入れられるかを、文書を変えずに確かめる（入れたときと同じ判定）
+        const r = this.checkFill(e.field, e.value);
+        if (r) return { refused: { index, code: r } };
+        continue;
+      }
       const page = this.page(e.page);
       if (!page) return { refused: { index, code: "page" } };
       const { text, soft } = texts.get(e.page) ?? (() => {
@@ -741,8 +785,12 @@ export class EditSession {
     const request = ++this.proposalRequest;
     const ids = edits.map((e) => {
       const id = ++this.proposalId;
+      if ("field" in e) {
+        this.proposals.push({ kind: "field", id, request, by, field: e.field, value: e.value });
+        return id;
+      }
       const replace = inputText(e.replace);
-      this.proposals.push({ id, request, by, page: e.page, find: e.find, replace, ...changedPart(e.find, replace), ...(e.occurrence !== undefined && { occurrence: e.occurrence }) });
+      this.proposals.push({ kind: "text", id, request, by, page: e.page, find: e.find, replace, ...changedPart(e.find, replace), ...(e.occurrence !== undefined && { occurrence: e.occurrence }) });
       return id;
     });
     this.relocate(true);
@@ -766,9 +814,11 @@ export class EditSession {
   }
 
   /** 提案の直し（並んだ順）。反映は、これを aiEdit に渡す */
-  proposalEdits(ids: readonly number[]): { id: number; page: number; find: string; replace: string; occurrence?: number }[] {
+  proposalEdits(ids: readonly number[]): (AiChange & { id: number })[] {
     const wanted = new Set(ids);
-    return this.proposals.filter((p) => wanted.has(p.id)).map(({ id, page, find, replace, occurrence }) => ({ id, page, find, replace, ...(occurrence !== undefined && { occurrence }) }));
+    return this.proposals.filter((p) => wanted.has(p.id)).map((p) =>
+      p.kind === "field" ? { id: p.id, field: p.field, value: p.value } : { id: p.id, page: p.page, find: p.find, replace: p.replace, ...(p.occurrence !== undefined && { occurrence: p.occurrence }) },
+    );
   }
 
   /** 依頼 request の提案のうち、まだ帳面にあるもの */
@@ -780,7 +830,14 @@ export class EditSession {
   private relocate(changed = false): void {
     if (!changed && (this.proposals.length === 0 || this.locatedAt === this.editor.revision)) return;
     this.locatedAt = this.editor.revision;
-    const proposals = this.proposals.map((p) => {
+    const fields = this.proposals.some((p) => p.kind === "field") ? new Map(this.form().fields.map((f) => [f.name, f])) : null;
+    const proposals = this.proposals.map((p): Proposal => {
+      if (p.kind === "field") {
+        const f = fields!.get(p.field);
+        const w = f?.widgets.find((x) => x.page !== null);
+        const at = f && !f.refusal && w ? { page: w.page!, rect: w.rect } : null;
+        return { ...p, label: f?.label ?? null, shown: f ? fieldText(f, p.value) : String(p.value), was: f ? fieldText(f) : "", at };
+      }
       const at = this.locate(p.page, p.find, p.occurrence, p);
       return { ...p, at: "from" in at ? { from: at.from, to: at.to } : null };
     });
@@ -834,6 +891,77 @@ export class EditSession {
     const steps = this.done.length;
     this.undo();
     return this.done.length < steps;
+  }
+
+  /** 文書の記入欄（core の readForm。保存していない記入も入れて読む）。同じ版では読み直さない */
+  form(): FormReading {
+    if (this.formRead?.revision !== this.editor.revision) this.formRead = { revision: this.editor.revision, form: this.editor.form() };
+    return this.formRead.form;
+  }
+  private formRead: { readonly revision: number; readonly form: FormReading } | null = null;
+
+  /**
+   * 記入欄の一覧（form の欄に、印刷された見出し caption を添える：/TU のない欄を見分けるため。core の captionOf）。page
+   * （0 から）を渡せば、そのページに場所のある欄だけ。見出しは、欄のあるページの字を読んで求める。字の書き出しを禁じた
+   * 文書は "copy"（欄の値も文書の字）
+   */
+  fields(page?: number): (FormField & { readonly caption: string | null })[] | "copy" {
+    if (!this.doc.mayCopy) return "copy";
+    const all = this.form().fields;
+    const list = page === undefined ? all : all.filter((f) => f.widgets.some((w) => w.page === page));
+    const rects = new Map<number, (readonly [number, number, number, number])[]>();
+    for (const f of all) for (const w of f.widgets) if (w.page !== null) rects.set(w.page, [...(rects.get(w.page) ?? []), w.rect]);
+    return list.map((f) => {
+      const w = f.widgets.find((x) => x.page !== null && (page === undefined || x.page === page));
+      const editor = w ? this.page(w.page!) : null;
+      return { ...f, caption: w && editor ? captionOf(editor.layout.lines, w.rect, rects.get(w.page!)) : null };
+    });
+  }
+
+  /** 記入欄に value を入れられるか（文書は変えない）。入れられれば null、だめなら理由 */
+  private checkFill(name: string, value: FieldValue): FillRefusal | null {
+    try {
+      this.editor.fill(name, value, () => false);
+      return null;
+    } catch (e) {
+      if (e instanceof FillError) return e.reason;
+      throw e;
+    }
+  }
+
+  /**
+   * 記入欄 name に value を入れる：人が欄に入れたのと、AI の直しの同じ入口（取り消しの1つの単位・1つの版）。断る判定は
+   * core（FillError の理由）。署名のある文書は、字の編集と同じく、人が確かめてから入れる
+   */
+  fill(name: string, value: FieldValue): FillOutcome {
+    const s = this.snapshot.signature;
+    if (s && !s.accepted) {
+      if (s.locked) this.set({ notice: this.say(SIGNATURE_LOCKED) });
+      else {
+        this.held = () => void this.fill(name, value);
+        this.set({ signature: { ...s, asking: true }, notice: null });
+      }
+      return { status: "held" };
+    }
+    let mutated = true;
+    let r: { readonly changed: boolean; readonly field: FormField };
+    try {
+      // 入れられると分かってから、前の復旧用コピーを消す（断る記入で消さない）
+      r = this.editor.fill(name, value, () => (mutated = this.recoveryMutation()));
+    } catch (e) {
+      if (e instanceof FillError) return { status: "refused", reason: e.reason, ...(e.detail !== undefined && { detail: e.detail }) };
+      throw e;
+    }
+    if (!mutated) return { status: "recovery" };
+    if (!r.changed) return { status: "same", field: r.field };
+    this.run = null;
+    this.pending = null;
+    this.caution = null;
+    this.effect = null;
+    this.done.push({ before: this.snapshot.selection, after: null, ghost: null, pending: null });
+    this.undone.length = 0;
+    this.set({ selection: null, ghost: null, notice: null, dirty: true });
+    return { status: "filled", field: r.field };
   }
 
   /** 文字列を入れる（選択があれば置き換える）。改行は、段落の切れ目 */

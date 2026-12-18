@@ -259,6 +259,11 @@ export class DocWorker {
     return this.ask(id => ({ type: "aiUndo", id, revision }));
   }
 
+  /** 記入欄の一覧（EditSession.fields）。先に送った編集を行ってから読む */
+  fields(page?: number): Promise<ReturnType<import("./session").EditSession["fields"]>> {
+    return this.ask(id => ({ type: "fields", id, ...(page !== undefined && { page }) }));
+  }
+
   /** ページの文（EditSession.pageText）。先に送った編集を行ってから読む */
   pageText(index: number): Promise<string | "copy" | "page"> {
     return this.ask(id => ({ type: "pageText", id, index }));

@@ -459,6 +459,18 @@ async function aiEdit(id: number, edits: readonly AiEdit[], proposals?: readonly
       // 反映した提案は、帳面から外す（止まった所から後は残す）
       if (proposals && index > 0) s.dropProposals([proposals[index - 1]!], "applied");
       const before = s.getSnapshot();
+      if ("field" in e) {
+        // 記入欄：人が欄に入れたのと同じ入口（断る判定は core）。注意の要る記入はない
+        const f = s.fill(e.field, e.value);
+        if (f.status === "same") continue;
+        if (f.status !== "filled") {
+          refused = { index, code: f.status === "refused" ? f.reason : f.status, ...(f.status === "refused" && f.detail !== undefined && { reason: f.detail }) };
+          break;
+        }
+        if (applied > 0) s.aiJoin();
+        applied++;
+        continue;
+      }
       const r = s.aiReplace(e.page, e.find, e.replace, e.occurrence);
       if (r.status === "same") continue;
       if (r.status !== "sent") {
@@ -684,6 +696,17 @@ scope.onmessage = (event: MessageEvent<ToWorker>) => {
     }
     case "aiUndo": {
       whenSettled(() => (session ? reply(m.id, session.aiUndo(m.revision)) : fail(m.id, new Error("編集の準備ができていません。"))));
+      return;
+    }
+    case "fields": {
+      whenSettled(() => {
+        if (!session) return fail(m.id, new Error("編集の準備ができていません。"));
+        try {
+          reply(m.id, session.fields(m.page));
+        } catch (e) {
+          fail(m.id, e);
+        }
+      });
       return;
     }
     case "pageText": {

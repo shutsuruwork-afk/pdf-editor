@@ -81,6 +81,8 @@ export type ToWorker =
   | { readonly type: "originalHash"; readonly id: number }
   /** ページの文（EditSession.pageText）。先に送った操作を行ってから読む */
   | { readonly type: "pageText"; readonly id: number; readonly index: number }
+  /** 記入欄の一覧（EditSession.fields）。先に送った操作を行ってから読む */
+  | { readonly type: "fields"; readonly id: number; readonly page?: number }
   /** つないだ AI の直接編集の1回の依頼（順に直し、1回で取り消せる。答えは AiEdited） */
   | { readonly type: "aiEdit"; readonly id: number; readonly edits: readonly AiEdit[]; readonly by?: string }
   /** AI の1回の依頼を提案として帳面に載せる（文書は変えない。答えは { request, ids } か { refused }） */
@@ -154,12 +156,7 @@ export interface LocalFontInfo {
 export type RecoveryState = "waiting" | "ready" | "unavailable";
 
 /** AI の直しの1か所：ページ（0 から）の文の find の occurrence 番目（1 から。なければ、ちょうど1つのとき）を replace に */
-export interface AiEdit {
-  readonly page: number;
-  readonly find: string;
-  readonly replace: string;
-  readonly occurrence?: number;
-}
+export type AiEdit = import("./session").AiChange;
 
 /**
  * AI の依頼の結果。applied 個を直した（1回で取り消せる）。refused は、直せずに止まった所（index 番目の直し）と理由：

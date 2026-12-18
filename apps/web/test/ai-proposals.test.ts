@@ -24,7 +24,7 @@ it("lists a request without touching the document, and places each edit on the c
   expect(snap.dirty).toBeFalsy();
   expect(snap.canUndo).toBeFalsy();
   // 2つめは1つめを当てた後の字に当たる：今の字では場所がない
-  expect(snap.proposals!.map((p) => [p.find, p.by, !!p.at])).toEqual([["brown", "Agent", true], ["red fox", "Agent", false]]);
+  expect(snap.proposals!.map((p) => [p.kind === "text" ? p.find : p.field, p.by, !!p.at])).toEqual([["brown", "Agent", true], ["red fox", "Agent", false]]);
   expect(s.proposalStates([1, 2])).toEqual(["pending", "pending"]);
 });
 
