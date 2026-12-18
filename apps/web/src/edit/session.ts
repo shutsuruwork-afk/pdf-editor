@@ -249,6 +249,8 @@ export interface EditEffect {
   readonly suppliedGlyphs?: string;
   readonly decorationsMoved?: number;
   readonly decorationsLeft?: number;
+  /** 記入欄：入れた値のうち、欄に収まらず紙面に描かれない字（値には入っている。下にはみ出た行・幅からはみ出た字） */
+  readonly hiddenText?: string;
 }
 
 function effectOf(r: EditResult): EditEffect | null {
@@ -1000,7 +1002,7 @@ export class EditSession {
       return { status: "held" };
     }
     let mutated = true;
-    let r: { readonly changed: boolean; readonly field: FormField; readonly fallback?: ReadonlyMap<string, string> };
+    let r: ReturnType<DocumentEditor["fill"]>;
     try {
       // 入れられると分かってから、前の復旧用コピーを消す（断る記入で消さない）。欄の書体にない字は、似た書体で補う
       // 切り替え（similar）が入っていれば、同梱のゴシック体の字形で書く
@@ -1024,7 +1026,9 @@ export class EditSession {
     this.pending = null;
     this.caution = null;
     // 欄の書体にない字を、ほかの書体で書いた（AI の答えの effects に）
-    this.effect = r.fallback?.size ? { suppliedGlyphs: [...r.fallback.keys()].join("") } : null;
+    // 欄に収まらず描かれない字も（AI は紙面に出たと思い込まない）
+    const effect: EditEffect = { ...(r.fallback?.size && { suppliedGlyphs: [...r.fallback.keys()].join("") }), ...(r.hidden && { hiddenText: r.hidden }) };
+    this.effect = Object.keys(effect).length > 0 ? effect : null;
     this.done.push({ before: this.snapshot.selection, after: null, ghost: null, pending: null });
     this.undone.length = 0;
     // 補った字は、文書ごとに初めてのときだけ小さく知らせる（字の編集の似た書体と同じ）

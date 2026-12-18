@@ -48,6 +48,18 @@ it("fills a field as one undo step, and the page text shows it", () => {
   expect(s.pageText(0)).toContain("Hanako");
 });
 
+it("tells the AI which part of a value the field cannot show (the value keeps it)", () => {
+  const s = open();
+  expect(s.fill("name", "Hanako")).toMatchObject({ status: "filled" });
+  expect(s.aiEffect()).toBeNull();
+  // 自動の大きさでも 4pt より小さくしない：それでも幅に入らない字は描かれない
+  const long = "Hanako Yamada ".repeat(12).trim();
+  expect(s.fill("name", long)).toMatchObject({ status: "filled", field: { value: long } });
+  const hidden = s.aiEffect()?.hiddenText;
+  expect(hidden && long.endsWith(hidden) && hidden.length > 10 && hidden.length < long.length).toBe(true);
+  expect(s.pageText(0)).not.toContain(long);
+});
+
 it("has no unsaved changes once undone back to the opened content, and again after a save", () => {
   const s = open();
   s.fill("name", "Hanako");
