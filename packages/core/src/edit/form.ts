@@ -871,24 +871,28 @@ export function captionOf(lines: readonly Pick<TextLine, "text" | "direction" | 
   let side: { text: string; d: number } | null = null;
   let above: { text: string; d: number } | null = null;
   for (const l of lines) {
-    if (Math.abs(l.direction[0] - 1) > 1e-3 || Math.abs(l.direction[1]) > 1e-3 || !/\p{L}/u.test(l.text)) continue;
+    if (Math.abs(l.direction[0] - 1) > 1e-3 || Math.abs(l.direction[1]) > 1e-3) continue;
     // 横書き（右へ進む）では、行送りの向きは下：position は -y
     const y = -l.position;
-    if (inside((l.start + l.end) / 2, y)) continue;
     const row = y >= y0 - l.size * 0.3 && y <= y1 + l.size * 0.3;
     let d = Infinity;
     // 左：同じ高さ（欄の上下の中）で、欄の左の端より前に終わる。チェック・ラジオは右（欄の右の端より後に始まる）も
     if (row && l.end <= x0 + 1) d = x0 - l.end;
     else if (row && toggle && l.start >= x1 - 1) d = l.start - x1;
-    if (d <= 200) {
-      if (!side || d < side.d) side = { text: l.text.trim(), d };
-      continue;
-    }
-    // 上：欄の上の端より上で、幅が重なる（字の大きさの3つ分まで）
-    if (y >= y1 && y - y1 <= l.size * 3 + 4 && l.start < x1 && l.end > x0) {
+    // 位置が合い、今の候補より近い行だけ、字があるか・欄の中ではないかを調べる。
+    // 左右の候補をとりうる行は、上の候補には使わない（元の順番と同点の扱いを保つ）。
+    const beside = d <= 200;
+    if (beside) {
+      if (side && d >= side.d) continue;
+    } else {
+      // 上：欄の上の端より上で、幅が重なる（字の大きさの3つ分まで）
+      if (!(y >= y1 && y - y1 <= l.size * 3 + 4 && l.start < x1 && l.end > x0)) continue;
       d = y - y1;
-      if (!above || d < above.d) above = { text: l.text.trim(), d };
+      if (above && d >= above.d) continue;
     }
+    if (!/\p{L}/u.test(l.text) || inside((l.start + l.end) / 2, y)) continue;
+    if (beside) side = { text: l.text.trim(), d };
+    else above = { text: l.text.trim(), d };
   }
   const best = side && (!above || side.d <= Math.max(above.d, 4) * 2.5) ? side : above;
   return best ? (best.text.length > 120 ? best.text.slice(0, 120) + "…" : best.text) : null;
