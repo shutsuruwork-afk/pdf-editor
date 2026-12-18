@@ -378,6 +378,23 @@ export class GlyphSources {
     if (!this.similarIndex.some((s) => s.id === font.id)) this.similarIndex.push(similarSignature(font));
   }
 
+  /**
+   * 書体 ids（同梱の書体の id。先のものから）で書いた字 ch の字形を、形を合わせずにそのまま（記入欄の外観：手本にする字が
+   * 欄の書体にないことが多い）。書体・部分がまだ加えられていなければ、その名前（id か "<id>#<部分の番号>"）。どれにも
+   * なければ null
+   */
+  plainGlyph(ids: readonly string[], ch: string): { readonly outline: GlyphOutline; readonly typeface: string } | { readonly wanted: string } | null {
+    for (const id of ids) {
+      const font = this.similarFonts.get(id);
+      if (!font) return { wanted: id };
+      const part = font.wantedPart(ch);
+      if (part !== null) return { wanted: `${id}#${part}` };
+      const outline = font.glyph(ch);
+      if (outline) return { outline, typeface: font.name };
+    }
+    return null;
+  }
+
   /** フォント fontRef の字 ch に似た書体の候補（絞ったもの）のうち、まだ加えられていないものの id。手本の字が足りなければ空 */
   similarWanted(fontRef: PdfRef, ch: string): string[] {
     const samples = this.remembered(fontRef, similarScript(ch)).samples;

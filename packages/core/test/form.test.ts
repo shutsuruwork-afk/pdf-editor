@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { DocumentEditor, FillError, PdfDict, PdfDocument, PdfName, PdfStream, TextExtractor, captionOf, readForm } from "../src";
 import { PdfBuilder } from "./helpers/build";
+import { empty, font, simple } from "./helpers/truetype";
 
 // 記入欄（§12.7）：欄を読み、値を入れ、外観を作る。取り消しは字の編集と同じ履歴。
 function formPdf(opts: { xfa?: "static" | "dynamic"; notesFont?: string } = {}): Uint8Array {
@@ -156,6 +157,39 @@ describe("form fields", () => {
     const content = new TextDecoder().decode(doc.decodeStream(n));
     expect(content).toMatch(/\/Helv 10 Tf/);
     expect(content).toContain("0 0 1 rg");
+  });
+
+  it("writes the characters the field's font lacks with the given typeface, once it is handed over", () => {
+    const { doc, editor } = open();
+    // 「山」「田」の字形だけの書体（同梱の書体の代わり）
+    const square = (x: number) => simple([[[x, 0, true], [x, 700, true], [x + 300, 700, true], [x + 300, 0, true]]]);
+    const jp = font({ glyphs: [empty, square(100), square(400)], advances: [500, 1000, 1000], cmap: [[3, 1, { 0x5c71: 1, 0x7530: 2 }]] });
+    const wanted = (() => {
+      try {
+        editor.fill("name", "山田 Yamada", undefined, ["jp"]);
+      } catch (e) {
+        if (e instanceof FillError) return [e.reason, e.wanted];
+      }
+      return null;
+    })();
+    // 書体がまだなければ、文書を変えずに、その名前を頼む
+    expect(wanted).toEqual(["font", ["jp"]]);
+    expect(editor.canUndo).toBe(false);
+    expect(editor.addSimilarFont("jp", "Squares", jp)).toBe(true);
+    const r = editor.fill("name", "山田 Yamada", undefined, ["jp"]);
+    expect(r).toMatchObject({ changed: true, field: { value: "山田 Yamada" } });
+    expect([...r.fallback!]).toEqual([["山", "Squares"], ["田", "Squares"]]);
+    const again = reopened(doc);
+    expect(pageText(again)).toContain("山田 Yamada");
+    // 補った字は外観の中の Type 3 の書体で、欄の書体と替えて書く
+    const n = again.resolve((again.resolve(annot(again, 0).get("AP")) as PdfDict).get("N")) as PdfStream;
+    const content = new TextDecoder().decode(again.decodeStream(n));
+    expect(content).toMatch(/\/Fb [\d.]+ Tf\s+<0102> Tj\s+\/Helv [\d.]+ Tf\s+< ?20/i);
+    const fb = again.resolve((again.resolve((again.resolve(n.dict.get("Resources")) as PdfDict).get("Font")) as PdfDict).get("Fb")) as PdfDict;
+    expect((fb.get("Subtype") as PdfName).name).toBe("Type3");
+    expect(fb.get("Widths")).toEqual([1000, 1000]);
+    // 書体を渡していても、その書体にない字は断る
+    expect(refusal(() => editor.fill("name", "山川", undefined, ["jp"]))).toBe("font");
   });
 
   it("fills one field shown in two places", () => {

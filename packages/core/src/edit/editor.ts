@@ -37,7 +37,7 @@ import { pageGraphics } from "./picture";
 import { carrierShift, moveGraphics, readGraphics, redrawPath, stretchPath, type PageGraphics } from "./graphics";
 import { attachedDecor, flowMatches, grownRoom, jointHome, jointOf, lacksRoom, offsetOf, pageText, planParagraphEdit, positionAt, stuckDecor, textBetween, waitingExtent, widestPlan, type FlowEntry, type WaitingParagraph, type ComposedLine, type Composition, type DecorMemory, type FlowMemory, type MovedBlock, type ParagraphPlan, type PlannedDecor, type Position, type ReflowProblem } from "./paragraph";
 import { EditError, patchContent, type PlacedGlyph } from "./patch";
-import { fillChanges, readForm, type FieldValue, type FormField, type FormReading } from "./form";
+import { fillChanges, readForm, type FieldValue, type FormFallback, type FormField, type FormReading } from "./form";
 import { linePoint, locateLine, nearestStop, neighbourLine, paragraphIndex } from "./view";
 
 /** 字に付いた注釈の外観を、元の描き方のまま作り直せない：編集を断る（EditResult.refused の "decor"） */
@@ -717,15 +717,16 @@ export class DocumentEditor {
    * changed は false。入れられなければ FillError（文書は変えない。作りかけた外観も消す）。proceed：入れられると
    * 分かってから、文書を変える直前に呼ぶ。false なら変えない（確かめるだけ。changed は false）
    */
-  fill(name: string, value: FieldValue, proceed?: () => boolean): { readonly changed: boolean; readonly field: FormField } {
-    let made: { changes: Change[]; field: FormField };
+  fill(name: string, value: FieldValue, proceed?: () => boolean, fallback: readonly string[] = []): { readonly changed: boolean; readonly field: FormField; readonly fallback?: FormFallback } {
+    let made: { changes: Change[]; field: FormField; fallback?: FormFallback };
     const count = this.doc.changeCount;
     // 作りかけた外観を消す（何も作っていなければ、記録に触らない：記録が印のときのままか、を変えない）
     const undoMade = () => {
       if (this.doc.changeCount !== count) this.restoreMark(this.mark);
     };
     try {
-      made = fillChanges(this.doc, name, value);
+      // 欄の書体で書けない字は、同梱の書体 fallback（先のものから。addSimilarFont で渡したもの）の字形で書く
+      made = fillChanges(this.doc, name, value, fallback.length ? (ch) => this.sources.plainGlyph(fallback, ch) : undefined);
     } catch (e) {
       undoMade();
       throw e;
@@ -738,7 +739,7 @@ export class DocumentEditor {
     this.pageCodes.clear();
     this.apply(made.changes);
     this.commit(made.changes);
-    return { changed: true, field: made.field };
+    return { changed: true, field: made.field, ...(made.fallback && { fallback: made.fallback }) };
   }
 
   /** apply した置き換えを戻す（確かめて合わなかったとき） */

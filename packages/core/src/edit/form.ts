@@ -7,6 +7,10 @@ import { loadFont, type PdfFont } from "../font/font";
 import { PdfDict, PdfName, PdfRef, PdfStream, PdfString, textStringOf, type PdfObject } from "../objects";
 import { textString } from "../privacy/report";
 import { FontEncoder } from "./encode";
+import { writeByteUnicode } from "./composite-codes";
+import { writeType3Glyph } from "../font/type3";
+import type { GlyphOutline } from "../font/outline";
+import { deflate } from "../filters";
 import type { Change } from "./editor";
 import type { TextLine } from "../text/layout";
 
@@ -45,10 +49,24 @@ export type FillRefusal =
   | "appearance"; // 欄の外観を作れない（書体・押す欄の状態の外観がない）
 
 export class FillError extends Error {
-  constructor(readonly reason: FillRefusal, readonly detail?: string) {
+  constructor(
+    readonly reason: FillRefusal,
+    readonly detail?: string,
+    /** 書けない字（"font"）を補う書体の、まだ渡されていないもの（FormGlyphs の wanted。渡せば書ける） */
+    readonly wanted?: readonly string[],
+  ) {
     super(`cannot fill the field: ${reason}${detail ? ` (${detail})` : ""}`);
   }
 }
+
+/**
+ * 欄の書体で書けない字を補う字形（編集器の同梱の書体：DocumentEditor.fill）。字形と書体の名前、補う書体がまだ渡されて
+ * いなければ、その書体（の部分）の名前（wanted）、補えなければ null
+ */
+export type FormGlyphs = (ch: string) => { readonly outline: GlyphOutline; readonly typeface: string } | { readonly wanted: string } | null;
+
+/** 補った字と、その書体（知らせる） */
+export type FormFallback = ReadonlyMap<string, string>;
 
 export interface FormField {
   /** 完全な名前（§12.7.4.2：親の部分名を "." でつないだもの）。入れるときはこの名前で指す */
@@ -434,33 +452,106 @@ function frame(doc: PdfDocument, widget: PdfDict, box: Box): ContentOp[] {
 }
 
 interface Encoded {
-  readonly bytes: Uint8Array;
+  /** 書体ごとのひと続き（fallback は補う書体） */
+  readonly runs: readonly { readonly fallback: boolean; readonly bytes: Uint8Array }[];
   /** 字の大きさ 1 あたりの幅 */
   readonly width: number;
 }
 
-/** 文字列を、欄の書体のコードにする。書けない字があれば、その字を返す */
-function encodeWith(font: PdfFont, encoder: FontEncoder, text: string): { ok: Encoded } | { missing: string[] } {
-  const parts: Uint8Array[] = [];
+/** 補う書体（欄の外観の中だけで使う Type 3。字ごとに1バイトのコード） */
+interface Fallback {
+  readonly name: string;
+  readonly ref: PdfRef;
+  readonly codes: ReadonlyMap<string, { readonly code: number; readonly width: number }>;
+}
+
+/** 文字列を、欄の書体（書けない字は補う書体）のコードにする。どちらでも書けない字があれば、その字を返す */
+function encodeWith(font: PdfFont, encoder: FontEncoder, fallback: Fallback | null, text: string): { ok: Encoded } | { missing: string[] } {
+  const runs: { fallback: boolean; bytes: number[] }[] = [];
   let width = 0;
   const missing = new Set<string>();
   for (const ch of text) {
     const g = encoder.encode(ch);
-    if (!g) {
+    const f = g ? null : fallback?.codes.get(ch);
+    if (!g && !f) {
       missing.add(ch);
       continue;
     }
-    parts.push(g.bytes);
-    width += g.glyph.width * (font.fontMatrix[0] ?? 0.001);
+    const other = !g;
+    if (runs.at(-1)?.fallback !== other) runs.push({ fallback: other, bytes: [] });
+    if (g) {
+      runs.at(-1)!.bytes.push(...g.bytes);
+      width += g.glyph.width * (font.fontMatrix[0] ?? 0.001);
+    } else {
+      runs.at(-1)!.bytes.push(f!.code);
+      width += f!.width;
+    }
   }
   if (missing.size) return { missing: [...missing] };
-  const bytes = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
-  let at = 0;
-  for (const p of parts) {
-    bytes.set(p, at);
-    at += p.length;
+  return { ok: { runs: runs.map((r) => ({ fallback: r.fallback, bytes: Uint8Array.from(r.bytes) })), width } };
+}
+
+/**
+ * 欄の書体で書けない字 chars を、補う字形で書く Type 3 の書体を作る（§9.6.4。字は資源も色も持たない：writeType3Glyph）。
+ * 字は 1 から（32 を除く）の1バイトのコード。読む字は ToUnicode で。補えない字・まだ渡されていない書体があれば FillError
+ */
+function fallbackFont(doc: PdfDocument, chars: readonly string[], glyphs: FormGlyphs | undefined, taken: string, used: Map<string, string>): Fallback {
+  const found: { ch: string; outline: GlyphOutline; typeface: string }[] = [];
+  const wanted = new Set<string>();
+  const missing: string[] = [];
+  for (const ch of chars) {
+    const g = /\p{Cc}/u.test(ch) ? null : (glyphs?.(ch) ?? null);
+    if (g && "wanted" in g) wanted.add(g.wanted);
+    else if (g) found.push({ ch, ...g });
+    else missing.push(ch);
   }
-  return { ok: { bytes, width } };
+  if (wanted.size) throw new FillError("font", chars.join(""), [...wanted]);
+  const codes = Array.from({ length: 255 }, (_, i) => i + 1).filter((c) => c !== 32);
+  if (missing.length || found.length > codes.length) throw new FillError("font", (missing.length ? missing : chars).join(""));
+  const procs = new Map<string, PdfObject>();
+  const differences: PdfObject[] = [];
+  let next = -1;
+  const widths: number[] = [];
+  const unicode = new Map<number, string>();
+  const map = new Map<string, { code: number; width: number }>();
+  const bounds = [Infinity, Infinity, -Infinity, -Infinity];
+  for (const [i, f] of found.entries()) {
+    const code = codes[i]!;
+    let written: ReturnType<typeof writeType3Glyph>;
+    try {
+      written = writeType3Glyph(f.outline, { em: 1000, up: 1 });
+    } catch {
+      throw new FillError("font", f.ch);
+    }
+    const name = `g${code}`;
+    procs.set(name, doc.createObject(new PdfStream(new PdfDict(new Map([["Filter", new PdfName("FlateDecode")]])), deflate(written.data), 0)));
+    // コードは 1 から続けて振る（32 だけ飛ばす）：飛ばした所は幅 0、Differences はつなげて書く
+    while (codes[0]! + widths.length < code) widths.push(0);
+    if (code !== next) differences.push(code);
+    differences.push(new PdfName(name));
+    next = code + 1;
+    widths.push(written.width);
+    unicode.set(code, f.ch);
+    map.set(f.ch, { code, width: written.width / 1000 });
+    used.set(f.ch, f.typeface);
+    for (let k = 0; k < 4; k++) bounds[k] = (k < 2 ? Math.min : Math.max)(bounds[k]!, written.box[k]!);
+  }
+  const ref = doc.createObject(new PdfDict(new Map<string, PdfObject>([
+    ["Type", new PdfName("Font")],
+    ["Subtype", new PdfName("Type3")],
+    ["FontBBox", bounds.every(Number.isFinite) ? bounds.map(round) : [0, 0, 0, 0]],
+    ["FontMatrix", [0.001, 0, 0, 0.001, 0, 0]],
+    ["CharProcs", new PdfDict(procs)],
+    ["Encoding", new PdfDict(new Map<string, PdfObject>([["Type", new PdfName("Encoding")], ["Differences", differences]]))],
+    ["FirstChar", codes[0]!],
+    ["LastChar", codes[0]! + widths.length - 1],
+    ["Widths", widths],
+    ["Resources", new PdfDict(new Map())],
+    ["ToUnicode", writeByteUnicode(doc, null, unicode)],
+  ])));
+  let name = "Fb";
+  for (let i = 1; name === taken; i++) name = `Fb${i}`;
+  return { name, ref, codes: map };
 }
 
 /** 行に分ける：改行で分け、欄の幅を超えたら語の切れ目（なければ字）で折る */
@@ -493,21 +584,24 @@ interface TextLook {
 }
 
 /** 文字の欄・選択の欄の外観（§12.7.4.3）。作れなければ FillError */
-function textAppearance(doc: PdfDocument, t: Terminal, form: PdfDict, widget: PdfDict, look: TextLook): PdfRef {
+function textAppearance(doc: PdfDocument, t: Terminal, form: PdfDict, widget: PdfDict, look: TextLook, glyphs: FormGlyphs | undefined, used: Map<string, string>): PdfRef {
   const rect = rectOf(doc, widget);
   const a = appearanceOf(doc, t, form, widget);
   if (!rect || !a) throw new FillError("appearance", "font");
   const box = boxOf(doc, widget, rect);
   const encoder = new FontEncoder(a.font);
+  // 欄の書体で書けない字は、補う書体で書く（補えなければ断る）
+  const lacking = [...new Set(look.lines.flatMap((l) => [...l]))].filter((ch) => !encoder.encode(ch));
+  const fallback = lacking.length ? fallbackFont(doc, lacking, glyphs, a.fontName, used) : null;
   const encoded = new Map<string, Encoded>();
   const missing = new Set<string>();
   const encode = (s: string): Encoded => {
     const known = encoded.get(s);
     if (known) return known;
-    const r = encodeWith(a.font, encoder, s);
+    const r = encodeWith(a.font, encoder, fallback, s);
     if ("missing" in r) {
       for (const m of r.missing) missing.add(m);
-      return { bytes: new Uint8Array(), width: 0 };
+      return { runs: [], width: 0 };
     }
     encoded.set(s, r.ok);
     return r.ok;
@@ -556,6 +650,17 @@ function textAppearance(doc: PdfDocument, t: Terminal, form: PdfDict, widget: Pd
     }
   }
   ops.push(op("BT"), ...a.color, op("Tf", new PdfName(a.fontName), size));
+  // ひと続きごとに書体を替えて書く（Td の後の字は、前の字の送りに続く）
+  let current = false;
+  const show = (e: Encoded) => {
+    for (const r of e.runs) {
+      if (r.fallback !== current) {
+        ops.push(op("Tf", new PdfName(r.fallback ? fallback!.name : a.fontName), size));
+        current = r.fallback;
+      }
+      ops.push(op("Tj", new PdfString(r.bytes, true)));
+    }
+  };
   const xFor = (width: number) => (q === 1 ? pad + (innerW - width) / 2 : q === 2 ? pad + innerW - width : pad);
   if (look.comb !== null && look.comb > 0) {
     const cell = box.width / look.comb;
@@ -564,7 +669,8 @@ function textAppearance(doc: PdfDocument, t: Terminal, form: PdfDict, widget: Pd
     for (const [i, ch] of [...(lines[0] ?? "")].entries()) {
       const e = encode(ch);
       const at = i * cell + (cell - e.width * size) / 2;
-      ops.push(op("Td", round(at - x), i === 0 ? round(y) : 0), op("Tj", new PdfString(e.bytes, true)));
+      ops.push(op("Td", round(at - x), i === 0 ? round(y) : 0));
+      show(e);
       x = at;
     }
   } else if (look.multiline || look.selected) {
@@ -574,20 +680,22 @@ function textAppearance(doc: PdfDocument, t: Terminal, form: PdfDict, widget: Pd
       const x = look.selected ? pad : xFor(e.width * size);
       const y = box.height - pad - a.font.ascent * size - i * step - (look.selected ? (step - size) / 2 : 0);
       if (y + a.font.descent * size < pad - INSET) break;
-      ops.push(op("Td", round(x - px), round(y - py)), op("Tj", new PdfString(e.bytes, true)));
+      ops.push(op("Td", round(x - px), round(y - py)));
+      show(e);
       [px, py] = [x, y];
     }
   } else {
     const e = encode(lines[0] ?? "");
     const y = (box.height - extent * size) / 2 - a.font.descent * size;
-    ops.push(op("Td", round(xFor(e.width * size)), round(y)), op("Tj", new PdfString(e.bytes, true)));
+    ops.push(op("Td", round(xFor(e.width * size)), round(y)));
+    show(e);
   }
   ops.push(op("ET"), op("Q"), op("EMC"));
   const map = new Map<string, PdfObject>([
     ["Type", new PdfName("XObject")],
     ["Subtype", new PdfName("Form")],
     ["BBox", [0, 0, round(box.width), round(box.height)]],
-    ["Resources", new PdfDict(new Map([["Font", new PdfDict(new Map([[a.fontName, a.fontRef]]))]]))],
+    ["Resources", new PdfDict(new Map([["Font", new PdfDict(new Map<string, PdfObject>([[a.fontName, a.fontRef], ...(fallback ? [[fallback.name, fallback.ref] as [string, PdfObject]] : [])]))]]))],
   ]);
   if (box.matrix) map.set("Matrix", [...box.matrix]);
   return doc.createObject(new PdfStream(new PdfDict(map), writeContent(ops), 0));
@@ -627,7 +735,8 @@ function sameValue(a: FormField["value"], b: FormField["value"]): boolean {
  * 欄 name に value を入れる置き換え（まだ文書には当てない。外観のストリームは作る：取り消しは編集の印で消える）。
  * 値が今と同じなら空。入れられなければ FillError（文書の変更の記録は呼ぶ側が印で戻す）
  */
-export function fillChanges(doc: PdfDocument, name: string, value: FieldValue): { changes: Change[]; field: FormField } {
+export function fillChanges(doc: PdfDocument, name: string, value: FieldValue, glyphs?: FormGlyphs): { changes: Change[]; field: FormField; fallback?: FormFallback } {
+  const used = new Map<string, string>();
   const { list, form } = terminals(doc);
   const xfa = xfaOf(doc, form, list.length);
   const t = list.find((x) => x.node.name === name);
@@ -650,7 +759,7 @@ export function fillChanges(doc: PdfDocument, name: string, value: FieldValue): 
       const comb = ff & COMB && !(ff & (MULTILINE | PASSWORD | FILE_SELECT)) && field.maxLength ? field.maxLength : null;
       const shown = ff & PASSWORD ? "*".repeat([...text].length) : text;
       for (const w of t.widgets) {
-        const ap = textAppearance(doc, t, form, w.dict, { lines: shown.split("\n"), multiline: !!field.multiline, comb });
+        const ap = textAppearance(doc, t, form, w.dict, { lines: shown.split("\n"), multiline: !!field.multiline, comb }, glyphs, used);
         edits.of(w.ref, w.dict).set("AP", new PdfDict(new Map([["N", ap]])));
       }
       fieldMap().set("V", textStringOf(text));
@@ -671,7 +780,7 @@ export function fillChanges(doc: PdfDocument, name: string, value: FieldValue): 
         const look: TextLook = combo
           ? { lines: [picked[0]?.label ?? exports[0] ?? ""], multiline: false, comb: null }
           : { lines: options.map((o) => o.label), selected: new Set(picked.map((p) => (p ? options.indexOf(p) : -1))), multiline: true, comb: null };
-        const ap = textAppearance(doc, t, form, w.dict, look);
+        const ap = textAppearance(doc, t, form, w.dict, look, glyphs, used);
         edits.of(w.ref, w.dict).set("AP", new PdfDict(new Map([["N", ap]])));
       }
       const map = fieldMap();
@@ -717,7 +826,7 @@ export function fillChanges(doc: PdfDocument, name: string, value: FieldValue): 
     if (raw instanceof PdfRef) edits.of(raw, form).delete("XFA");
     else throw new FillError("xfa");
   }
-  return { changes: edits.changes(), field: { ...field, value: next } };
+  return { changes: edits.changes(), field: { ...field, value: next }, ...(used.size > 0 && { fallback: used }) };
 }
 
 // ---- 欄の見出し ---------------------------------------------------------------

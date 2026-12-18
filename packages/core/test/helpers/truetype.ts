@@ -1,4 +1,4 @@
-// 小さな TrueType のフォントを組み立てる（テスト用）。表は head・hhea・maxp・hmtx・loca・glyf と、頼めば cmap（形式 0）・post（形式 2）。
+// 小さな TrueType のフォントを組み立てる（テスト用）。表は head・hhea・maxp・hmtx・loca・glyf と、頼めば cmap（形式 0。256 以上の字があれば形式 12）・post（形式 2）。
 const u16 = (v: number) => [(v >> 8) & 255, v & 255];
 const i16 = (v: number) => u16(v < 0 ? v + 0x10000 : v);
 const u32 = (v: number) => [(v >>> 24) & 255, (v >>> 16) & 255, (v >>> 8) & 255, v & 255];
@@ -53,6 +53,12 @@ export function font(o: { unitsPerEm?: number; revision?: number; glyphs: number
   };
   if (o.cmap) {
     const subs = o.cmap.map(([p, e, map]) => {
+      // 256 以上の字があれば形式 12（字ごとに1つの組）
+      const entries = Object.entries(map).map(([c, g]) => [Number(c), g] as const).sort((a, b) => a[0] - b[0]);
+      if (entries.some(([c]) => c > 255)) {
+        const groups = entries.flatMap(([c, g]) => [...u32(c), ...u32(c), ...u32(g)]);
+        return { p, e: e === 1 ? 10 : e, data: [...u16(12), ...u16(0), ...u32(16 + groups.length), ...u32(0), ...u32(entries.length), ...groups] };
+      }
       const t = new Array<number>(256).fill(0);
       for (const [c, g] of Object.entries(map)) t[Number(c)] = g;
       return { p, e, data: [...u16(0), ...u16(262), ...u16(0), ...t] };
