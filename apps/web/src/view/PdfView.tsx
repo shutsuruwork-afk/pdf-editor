@@ -77,6 +77,11 @@ export interface PdfViewProps {
    * あれば、描き直しを待たずに見せる
    */
   ahead?: Ahead | null;
+  /**
+   * 直しているページで、描き終えた版の画にまだ替えないあいだ true（その版を頼んだ後に打った字を映している・続けて
+   * 打っている）。替えずに待ち、新しい版が来たら捨てる
+   */
+  hold?: (revision: number) => boolean;
   /** ページ（0 から）の上に重ねるもの（キャレットや選択） */
   overlay?: (page: number, geometry: PageGeometry) => React.ReactNode;
   /** 直しているページ（0 から）。新しい版では、このページを先に描く */
@@ -119,7 +124,7 @@ class FirstDrawn {
 /** 直しているページを待つ長さの上限（ms）：描けないまま止まっても、ほかのページは描く */
 const FOCUS_WAIT = 1500;
 
-export function PdfView({ data, password, pages, source, revision = 0, content = revision, ahead = null, overlay, focus = null, onDocument }: PdfViewProps) {
+export function PdfView({ data, password, pages, source, revision = 0, content = revision, ahead = null, hold, overlay, focus = null, onDocument }: PdfViewProps) {
   const [state, setState] = useState<State>({ status: "loading" });
   const first = useRef(new FirstDrawn());
   // 直しているページは、描き方を決めるときに読む（変わっただけでは、描き直さない）
@@ -221,7 +226,7 @@ export function PdfView({ data, password, pages, source, revision = 0, content =
     const scale = Math.min(MAX_SCALE, width / widest);
     body = state.slots.map((slot, i) => (
       <PageSlot key={i} pdfjs={state.pdfjs} pdf={state.pdf} data={state.data} openSide={openSide} slot={slot} number={i + 1} scale={scale} revision={state.revision} content={state.content}
-        ahead={focus === i ? ahead : null} pictures={pictures} overlay={overlay} focus={focused} first={first.current} />
+        ahead={focus === i ? ahead : null} hold={hold} pictures={pictures} overlay={overlay} focus={focused} first={first.current} />
     ));
   }
   return (
@@ -307,6 +312,7 @@ interface PageSlotProps {
   content: number;
   /** 文書の今の版と中身（直しているページだけ。ほかは null） */
   ahead: Ahead | null;
+  hold: PdfViewProps["hold"];
   pictures: Pictures;
   overlay: PdfViewProps["overlay"];
   /** 直しているページ（0 から） */
@@ -319,7 +325,7 @@ interface PageSlotProps {
  * 200ページの本では、行を押すだけで全ページの枠を作り直していた（監査 #53）。上の層（PageOverlay）は、自分のページに
  * 関わる状態だけを自分で見る
  */
-const PageSlot = memo(function PageSlot({ pdfjs, pdf, data, openSide, slot, number, scale, revision, content, ahead, pictures, overlay, focus, first }: PageSlotProps) {
+const PageSlot = memo(function PageSlot({ pdfjs, pdf, data, openSide, slot, number, scale, revision, content, ahead, hold, pictures, overlay, focus, first }: PageSlotProps) {
   const holder = useRef<HTMLDivElement>(null);
   const [near, setNear] = useState(false);
   const [status, setStatus] = useState<"pending" | "rendered" | "error">("pending");
@@ -399,6 +405,12 @@ const PageSlot = memo(function PageSlot({ pdfjs, pdf, data, openSide, slot, numb
         await task.promise;
         if (stopped) return;
         performance.measure("page-render", { start: started, end: performance.now() });
+        // 直しているページは、映しているあいだに古くなった版の画に替えない（描き直しを頼んだ後に打った字の映しの下で、
+        // 紙が前の版に替わって見える）。新しい版が来れば、この画は捨てる（stopped）
+        while (focus.current === number - 1 && hold?.(revision)) {
+          await new Promise((r) => setTimeout(r, 16));
+          if (stopped) return;
+        }
         // 直しているページの前の画は覚えておく（取り消し・やり直しで、その中身に戻ったら見せる）
         const before = drawn.current;
         if (before && focus.current === number - 1) pictures.keep(number, before.key, before.content, before.canvas);
@@ -422,7 +434,7 @@ const PageSlot = memo(function PageSlot({ pdfjs, pdf, data, openSide, slot, numb
       cancel();
     };
     // data は pdf と一緒に替わる
-  }, [near, pdfjs, pdf, index, scale, cssWidth, cssHeight, revision, content, key, pictures, number, focus, first]);
+  }, [near, pdfjs, pdf, index, scale, cssWidth, cssHeight, revision, content, key, pictures, number, focus, first, hold]);
 
   // 見えている画と同じ描き方で、別のバイト列のこのページを描く（PageGeometry.drawAlike）
   const drawAlike = useCallback((bytes: Uint8Array) => {
