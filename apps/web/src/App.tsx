@@ -290,8 +290,16 @@ function whenIdle(run: () => void): () => void {
 
 const SIMILAR_KEY = "pdf-editor.similar";
 
-/** 即時の映しがあるときに、最後の編集から描き直しまで待つ時間（ms） */
+/**
+ * 即時の映しがあるときに、続けて打っているとみて描き直しを待つ時間の上限（ms）。前の打鍵からこれより短い間で打ったら、
+ * 続けて打っている：その間の 2 倍（上限はこれ）だけ打つ手が止まるのを待つ（打つたびに描き直さない）。これより長く
+ * 止まってから打った字は、映しを画面に出したらすぐ描き直す
+ */
 const ECHO_WAIT = 350;
+/** 映しが出てから、描き直しに替えるまでに少なくとも見せる時間（ms）。数こまで替えると、ちらつきに見える */
+const ECHO_HOLD = 120;
+/** 映しを画面に出したこまを待つ上限（ms）：見えていないタブでは requestAnimationFrame が来ない */
+const FRAME_WAIT = 100;
 
 const IDLE: Snapshot = { revision: 0, selection: null, ghost: null, notice: null, canUndo: false, canRedo: false, dirty: false, echo: null };
 const noSubscription = () => () => {};
@@ -367,32 +375,100 @@ function Workspace({ worker, info, password, name, source, rerouted, writing, on
   const snap = useSyncExternalStore(session?.subscribe ?? noSubscription, session?.getSnapshot ?? idle);
   const pages = useMemo(() => info.pages ?? [], [info]);
 
+  // 描き直しの順番。書き直しは1度に1つ：走っているあいだに頼まれたら、終わってから、そのときの版をもう1度だけ書く
+  // （打つたびに頼むと、文書を持つ worker で書き直しが打鍵の編集の前に並び、映しが遅れる）。映しが出ているあいだに
+  // 届いた版は、映しを出してから ECHO_HOLD たつまで出さない。映しより古い版（後に打った字を、答えか予測で映している。
+  // 答えを待っている操作があれば、届くまで待って決める）は
+  // 出さない（続けて打っているあいだに pdf.js が描くと、打鍵の編集と取り合って映しが遅れる。出した版の上に映しを当て
+  // 直せなければ、続けて打った字が消える）：新しい版は、その版の待ちが描く
+  const drawing = useRef({ busy: false, again: false, hold: 0 });
+  const present = useCallback(
+    async (v: View) => {
+      const wait = drawing.current.hold - performance.now();
+      if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+      // 映しているあいだに送った操作（予測しなかった打鍵も）の答えを待ってから決める（答えで版が進めば、この版は古い）
+      for (let i = 0; i < 20 && session?.getSnapshot().echo && session.answering; i++) {
+        await new Promise<void>((r) => {
+          const off = session.subscribe(() => (off(), r()));
+          setTimeout(() => (off(), r()), 50);
+        });
+      }
+      const now = session?.getSnapshot();
+      if (!("error" in v) && now?.echo && (now.revision > v.revision || !!now.predicted)) return;
+      show(v);
+    },
+    [session, show],
+  );
+  const redraw = useCallback(() => {
+    const d = drawing.current;
+    if (d.busy) {
+      d.again = true;
+      return;
+    }
+    // 今の版は、もう出した（予測した字の映しの後に頼んだ書き直しが、答えの版を書いていた）
+    if ((session?.getSnapshot().revision ?? 0) <= shown.current) return;
+    d.busy = true;
+    const started = performance.now();
+    void render(worker)
+      .then((v) => {
+        cost.current = performance.now() - started;
+        return present(v);
+      })
+      .finally(() => {
+        d.busy = false;
+        if (!d.again) return;
+        d.again = false;
+        redraw();
+      });
+  }, [worker, session, present]);
+
   // 描き直しを待ち直すのは、版が変わったとき・映しが出た（消えた）とき・打った字の予測が増えたときだけ。映しの中身が
   // 変わっただけ（キャレットの見本が届いて、予測を当て直した）では待ち直さない：大きなページでは、見本が打鍵の答えの
   // 後に届き、そのたびに描き直しが遅れて、映しが長く残った
   const echoing = snap.echo !== null;
   const predicted = snap.predicted ?? 0;
+  // 打鍵（予測した字と、予測せずに worker が答えた編集）の数と、最後の打鍵の時刻・前の打鍵との間から決めた待ち
+  const typing = useRef({ seen: 0, at: -Infinity, gap: 0 });
   useEffect(() => {
     if (snap.revision === 0) return;
+    const now = performance.now();
+    // 予測した字の答えが届くと、版が1つ進み、予測が1つ減る：打鍵の数は変わらない
+    const t = typing.current;
+    const seen = snap.revision + predicted;
+    if (seen > t.seen) {
+      t.gap = now - t.at < ECHO_WAIT ? Math.min(ECHO_WAIT, 2 * (now - t.at)) : 0;
+      t.at = now;
+    }
+    t.seen = seen;
     const ready = session?.displayFor(snap.revision);
+    if (!echoing) drawing.current.hold = 0;
     if (ready && !echoing) {
       show(ready);
       return;
     }
-    const timer = setTimeout(
-      () => {
-        if (ready) return show(ready);
-        const started = performance.now();
-        void render(worker).then((v) => {
-          cost.current = performance.now() - started;
-          show(v);
-        });
-      },
-      // 打った字をすぐ映しているあいだは、打つ手が止まるまで描き直しを待つ（打つたびに描き直さない）
-      echoing ? Math.max(ECHO_WAIT, cost.current) : Math.min(250, cost.current),
-    );
-    return () => clearTimeout(timer);
-  }, [worker, session, show, snap.revision, echoing, predicted]);
+    if (!echoing) {
+      const timer = setTimeout(() => (ready ? show(ready) : redraw()), Math.min(250, cost.current));
+      return () => clearTimeout(timer);
+    }
+    // 打った字をすぐ映しているあいだは、映しを画面に出してから（そのこまの後）描き直す。続けて打っているあいだは、打つ手が
+    // 止まるまで待つ（打つたびに描き直さない）。書き直しが重い文書では、その時間だけ打つ手が止まるのを待つ
+    drawing.current.hold = now + ECHO_HOLD;
+    const due = t.at + (t.gap > 0 || cost.current > ECHO_WAIT ? Math.max(t.gap, cost.current) : 0);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let painted = false;
+    const afterPaint = () => {
+      if (painted) return;
+      painted = true;
+      timer = setTimeout(() => (ready ? void present(ready) : redraw()), Math.max(0, due - performance.now()));
+    };
+    const frame = requestAnimationFrame(afterPaint);
+    const fallback = setTimeout(afterPaint, FRAME_WAIT);
+    return () => {
+      cancelAnimationFrame(frame);
+      clearTimeout(fallback);
+      clearTimeout(timer);
+    };
+  }, [session, show, present, redraw, snap.revision, echoing, predicted]);
   const view = latest;
 
   useEffect(() => {

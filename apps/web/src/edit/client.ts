@@ -309,6 +309,10 @@ export class SessionClient {
   displayFor(revision: number) {
     return this.display?.revision === revision ? this.display : undefined;
   }
+  /** 送った操作に、まだ worker の答えが届いていないものがある（答えで、版が進むかもしれない） */
+  get answering(): boolean {
+    return this.done < this.sent;
+  }
 
   private readonly listeners = new Set<() => void>();
   /** ページの写し（いちばん新しく届いたもの）と、それが今のものか（worker が古いと知らせたら取り直す） */
