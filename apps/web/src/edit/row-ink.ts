@@ -1,7 +1,7 @@
 // 単純な一行の即時表示。最終の描き直しは常に保存と同じ書き出しを pdf.js で行う。
 // 白紙に字だけで、既にある字を同じ大きさ・色・行で使う場合に限る。変更前の行を同じ画素の
 // 格子に描き、元の紙面と全画素で照合する。画面の側で送りや改行を決めない。
-import type { PathSegment, Vector, ViewChar } from "@pdf-editor/core";
+import { editedAdjustment, type PathSegment, type Vector, type ViewChar } from "@pdf-editor/core";
 import type { PageGeometry } from "../view/PdfView";
 import type { PageView } from "./client";
 import { exactColor } from "./color";
@@ -24,6 +24,12 @@ interface Row {
   glyphs: Glyph[];
   color: string;
   size: number;
+  /**
+   * 字を置く始まり：pdf.js が字を描く命令の始まりに移す所（Tm の行列で移してから、この点へ）。glyph.x は、ここからの送り。
+   * 命令の置き方の分からない行は、最初の字の原点（textMatrix は null）
+   */
+  origin: readonly [number, number];
+  textMatrix: ViewChar["matrix"] | null;
 }
 
 interface Basis {
@@ -58,6 +64,8 @@ const EXTRA_EM = 8;
 /** 帯のまわりに写す、ページの画の幅（画素） */
 const RING = 2;
 const paths = new WeakMap<readonly PathSegment[], Outline>();
+/** 3次の書体（Type 1・CFF）の輪郭：2次に直さずに作ったもの */
+const cubicPaths = new WeakMap<readonly PathSegment[], Outline>();
 const bases = new WeakMap<HTMLCanvasElement, Basis>();
 const painted = new WeakMap<HTMLCanvasElement, RowInk>();
 
@@ -67,9 +75,13 @@ const point = "Float16Array" in globalThis && "f16round" in Math && typeof Math.
   ? Math.f16round as typeof Math.fround : Math.fround;
 
 /** もとが2次の曲線は、両端から求めた制御点が一致する。3次と同じ曲線でも、画素に落とす時の
- * 丸めが違う。2次は2次のまま、文字空間で一度だけ作る（core の toCubic の逆）。 */
-function outline(segments: readonly PathSegment[]): Outline {
-  const known = paths.get(segments);
+ * 丸めが違う。2次は2次のまま、文字空間で一度だけ作る（core の toCubic の逆）。
+ * 3次の書体（core の写しの run.quadratic が false）の字形は、たまたま制御点が一致しても3次のまま（pdf.js と同じ。
+ * tracemonkey の NimbusRomNo9L-Medi の l の左下：2次で描くと、字の縁の4画素が 1〜8 階調違った）。
+ * 書体の分からない字（打つ字の見本）は、同じ輪郭を3次の書体の字として作ってあれば、それを使う */
+function outline(segments: readonly PathSegment[], quadratic?: boolean): Outline {
+  const cubic = quadratic === false;
+  const known = cubicPaths.get(segments) ?? (cubic ? undefined : paths.get(segments));
   if (known) return known;
   const path = new Path2D();
   let x = 0, y = 0, startX = 0, startY = 0;
@@ -96,7 +108,7 @@ function outline(segments: readonly PathSegment[]): Outline {
     else {
       const cx = x + 1.5 * (s.x1 - x), cy = y + 1.5 * (s.y1 - y);
       const dx = s.x + 1.5 * (s.x2 - s.x), dy = s.y + 1.5 * (s.y2 - s.y);
-      if (Math.abs(cx - dx) < 1e-12 && Math.abs(cy - dy) < 1e-12) {
+      if (!cubic && Math.abs(cx - dx) < 1e-12 && Math.abs(cy - dy) < 1e-12) {
         path.quadraticCurveTo(...include(cx, cy), ...include(s.x, s.y));
       } else {
         path.bezierCurveTo(...include(s.x1, s.y1), ...include(s.x2, s.y2), ...include(s.x, s.y));
@@ -108,7 +120,7 @@ function outline(segments: readonly PathSegment[]): Outline {
   finish();
   path.closePath();
   const made: Outline = { path, bounds: [x0, y0, x1, y1] };
-  paths.set(segments, made);
+  (cubic ? cubicPaths : paths).set(segments, made);
   return made;
 }
 
@@ -117,6 +129,7 @@ function rowOf(editor: PageView, index: number): Row | null {
   if (editor.surface === "obstructed" || !line || line.locked || line.direction[0] !== 1 || line.direction[1] !== 0 ||
       line.normal[0] !== 0 || line.normal[1] !== -1 || !line.elements.length || line.elements.length > 96) return null;
   const glyphs: Glyph[] = [];
+  const sources: ViewChar[] = [];
   let size = 0, color = "";
   // 語の間の隙間（gap）は字を描かない：前の字からの送りの確かめだけを緩める
   let gap = false;
@@ -152,19 +165,82 @@ function rowOf(editor: PageView, index: number): Row | null {
     }
     color = fill;
     size = a;
-    glyphs.push({ outline: outline(segments), advance: cell.advance, matrix: ch.matrix, x: pdf });
+    glyphs.push({ outline: outline(segments, ch.run?.quadratic), advance: cell.advance, matrix: ch.matrix, x: pdf });
+    sources.push(ch);
     const width = Math.round(cell.advance * 1000 / a);
     if (exact && width * 0.001 * a === cell.advance) pdf += width * (a * 0.001);
     else exact = false;
   }
   if (!glyphs.length) return null;
+  const placed = byRun(glyphs, sources, size);
+  if (placed) return { glyphs, color, size, ...placed };
   if (!exact) {
     // 送りを戻せない行は、写しの位置から引く。字の大きさが整数・行頭と基準線が 0.5 の倍数の行だけ（引き算で戻る値）
     const [, , , , left, baseline] = glyphs[0]!.matrix;
     if (!Number.isInteger(size) || !Number.isInteger(left * 2) || !Number.isInteger(baseline * 2)) return null;
     for (const g of glyphs) g.x = g.matrix[4] - left;
   }
-  return { glyphs, color, size };
+  const [, , , , left, baseline] = glyphs[0]!.matrix;
+  return { glyphs, color, size, origin: [left, baseline], textMatrix: null };
+}
+
+/** TJ の数が小数4桁までか（書き直しが、編集した行の数を丸める桁。それより細かい数は、書き直すと変わる） */
+const fourPlaces = (n: number) => Math.round(n * 1e4) / 1e4 === n;
+
+/**
+ * 行の字が1つの命令の字（命令の最初の字から）なら、pdf.js（showText）と同じ足し方で置く：命令の始まり（Tm で移して、
+ * Td の移しの和）から、TJ の数（−数×大きさ÷1000）と字幅（字幅×(大きさ×0.001)）を順に足す。数と始まりは core の写しの
+ * 値（書き直しが書いた数を読んだもの）。予測の行（画面が字を動かした・足した行）で、写しの数で字の位置に戻らない字は、
+ * 書き直しがその字の前に書く数（core の editedAdjustment）で置く。置けなければ null（これまでの置き方）
+ */
+function byRun(glyphs: Glyph[], chars: readonly ViewChar[], size: number): Pick<Row, "origin" | "textMatrix"> | null {
+  const run = chars[0]!.run;
+  if (!run || chars[0]!.order !== 0 || !run.opening || run.start[0] !== 0 || run.start[1] !== 0 || run.hScale !== 1 || run.rise !== 0 ||
+      run.charSpacing !== 0 || run.wordSpacing !== 0 || run.fontSize !== size) return null;
+  const tm = run.textMatrix;
+  if (tm && (tm[0] !== 1 || tm[1] !== 0 || tm[2] !== 0 || tm[3] !== 1)) return null;
+  const [lx, ly] = run.lineOffset;
+  // 命令の始まり（ユーザー空間）：core の行の行列の原点と、計算の端数の範囲で同じ（CTM が移しだけでなければ、字の位置で合わない）
+  const ox = tm ? lx + tm[4] : lx, oy = tm ? ly + tm[5] : ly;
+  if (Math.abs(glyphs[0]!.matrix[5] - oy) > 1e-9 * Math.max(1, Math.abs(oy))) return null;
+  const fs = size;
+  /** core の足し方のペン（字の位置と比べる）と、pdf.js の足し方の送り */
+  let pen = 0, x = 0, order = -1;
+  const xs: number[] = [];
+  for (const [i, g] of glyphs.entries()) {
+    const ch = chars[i]!;
+    if (ch.run && ch.run !== run) return null;
+    if (ch.order !== undefined) {
+      if (ch.order <= order) return null;
+      order = ch.order;
+    }
+    const target = g.matrix[4] - ox;
+    let kerns = ch.kerns ?? [];
+    if (!kerns.every(fourPlaces)) return null;
+    let at = pen;
+    for (const n of kerns) at += (-n / 1000) * fs;
+    if (Math.abs(at - target) > 1e-9 * Math.max(1, Math.abs(g.matrix[4]))) {
+      // 書き直しが、この字の前に書く数（予測の行：中央・終わりぞろえで行の始まりが動いた・字を足した）
+      let n: number;
+      try {
+        n = editedAdjustment(target - pen, fs);
+      } catch {
+        return null;
+      }
+      kerns = n ? [n] : [];
+      at = pen + (n ? (-n / 1000) * fs : 0);
+      if (Math.abs(at - target) > 1e-4 * fs) return null;
+    }
+    for (const n of kerns) x += (-1 * n * fs) / 1000;
+    xs.push(x);
+    // 字幅（字形の単位）：core の送り（字幅×0.001×大きさ）に戻るものだけ
+    const width = Math.round(g.advance * 1000 / fs);
+    if (width * 0.001 * fs !== g.advance) return null;
+    pen = at + width * 0.001 * fs;
+    x += width * (fs * 0.001);
+  }
+  for (const [i, g] of glyphs.entries()) g.x = xs[i]!;
+  return { origin: [lx, ly], textMatrix: tm };
 }
 
 /** 線分も曲線も制御点が囲む範囲に収まる。消す字・入れる字とも、照合する範囲と縁の余白から出さない。 */
@@ -193,9 +269,9 @@ function paint(canvas: HTMLCanvasElement, basis: Basis, row: Row): CanvasRenderi
   const [a, b, c, d, e, f] = basis.view;
   const r = basis.ratio;
   // 行の始まり、その中の字の位置の順に移す。紙面と同じ順でないと、縮めたときの丸めが違う。
-  const [, , , , left, baseline] = row.glyphs[0]!.matrix;
   ctx.setTransform(a * r, b * r, c * r, d * r, e * r, f * r);
-  ctx.translate(left, baseline);
+  if (row.textMatrix) ctx.transform(...row.textMatrix);
+  ctx.translate(row.origin[0], row.origin[1]);
   // pdf.js の CanvasGraphics.setFont と同じく、16〜100 の範囲の字に対し、倍率を別に当てる。字の大きさも同じ式
   // （大きさ÷倍率）。先に積を求めると、特に縮小時、小さい字の縁で差が出る。
   const size = Math.min(100, Math.max(16, row.size));
@@ -243,12 +319,14 @@ export function prepareRow(editor: PageView, line: number, geometry: PageGeometr
     const across = quad.map(([u], i): Vector => [u, i < 2 ? high : low]);
     const xs = across.map(([u, v]) => (u * a + v * c + e) * ratio);
     const ys = across.map(([u, v]) => (u * b + v * d + f) * ratio);
+    // 行の後ろへ em、前へ 1 em（中央・終わりぞろえの行は、字を足すと行の始まりが戻る）
+    const bx = -row.size * a * ratio, by = -row.size * b * ratio;
     const area = (em: number) => {
       const dx = row.size * a * ratio * em, dy = row.size * b * ratio * em;
-      const x = Math.max(0, Math.floor(Math.min(...xs) + Math.min(0, dx)) - 2);
-      const y = Math.max(0, Math.floor(Math.min(...ys) + Math.min(0, dy)) - 2);
-      const w = Math.min(source.width, Math.ceil(Math.max(...xs) + Math.max(0, dx)) + 2) - x;
-      const h = Math.min(source.height, Math.ceil(Math.max(...ys) + Math.max(0, dy)) + 2) - y;
+      const x = Math.max(0, Math.floor(Math.min(...xs) + Math.min(0, dx, bx)) - 2);
+      const y = Math.max(0, Math.floor(Math.min(...ys) + Math.min(0, dy, by)) - 2);
+      const w = Math.min(source.width, Math.ceil(Math.max(...xs) + Math.max(0, dx, bx)) + 2) - x;
+      const h = Math.min(source.height, Math.ceil(Math.max(...ys) + Math.max(0, dy, by)) + 2) - y;
       return { x, y, w, h };
     };
     const single = editor.surface === "single";
@@ -281,17 +359,20 @@ export function prepareRow(editor: PageView, line: number, geometry: PageGeometr
   }
 }
 
-/** 前の行 old から1字（続けて打った分は、その字数）を足した・消した行 next か。そうなら変わり始める字の番号、違えば -1 */
+/**
+ * 前の行 old から1字（続けて打った分は、その字数）を足した・消した行 next か。そうなら変わり始める字の番号、違えば -1。
+ * 1字の増減では、増減した所の前の字・後ろの字が、それぞれ同じだけ動いてよい（中央・終わりぞろえの行は、行の始まりが
+ * 動く）：前の字が動いたら 0
+ */
 function oneChange(old: Glyph[], next: Glyph[], edits: number): number {
-  if (old.length === next.length || old[0]!.matrix[4] !== next[0]!.matrix[4] || old[0]!.matrix[5] !== next[0]!.matrix[5]) return -1;
+  if (old.length === next.length || old[0]!.matrix[5] !== next[0]!.matrix[5]) return -1;
   const [short, long] = old.length < next.length ? [old, next] : [next, old];
-  let cut = 0;
-  while (cut < short.length && short[cut]!.outline === long[cut]!.outline && short[cut]!.matrix[4] === long[cut]!.matrix[4]) cut++;
-  const added = long[cut]!;
-  if (!old.some((g) => g.outline === added.outline)) return -1;
   // 文字列を続けて入れたときも、前の映しを継ぎ合わせず、紙面の確定画から毎回確かめる。
   // 版ごとに1字増え、もとの行を動かさず、同じ行にあった字と送りで行末を伸ばした場合だけ。
   if (long.length > short.length + 1) {
+    let cut = 0;
+    while (cut < short.length && short[cut]!.outline === long[cut]!.outline && short[cut]!.matrix[4] === long[cut]!.matrix[4]) cut++;
+    if (old[0]!.matrix[4] !== next[0]!.matrix[4] || !old.some((g) => g.outline === long[cut]!.outline)) return -1;
     if (short !== old || cut !== short.length || edits !== long.length - short.length) return -1;
     return long.slice(cut).every((g, i) => {
       const prev = long[cut + i - 1]!;
@@ -299,13 +380,17 @@ function oneChange(old: Glyph[], next: Glyph[], edits: number): number {
         Math.abs(g.matrix[4] - (prev.matrix[4] + prev.advance)) < 1e-10;
     }) ? cut : -1;
   }
-  if (cut === short.length) return cut;
-  const shift = long[cut + 1]!.matrix[4] - added.matrix[4];
-  // 同じ送りを順に足した浮動小数の端数だけ許す（描く座標の丸めには使わない）。
-  return short.slice(cut).every((g, i) => {
-    const moved = long[cut + i + 1]!;
-    return g.outline === moved.outline && Math.abs(moved.matrix[4] - (g.matrix[4] + shift)) < 1e-10;
-  }) ? cut : -1;
+  let cut = 0;
+  while (cut < short.length && short[cut]!.outline === long[cut]!.outline) cut++;
+  const added = long[cut]!;
+  if (!old.some((g) => g.outline === added.outline)) return -1;
+  // 同じ送りを足した浮動小数の端数だけ許す（描く座標の丸めには使わない）。
+  const same = (from: Glyph[], to: Glyph[], shift: number) =>
+    from.every((g, i) => g.outline === to[i]!.outline && Math.abs(to[i]!.matrix[4] - (g.matrix[4] + shift)) < 1e-10);
+  const before = cut > 0 ? long[0]!.matrix[4] - short[0]!.matrix[4] : 0;
+  if (!same(short.slice(0, cut), long.slice(0, cut), before)) return -1;
+  if (cut < short.length && !same(short.slice(cut), long.slice(cut + 1), long[cut + 1]!.matrix[4] - short[cut]!.matrix[4])) return -1;
+  return short.slice(0, cut).every((g, i) => g.matrix[4] === long[i]!.matrix[4]) ? cut : 0;
 }
 
 export function rowInk(editor: PageView, line: number, quad: readonly Vector[] | null, geometry: PageGeometry, edits = 0): RowInk | null {

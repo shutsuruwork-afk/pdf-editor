@@ -272,3 +272,67 @@ it("moves each glyph by the advances summed as pdf.js does, not by its page posi
   prepareRow(shifted, 0, geometry);
   expect(rowInk(shifted, 0, lineQuad(shifted.lines[0]!), geometry)).toBeNull();
 });
+
+it("places a row of one command as pdf.js adds it from the run's start, TJ numbers and widths, also when a centred line moves back", () => {
+  // 大きさ 17.9328、Td の和 15.166：1つの TJ に、字・語の間の数 -250・字。core の写しの置き方（run・order・kerns）
+  const fs = 17.9328;
+  const widths = [722, 488, 556];
+  const run = { textMatrix: null, lineOffset: [15.166, 40], opening: true, start: [0, 0], fontSize: fs, charSpacing: 0, wordSpacing: 0, hScale: 1, rise: 0, quadratic: false } as const;
+  /** count 字の行：字の前の数（kerns）と、行の始まりを戻す長さ back（中央ぞろえで足した字の半分）。足した字は見本の字（run がない） */
+  const row = (count: number, back = 0, lead = [[], [-250], []] as number[][], typed = 0) => {
+    const base = view([0]);
+    const chars: ViewChar[] = [];
+    const elements: unknown[] = [];
+    let pen = 0;
+    for (let i = 0; i < count; i++) {
+      for (const n of lead[i] ?? []) pen += (-n / 1000) * fs;
+      const ch = { ...base.cellChars(0, 0)![0]!, outline: i === 2 ? 0 : i, matrix: [fs, 0, 0, fs, pen + 15.166 - back, 40] as ViewChar["matrix"] };
+      chars.push(i < count - typed ? { ...ch, run, order: i, kerns: lead[i] ?? [] } : ch);
+      if (i && lead[i]?.length) elements.push({ kind: "gap", start: 0, width: 1 });
+      elements.push({ kind: "cell", text: "A", advance: widths[i]! * 0.001 * fs, chars: [] });
+      pen += widths[i]! * 0.001 * fs;
+    }
+    const cells = elements.map((e) => ((e as { kind: string }).kind === "cell" ? [chars.shift()!] : []));
+    const line = { ...base.lines[0]!, elements } as unknown as EditableLine;
+    return { ...base, lines: [line], cellChars: (_: number, i: number) => cells[i] } as unknown as PageView;
+  };
+  const source = canvas(0xff000000).target;
+  const geometry: PageGeometry = { canvas: () => source, rendered: 1, toView: [1, 0, 0, -1, 0, 80] };
+  const before = row(2);
+  quadTo.mockClear();
+  prepareRow(before, 0, geometry);
+  // 3次の書体（run.quadratic が false）の字形は、制御点が2次のように一致しても3次で描く（pdf.js と同じ）
+  expect(quadTo).not.toHaveBeenCalled();
+  const quad = lineQuad(before.lines[0]!);
+  const at = (kern: number[][]) => {
+    const xs: number[] = [];
+    let x = 0;
+    widths.forEach((w, i) => {
+      for (const n of kern[i] ?? []) x += (-1 * n * fs) / 1000;
+      xs.push(x);
+      x += w * (fs * 0.001);
+    });
+    return xs;
+  };
+  const translations = (ink: ReturnType<typeof rowInk>) => {
+    const { ctx, target } = canvas(0);
+    expect(paintRow(target, ink!)).toBe(true);
+    return ctx.translate.mock.calls;
+  };
+  // worker の答え：書き直しが、行の始まりを戻す数 278（足した字の幅の半分）を最初の字の前に書いた
+  const half = (556 * 0.001 * fs) / 2;
+  const answer = rowInk(row(3, 0, [[278], [-250], []]), 0, quad, geometry);
+  expect(answer).not.toBeNull();
+  expect(translations(answer)).toEqual([[15.166, 40], ...at([[278], [-250], []]).map((x) => [x, 0])]);
+  // 予測の行（字を動かしただけで、数は前のまま。足した字には数がない）：書き直しが書く数（editedAdjustment）で置く
+  const predicted = rowInk(row(3, half, [[], [-250], []], 1), 0, quad, geometry);
+  expect(predicted).not.toBeNull();
+  expect(translations(predicted)).toEqual(translations(answer));
+  // 小数4桁より細かい数は、書き直すと丸められる：これまでの置き方（大きさが整数でない行は使わない）
+  expect(rowInk(row(3, 0, [[278], [-250.00001], []]), 0, quad, geometry)).toBeNull();
+  // 命令の途中から始まる行・区間の2つ目の命令の行も、これまでの置き方
+  const later = row(3, 0, [[278], [-250], []]);
+  const off = (change: Partial<ViewChar>) => ({ ...later, cellChars: (l: number, i: number) => later.cellChars(l, i)!.map((c) => (c.run ? { ...c, ...change } : c)) }) as unknown as PageView;
+  expect(rowInk(off({ run: { ...run, opening: false } }), 0, quad, geometry)).toBeNull();
+  expect(rowInk(off({ order: 3 }), 0, quad, geometry)).toBeNull();
+});
