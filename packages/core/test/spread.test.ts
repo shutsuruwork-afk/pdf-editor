@@ -235,6 +235,26 @@ describe("a page continued on a page added after it", () => {
     expect(typed.doc.save()).toEqual(bytes);
   });
 
+  it("brings back to the page what the author had put below the depth of the lines, when the row that sent it on is erased", () => {
+    // 最後の行（12）の下に、罫線（7）：本文の下の端（行から読む：10）より下に、作者が置いたもの。最後の行と一緒に送られる
+    const editor = open(`${CONTENT} 0.5 w 100 7 m 244 7 l S`);
+    const bytes = editor.doc.save();
+    const rules = () => {
+      const doc = PdfDocument.load(editor.doc.rewrite());
+      return doc.getPages().map((p) => new DocumentEditor(doc).extractor.page(p.dict).shapes.map((x) => x.box.map(round)));
+    };
+    expect(rules()).toEqual([[[100, 7, 244, 7]]]);
+    expect(insert(editor, "nnnn oo", " pppp qqqq rrrr ssss", 7)).toMatchObject({ changed: true, added: 1, sent: 12, sheets: { before: 1, after: 2 } });
+    expect(saved(editor)).toEqual([[...TOP, "24:pppp qqqq rrrr ssss"], ["60:Last line"]]);
+    expect(rules()).toEqual([[], [[100, 55, 244, 55]]]);
+    // 足した行を消す：どれも、元の位置へ戻る。元の位置にあるものは、本文の下の端を越えていても、切れ目を作らない
+    // （罫線だけが、続きのページに残らない）：ページの数も、文書も、元のまま
+    const page = editor.page(0);
+    expect(page.edit(find(page, "nnnn oo", 7), find(page, "ssss", 4), "")).toMatchObject({ changed: true, sheets: { before: 2, after: 1 } });
+    expect(rules()).toEqual([[[100, 7, 244, 7]]]);
+    expect(editor.doc.save()).toEqual(bytes);
+  });
+
   it("does not divide a page from a column that is followed by another", () => {
     // 2つの欄（左 100〜、右 300〜。どちらも 60〜12）。左の欄の続きを次のページへ送ると、読む順が、左の欄 → 次の
     // ページ → 右の欄、になる：分けずに、ページの下で止まる（足す行が収まらなければ、断る）
