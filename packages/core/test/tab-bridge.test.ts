@@ -273,3 +273,16 @@ it("shows part of a page as a PNG to anyone connected, and passes only a PNG on"
     structuredContent: { page: 1, region: [0, 0, 1, 1], width: 1000, height: 1294 },
   });
 });
+
+it("maps a page into parts for anyone connected", async () => {
+  const tab = await connect();
+  for (const bad of [{}, { page: 0 }, { page: 1, limit: 0 }, { page: 1, path: "/x" }]) {
+    await expect(bridge.call("tab_parts", bad), JSON.stringify(bad)).rejects.toMatchObject({ info: { code: "input" } });
+  }
+  const mapping = bridge.call("tab_parts", { page: 3 });
+  const m = await tab.next();
+  expect(m).toMatchObject({ op: "parts", page: 3, offset: 0, limit: 100 });
+  const value = { page: 3, pages: 3, parts: [{ name: "p3.b1", kind: "text", box: [0.1, 0.1, 0.9, 0.2], text: "Hello", length: 5 }], offset: 0, total: 1 };
+  await tab.answer({ id: m.id, value });
+  expect(await mapping).toEqual(value);
+});
