@@ -131,11 +131,14 @@ body {
   display: block;
   background: #fff;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+  transition: opacity 0.2s;
 }
 
+/* 描き直しが遅れている縮小図だけを薄く：手が止まってから描き直す（PageRail の SETTLE 1.5 秒）ので、打っているあいだに
+   一覧が明滅しないよう、2.5 秒たっても前の版のままのときだけ薄くする。今の版になれば、すぐ戻す */
 .page-rail button[data-thumb-state="stale"] canvas {
   opacity: 0.6;
-  transition: opacity 0.2s 0.3s;
+  transition: opacity 0.2s 2.5s;
 }
 
 .page-rail button[data-thumb-state="failed"] canvas {
