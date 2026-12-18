@@ -125,6 +125,36 @@ describe("editing a paragraph: rewrapping", () => {
     expect(ink(typed)).toEqual(ink(pasted));
   });
 
+  it("pulls typed words up as far as words inserted at once, whatever the order of the edits", () => {
+    // 段落の終わりに語を打って、次の行へ折れた後に、前の行の語を消す。打った語は元の行がない：まとめて入れた語と同じに、
+    // 行の幅の限りまで上がる（いちばん長い行までに限るのは、元の行より後ろの行から上げる語だけ）。前は、打った語を
+    // 折れた先の行のものと見て、消してから打ったときと組みが変わった（#51：perf_text_standard14 の 19 行目）
+    const body = ["aaaa bbbb cccc dddd eeee", "ffff gggg hhhh iiiiiii", "kkkk llll mmmm nnnn oo", "pppppp qqqq."];
+    const typeAt = (editor: DocumentEditor, at: { line: number; index: number }, text: string) => {
+      for (const ch of text) at = editor.page(0).edit(at, at, ch).position!;
+    };
+    const eraseC = (editor: DocumentEditor) => {
+      const c = find(editor.page(0), "cccc ");
+      expect(editor.page(0).edit(c, { line: c.line, index: c.index + 5 }, "")).toMatchObject({ changed: true });
+    };
+    const end = (editor: DocumentEditor) => find(editor.page(0), "qqqq.", 5);
+    const words = " rrrr ssss tttt uuuu";
+    const typedFirst = open(stack(100, 700, body));
+    typeAt(typedFirst, end(typedFirst), words);
+    eraseC(typedFirst);
+    const erasedFirst = open(stack(100, 700, body));
+    eraseC(erasedFirst);
+    typeAt(erasedFirst, end(erasedFirst), words);
+    const inserted = open(stack(100, 700, body));
+    eraseC(inserted);
+    inserted.page(0).edit(end(inserted), end(inserted), words);
+    const trimmed = (editor: DocumentEditor) => read(editor).map((p) => p.map((l) => l.trimEnd()));
+    expect(trimmed(inserted)).toEqual([["aaaa bbbb dddd eeee ffff", "gggg hhhh iiiiiii kkkk", "llll mmmm nnnn oo pppppp", "qqqq. rrrr ssss tttt uuuu"]]);
+    expect(trimmed(typedFirst)).toEqual(trimmed(inserted));
+    expect(trimmed(erasedFirst)).toEqual(trimmed(inserted));
+    expect(ink(typedFirst)).toEqual(ink(inserted));
+  });
+
   it("moves a whole line that the growing paragraph pushes down as it is, with the spacing it was drawn with", () => {
     // 1行目は、次の語が入るのに折った行（作者の切れ目）。2・3行目の語の間は字の位置で空け、3行目は広い（9）。1行目に
     // 語を足すと、2・3行目は1行ずつ下へ送られる：組み直さず、字の並びは元のまま（監査役の pdf-editor#26：段落の

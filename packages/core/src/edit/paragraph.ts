@@ -599,6 +599,11 @@ const LETTERS = /^[\p{L}\p{M}]+$/u;
 const MARKER = /^(?:[•◦▪■□●○◆◇▶►‣⁃∙·*–—-]|\(?[0-9]{1,3}[.)]|\(?[A-Za-z][.)]|\(?[ivxIVX]{1,4}[.)])$/u;
 
 const textOf = (i: Item): string => (i.kind === "old" ? (i.e.kind === "cell" ? i.e.text : " ") : i.kind === "new" ? i.text : i.kind === "gap" ? " " : "");
+/**
+ * 続けて直す間に打った字の、覚えた元の行（Composition.origins）：元の行がない。上げる語の確かめ（lifted）で、どの行より
+ * 上にあるとみなす（上げる語にしない）
+ */
+const TYPED_ORIGIN = -Infinity;
 const isCell = (i: Item | null | undefined): i is Cell => !!i && (i.kind === "new" || (i.kind === "old" && i.e.kind === "cell"));
 /** 見ている人には空白の字：空白の字と、字形が何も描かない字（Unicode が何であっても） */
 const blankCell = (e: LineCell): boolean => e.blank || SPACE.test(e.text);
@@ -2169,13 +2174,21 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     }
     return [...cells].map(refOf);
   });
-  // 元の行でない行にある字と、その元の行（覚えたもの・今の編集の前の行）：次の編集でも、上げる語を元の行で見る
+  // 元の行でない行にある字と、その元の行（覚えたもの・今の編集の前の行）：次の編集でも、上げる語を元の行で見る。
+  // 続けて直す間に打った字（今の編集で入れた字と、前の編集で入れて覚えた字）は、元の行がない（TYPED_ORIGIN）：上げる語に
+  // しない。まとめて入れれば、入れた字はどれも新しい字で、上げる語でない：1字ずつ打っても、同じ組み（#51：
+  // perf_text_standard14 の 19 行目。打った語が次の行へ折れた後に、広げて組むと、前の行へ戻れなかった）
   const origins = composedShapes.map((_, q) => {
     const out: { ref: { placed?: PlacedGlyph; char?: number }; baseline: number }[] = [];
     const tol = 0.5 * group[0]!.line.line.size;
     for (const row of rows) {
       if (row.paragraph !== q) continue;
       for (const x of row.items) {
+        if (x.kind === "new") {
+          const placed = placedNew.get(x);
+          if (placed) out.push({ ref: { placed }, baseline: TYPED_ORIGIN });
+          continue;
+        }
         if (x.kind !== "old" || x.e.kind !== "cell") continue;
         const b = originOf(x);
         if (Math.abs(b - row.slot.baseline) > tol) out.push({ ref: refOf(x as Cell), baseline: b });
@@ -2950,6 +2963,11 @@ export function grownRoom(
   places: readonly HomeBand[] = [],
   /** 段落の場所に元からかかっていたほかの行（Composition.neighbors）：この帯の中の行は、元から重なっていた */
   neighbors: readonly HomeBand[] = [],
+  /**
+   * 段落の場所を覚えない行の書き換えで、own の行の帯（行の向きの範囲。字のない終わりの空白も含む）を、今の行の代わりに
+   * 使うもの（覚えた最初の書き換えの前の帯：PageEditor.replace の LineHome）
+   */
+  ownBands?: readonly (readonly [number, number])[],
 ): { overlap: boolean; outside: boolean } {
   const tol = 0.05 * Math.abs(slot.ascent + slot.descent);
   const [a, b] = extent;
@@ -2959,7 +2977,9 @@ export function grownRoom(
   // まで打てる（#51）。元の場所を覚えていない行の書き換えでは、この行の今の帯と、同じ段落の今の行の帯（字のない
   // 終わりの空白も含む）
   const homes: Band[] = places.length > 0 ? places.map(([baseline, start, end, ascent, descent]) => ({ slot: { baseline, ascent, descent }, start, end })) : [{ slot, start: slot.start, end: slot.end }];
-  if (places.length === 0) {
+  if (places.length === 0 && ownBands) {
+    for (const [s0, s1] of ownBands) homes.push({ slot, start: s0, end: s1 });
+  } else if (places.length === 0) {
     for (const i of own) {
       const l = page.lines[i];
       if (l && l.stops.length > 0) homes.push({ slot: l, start: Math.min(l.stops[0]!, l.stops[l.stops.length - 1]!), end: Math.max(l.stops[0]!, l.stops[l.stops.length - 1]!) });

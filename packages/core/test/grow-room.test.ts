@@ -76,6 +76,39 @@ describe("a line that grows past what it covered", () => {
     expect(typed.page(0).lines.map(lineText)).toContain("Phase 2");
   });
 
+  it("decides the same for a line rewritten in place, typed one by one or inserted at once (#51: issue13447)", () => {
+    // 行の中の書き換え（段落にできない行）。右に、行より背の高い図形。まとめて入れれば、伸びた所が図形にかかって断る。
+    // 前は、1字ずつ打つと、伸びかけて図形に触れた帯を次の字では「元から重なっていた」と見て、最後まで打てた。今は、
+    // 最初の書き換えの前の帯の外を伸びた所と見る（LineHome）：どちらも断る
+    const content = "BT /F1 12 Tf 100 700 Td (Alpha beta) Tj ET 0 0 1 rg 158 690 30 30 re f";
+    const text = " gamma gamma";
+    const once = open(content);
+    const n = lineText(once.page(0).lines[0]!).length;
+    expect(once.page(0).replace(0, { from: n, to: n, text })).toMatchObject({ changed: false, refused: "room" });
+    const typed = open(content);
+    let refused: unknown = undefined;
+    let k = n;
+    for (const ch of text) {
+      const r = typed.page(0).replace(0, { from: k, to: k, text: ch });
+      if (!r.changed) {
+        refused = r.refused;
+        break;
+      }
+      k++;
+    }
+    expect(refused).toBe("room");
+    expect(k - n).toBeLessThan(text.length);
+    // 取り消すと、覚えた帯も戻る：同じ所からまた打っても、同じ字で断る
+    while (typed.canUndo) typed.undo();
+    let again = n;
+    for (const ch of text) {
+      const r = typed.page(0).replace(0, { from: again, to: again, text: ch });
+      if (!r.changed) break;
+      again++;
+    }
+    expect(again).toBe(k);
+  });
+
   it("does not refuse to put a word back on the ground it stood on, after typing moved it away", () => {
     // 語ごとに色の面を敷いた1行（監査役の pdf-editor#50：issue11651）。語を足すと「world」が次の行へ送られ、消して
     // 戻すと元の面の上へ戻る：元から段落の場所だった面なので、断らない（まとめて入れても通る）
