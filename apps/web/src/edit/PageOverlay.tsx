@@ -18,6 +18,13 @@ import { TextLayer } from "./TextLayer";
 
 /** 行の枠から、これだけ離れたところまでを行の上とみなす（CSS px） */
 const REACH = 5;
+
+// 変換中の字の持ち主は、紙面を押した先ではなく、変換が始まった入力欄。別のページの編集層からでも、同じ文書の
+// 変換が決着するまで、押した所への移動を待てるようにする（文書ごとに1つ）。
+const nativeInputs = new WeakMap<SessionClient, {
+  input: HTMLTextAreaElement;
+  move?: { page: number; pointer: number; run: () => void };
+}>();
 /** 手の空いたときに先に読む仕事の、1回の長さ（ms）。速い機械の値：遅い機械では数倍になっても1こま（16ms）に収まる */
 const WARM_SLICE = 4;
 
@@ -78,11 +85,12 @@ export function PageOverlay({ session, page, geometry }: Props) {
   const bindInput = useCallback((el: HTMLTextAreaElement | null) => {
     const previous = input.current;
     if (previous === el) return;
+    if (previous && nativeInputs.get(session)?.input === previous) nativeInputs.delete(session);
     previous?.removeEventListener("beforeinput", onNativeBeforeInput);
     nativeComposing.current = false;
     input.current = el;
     el?.addEventListener("beforeinput", onNativeBeforeInput);
-  }, [onNativeBeforeInput]);
+  }, [onNativeBeforeInput, session]);
   const [hover, setHover] = useState<{ line: number; locked: boolean } | null>(null);
   const [composing, setComposing] = useState(false);
   const [focused, setFocused] = useState(false);
@@ -341,7 +349,22 @@ export function PageOverlay({ session, page, geometry }: Props) {
   }
 
   function press(ev: PointerEvent, drag: PointerEvent | null, count: number) {
-    const selects = session.press(page, pointOf(ev), REACH / unit, ev.shiftKey ? "extend" : count === 2 ? "word" : count >= 3 ? "paragraph" : "caret");
+    const point = pointOf(ev);
+    const reach = REACH / unit;
+    const mode = ev.shiftKey ? "extend" : count === 2 ? "word" : count >= 3 ? "paragraph" : "caret";
+    const native = nativeInputs.get(session);
+    if (native?.input.isConnected && native.input === document.activeElement) {
+      // 変換中に入力欄をこの押す操作で外すと、別の位置で確定したり、変換そのものが消えたりする。紙面の位置として
+      // 覚え、変換が決着してから移る（確定の後は、もう離したポインターを捕まえない）。
+      ev.preventDefault();
+      dragging.current = false;
+      native.move = {
+        page, pointer: ev.pointerId,
+        run: () => { if (root.current?.isConnected) session.press(page, point, reach, mode); },
+      };
+      return;
+    }
+    const selects = session.press(page, point, reach, mode);
     if (ev.pointerType === "touch") {
       if (selects && count === 1 && drag) session.drag(page, pointOf(drag));
     } else if (selects) {
@@ -460,7 +483,11 @@ export function PageOverlay({ session, page, geometry }: Props) {
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
-      onPointerCancel={onPointerUp}
+      onPointerCancel={(ev) => {
+        const native = nativeInputs.get(session);
+        if (native?.move?.page === page && native.move.pointer === ev.pointerId) native.move = undefined;
+        onPointerUp(ev);
+      }}
       onPointerLeave={() => setHover(null)}
       // overflow は clip（hidden は、キャレットがページの外に出たとき、入力欄を見せようとしてブラウザが層ごと送り、
       // ページの画とずれる）
@@ -567,14 +594,23 @@ export function PageOverlay({ session, page, geometry }: Props) {
             // 変換中の文字列は、確定してから入れる
             if (!(ev.nativeEvent as InputEvent).isComposing && !composing) commit();
           }}
-          onCompositionStart={() => {
+          onCompositionStart={(ev) => {
             nativeComposing.current = true;
+            nativeInputs.set(session, { input: ev.currentTarget });
             setComposing(true);
           }}
-          onCompositionEnd={() => {
+          onCompositionEnd={(ev) => {
+            const native = nativeInputs.get(session);
             nativeComposing.current = false;
             setComposing(false);
             commit();
+            if (native?.input === ev.currentTarget) {
+              nativeInputs.delete(session);
+              // 先に確定した入力を送り、入力欄に続けて届く同じイベントの処理を終えてから移す。
+              queueMicrotask(() => {
+                if (native.input.isConnected && native.input === document.activeElement && !nativeInputs.has(session)) native.move?.run();
+              });
+            }
           }}
           onCopy={(ev) => {
             ev.preventDefault();
@@ -594,7 +630,8 @@ export function PageOverlay({ session, page, geometry }: Props) {
             session.insert(ev.clipboardData.getData("text/plain"));
           }}
           onFocus={() => setFocused(true)}
-          onBlur={() => {
+          onBlur={(ev) => {
+            if (nativeInputs.get(session)?.input === ev.currentTarget) nativeInputs.delete(session);
             setFocused(false);
             nativeComposing.current = false;
             setComposing(false);
