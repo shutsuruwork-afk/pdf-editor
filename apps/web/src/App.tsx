@@ -574,11 +574,19 @@ function Workspace({ worker, info, password, name, source, rerouted, writing, on
       fields: (index) => worker.fields(index),
       shot: async (index, region, width) => {
         if (snap.copyRestricted) return "copy";
-        const now = await until(() => {
-          const { shown, revision } = screen.current;
-          return shown && shown.revision >= revision ? shown : null;
-        }, 20_000);
-        return (now && (await pageImage(now, index, region, width))) ?? "page";
+        // 描いているあいだに画面が版を替えると（直した直後など）、前の版は閉じられて描けない：今の版でもう一度
+        for (let tries = 0; ; tries++) {
+          const now = await until(() => {
+            const { shown, revision } = screen.current;
+            return shown && shown.revision >= revision ? shown : null;
+          }, 20_000);
+          if (!now) return "page";
+          try {
+            return (await pageImage(now, index, region, width)) ?? "page";
+          } catch (e) {
+            if (tries >= 3 || screen.current.shown === now) throw e;
+          }
+        }
       },
       save: () => save(false, true),
       edit: (edits, by) => worker.aiEdit(edits, by),
