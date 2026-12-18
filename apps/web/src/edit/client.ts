@@ -183,8 +183,8 @@ export class DocWorker {
     return this.ask((id) => ({ type: "unlock", id, password }));
   }
 
-  /** 描く・保存するバイト列（前の版を残さない書き直し）と、その版 */
-  render(): Promise<{ data: Uint8Array; revision: number }> {
+  /** 描く・保存するバイト列（前の版を残さない書き直し）と、その版・中身の版（Snapshot.content） */
+  render(): Promise<{ data: Uint8Array; revision: number; content: number }> {
     return this.ask((id) => ({ type: "render", id }));
   }
 
@@ -308,7 +308,7 @@ export class SessionClient {
   private snapshot: Snapshot;
 
   /** 書き出しも一緒に届いた版。表示用だけ。保存は要求のあったところで必ず書き出し直す。 */
-  private display?: { data: Uint8Array; revision: number };
+  private display?: { data: Uint8Array; revision: number; content: number };
   displayFor(revision: number) {
     return this.display?.revision === revision ? this.display : undefined;
   }
@@ -383,7 +383,7 @@ export class SessionClient {
       return;
     }
     if (m.type === "snapshot") {
-      if (m.display) this.display = { data: m.display, revision: m.snapshot.revision };
+      if (m.display) this.display = { data: m.display, revision: m.snapshot.revision, content: m.snapshot.content };
       else if (this.display?.revision !== m.snapshot.revision) this.display = undefined;
       const answered = m.seq - this.done;
       this.done = m.seq;

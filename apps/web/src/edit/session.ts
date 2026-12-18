@@ -114,6 +114,12 @@ const MAX_COVERS = 256;
 export interface Snapshot {
   /** 文書の版（変わるたびに増える） */
   readonly revision: number;
+  /**
+   * 文書の中身が同じ版：取り消し・やり直しで前の中身にそっくり戻ったら、その中身が初めて表れた版（ほかは revision と
+   * 同じ）。同じ値の版は、書き直したバイト列が（ID の後ろ半分のほか）同じで、同じ紙面に描ける（画面が、前に描いた
+   * ページの画をすぐ見せるのに使う）
+   */
+  readonly content: number;
   readonly selection: Selection | null;
   readonly ghost: Ghost | null;
   readonly notice: Notice | null;
@@ -369,7 +375,35 @@ export class EditSession {
       : font
         ? this.say(`この文書には、ライセンスで編集を禁じた書体（${font.name || "名前のない書体"}）があります。その書体の字の行は直せません。`, "info")
         : null;
-    this.snapshot = { revision: 0, selection: null, ghost: null, notice, canUndo: false, canRedo: false, dirty: false, echo: null, ...(!doc.mayCopy && { copyRestricted: true }), ...(signature ? { signature } : {}) };
+    this.snapshot = { revision: 0, content: this.contentOf(), selection: null, ghost: null, notice, canUndo: false, canRedo: false, dirty: false, echo: null, ...(!doc.mayCopy && { copyRestricted: true }), ...(signature ? { signature } : {}) };
+  }
+
+  /**
+   * 履歴の点（core の historyPoint。取り消し・やり直しで戻ると同じもの）ごとの、その中身が初めて表れた版と、そのときの
+   * 文書の変更の記録。履歴は core に一つ：ここは点に版を添えるだけ（取り消しの単位を持たない）
+   */
+  private readonly contents = new WeakMap<object, { readonly revision: number; readonly mark: ReturnType<PdfDocument["changeMark"]> }>();
+
+  /**
+   * 今の文書の中身が初めて表れた版（Snapshot.content）。同じ履歴の点でも、変更の記録（置き換えた値と作ったオブジェクト）が
+   * 1つでも違えば、今の版にする（確かに同じときだけ、前の紙面を見せる）。読み直した文書（recovered）は比べない
+   */
+  private contentOf(): number {
+    const revision = this.editor.revision;
+    if (this.doc.recovered) return revision;
+    const point = this.editor.historyPoint;
+    const now = this.doc.changeMark();
+    const known = this.contents.get(point);
+    if (!known) {
+      this.contents.set(point, { revision, mark: now });
+      return revision;
+    }
+    const same = known.mark.next === now.next && known.mark.changes.size === now.changes.size &&
+      [...now.changes].every(([num, c]) => {
+        const k = known.mark.changes.get(num);
+        return k !== undefined && k.gen === c.gen && k.value === c.value;
+      });
+    return same ? known.revision : revision;
   }
 
   readonly subscribe = (listener: () => void): (() => void) => {
@@ -382,7 +416,9 @@ export class EditSession {
   private set(change: Partial<Snapshot>): void {
     // 版が変わったのに映しを渡さない変更（取り消しなど）は、映しを消す
     const echo = "echo" in change ? change.echo! : this.editor.revision === this.snapshot.revision ? this.snapshot.echo : null;
-    this.snapshot = { ...this.snapshot, ...change, echo, revision: this.editor.revision, canUndo: this.editor.canUndo, canRedo: this.editor.canRedo };
+    // 中身は、版が変わったときだけ求め直す（版が同じなら、文書は変わっていない）
+    const content = this.editor.revision === this.snapshot.revision ? this.snapshot.content : this.contentOf();
+    this.snapshot = { ...this.snapshot, ...change, echo, revision: this.editor.revision, content, canUndo: this.editor.canUndo, canRedo: this.editor.canRedo };
     // 版が変わったら、提案の当たる所を求め直す（提案がなければ何もしない）
     if (this.proposals.length > 0 && this.locatedAt !== this.editor.revision && !("proposals" in change)) return this.relocate();
     for (const l of this.listeners) l();

@@ -293,11 +293,11 @@ const SIMILAR_KEY = "pdf-editor.similar";
 /** 即時の映しがあるときに、最後の編集から描き直しまで待つ時間（ms） */
 const ECHO_WAIT = 350;
 
-const IDLE: Snapshot = { revision: 0, selection: null, ghost: null, notice: null, canUndo: false, canRedo: false, dirty: false, echo: null };
+const IDLE: Snapshot = { revision: 0, content: 0, selection: null, ghost: null, notice: null, canUndo: false, canRedo: false, dirty: false, echo: null };
 const noSubscription = () => () => {};
 const idle = () => IDLE;
 
-type View = { data: Uint8Array; revision: number } | { error: string };
+type View = { data: Uint8Array; revision: number; content: number } | { error: string };
 
 /** 画面に描くバイト列：保存と同じ、前の版を残さない書き直し（見えているもの＝保存されるもの）。worker が書き出す */
 async function render(worker: DocWorker): Promise<View> {
@@ -394,6 +394,12 @@ function Workspace({ worker, info, password, name, source, rerouted, writing, on
     return () => clearTimeout(timer);
   }, [worker, session, show, snap.revision, echoing, predicted]);
   const view = latest;
+  // 文書の今の版と中身：取り消し・やり直しで前の中身に戻ったら、紙面は、その中身で前に描いた画をすぐ見せる（映し・
+  // 予測のあいだは、映しが紙面を見せる）
+  const ahead = useMemo(
+    () => (echoing || predicted ? null : { revision: snap.revision, content: snap.content }),
+    [echoing, predicted, snap.revision, snap.content],
+  );
 
   useEffect(() => {
     onDirty(snap.dirty);
@@ -624,7 +630,7 @@ function Workspace({ worker, info, password, name, source, rerouted, writing, on
           {!view ? null : "error" in view ? (
             <p role="alert">この文書は書き出せないため、表示できません：{view.error}</p>
           ) : (
-            <PdfView data={view.data} password={password} pages={pages} source={worker} revision={view.revision} overlay={session ? overlay : undefined}
+            <PdfView data={view.data} password={password} pages={pages} source={worker} revision={view.revision} content={view.content} ahead={ahead} overlay={session ? overlay : undefined}
               focus={snap.selection?.page ?? null} onDocument={setOnScreen} />
           )}
         </main>

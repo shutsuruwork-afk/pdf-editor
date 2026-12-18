@@ -608,7 +608,8 @@ scope.onmessage = (event: MessageEvent<ToWorker>) => {
     case "render": {
       try {
         const data = rewrite();
-        reply(m.id, { data, revision: session?.getSnapshot().revision ?? 0 }, [data.buffer]);
+        const now = session?.getSnapshot();
+        reply(m.id, { data, revision: now?.revision ?? 0, content: now?.content ?? 0 }, [data.buffer]);
       } catch (e) {
         // 書き出せない文書（カタログがないなど）は、描くものもない
         if (!(e instanceof PdfError)) throw e;
