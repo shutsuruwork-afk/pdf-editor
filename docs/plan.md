@@ -11,6 +11,7 @@
 | `docs/fonts.md` | Phase 3 書体：元の書体にない字を補う |
 | `docs/layout.md` | Phase 4 組版：段落の推定の研究 |
 | `docs/decisions.md` | 決定の記録（日付順） |
+| [`docs/backlog.md`](backlog.md) | 直したい項目の優先順の一覧（2026-12-18〜。取った・済みをここに書く） |
 | [`docs/author-mcp.md`](author-mcp.md) | 文書作成を手元の AI に頼む：標準入出力・範囲・下見と承認・保存の許可 |
 | [`docs/tab-bridge.md`](tab-bridge.md) | 人が見ているタブに AI をつなぐ：つなげる相手の確かめ方・開く・読む・保存 |
 | `docs/product/` | ユーザーのプロダクトデザイン（要件の一次情報） |
