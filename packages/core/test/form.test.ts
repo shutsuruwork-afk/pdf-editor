@@ -268,5 +268,14 @@ describe("form fields", () => {
     expect(captionOf(lines.filter((l) => l.text !== "Taxpayer name"), field)).toBe("Phone");
     expect(captionOf([line("Hanako", 102, 130, 605)], field)).toBeNull();
     expect(captionOf([line("/ /", 120, 140, 616), line("Phone", 40, 80, 606)], field)).toBe("Phone");
+    // 表の欄：同じ高さの左の見出しが、上の行の見出しより少し遠くても、左を（IRS 2848 の PTIN の上の CAF No.）
+    expect(captionOf([line("CAF No.", 100, 130, 616), line("PTIN", 70, 92, 606)], field)).toBe("PTIN");
+    // 行の番号（数だけ）は見出しにしない
+    expect(captionOf([line("12", 88, 96, 606), line("Other taxes", 100, 150, 616)], field)).toBe("Other taxes");
+    // チェック・ラジオは、右に並ぶ字も見る
+    const box: [number, number, number, number] = [100, 600, 108, 608];
+    const choices = [line("Filing Status", 100, 160, 612), line("Single", 112, 140, 602), line("Head of household", 30, 90, 602)];
+    expect(captionOf(choices, box, [box], true)).toBe("Single");
+    expect(captionOf(choices, box)).toBe("Head of household");
   });
 });

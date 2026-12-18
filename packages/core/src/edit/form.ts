@@ -832,26 +832,36 @@ export function fillChanges(doc: PdfDocument, name: string, value: FieldValue, g
 // ---- 欄の見出し ---------------------------------------------------------------
 
 /**
- * 欄の見出しと読める、印刷された字の行（/TU のない欄を、AI と人が見分けるため）：欄の左の同じ高さの行か、欄の上の
- * 重なる幅の行のうち、いちばん近いもの。欄の中の字（入れた値の外観）と、ほかの欄の中の字は見出しにしない。横書きの
- * 行だけを見る（ユーザー空間で右へ進む行）。見つからなければ null
+ * 欄の見出し：欄の左（同じ高さ）か上に印刷された、いちばん近い行の字（推定）。チェック・ラジオ（toggle）は、右の字も
+ * 見る（「☐ 字」と並ぶことが多い）。同じ高さの左右の字は、上の字よりやや遠くても先に（表の欄は、上の行の見出しが近い：
+ * IRS 2848 の PTIN の上の「CAF No.」）。fields は同じページの欄の矩形（欄の中の字は見出しにしない）。字のない行（数だけの
+ * 行の番号・日付・「/ /」）は見出しにしない
  */
-export function captionOf(lines: readonly Pick<TextLine, "text" | "direction" | "start" | "end" | "position" | "size">[], rect: readonly [number, number, number, number], fields: readonly (readonly [number, number, number, number])[] = [rect]): string | null {
+export function captionOf(lines: readonly Pick<TextLine, "text" | "direction" | "start" | "end" | "position" | "size">[], rect: readonly [number, number, number, number], fields: readonly (readonly [number, number, number, number])[] = [rect], toggle = false): string | null {
   const [x0, y0, x1, y1] = rect;
   const inside = (x: number, y: number) => fields.some((r) => x >= r[0] - 0.5 && x <= r[2] + 0.5 && y >= r[1] - 0.5 && y <= r[3] + 0.5);
-  let best: { text: string; d: number } | null = null;
+  let side: { text: string; d: number } | null = null;
+  let above: { text: string; d: number } | null = null;
   for (const l of lines) {
-    // 字も数字もない行（日付の「/ /」・罫の点線）は見出しにしない
-    if (Math.abs(l.direction[0] - 1) > 1e-3 || Math.abs(l.direction[1]) > 1e-3 || !/[\p{L}\p{N}]/u.test(l.text)) continue;
+    if (Math.abs(l.direction[0] - 1) > 1e-3 || Math.abs(l.direction[1]) > 1e-3 || !/\p{L}/u.test(l.text)) continue;
     // 横書き（右へ進む）では、行送りの向きは下：position は -y
     const y = -l.position;
     if (inside((l.start + l.end) / 2, y)) continue;
+    const row = y >= y0 - l.size * 0.3 && y <= y1 + l.size * 0.3;
     let d = Infinity;
-    // 左：同じ高さ（欄の上下の中）で、欄の左の端より前に終わる
-    if (y >= y0 - l.size * 0.3 && y <= y1 + l.size * 0.3 && l.end <= x0 + 1) d = x0 - l.end;
+    // 左：同じ高さ（欄の上下の中）で、欄の左の端より前に終わる。チェック・ラジオは右（欄の右の端より後に始まる）も
+    if (row && l.end <= x0 + 1) d = x0 - l.end;
+    else if (row && toggle && l.start >= x1 - 1) d = l.start - x1;
+    if (d <= 200) {
+      if (!side || d < side.d) side = { text: l.text.trim(), d };
+      continue;
+    }
     // 上：欄の上の端より上で、幅が重なる（字の大きさの3つ分まで）
-    else if (y >= y1 && y - y1 <= l.size * 3 + 4 && l.start < x1 && l.end > x0) d = y - y1;
-    if (d <= 200 && (!best || d < best.d)) best = { text: l.text.trim(), d };
+    if (y >= y1 && y - y1 <= l.size * 3 + 4 && l.start < x1 && l.end > x0) {
+      d = y - y1;
+      if (!above || d < above.d) above = { text: l.text.trim(), d };
+    }
   }
+  const best = side && (!above || side.d <= Math.max(above.d, 4) * 2.5) ? side : above;
   return best ? (best.text.length > 120 ? best.text.slice(0, 120) + "…" : best.text) : null;
 }
