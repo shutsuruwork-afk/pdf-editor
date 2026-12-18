@@ -1,0 +1,214 @@
+// ページをまたぐ流れ（設計は docs/decisions.md の「ページをまたぐ流れの設計」）：本文の下の端を越えた分は、すぐ後ろに
+// 足した続きのページに載る。編集器は、元のページと続きのページを、縦に続く1枚として見せる。ここでは、文書に書かれた
+// もの（ページ木・ページごとの内容）と、分けたページの上での編集を確かめる。ページ分けそのものは test/pages.test.ts、
+// 後ろを送る流れとの組み合わせは test/flow.test.ts。
+import { describe, expect, it } from "vitest";
+import { DocumentEditor, PdfDict, PdfDocument, PdfRef, lineText, pageContent, type EditResult, type PageEditor } from "../src";
+import { PdfBuilder, enc } from "./helpers/build";
+import { COURIER, HELVETICA, drawn, edit, open, saved } from "./helpers/edit";
+
+const stack = (x: number, y: number, lines: readonly string[]) => `BT /F2 10 Tf ${x} ${y} Td ${lines.map((l, i) => `${i ? "0 -12 Td " : ""}(${l}) Tj`).join(" ")} ET`;
+const find = (page: PageEditor, text: string, offset = 0) => {
+  const line = page.lines.findIndex((l) => lineText(l).includes(text));
+  expect(line, text).toBeGreaterThanOrEqual(0);
+  return { line, index: lineText(page.lines[line]!).indexOf(text) + offset };
+};
+const insert = (editor: DocumentEditor, before: string, text: string, offset = 0, page = 0): EditResult => {
+  const p = editor.page(page);
+  const at = find(p, before, offset);
+  return p.edit(at, at, text);
+};
+const remove = (editor: DocumentEditor, from: string, to: string): EditResult => {
+  const page = editor.page(0);
+  return page.edit(find(page, from), find(page, to, to.length), "");
+};
+const round = (x: number) => Math.round(x * 1000) / 1000 + 0;
+
+// 幅 24 字（144pt。100〜244）の段落（60・48・36）と、その下の行（12）。本文は、作者の使った深さ（下の端 10）まで
+const BODY = ["aaaa bbbb cccc dddd eeee", "ffff gggg hhhh iiiiiii", "kkkk llll mmmm nnnn oo"];
+const CONTENT = `${stack(100, 60, BODY)} BT /F2 10 Tf 100 12 Td (Last line) Tj ET`;
+const TOP = ["60:aaaa bbbb cccc dddd eeee", "48:ffff gggg hhhh iiiiiii", "36:kkkk llll mmmm nnnn oo"];
+/** 段落に1行足して、最後の行を、続きのページへ送った文書 */
+const divided = () => {
+  const editor = open(CONTENT);
+  expect(insert(editor, "nnnn oo", " pppp qqqq rrrr ssss", 7)).toMatchObject({ changed: true, added: 1, sheets: { before: 1, after: 2 } });
+  return editor;
+};
+
+describe("a page continued on a page added after it", () => {
+  it("writes each page with only what stands on it, and lists the added page after its page", () => {
+    const editor = divided();
+    expect(saved(editor)).toEqual([[...TOP, "24:pppp qqqq rrrr ssss"], ["60:Last line"]]);
+    // 保存した文書：ページ木に、元のページと続きのページ。続きのページは、元のページと同じ親・同じ大きさ・同じ資源
+    const doc = PdfDocument.load(editor.doc.rewrite());
+    const pages = doc.getPages();
+    expect(pages).toHaveLength(2);
+    const tree = doc.resolve(doc.catalog!.get("Pages")) as PdfDict;
+    expect([tree.get("Count"), (tree.get("Kids") as PdfRef[]).map((k) => k.num)]).toEqual([2, pages.map((p) => p.ref!.num)]);
+    expect(pages.map((p) => [(p.dict.get("Parent") as PdfRef).num, doc.resolve(p.dict.get("MediaBox"))])).toEqual([[2, [0, 0, 600, 800]], [2, [0, 0, 600, 800]]]);
+    // どちらのページの内容にも、載らない字は、ない（隠してあるのではない：命令から、字を除いてある）
+    const [first, second] = pages.map((p) => Buffer.from(pageContent(doc, p.dict).data).toString("latin1"));
+    expect([first!.includes("Last line"), first!.includes("aaaa bbbb"), second!.includes("Last line"), second!.includes("aaaa")]).toEqual([false, true, true, false]);
+    // 原本（内容のすべてを持つページ）は、保存した文書にない：ページ木から辿れるのは、2つのページだけ
+    const all = [...doc.reachableObjects().keys()].map((num) => doc.getObject(num, 0));
+    expect(all.filter((o) => o instanceof PdfDict && o.get("MediaBox") !== undefined)).toHaveLength(2);
+    // 増分保存は、作ったオブジェクトをすべて書く（頼まれたとおり）。live なら、今の版で辿れるものだけ
+    const [whole, live] = [editor.doc.save(), editor.doc.save({ live: true })];
+    expect(live.length).toBeLessThan(whole.length);
+    for (const bytes of [whole, live]) expect(saved(new DocumentEditor(PdfDocument.load(bytes)))).toEqual([[...TOP, "24:pppp qqqq rrrr ssss"], ["60:Last line"]]);
+  });
+
+  it("shows the page and the added page as one tall page", () => {
+    const editor = divided();
+    const page = editor.page(0);
+    // 元のページの数は、変わらない。行は、続きのページのものも、このページの行
+    expect([editor.pageCount, page.sheetCount, editor.sheetCount(0), editor.documentPages()]).toEqual([1, 2, 2, [{ page: 0, sheet: 0 }, { page: 0, sheet: 1 }]]);
+    expect(page.lines.map((l, i) => [lineText(l).trimEnd(), page.sheetOf(i)])).toEqual([...BODY.map((t) => [t, 0]), ["pppp qqqq rrrr ssss", 0], ["Last line", 1]]);
+    // 縦に続く1枚の上では、続きのページのものは、そのページのずれ（sheetVector）だけ先にある：最後の行は、
+    // ページがなければ来ていた所（12 − 12 = 0）
+    expect(page.sheetVector(0).map(round)).toEqual([0, 0]);
+    expect(page.sheetVector(1).map(round)).toEqual([0, -60]);
+    const last = page.lines[4]!;
+    expect([round(-last.baseline), round(-last.baseline - page.sheetVector(1)[1])]).toEqual([0, 60]);
+    // 段落は、元のまま（ページの境で、段落を分けない）
+    expect(page.paragraphs.map((p) => p.length)).toEqual([4, 1]);
+  });
+
+  it("edits a line that stands on the added page", () => {
+    const editor = divided();
+    // 段落の編集：続きのページの行に、語を入れる・消す
+    expect(insert(editor, "line", "of all ", 0)).toMatchObject({ changed: true, added: 0, sheets: { before: 2, after: 2 } });
+    expect(saved(editor)).toEqual([[...TOP, "24:pppp qqqq rrrr ssss"], ["60:Last of all line"]]);
+    expect(remove(editor, "of all ", "of all ")).toMatchObject({ changed: true });
+    expect(saved(editor)[1]).toEqual(["60:Last line"]);
+    // 行の中の編集（replace）：続きのページの行も、元のページの行も
+    expect(edit(editor, "Last line", "Last", "Final")).toMatchObject({ changed: true });
+    expect(edit(editor, "pppp qqqq rrrr ssss", "qqqq", "QQQQ")).toMatchObject({ changed: true });
+    expect(saved(editor)).toEqual([[...TOP, "24:pppp QQQQ rrrr ssss"], ["60:Final line"]]);
+    expect(editor.page(0).sheetCount).toBe(2);
+    // 取り消しは、編集1つずつ
+    expect([editor.undo(), editor.undo()]).toEqual([true, true]);
+    expect(saved(editor)).toEqual([[...TOP, "24:pppp qqqq rrrr ssss"], ["60:Last line"]]);
+  });
+
+  it("grows a paragraph on the added page, and sends what follows it there", () => {
+    const e = divided();
+    // 続きのページの行（1行の段落）を伸ばして、折り返す：足した行も、続きのページに
+    const r = insert(e, "line", "of the page that was added after this one ", 0);
+    expect(r).toMatchObject({ changed: true, sheets: { before: 2, after: 2 } });
+    expect(r.added).toBeGreaterThanOrEqual(1);
+    const second = saved(e)[1]!;
+    expect(second.map((row) => row.split(":")[1]).join(" ")).toBe("Last of the page that was added after this one line");
+    expect(second.map((row) => Number(row.split(":")[0]))).toEqual(second.map((_, k) => 60 - 12 * k));
+    expect(saved(e)[0]).toEqual([...TOP, "24:pppp qqqq rrrr ssss"]);
+  });
+
+  it("moves words across the pages as a paragraph that stands on both is edited", () => {
+    // ページの下の端の近くの段落（36・24）に、行を足していく：段落は、2つのページにまたがる
+    const editor = open(stack(100, 36, BODY.slice(0, 2)));
+    insert(editor, "iiiiiii", " kkkk llll mmmm nnnn oo pppp qqqq", 7);
+    expect(saved(editor)).toEqual([["36:aaaa bbbb cccc dddd eeee", "24:ffff gggg hhhh iiiiiii kkkk"], ["36:llll mmmm nnnn oo pppp qqqq"]]);
+    expect(editor.page(0).paragraphs.map((p) => p.length)).toEqual([3]);
+    // 元のページの行に語を入れる：行の終わりの語が、続きのページの行へ移る
+    expect(insert(editor, "ffff", "XXXX ")).toMatchObject({ changed: true, sheets: { before: 2, after: 2 } });
+    expect(saved(editor)).toEqual([["36:aaaa bbbb cccc dddd eeee", "24:XXXX ffff gggg hhhh iiiiiii"], ["36:kkkk llll mmmm nnnn oo pppp", "24:qqqq"]]);
+    // 消すと、戻る
+    expect(remove(editor, "XXXX ", "XXXX ")).toMatchObject({ changed: true });
+    expect(saved(editor)).toEqual([["36:aaaa bbbb cccc dddd eeee", "24:ffff gggg hhhh iiiiiii kkkk"], ["36:llll mmmm nnnn oo pppp qqqq"]]);
+    // 続きのページの行から、元のページの行までを消す：続きのページは、なくなる
+    const page = editor.page(0);
+    expect(page.edit(find(page, "cccc"), find(page, "pppp"), "")).toMatchObject({ changed: true, sheets: { before: 2, after: 1 } });
+    expect(saved(editor)).toEqual([["36:aaaa bbbb pppp qqqq"]]);
+  });
+
+  it("keeps the other pages of the document, and their numbers, as they were", () => {
+    const b = new PdfBuilder();
+    b.obj(1, "<< /Type /Catalog /Pages 2 0 R >>");
+    b.obj(2, "<< /Type /Pages /Kids [20 0 R 22 0 R 24 0 R] /Count 3 >>");
+    b.obj(10, HELVETICA);
+    b.obj(11, COURIER);
+    const texts = [stack(100, 700, ["First page", "of three."]), `${stack(100, 60, BODY)} BT /F2 10 Tf 100 12 Td (Last line) Tj ET`, stack(100, 700, ["Third page", "in the document."])];
+    texts.forEach((text, p) => {
+      b.obj(20 + 2 * p, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents ${21 + 2 * p} 0 R /Resources << /Font << /F1 10 0 R /F2 11 0 R >> >> >>`);
+      b.stream(21 + 2 * p, "", enc(text));
+    });
+    b.xrefTable("<< /Size 26 /Root 1 0 R >>");
+    const editor = new DocumentEditor(PdfDocument.load(b.bytes()));
+    const bytes = editor.doc.save();
+    // 2ページ目の段落を伸ばす。本文は、前後のページの上の端（708）から、作者の使った深さまで
+    const r = insert(editor, "nnnn oo", " pppp qqqq rrrr ssss", 7, 1);
+    expect(r).toMatchObject({ changed: true, sheets: { before: 1, after: 2 } });
+    expect(saved(editor)).toEqual([["700:First page", "688:of three."], [...TOP, "24:pppp qqqq rrrr ssss"], ["700:Last line"], ["700:Third page", "688:in the document."]]);
+    // 元のページの番号は、変わらない：3ページ目は、3ページ目のまま
+    expect([editor.pageCount, editor.documentPages()]).toEqual([3, [{ page: 0, sheet: 0 }, { page: 1, sheet: 0 }, { page: 1, sheet: 1 }, { page: 2, sheet: 0 }]]);
+    expect(editor.page(2).lines.map((l) => lineText(l))).toEqual(["Third page", "in the document."]);
+    // 後ろのページも、前のページも、直せる。分けたページは、そのまま
+    expect(edit(editor, "Third page", "Third", "Final", 2)).toMatchObject({ changed: true });
+    expect(edit(editor, "First page", "First", "Front", 0)).toMatchObject({ changed: true });
+    expect(saved(editor)).toEqual([["700:Front page", "688:of three."], [...TOP, "24:pppp qqqq rrrr ssss"], ["700:Last line"], ["700:Final page", "688:in the document."]]);
+    // すべて取り消すと、元のバイト列
+    while (editor.undo());
+    expect(editor.doc.save()).toEqual(bytes);
+    expect(editor.doc.getPages()).toHaveLength(3);
+  });
+
+  it("is the same whether the words are typed one by one or put in at once, and goes back as they are taken out", () => {
+    const text = " pppp qqqq rrrr ssss tttt uuuu vvvv wwww xxxx yyyy zzzz";
+    const pasted = open(CONTENT);
+    insert(pasted, "nnnn oo", text, 7);
+    const typed = open(CONTENT);
+    const bytes = typed.doc.save();
+    let at = find(typed.page(0), "nnnn oo", 7);
+    const counts: number[] = [];
+    for (const ch of text) {
+      const r = typed.page(0).edit(at, at, ch);
+      expect(r, ch).toMatchObject({ changed: true });
+      at = r.position!;
+      counts.push(typed.doc.getPages().length);
+    }
+    expect(drawn(typed)).toEqual(drawn(pasted));
+    // ページは、行が増えた所で1つ増え、そのまま
+    expect([counts[0], counts[counts.length - 1], counts.every((c, k) => k === 0 || c >= counts[k - 1]!)]).toEqual([1, 2, true]);
+    // 1字ずつ消していく：ページも、文書も、元に戻る
+    for (let k = 0; k < text.length; k++) {
+      const r = typed.page(0).erase(at, -1);
+      expect(r, String(k)).toMatchObject({ changed: true });
+      at = r.position!;
+    }
+    expect(typed.doc.getPages()).toHaveLength(1);
+    expect(typed.doc.save()).toEqual(bytes);
+  });
+
+  it("does not divide a page from a column that is followed by another", () => {
+    // 2つの欄（左 100〜、右 300〜。どちらも 60〜12）。左の欄の続きを次のページへ送ると、読む順が、左の欄 → 次の
+    // ページ → 右の欄、になる：分けずに、ページの下で止まる（足す行が収まらなければ、断る）
+    const RIGHT = ["Right column one", "Right column two", "Right column three", "Right column four", "Right column five"];
+    const content = `${CONTENT} ${stack(300, 60, RIGHT)}`;
+    const editor = open(content);
+    expect(editor.page(0).paragraphs.map((p) => p.map((i) => lineText(editor.page(0).lines[i]!)))).toEqual([BODY, ["Last line"], RIGHT]);
+    const r = insert(editor, "nnnn oo", " pppp qqqq rrrr ssss", 7);
+    expect(r).toMatchObject({ changed: true, added: 1, sent: 0, held: "page" });
+    expect([r.sheets, editor.doc.getPages().length]).toEqual([undefined, 1]);
+    expect(insert(editor, "ssss", " tttt uuuu vvvv wwww xxxx", 4)).toMatchObject({ changed: false, refused: "room", held: "page" });
+    // 最後の欄（右）からは、分ける：左の欄は、元のページに残る
+    const right = open(content);
+    expect(insert(right, "five", " and six and seven and eight", 4)).toMatchObject({ changed: true, sheets: { before: 1, after: 2 } });
+    const pages = saved(right);
+    expect(pages).toHaveLength(2);
+    expect(pages[0]!.join(" ")).toContain("Last line");
+    expect(pages[1]!.join(" ")).not.toContain("Last line");
+    expect(pages.flat().join(" ")).toContain("eight");
+  });
+
+  it("falls back to an edit within the page when the pages cannot be written", () => {
+    // 最後の行は、大きな字の形（描画モード 7）で切り抜いた中に描いてある：切り抜く字は元のページに残り、行だけを
+    // 続きのページへは写せない（sheets.ts）。ページを分けずに、やり直す：流れは、ページの下で止まる
+    const clipped = `${stack(100, 60, BODY)} q BT /F2 300 Tf 7 Tr 50 100 Td (O) Tj ET BT /F2 10 Tf 0 Tr 100 12 Td (Last line) Tj ET Q`;
+    const editor = open(clipped);
+    const r = insert(editor, "nnnn oo", " pppp qqqq rrrr ssss", 7);
+    expect(r).toMatchObject({ changed: true, added: 1, sent: 0, held: "page" });
+    expect([r.sheets, editor.revision, editor.doc.getPages().length]).toEqual([undefined, 1, 1]);
+    // 取り消しの単位も、1つ
+    expect([editor.undo(), editor.canUndo]).toEqual([true, false]);
+  });
+});

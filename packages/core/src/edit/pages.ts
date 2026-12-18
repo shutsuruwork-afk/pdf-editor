@@ -354,6 +354,7 @@ const sameMark = (a: BodyMark, b: BodyMark): boolean => {
  *   1ページだけの文書・スライド）：場所があるのにページを増やすと、ページが増えたこと（収まらなかった印）が嘘に
  *   なる。迷ったら、このページに置く。
  * - 上：前後のページの、いちばん上まで。上の柱は越えない。
+ * - 柱・ページ番号は、どのページにも同じ所にある行のうち、前後のどのページの本文よりも外にあるもの。
  * 行がなければ null。depth は、このページの本文の、いちばん下
  */
 export function bodyRange(own: BodyPage, others: readonly BodyPage[]): (PageBody & { readonly depth: number }) | null {
@@ -368,10 +369,13 @@ export function bodyRange(own: BodyPage, others: readonly BodyPage[]): (PageBody
   });
   const ownTop = Math.min(...bodies[0]!.map((m) => m.top));
   const ownBottom = Math.max(...bodies[0]!.map((m) => m.bottom));
-  // このページの柱・ページ番号：本文の下にあるもののいちばん上・本文の上にあるもののいちばん下
+  // このページの柱・ページ番号：どのページにも同じ所にある行のうち、前後のどのページの本文よりも外にあるもの
+  // （本文の下にあるもののいちばん上・本文の上にあるもののいちばん下）。前後のページに、それより先まで本文が
+  // あれば、本文の中の行（書式の見出し・同じ文の行）：本文の端にしない（流れは、そこで止まる：動かさない行）
   const pinned = own.marks.filter((m) => repeated(own, m));
-  const footer = Math.min(Infinity, ...pinned.filter((m) => m.top >= ownBottom).map((m) => m.top));
-  const header = Math.max(-Infinity, ...pinned.filter((m) => m.bottom <= ownTop).map((m) => m.bottom));
+  const near = (m: BodyMark) => 0.05 * m.size;
+  const footer = Math.min(Infinity, ...pinned.filter((m) => m.top >= ownBottom && own.bottom - m.top <= below + near(m)).map((m) => m.top));
+  const header = Math.max(-Infinity, ...pinned.filter((m) => m.bottom <= ownTop && m.bottom - own.top <= above + near(m)).map((m) => m.bottom));
   const sides = Math.min(...bodies[0]!.map((m) => Math.min(m.start - own.left, own.right - m.end)));
   const narrow = Math.min(ownTop - own.top, sides);
   if (narrow >= 0) below = Math.min(below, narrow);
