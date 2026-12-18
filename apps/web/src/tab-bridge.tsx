@@ -37,8 +37,8 @@ export interface BridgeDocument {
   read(page: number): Promise<string | "copy" | "page">;
   /** 開いたファイルへの上書き保存（別の保存先を選ぶ窓は出さない） */
   save(): Promise<{ status: "saved"; name: string } | { status: "refused"; message: string }>;
-  /** AI の直接編集の1回の依頼（EditSession.aiReplace を順に。1回で取り消せる） */
-  edit(edits: readonly AiEdit[]): Promise<AiEdited>;
+  /** AI（by）の直接編集の1回の依頼（EditSession.aiReplace を順に。1回で取り消せる。注意の要る直しから後は提案に回す） */
+  edit(edits: readonly AiEdit[], by: string): Promise<AiEdited>;
   /** AI の直しの取り消し（版 revision のあとに何も直していないときだけ） */
   undo(revision: number): Promise<boolean>;
   /** AI の1回の依頼を提案として帳面に載せる（文書は変えない） */
@@ -239,16 +239,26 @@ class Link {
           doc.notify(`「${this.offer.client}」から ${put.ids.length} か所の直しの提案があります。右の一覧で反映するか捨ててください。`);
           return { proposed: put.ids.length, note: "人が反映するまで文書は変わりません。tab_status の document.requests[0].edits が、この依頼の直しごとの行方（pending・applied・dropped・withdrawn）です。tab_undo で、残っている提案を取り下げられます。" };
         }
-        const done = await doc.edit(edits);
-        if (done.applied > 0) {
-          this.last = { kind: "direct", revision: done.revision };
+        const done = await doc.edit(edits, this.offer.client);
+        const turned = done.proposed;
+        if (done.applied > 0) this.last = { kind: "direct", revision: done.revision };
+        if (turned) {
+          // 注意の要る直しから後は、直さずに提案に回した（設計 §6）。AI の tab_undo は、直接直した分を戻す
+          this.requests = [{ opened: doc.opened, ids: [...turned.ids] }, ...this.requests].slice(0, REQUESTS);
+          if (done.applied === 0) this.last = { kind: "proposal", request: turned.request };
+          doc.notify(`「${this.offer.client}」の直し${done.applied > 0 ? `（${done.applied} か所は直しました）` : ""}のうち、注意の要る ${turned.ids.length} か所を提案に回しました。右の一覧で確かめてください。`);
+        } else if (done.applied > 0) {
           doc.notify(`「${this.offer.client}」が ${done.applied} か所を直しました。「元に戻す」1回で取り消せます。`);
         }
         const r = done.refused;
         // 断った知らせは人の操作と同じ文言なので、AI の直しだったと添えて出し直す
         if (r?.reason) doc.notify(`「${this.offer.client}」の直しは入れませんでした：${r.reason}`);
         const refused = r && { index: r.index + 1, code: r.code, next: r.reason ?? EDIT_ISSUES[r.code] ?? "直せませんでした。", ...(r.count !== undefined && { count: r.count }) };
-        return { applied: done.applied, ...(refused && { refused }), ...(done.applied > 0 && { undo: "tab_undo で、この依頼の直しをまとめて取り消せます。" }) };
+        return {
+          applied: done.applied, ...(refused && { refused }),
+          ...(turned && { proposed: turned.ids.length, caution: { index: turned.index + 1, reason: turned.reason, next: "注意の要る直しなので、そこから後は直さずに提案に回しました。人が反映するまで文書は変わりません。行方は tab_status の document.requests[0].edits です。" } }),
+          ...(done.applied > 0 && { undo: "tab_undo で、この依頼の直しをまとめて取り消せます。" }),
+        };
       }
       case "undo": {
         const doc = host.document();

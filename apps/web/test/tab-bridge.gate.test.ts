@@ -4,7 +4,8 @@
 // - つないだら、AI が許された PDF を OS の窓なしに開き、人が直した字も含めてページの字を読める
 // - 保存は、人が「保存も任せる」を選んだときだけ、開いたファイルそのものに書く。人の Ctrl+S も同じファイルに書く
 // - AI の直しは、既定では提案（右の一覧と、紙面の黄色い印・取り消し線・直した後の字。人が反映するまで文書は変わらない。反映は「元に戻す」1回で戻る）。
-//   人が「直接直す」を選んだときだけ、直接直す。1回の依頼は「元に戻す」1回で戻り、断る判定は人と同じ。「直させない」もある
+//   人が「直接直す」を選んだときだけ、直接直す。1回の依頼は「元に戻す」1回で戻り、断る判定は人と同じ。注意の要る直しから
+//   後は、直接でも提案に回す。「直させない」もある
 // - 人が「切る」を押せば、もう頼めない。橋渡しの配ったページでなければ、窓は出ない
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -177,6 +178,52 @@ describe("tab bridge", () => {
       await page.getByRole("button", { name: "提案に戻す" }).click();
       expect(await bridge.tool("tab_edit", { edits: [{ page: 1, find: "World", replace: "There" }] })).toMatchObject({ proposed: 1 });
       expect((await bridge.tool("tab_read", { page: 1 })).text).toBe("Hello World\nQuick brown fox jumps over");
+      expect(s.problems.filter((p) => !/^(POST|PUT) http:\/\/127\.0\.0\.1:\d+\/_bridge\/(answer|close|file\/[a-f0-9]{32})$/.test(p))).toEqual([]);
+      await s.context.close();
+    } finally {
+      bridge.close();
+    }
+  });
+
+  it("turns a direct edit that needs care into a proposal, keeping the edits before it", async () => {
+    // Courier 10pt の4行の段落。"eeee" の下線は、1行目だけが見える切り抜きの中：その語を次の行へ送る直しは、下線を元の所に
+    // 残す（注意）。直接編集でも、そこから後は直さずに提案に回す（設計 §6）
+    const lines = ["aaaa bbbb cccc dddd eeee", "ffff gggg hhhh iiiiiii", "kkkk llll mmmm nnnn oo", "pppppp qqqq."];
+    writeFileSync(join(docs, "care.pdf"), makePdf([
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F2 5 0 R >> >> >>",
+      { dict: "", stream: `BT /F2 10 Tf 100 700 Td ${lines.map((l, i) => `${i ? "0 -12 Td " : ""}(${l}) Tj`).join(" ")} ET 90 690 200 22 re W n 0.5 w 220 698.5 m 244 698.5 l S` },
+      "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>",
+    ]));
+    const bridge = await startBridge();
+    try {
+      const { url } = await bridge.tool("tab_status");
+      const s = await openApp({ ...app, url }, { width: 900, height: 600 });
+      const { page } = s;
+      const card = page.getByRole("dialog", { name: "AI をこのタブにつなぐ" });
+      await card.getByLabel("直接直す").check();
+      await card.getByRole("button", { name: "つなぐ" }).click();
+      await expect.poll(async () => (await bridge.tool("tab_status")).edit).toBe("direct");
+      await bridge.tool("tab_open", { name: "care.pdf" });
+      await waitRendered(page, 1);
+      const before = (await bridge.tool("tab_read", { page: 1 })).text;
+
+      const r = await bridge.tool("tab_edit", { edits: [{ page: 1, find: "pppppp", replace: "rrrrrr" }, { page: 1, find: "bbbb", replace: "xxxbbbb" }] });
+      expect(r).toMatchObject({ applied: 1, proposed: 1, caution: { index: 2 } });
+      expect(r.caution.reason).toContain("動かせない");
+      expect((await bridge.tool("tab_read", { page: 1 })).text).toBe(before.replace("pppppp", "rrrrrr"));
+      expect(await bridge.tool("tab_status")).toMatchObject({ document: { proposals: 1, requests: [{ edits: ["pending"] }] } });
+      const ledger = page.getByRole("complementary", { name: "AI の提案" });
+      await expect.poll(() => ledger.locator("[data-proposal-entry]").count()).toBe(1);
+      await expect.poll(() => page.getByRole("status").filter({ hasText: "注意の要る 1 か所を提案に回しました" }).count()).toBe(1);
+      // 直接直した分は「元に戻す」1回で戻り、提案に回した直しは、やり直しにも残らない
+      await page.getByRole("button", { name: "元に戻す" }).click();
+      await expect.poll(async () => (await bridge.tool("tab_read", { page: 1 })).text).toBe(before);
+      expect(await page.getByRole("button", { name: "元に戻す" }).isDisabled()).toBe(true);
+      await page.getByRole("button", { name: "やり直す" }).click();
+      await expect.poll(async () => (await bridge.tool("tab_read", { page: 1 })).text).toBe(before.replace("pppppp", "rrrrrr"));
+      expect(await page.getByRole("button", { name: "やり直す" }).isDisabled()).toBe(true);
       expect(s.problems.filter((p) => !/^(POST|PUT) http:\/\/127\.0\.0\.1:\d+\/_bridge\/(answer|close|file\/[a-f0-9]{32})$/.test(p))).toEqual([]);
       await s.context.close();
     } finally {

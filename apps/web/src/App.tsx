@@ -601,7 +601,7 @@ function Workspace({ worker, info, password, name, source, rerouted, writing, on
       ready: !!session,
       read: (index) => worker.pageText(index),
       save: () => save(false, true),
-      edit: (edits) => worker.aiEdit(edits),
+      edit: (edits, by) => worker.aiEdit(edits, by),
       undo: (revision) => worker.aiUndo(revision),
       propose: (by, edits) => worker.aiPropose(by, edits),
       withdraw: (request) => worker.dropProposals({ request }),

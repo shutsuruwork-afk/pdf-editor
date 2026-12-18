@@ -140,6 +140,7 @@
   鍵のないページでは、`<meta>` を1度探すほか何もしない。
 - AI の直接編集（人が任せたときだけ）は `EditSession.aiReplace`：人が選んで打ち替えたのと同じ `apply` を通る（断る判定・
   字形の取り寄せ・映しも同じ）。1回の依頼は `aiJoin` で1つの取り消しの単位。worker は依頼のあいだ人の操作を溜める。
+  注意の要る直し（`aiCaution`）は `aiRetract`（やり直しに残さない）で戻し、そこから後を提案に回す。
 - AI の提案（既定）は `EditSession.propose` の帳面（`Snapshot.proposals`。文書・版・履歴は変えない）。印は `PageOverlay`
   （そのページに当たる提案があるときだけ描き直す）、一覧は `tab-bridge.tsx` の `ProposalLedger`。反映は worker の `aiEdit`
   （直接編集と同じ入口・判定。押した1回が1回の取り消し）。外した提案の行方（`proposalStates`）を AI に返す。
