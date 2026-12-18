@@ -14,7 +14,7 @@
 //      - 続きのページ：載っているもの（地を除く）の範囲の外には、何も描かれていない（紙の色）。地があるページでは、元の
 //        ページの、地のほかに何もない所と同じ画素。
 //   5. 1字ずつ打っても同じ：最後に足した一続き（40 字まで）を取り消して、1字ずつ打ち直すと、字の位置も、載るページも、
-//      図形と注釈の所も、同じ。
+//      図形と注釈の所も、同じ（字を描く順は問わない：reflow-corpus と同じ）。
 //   6. 打って消す：足した字をすべて消して、段落の行が元の数に戻れば、ページの数も、ほかの字の位置も、元に戻る。
 //   7. すべて取り消すと、元と同じバイト列に書き直せる。
 // ファイルごとの結果（ページを足した段落・足せなかった理由・ページの数・続きのページへ行ったものの数・地の数・消して
@@ -39,10 +39,14 @@ const QUIET = { supplement: false } as const;
 const PARAGRAPHS = 3;
 const BULK_LINES = 70;
 const CHUNKS = 10;
-/** 検査が空回りしていないことを見る下限：ページを足したファイルの数・画を比べたファイルの数・1字ずつ打って同じだった数 */
-const ADDED_AT_LEAST = 20;
-const DRAWN_AT_LEAST = 10;
-const TYPED_AT_LEAST = 10;
+/**
+ * 検査が空回りしていないことを見る下限：ページを足したファイルの数・画を比べたファイルの数・1字ずつ打って同じだった数・
+ * 足した字を消して元に戻った数（2026-12-12 の結果は、623 ファイルのうち 300・296・300・299）
+ */
+const ADDED_AT_LEAST = 280;
+const DRAWN_AT_LEAST = 260;
+const TYPED_AT_LEAST = 280;
+const BACK_AT_LEAST = 280;
 
 const strip = (s: string) => s.replace(/[\s­‐‑-]/gu, "");
 const near = (a: number, b: number, tolerance = 1e-6) => Math.abs(a - b) <= tolerance * Math.max(1, Math.abs(a), Math.abs(b));
@@ -454,12 +458,38 @@ describe("the first page of each file of the pdf.js corpus, grown until a page i
           const now = editor.page(0);
           const paged = now.paging();
           const inked = ink(now.text);
-          const differs =
-            inked.length !== onceInk.length
-              ? `${inked.length} characters, ${onceInk.length} at once`
-              : now.sheetCount !== count
-                ? `${now.sheetCount} pages, ${count} at once`
-                : (inked.map(([c, i], j) => (charKey(c) !== charKey(onceInk[j]!) && !c.matrix.every((v, q) => near(v, onceInk[j]!.matrix[q]!, q < 4 ? 1e-6 : 1e-3)) ? `character ${j} (${JSON.stringify(c.text)}) at ${c.matrix[4]}, ${c.matrix[5]}; at once at ${onceInk[j]!.matrix[4]}, ${onceInk[j]!.matrix[5]}` : (paged?.char(i) ?? 0) !== onceSheets[j] ? `character ${j} (${JSON.stringify(c.text)}) on page ${paged?.char(i) ?? 0}; at once on page ${onceSheets[j]}` : null)).find((x) => x !== null) ?? null);
+          // 字は、同じコード・書体・位置で、同じページに載ること（描く順は問わない：reflow-corpus の決まり 5 と同じ。
+          // 打った字を、どの命令に書くかは、手本の字の選び方で変わりうる）
+          let differs: string | null = inked.length !== onceInk.length ? `${inked.length} characters, ${onceInk.length} at once` : now.sheetCount !== count ? `${now.sheetCount} pages, ${count} at once` : null;
+          if (!differs) {
+            const CELL = 0.01;
+            const key = (c: TextChar, dx: number, dy: number) => `${c.glyph.code}/${c.glyph.length}/${c.font.name}/${Math.round(c.matrix[4] / CELL) + dx}/${Math.round(c.matrix[5] / CELL) + dy}`;
+            const alike = (p: TextChar, q: TextChar) => p.matrix.every((v, q4) => near(v, q.matrix[q4]!, q4 < 4 ? 1e-6 : 1e-3));
+            const buckets = new Map<string, { c: TextChar; sheet: number }[]>();
+            onceInk.forEach((c, j) => {
+              const k = key(c, 0, 0);
+              (buckets.get(k) ?? buckets.set(k, []).get(k)!).push({ c, sheet: onceSheets[j]! });
+            });
+            for (const [c, i] of inked) {
+              const sheet = paged?.char(i) ?? 0;
+              let found: "same" | "sheet" | null = null;
+              for (let dx = -1; dx <= 1 && found !== "same"; dx++) {
+                for (let dy = -1; dy <= 1 && found !== "same"; dy++) {
+                  const list = buckets.get(key(c, dx, dy));
+                  if (!list) continue;
+                  const at = list.findIndex((o) => alike(c, o.c) && o.sheet === sheet);
+                  if (at >= 0) {
+                    list.splice(at, 1);
+                    found = "same";
+                  } else if (list.some((o) => alike(c, o.c))) found = "sheet";
+                }
+              }
+              if (found !== "same") {
+                differs = found === "sheet" ? `character ${JSON.stringify(c.text)} at ${c.matrix[4]}, ${c.matrix[5]} stands on page ${sheet}, on another page at once` : `character ${JSON.stringify(c.text)} at ${c.matrix[4]}, ${c.matrix[5]} is not there at once`;
+                break;
+              }
+            }
+          }
           if (differs) fail(`${where}: typing the last characters one by one composes the pages differently from adding them at once: ${differs}`);
           else if (!decorSame(decorState(now), onceDecor)) fail(`${where}: typing the last characters one by one leaves the shapes and annotations elsewhere than adding them at once`);
           else total.typed++;
@@ -520,6 +550,7 @@ describe("the first page of each file of the pdf.js corpus, grown until a page i
     expect(total.read).toBe(total.added);
     expect(total.drawn).toBeGreaterThan(DRAWN_AT_LEAST);
     expect(total.typed).toBeGreaterThan(TYPED_AT_LEAST);
+    expect(total.back).toBeGreaterThan(BACK_AT_LEAST);
     expect(text).toBe(existsSync(baselinePath) ? readFileSync(baselinePath, "utf8") : "");
   }, 3_600_000);
 });
