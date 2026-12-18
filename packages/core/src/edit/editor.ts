@@ -35,7 +35,7 @@ import { charCorners, clipOverrun, elementText, inferAnchor, lineText, planLineE
 import { clipped, flowBelow, glyphBox, graphicMarks, jointShifts, lineMarks, pinnedGraphics, pinnedLines, type FlowOrigin, type FlowProp, type FlowRef, type FlowStop, type PageMarks } from "./flow";
 import { pageGraphics } from "./picture";
 import { carrierShift, moveGraphics, readGraphics, redrawPath, stretchPath, type PageGraphics } from "./graphics";
-import { attachedDecor, flowMatches, grownRoom, jointHome, jointOf, lacksRoom, offsetOf, pageText, planParagraphEdit, positionAt, textBetween, waitingExtent, widestPlan, type FlowEntry, type WaitingParagraph, type ComposedLine, type Composition, type DecorMemory, type FlowMemory, type MovedBlock, type ParagraphPlan, type PlannedDecor, type Position, type ReflowProblem } from "./paragraph";
+import { attachedDecor, flowMatches, grownRoom, jointHome, jointOf, lacksRoom, offsetOf, pageText, planParagraphEdit, positionAt, stuckDecor, textBetween, waitingExtent, widestPlan, type FlowEntry, type WaitingParagraph, type ComposedLine, type Composition, type DecorMemory, type FlowMemory, type MovedBlock, type ParagraphPlan, type PlannedDecor, type Position, type ReflowProblem } from "./paragraph";
 import { EditError, patchContent, type PlacedGlyph } from "./patch";
 import { linePoint, locateLine, nearestStop, neighbourLine, paragraphIndex } from "./view";
 
@@ -1571,7 +1571,7 @@ export class PageEditor {
       // 字は動く：断る
       let [a, b] = [Math.min(from.index, to.index), Math.max(from.index, to.index)];
       if (options.erase && from.line === to.line && a === b) [a, b] = [Math.max(0, a + Math.min(0, options.erase)), Math.min(origin.elements.length, b + Math.max(0, options.erase))];
-      if (plan.problem !== "decor" && from.line === to.line && !/[\r\n]/.test(text) && (!options.erase || a < b)) {
+      if (!stuckDecor(plan) && from.line === to.line && !/[\r\n]/.test(text) && (!options.erase || a < b)) {
         const r = this.replace(from.line, { from: a, to: b, text }, { ...(options.supplement === undefined ? {} : { supplement: options.supplement }), ...(options.similar ? { similar: true } : {}) });
         if (!r.changed) return { ...r, position: { line: from.line, index: Math.min(r.index, origin.elements.length) } };
         // 書き戻した後の行は、読み直したもの：キャレットの点にある行の、いちばん近い境目。行の字をすべて消したら、

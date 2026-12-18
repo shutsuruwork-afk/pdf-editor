@@ -730,6 +730,15 @@ export function widestPlan(plan: (widen: boolean) => ParagraphPlan): { readonly 
  */
 export const lacksRoom = (plan: ParagraphPlan): boolean => !plan.problem && (plan.overlap || plan.outside);
 
+/**
+ * 字に付いた飾り（外観を持つ注釈）を字と一緒に動かせない計画か。段落として組み直せないほかの理由と違い、行の中の
+ * 編集にも切り替えず、断る（EditResult.refused の "decor"。行の中でも字は動く）
+ */
+export const stuckDecor = (plan: Pick<ParagraphPlan, "problem">): boolean => plan.problem === "decor";
+
+/** 書き戻さずに断る計画か（lacksRoom・stuckDecor）。キャレットの見本（view.ts の caretRoom）が、越える字を先に映さないのに使う */
+export const refusesPlan = (plan: ParagraphPlan): boolean => lacksRoom(plan) || stuckDecor(plan);
+
 type PlanOptions = { flow?: boolean; rows?: number; decor?: boolean; widen?: boolean; follow?: boolean };
 
 /** 入力の前に、何字まで同じ行で収まるか測るための値。書き戻せる計画ではない。 */

@@ -1,6 +1,6 @@
 // 字に付いた飾り（下線・地の色・リンク・蛍光ペン）が、字と一緒に動くこと（src/edit/decor.ts）
 import { describe, expect, it } from "vitest";
-import { DocumentEditor, PdfDict, PdfDocument, PdfStream, lineText, type EditResult, type PageEditor, type PdfObject } from "../src";
+import { DocumentEditor, PdfDict, PdfDocument, PdfStream, caretRoom, lineText, type EditResult, type PageEditor, type PdfObject } from "../src";
 import { PdfBuilder, enc } from "./helpers/build";
 import { COURIER, HELVETICA, contentOf, open, type Objects } from "./helpers/edit";
 import { empty, font as trueTypeFont, simple, square } from "./helpers/truetype";
@@ -783,6 +783,30 @@ describe("decorations attached to characters", () => {
       expect(r).toMatchObject({ changed: false, refused: "decor" });
       expect(contentOf(editor)).toBe(before);
       expect(numbers(editor, 30, "Rect")).toEqual([100, 685.5, 244, 708]);
+    });
+
+    it("gives no room past where a typed character would be refused for an annotation it cannot move (the caret's room, as the edit itself decides)", () => {
+      // 上と同じ外観つきのリンク（"eeee" と "ffff"）。"bbbb" の前に打つと、リンクの字が動くので断られる（decor）。
+      // キャレットの幅（画面が先に映す字の限り）は、断られる字の手前まで：越える字は断られる（full。画面は、断られて
+      // 消える字を先に映さない）。前は、行が伸びるだけの幅（2字）を返し、画面が映した字が断られて消えた
+      const objects: Objects = {
+        30: `<< /Type /Annot /Subtype /Link /Rect [100 685.5 244 708] /QuadPoints [220 708 244 708 220 697.5 244 697.5 100 696 124 696 100 685.5 124 685.5] ${URI} /AP << /N 31 0 R >> >>`,
+        31: ["/Type /XObject /Subtype /Form /BBox [100 685.5 244 708]", "1 0 0 rg 220 698 24 0.5 re f 100 686 24 0.5 re f"],
+      };
+      const editor = withAnnotations(body, "30 0 R", objects);
+      const at = find(editor.page(0), "bbbb");
+      const room = caretRoom(editor.page(0), at, editor.encoders, "x", 6)!;
+      const fit = Math.floor(room.limit / 6 + 1e-9);
+      expect(room).toMatchObject({ limit: 0, anchor: "start", full: true });
+      expect(room.wrap).toBeUndefined();
+      if (fit >= 1) expect(withAnnotations(body, "30 0 R", objects).page(0).edit(at, at, "x".repeat(fit))).toMatchObject({ changed: true });
+      expect(editor.page(0).edit(at, at, "x".repeat(fit + 1))).toMatchObject({ changed: false, refused: "decor" });
+      // リンクの字を動かさない所（最後の行の "qqqq" の前）では、断られない：幅があり、その幅まで打てる
+      const free = find(editor.page(0), "qqqq");
+      const spare = caretRoom(editor.page(0), free, editor.encoders, "x", 6)!;
+      expect(spare.full).toBeUndefined();
+      expect(spare.limit).toBeGreaterThan(0);
+      expect(withAnnotations(body, "30 0 R", objects).page(0).edit(free, free, "x".repeat(Math.floor(spare.limit / 6 + 1e-9)))).toMatchObject({ changed: true });
     });
 
     it("removes a highlight together with the appearance it draws when all of its words are erased", () => {
