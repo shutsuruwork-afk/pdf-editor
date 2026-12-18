@@ -1364,10 +1364,24 @@ describe("editing text in place in a real browser", () => {
     // 足したページでも、打った字は、描き直しを待たずに映る（そのページの画の上に）
     {
       const from = await revision(page);
+      // 映しは、描き直しが届くと消える（小さな足したページは 30ms ほどで描き直る）：画面の変化のたびに見る
+      await page.evaluate((rev) => {
+        const w = window as unknown as { __shown: number; __left: number };
+        [w.__shown, w.__left] = [0, 0];
+        new MutationObserver(() => {
+          if (document.querySelector(`[data-page="1.1"][data-rendered-revision="${rev}"]`)) return;
+          if (document.querySelector(`[data-overlay="1.1"] [data-echo="${rev}"]`)) w.__shown++;
+          if (document.querySelector(`[data-overlay="1"] [data-echo]`)) w.__left++;
+        }).observe(document.body, { subtree: true, childList: true, attributes: true });
+      }, from + 1);
       await page.keyboard.type("B");
-      await page.waitForSelector(`[data-overlay="1.1"] [data-echo="${from + 1}"], [data-page="1.1"][data-rendered-revision="${from + 1}"]`, { state: "attached", timeout: 20_000 });
-      expect(await page.locator(`[data-overlay="1.1"] [data-echo="${from + 1}"]`).count(), "the typed character is shown on the added page before it is drawn again").toBe(1);
-      expect(await page.locator(`[data-overlay="1"] [data-echo]`).count(), "nothing is painted on the page the row left").toBe(0);
+      await page.waitForSelector(`[data-page="1.1"][data-rendered-revision="${from + 1}"]`, { state: "attached", timeout: 20_000 });
+      const seen = await page.evaluate(() => {
+        const w = window as unknown as { __shown: number; __left: number };
+        return [w.__shown, w.__left];
+      });
+      expect(seen[0], "the typed character is shown on the added page before it is drawn again").toBeGreaterThan(0);
+      expect(seen[1], "nothing is painted on the page the row left").toBe(0);
       await settled(page, "1.1", from + 1);
       await page.waitForSelector(`[data-overlay="1.1"] [data-echo]`, { state: "detached", timeout: 10_000 });
     }
