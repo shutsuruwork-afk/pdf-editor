@@ -327,6 +327,8 @@ export class EditSession {
   private readonly fitting = new Set<string>();
   /** この文書で、似た書体で補ったことを知らせた（知らせるのは、文書ごとに初めの1回だけ：ユーザーの判断 2026-12-15） */
   private toldSimilar = false;
+  /** 最後の編集の、注意（設計の三つの重さの「認めれば通る」。今は字に付いた飾りを動かしきれなかったこと）。なければ null */
+  private caution: string | null = null;
   /**
    * 続けて打っている・消している途中：次の同じ操作が、この選択（前の操作の結果そのもの）から始まるなら、
    * 取り消しの同じ単位にまとめる。語の区切り（空白のあとの字）で改める。
@@ -427,6 +429,7 @@ export class EditSession {
     const used = this.toldSimilar ? [] : (result.similar ?? []);
     if (used.length > 0) this.toldSimilar = true;
     const full = (result.left ?? 0) > 0 ? LEFT : "";
+    this.caution = full || null;
     if (full) return this.say(used.length > 0 ? `${full}${similarNotice(used)}` : full);
     return used.length > 0 ? this.say(similarNotice(used), "info") : null;
   }
@@ -593,6 +596,7 @@ export class EditSession {
     const clean = inputText(replace);
     if (at.text === clean) return { status: "same" };
     this.run = null;
+    this.caution = null;
     this.apply(index, { from: at.from, to: at.to, text: clean }, null);
     return { status: "sent" };
   }
@@ -690,6 +694,26 @@ export class EditSession {
     const first = this.done.pop()!;
     this.done.push({ ...last, before: first.before });
     this.set({});
+  }
+
+  /** 最後の直しの注意（直接編集でも、注意の要る直しは提案に回す：docs/tab-bridge.md） */
+  aiCaution(): string | null {
+    return this.caution;
+  }
+
+  /**
+   * 最後の直し（まだ前の直しとまとめていない1つ）を、やり直しにも残さずに戻す（注意の要る直しを提案に回すとき）。
+   * dirty：戻した後の、保存していない変更があるか（依頼の前のまま）
+   */
+  aiRetract(dirty: boolean): boolean {
+    if (!this.editor.canUndo || !this.recoveryMutation()) return false;
+    this.editor.discardLast();
+    this.done.pop();
+    this.run = null;
+    this.pending = null;
+    this.caution = null;
+    this.set({ selection: null, ghost: null, notice: null, dirty });
+    return true;
   }
 
   /** 依頼を終えた：人の次の入力が、AI の直した所に入らないように、キャレットと選択を消す */

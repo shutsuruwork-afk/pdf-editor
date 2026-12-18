@@ -190,9 +190,9 @@ export class DocWorker {
     return this.ask(id => ({ type: "originalHash", id }));
   }
 
-  /** つないだ AI の直接編集の1回の依頼（EditSession.aiReplace を順に。1回で取り消せる） */
-  aiEdit(edits: readonly AiEdit[]): Promise<AiEdited> {
-    return this.ask(id => ({ type: "aiEdit", id, edits }));
+  /** つないだ AI（by）の直接編集の1回の依頼（EditSession.aiReplace を順に。1回で取り消せる。注意の要る直しから後は提案に回す） */
+  aiEdit(edits: readonly AiEdit[], by: string): Promise<AiEdited> {
+    return this.ask(id => ({ type: "aiEdit", id, edits, by }));
   }
 
   /** AI の1回の依頼を提案として帳面に載せる（文書は変えない） */

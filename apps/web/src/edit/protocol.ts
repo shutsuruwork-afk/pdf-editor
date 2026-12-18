@@ -71,7 +71,7 @@ export type ToWorker =
   /** ページの文（EditSession.pageText）。先に送った操作を行ってから読む */
   | { readonly type: "pageText"; readonly id: number; readonly index: number }
   /** つないだ AI の直接編集の1回の依頼（順に直し、1回で取り消せる。答えは AiEdited） */
-  | { readonly type: "aiEdit"; readonly id: number; readonly edits: readonly AiEdit[] }
+  | { readonly type: "aiEdit"; readonly id: number; readonly edits: readonly AiEdit[]; readonly by?: string }
   /** AI の1回の依頼を提案として帳面に載せる（文書は変えない。答えは { request, ids } か { refused }） */
   | { readonly type: "aiPropose"; readonly id: number; readonly by: string; readonly edits: readonly AiEdit[] }
   /** 提案を反映する（並んだ順に、1つの取り消しの単位で。答えは AiEdited） */
@@ -153,4 +153,6 @@ export interface AiEdited {
   readonly applied: number;
   readonly revision: number;
   readonly refused?: { readonly index: number; readonly code: string; readonly count?: number; readonly reason?: string };
+  /** 注意の要る直し（index 番目）から後を、直さずに提案に回した（直接編集でも。reason は注意の中身） */
+  readonly proposed?: { readonly index: number; readonly request: number; readonly ids: readonly number[]; readonly reason: string };
 }

@@ -424,7 +424,11 @@ function runCalls(): void {
  * 待つあいだに届いた人の操作は、依頼を終えてから行う（1回の依頼の直しを、1つの取り消しの単位にまとめるため）
  */
 let aiEditing = false;
-async function aiEdit(id: number, edits: readonly AiEdit[], proposals?: readonly number[]): Promise<void> {
+/**
+ * by：直接編集を頼んだ AI の名前。あれば、注意の要る直しは、戻して、そこから後を提案に回す（設計 §6。人が提案を反映する
+ * ときは by を渡さない：人が見て選んだ直し）。proposals：人が反映する提案の番号（edits と同じ順）
+ */
+async function aiEdit(id: number, edits: readonly AiEdit[], proposals?: readonly number[], by?: string): Promise<void> {
   const s = session;
   if (!s) return fail(id, new Error("編集の準備ができていません。"));
   const blocked = s.aiBlocked();
@@ -432,6 +436,8 @@ async function aiEdit(id: number, edits: readonly AiEdit[], proposals?: readonly
   aiEditing = true;
   let applied = 0;
   let refused: AiEdited["refused"];
+  let proposed: AiEdited["proposed"];
+  const dirty = !!s.getSnapshot().dirty;
   try {
     for (const [index, e] of edits.entries()) {
       // 反映した提案は、帳面から外す（止まった所から後は残す）
@@ -451,12 +457,19 @@ async function aiEdit(id: number, edits: readonly AiEdit[], proposals?: readonly
         refused = after.notice && after.notice !== before.notice ? { index, code: "refused", reason: after.notice.text } : { index, code: "unwritable" };
         break;
       }
+      const caution = by ? s.aiCaution() : null;
+      if (caution && s.aiRetract(applied > 0 || dirty)) {
+        const put = s.propose(by!, edits.slice(index));
+        if ("refused" in put) refused = { index: index + put.refused.index, code: put.refused.code, ...(put.refused.count !== undefined && { count: put.refused.count }) };
+        else proposed = { index, request: put.request, ids: put.ids, reason: caution };
+        break;
+      }
       if (applied > 0) s.aiJoin();
       applied++;
     }
     if (proposals && !refused) s.dropProposals(proposals.slice(-1), "applied");
     s.aiFinish();
-    reply(id, { applied, revision: s.getSnapshot().revision, ...(refused && { refused }) } satisfies AiEdited);
+    reply(id, { applied, revision: s.getSnapshot().revision, ...(refused && { refused }), ...(proposed && { proposed }) } satisfies AiEdited);
   } catch (e) {
     fail(id, e);
   } finally {
@@ -611,7 +624,7 @@ scope.onmessage = (event: MessageEvent<ToWorker>) => {
       return;
     }
     case "aiEdit": {
-      whenSettled(() => void aiEdit(m.id, m.edits));
+      whenSettled(() => void aiEdit(m.id, m.edits, undefined, m.by));
       return;
     }
     case "aiPropose": {

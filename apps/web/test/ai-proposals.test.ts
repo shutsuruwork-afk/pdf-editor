@@ -49,3 +49,35 @@ it("remembers what happened to each proposal once it leaves the list", () => {
   s.dropProposals([1], "dropped");
   expect(s.proposalStates([1])).toEqual(["applied"]);
 });
+
+// 直接編集でも、注意の要る直しは提案に回す（設計 §6）：worker の aiEdit は、直した後の注意を見て、やり直しにも残さずに
+// 戻し、提案に載せる。ここでは、その2つの口（aiCaution・aiRetract）を確かめる
+it("tells when a direct edit needs care, and takes it back without leaving it to redo", () => {
+  // Courier 10pt の4行の段落。"eeee" の下線は、1行目だけが見える切り抜きの中：送ると見えなくなるので、元の所に残る
+  const lines = ["aaaa bbbb cccc dddd eeee", "ffff gggg hhhh iiiiiii", "kkkk llll mmmm nnnn oo", "pppppp qqqq."];
+  const s = new EditSession(PdfDocument.load(makePdf([
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F2 5 0 R >> >> >>",
+    { dict: "", stream: `BT /F2 10 Tf 100 700 Td ${lines.map((l, i) => `${i ? "0 -12 Td " : ""}(${l}) Tj`).join(" ")} ET 90 690 200 22 re W n 0.5 w 220 698.5 m 244 698.5 l S` },
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>",
+  ])));
+  const text = () => s.pageText(0);
+  const before = text();
+  // 注意のない直し
+  expect(s.aiReplace(0, "pppppp", "rrrrrr")).toEqual({ status: "sent" });
+  expect(s.aiCaution()).toBeNull();
+  // 下線の語を次の行へ送る直し：注意（動かせない飾りを残した）
+  expect(s.aiReplace(0, "bbbb", "xxxbbbb")).toEqual({ status: "sent" });
+  expect(s.aiCaution()).toContain("動かせない");
+  const revision = s.getSnapshot().revision;
+  expect(s.aiRetract(true)).toBe(true);
+  expect(s.getSnapshot().revision).toBeGreaterThan(revision);
+  expect(s.aiCaution()).toBeNull();
+  // 注意の要る直しだけが戻り、やり直しには残らない。前の直しは「元に戻す」で戻る
+  expect(s.getSnapshot()).toMatchObject({ canRedo: false, canUndo: true, dirty: true, notice: null });
+  expect(text()).toBe(before.replace("pppppp", "rrrrrr"));
+  s.undo();
+  expect(text()).toBe(before);
+  expect(s.getSnapshot().canUndo).toBe(false);
+});
