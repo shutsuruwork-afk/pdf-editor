@@ -48,6 +48,8 @@ export interface Notice {
   readonly id: number;
   /** 小さく知らせるもの（できたことの説明。できなかったことの知らせは undefined） */
   readonly tone?: "info";
+  /** 似た書体で補ったことを初めて知らせた（画面は、使い始めの1回を出したとブラウザに覚える：toldSimilar） */
+  readonly similar?: true;
 }
 
 /**
@@ -414,7 +416,7 @@ export class EditSession {
   /** パソコンのフォントを探した書体の名前（同じ名前で何度も探さない） */
   private readonly asked = new Set<string>();
   /**
-   * 書体にない字を、同梱の似た書体から形を合わせて補うか（ユーザーが切れる。既定は補う）。この文書で初めて補ったときだけ、
+   * 書体にない字を、同梱の似た書体から形を合わせて補うか（ユーザーが切れる。既定は補う）。使い始めて初めて補ったときだけ、
    * 小さく知らせる（toldSimilar）。
    * 同じ書体（文書の中・パソコン）があれば、そちらが先
    */
@@ -430,8 +432,11 @@ export class EditSession {
   private readonly bases = new Map<string, SimilarFontFile>();
   /** 別の流れで合わせている頼み（同じ頼みを2度出さない） */
   private readonly fitting = new Set<string>();
-  /** この文書で、似た書体で補ったことを知らせた（知らせるのは、文書ごとに初めの1回だけ：ユーザーの判断 2026-12-15） */
-  private toldSimilar = false;
+  /**
+   * 似た書体で補ったことを知らせた（知らせるのは、使い始めの1回だけ：ユーザーの判断、pdf-editor#45。前に知らせたことは
+   * 画面がブラウザに覚え、始めるときに渡す）
+   */
+  toldSimilar = false;
   /** 最後の編集の、注意（設計の三つの重さの「認めれば通る」。今は字に付いた飾りを動かしきれなかったこと）。なければ null */
   private caution: string | null = null;
   /** 最後の編集で、組み直しが何をしたか（AI に返す。設計 §6「どの答えにも差分と注意を」） */
@@ -564,13 +569,13 @@ export class EditSession {
     this.set({ selection, ghost: null, notice });
   }
 
-  private say(text: string, tone?: "info"): Notice {
-    return { text, id: ++this.notices, ...(tone ? { tone } : {}) };
+  private say(text: string, tone?: "info", similar?: true): Notice {
+    return { text, id: ++this.notices, ...(tone ? { tone } : {}), ...(similar ? { similar } : {}) };
   }
 
   /**
-   * 編集の後の知らせ：字に付いた飾りを動かしきれなかったことと、似た書体で補った字（小さく）。補った字は、この文書で
-   * 初めて補ったときだけ知らせ、切り替えの場所を添える（ユーザーの判断。docs/decisions.md 2026-12-15）
+   * 編集の後の知らせ：字に付いた飾りを動かしきれなかったことと、似た書体で補った字（小さく）。補った字は、使い始めて
+   * 初めて補ったときだけ知らせ、切り替えの場所を添える（ユーザーの判断。docs/decisions.md 2026-12-15・12-18）
    */
   private told(result: EditResult): Notice | null {
     const used = this.toldSimilar ? [] : (result.similar ?? []);
@@ -578,8 +583,8 @@ export class EditSession {
     const full = (result.left ?? 0) > 0 ? LEFT : "";
     this.caution = full || null;
     this.effect = effectOf(result);
-    if (full) return this.say(used.length > 0 ? `${full}${similarNotice(used)}` : full);
-    return used.length > 0 ? this.say(similarNotice(used), "info") : null;
+    if (full) return used.length > 0 ? this.say(`${full}${similarNotice(used)}`, undefined, true) : this.say(full);
+    return used.length > 0 ? this.say(similarNotice(used), "info", true) : null;
   }
 
   /**
