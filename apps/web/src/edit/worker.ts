@@ -7,7 +7,7 @@ import { setOnMeasure, timed, timedAsync } from "../perf";
 import { saveFingerprint } from "../save-fingerprint";
 import { deviceRecoveryKey, openRecovery, recoveryFingerprint, recoveryLimit, recoverySlot, sealRecovery, type RecoverySecret, type RecoverySlot } from "./recovery-slot";
 import { lineKey, samePosition } from "./lines";
-import { canChangePaper, type AiEdit, type AiEdited, type DocInfo, type FromWorker, type LocalFontInfo, type RecoveryState, type SentView, type ToWorker, type ViewData } from "./protocol";
+import { canChangePaper, type AiEdit, type AiEdited, type DocInfo, type FromWorker, type LocalFontInfo, type RecoveryState, type Rendered, type SentView, type ToWorker, type ViewData } from "./protocol";
 import { surface } from "./text-only";
 import type { FitAnswer, FitRequest } from "./similar-worker";
 import { EditSession } from "./session";
@@ -68,13 +68,25 @@ function deliver(view: ViewData, full = false): SentView {
 
 import { hasAuthorSource } from "@pdf-editor/core";
 
-function info(d: PdfDocument): DocInfo {
-  let pages: DocInfo["pages"] = null;
+/**
+ * 文書の今のページ（ページ木の順）と、それぞれが、元のページの何枚目か。編集を始める前は、どれも元のページ。
+ * ページ木が読めなければ null
+ */
+function pagesOf(d: PdfDocument): DocInfo["pages"] {
   try {
-    pages = d.getPages().map((p) => ({ ref: p.ref ? { num: p.ref.num, gen: p.ref.gen } : null }));
+    const refs = d.getPages().map((p) => (p.ref ? { num: p.ref.num, gen: p.ref.gen } : null));
+    const sheets = session?.editor.documentPages();
+    // （編集器の数えたページと、ページ木のページは、同じ並び：編集器が、続きのページをページ木に足す）
+    if (sheets && sheets.length === refs.length) return refs.map((ref, i) => ({ ref, ...sheets[i]! }));
+    return refs.map((ref, page) => ({ ref, page, sheet: 0 }));
   } catch (e) {
     if (!(e instanceof PdfError)) throw e;
+    return null;
   }
+}
+
+function info(d: PdfDocument): DocInfo {
+  const pages = pagesOf(d);
   const security = d.security;
   return {
     version: d.version ?? null,
@@ -296,7 +308,7 @@ function publish(): void {
   }
   published = true;
   const display = displayOf(snapshot.revision);
-  post({ type: "snapshot", snapshot, views: out, stale, seq, display }, display ? [display.buffer] : []);
+  post({ type: "snapshot", snapshot, views: out, stale, seq, ...(display ? { display, pages: pagesOf(doc!) } : {}) }, display ? [display.buffer] : []);
   post({ type: "palette", seq, palette: paletteOf(snapshot) });
   // キャレットの行の書体に似た書体を、先に読んでおく（答えを送ってから。読み込みは待たない）
   session!.readAhead();
@@ -633,7 +645,8 @@ scope.onmessage = (event: MessageEvent<ToWorker>) => {
       try {
         const data = rewrite();
         const now = session?.getSnapshot();
-        reply(m.id, { data, revision: now?.revision ?? 0, content: now?.content ?? 0 }, [data.buffer]);
+        const rendered: Rendered = { data, revision: now?.revision ?? 0, content: now?.content ?? 0, pages: pagesOf(doc!) };
+        reply(m.id, rendered, [data.buffer]);
       } catch (e) {
         // 書き出せない文書（カタログがないなど）は、描くものもない
         if (!(e instanceof PdfError)) throw e;

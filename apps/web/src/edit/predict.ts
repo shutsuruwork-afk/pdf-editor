@@ -73,6 +73,9 @@ export function predictTyping(real: Snapshot, view: PageView, palette: TypingPal
   if (sel.page !== view.index || palette.page !== view.index || palette.line !== sel.focus.line) return null;
   const echo = real.echo && real.echo.page === view.index ? real.echo : null;
   const L = sel.focus.line;
+  // ページを分けてあるページ：映しは、1つのページ（枠）の画の上に描く。前の映しが別のページのものなら、予測しない
+  const sheet = view.sheetOf(L);
+  if (echo && echo.sheet !== sheet) return null;
   const line = view.lines[L];
   if (!line || line.locked) return null;
   const templates = new Map(palette.chars);
@@ -220,6 +223,8 @@ export function predictErase(real: Snapshot, view: PageView, palette: TypingPale
   if (sel.page !== view.index || palette.page !== view.index || palette.line !== sel.focus.line || palette.index !== sel.focus.index) return null;
   const echo = real.echo && real.echo.page === view.index ? real.echo : null;
   const L = sel.focus.line;
+  // ページを分けてあるページ：映しは、1つのページ（枠）の画の上に描く。前の映しが別のページのものなら、予測しない
+  if (echo && echo.sheet !== view.sheetOf(L)) return null;
   const line = view.lines[L];
   const at = sel.focus.index;
   const gone = line?.elements[at - 1];
@@ -282,6 +287,7 @@ function lineReplaced(real: Snapshot, view: PageView, echo: Echo | null, L: numb
   const cover: EchoCover = { born: born ?? -1, revision, quad: lineQuad(line), glyphs: glyphsOf(view, cells) };
   const predictedEcho: Echo = {
     page: view.index,
+    sheet: view.sheetOf(L),
     since: echo?.since ?? real.revision,
     fresh,
     covers: [...(echo?.covers ?? []), cover],
@@ -329,6 +335,8 @@ function wrapToNext(w: {
   const next = view.lines[N];
   const paragraph = view.paragraphOf(L);
   if (end <= 0 || !next || next.locked || paragraph < 0 || view.paragraphOf(N) !== paragraph) return null;
+  // 次の行が別のページ（続きのページ）に載る：映しは1つの枠の画の上にしか描けない。予測しない
+  if (view.sheetOf(N) !== view.sheetOf(L)) return null;
   const sameWay = (a: Vector, b: Vector) => Math.abs(a[0] - b[0]) < 1e-6 && Math.abs(a[1] - b[1]) < 1e-6;
   if (!sameWay(next.direction, line.direction) || !sameWay(next.normal, line.normal)) return null;
   const nextCells = lineCells(view, N, next);
@@ -389,6 +397,7 @@ function wrapToNext(w: {
   fresh.set(lineKey(wrapped), revision);
   const predictedEcho: Echo = {
     page: view.index,
+    sheet: view.sheetOf(L),
     since: echo?.since ?? real.revision,
     fresh,
     covers: [...(echo?.covers ?? []), ...covers],
