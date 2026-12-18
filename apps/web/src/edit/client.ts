@@ -238,7 +238,7 @@ export class DocWorker {
   }
 
   /** 先に送った入力が済んでいる版だけを書き出す（保存は描画と違って、途中の版を使わない）。 */
-  save(): Promise<{ data: Uint8Array; revision: number; content: number } | { pendingInput: true }> {
+  save(): Promise<{ data: Uint8Array; revision: number; content: number } | { pendingInput: true } | { unchanged: true; original: Uint8Array }> {
     return this.ask((id) => ({ type: "save", id }));
   }
 

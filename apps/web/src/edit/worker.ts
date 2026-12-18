@@ -701,6 +701,11 @@ scope.onmessage = (event: MessageEvent<ToWorker>) => {
       if (m.type === "save" && (session?.busy || calls.length > 0 || aiEditing)) {
         return reply(m.id, { pendingInput: true });
       }
+      // 署名の生きている文書を直していなければ、書き直さない（書き直すと署名が検証できなくなる）。原本のバイト列を添える
+      if (m.type === "save" && doc && session?.unchangedSigned()) {
+        const original = doc.data.slice();
+        return reply(m.id, { unchanged: true, original }, [original.buffer]);
+      }
       try {
         const data = rewrite();
         const now = session?.getSnapshot();

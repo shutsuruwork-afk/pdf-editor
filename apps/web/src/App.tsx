@@ -566,6 +566,22 @@ function Workspace({ worker, info, password, name, source, rerouted, writing, on
           if (guard()) setSavePending({ previousNotice: session.getSnapshot().notice?.id });
           return refused("先に打った字の処理が終わっていません。終わってから、もう一度保存してください。");
         }
+        if ("unchanged" in written) {
+          // 署名の生きている文書を直していない：書き直すと署名が検証できなくなるので書かない（ボタンは替えない）。
+          // 別名で保存を選んだときだけ、原本の全バイトをそのまま書く
+          if (!choose) {
+            session.notify("直していないので、原本はそのままです（書き直すと署名が検証できなくなるため、保存し直しません）。");
+            return refused("直していないので、原本はそのままです。署名を保つため書き直しません。");
+          }
+          const result = await saveFile(written.original, saveName, null, files, guard, true, true);
+          if (result.status === "cancelled") return refused("保存をやめました。");
+          if (result.status === "downloaded") {
+            session.notify(`原本のまま「${saveName}」のダウンロードを要求しました。保存完了は確認できていません。`);
+            return refused("ダウンロードを始めただけで、保存は確かめられていません。");
+          }
+          session.notify(`署名を保つため、原本のまま「${result.name}」に保存しました。`);
+          return { status: "saved", name: result.name };
+        }
         const current = () => guard() && session.getSnapshot().revision === written.revision && !composing();
         requireCurrent(current);
         // 署名のある文書を直したら、署名した元のファイルには上書きしない（最初の保存は別名）

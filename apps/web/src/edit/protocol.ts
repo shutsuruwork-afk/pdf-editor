@@ -94,7 +94,10 @@ export type ToWorker =
   | { readonly type: "start"; readonly id: number; readonly similar: boolean; readonly toldSimilar?: boolean }
   /** 描画用：編集の途中なら、書ける所までの版でよい。 */
   | { readonly type: "render"; readonly id: number }
-  /** 利用者の保存用：先に送られた編集が終わっていなければ書き出さない。 */
+  /**
+   * 利用者の保存用：先に送られた編集が終わっていなければ書き出さない（pendingInput）。署名の生きている文書を直して
+   * いなければ書き直さず、原本のバイト列を返す（unchanged）
+   */
   | { readonly type: "save"; readonly id: number }
   /** 実際に開いたバイト列の照合用。上書きするときにだけ調べる。 */
   | { readonly type: "originalHash"; readonly id: number }

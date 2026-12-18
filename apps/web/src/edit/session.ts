@@ -1479,6 +1479,14 @@ export class EditSession {
     }
   }
 
+  /**
+   * 署名・時刻印が生きていて、中身が開いたときのまま（直して取り消しで戻った場合も：Snapshot.content は開いたときの版 0）。
+   * 書き直すと署名が検証できなくなるので、保存では書き直さない（コーディネーターの決定、docs/decisions.md 2026-12-18）
+   */
+  unchangedSigned(): boolean {
+    return !!this.snapshot.signature && this.snapshot.content === 0;
+  }
+
   /** 確かめずにやめた：待っていた操作は行わない */
   declineSignature(): void {
     const s = this.snapshot.signature;
