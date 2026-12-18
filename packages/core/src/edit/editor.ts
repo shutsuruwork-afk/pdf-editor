@@ -714,9 +714,10 @@ export class DocumentEditor {
 
   /**
    * 記入欄 name に value を入れる：取り消しの1つの単位・1つの版（字の編集と同じ履歴）。今と同じ値なら何も変えず
-   * changed は false。入れられなければ FillError（文書は変えない。作りかけた外観も消す）
+   * changed は false。入れられなければ FillError（文書は変えない。作りかけた外観も消す）。proceed：入れられると
+   * 分かってから、文書を変える直前に呼ぶ。false なら変えない（確かめるだけ。changed は false）
    */
-  fill(name: string, value: FieldValue): { readonly changed: boolean; readonly field: FormField } {
+  fill(name: string, value: FieldValue, proceed?: () => boolean): { readonly changed: boolean; readonly field: FormField } {
     let made: { changes: Change[]; field: FormField };
     const count = this.doc.changeCount;
     // 作りかけた外観を消す（何も作っていなければ、記録に触らない：記録が印のときのままか、を変えない）
@@ -729,7 +730,7 @@ export class DocumentEditor {
       undoMade();
       throw e;
     }
-    if (made.changes.length === 0) {
+    if (made.changes.length === 0 || (proceed && !proceed())) {
       undoMade();
       return { changed: false, field: made.field };
     }

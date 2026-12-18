@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DocumentEditor, FillError, PdfDict, PdfDocument, PdfName, PdfStream, TextExtractor, readForm } from "../src";
+import { DocumentEditor, FillError, PdfDict, PdfDocument, PdfName, PdfStream, TextExtractor, captionOf, readForm } from "../src";
 import { PdfBuilder } from "./helpers/build";
 
 // 記入欄（§12.7）：欄を読み、値を入れ、外観を作る。取り消しは字の編集と同じ履歴。
@@ -89,7 +89,7 @@ describe("form fields", () => {
     expect(by.get("color")).toMatchObject({ kind: "choice", editable: false, multiple: false, options: [{ value: "r", label: "Red" }, { value: "g", label: "Green" }] });
     expect(by.get("langs")).toMatchObject({ kind: "choice", multiple: true });
     expect(by.get("id")).toMatchObject({ value: "A-1", readOnly: true, refusal: "readonly" });
-    expect(by.get("sig")!.refusal).toBe("signature");
+    expect(by.get("sig")!.refusal).toBe("signature-field");
     expect(by.get("go")!.refusal).toBe("button");
   });
 
@@ -128,9 +128,14 @@ describe("form fields", () => {
     (await import("node:fs")).writeFileSync(process.env.FORM_SHOT!, doc.rewrite());
   });
 
-  it("does nothing for the same value", () => {
-    const { editor } = open();
+  it("does nothing for the same value, or when only checking", () => {
+    const { doc, editor } = open();
     expect(editor.fill("name", "")).toMatchObject({ changed: false });
+    const count = doc.changeCount;
+    expect(editor.fill("name", "Kim", () => false)).toMatchObject({ changed: false, field: { value: "Kim" } });
+    expect(readForm(doc).fields[0]!.value).toBe("");
+    expect(doc.changeMark().next).toBe(PdfDocument.load(formPdf()).changeMark().next);
+    expect(doc.changeCount).toBeGreaterThan(count);
     expect(editor.canUndo).toBe(false);
   });
 
@@ -179,7 +184,7 @@ describe("form fields", () => {
     const cases: [string, unknown, string][] = [
       ["nothing", "x", "missing"],
       ["id", "B-2", "readonly"],
-      ["sig", "x", "signature"],
+      ["sig", "x", "signature-field"],
       ["go", "x", "button"],
       ["zip", "123456", "length"],
       ["name", "a\nb", "lines"],
@@ -204,5 +209,20 @@ describe("form fields", () => {
     const dynamic = open({ xfa: "dynamic" });
     expect(readForm(dynamic.doc).fields[0]!.refusal).toBe("xfa");
     expect(refusal(() => dynamic.editor.fill("name", "Kim"))).toBe("xfa");
+  });
+
+  it("reads the printed caption beside or above a field, not the field's own text", () => {
+    const line = (text: string, x0: number, x1: number, y: number, size = 8) => ({ text, direction: [1, 0] as const, start: x0, end: x1, position: -y, size });
+    const field: [number, number, number, number] = [100, 600, 300, 612];
+    const lines = [
+      line("Name and address", 36, 110, 640), // 上、離れすぎ
+      line("Taxpayer name", 100, 160, 616), // 上
+      line("Hanako", 102, 130, 605), // 欄の中（入れた値）
+      line("Phone", 40, 80, 606), // 左
+    ];
+    expect(captionOf(lines, field)).toBe("Taxpayer name");
+    expect(captionOf(lines.filter((l) => l.text !== "Taxpayer name"), field)).toBe("Phone");
+    expect(captionOf([line("Hanako", 102, 130, 605)], field)).toBeNull();
+    expect(captionOf([line("/ /", 120, 140, 616), line("Phone", 40, 80, 606)], field)).toBe("Phone");
   });
 });

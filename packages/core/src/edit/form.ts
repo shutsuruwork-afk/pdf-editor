@@ -8,6 +8,7 @@ import { PdfDict, PdfName, PdfRef, PdfStream, PdfString, textStringOf, type PdfO
 import { textString } from "../privacy/report";
 import { FontEncoder } from "./encode";
 import type { Change } from "./editor";
+import type { TextLine } from "../text/layout";
 
 export type FieldKind = "text" | "checkbox" | "radio" | "choice" | "button" | "signature";
 
@@ -32,7 +33,7 @@ export interface FieldOption {
 export type FillRefusal =
   | "missing" // その名前の欄がない
   | "readonly" // 読み取り専用（/Ff の ReadOnly）
-  | "signature" // 署名欄（署名は、記入とは別の操作）
+  | "signature-field" // 署名欄（署名は、記入とは別の操作）
   | "button" // 押しボタン（値がない）
   | "permission" // 文書の権限で記入が許されていない
   | "xfa" // 動的な XFA フォーム（欄の中身が別の記述にあり、こちらの欄では表示が変わらない）
@@ -279,7 +280,7 @@ function describe(doc: PdfDocument, t: Terminal, kind: FieldKind, refusal: FillR
     });
   }
   const own: FillRefusal | null =
-    kind === "signature" ? "signature" : kind === "button" ? "button" : ff & READ_ONLY ? "readonly" : null;
+    kind === "signature" ? "signature-field" : kind === "button" ? "button" : ff & READ_ONLY ? "readonly" : null;
   const maxLength = kind === "text" ? numberOf(doc, inheritedOf(t.node, "MaxLen")) : null;
   return {
     name: t.node.name,
@@ -698,4 +699,31 @@ export function fillChanges(doc: PdfDocument, name: string, value: FieldValue): 
     else throw new FillError("xfa");
   }
   return { changes: edits.changes(), field: { ...field, value: next } };
+}
+
+// ---- 欄の見出し ---------------------------------------------------------------
+
+/**
+ * 欄の見出しと読める、印刷された字の行（/TU のない欄を、AI と人が見分けるため）：欄の左の同じ高さの行か、欄の上の
+ * 重なる幅の行のうち、いちばん近いもの。欄の中の字（入れた値の外観）と、ほかの欄の中の字は見出しにしない。横書きの
+ * 行だけを見る（ユーザー空間で右へ進む行）。見つからなければ null
+ */
+export function captionOf(lines: readonly Pick<TextLine, "text" | "direction" | "start" | "end" | "position" | "size">[], rect: readonly [number, number, number, number], fields: readonly (readonly [number, number, number, number])[] = [rect]): string | null {
+  const [x0, y0, x1, y1] = rect;
+  const inside = (x: number, y: number) => fields.some((r) => x >= r[0] - 0.5 && x <= r[2] + 0.5 && y >= r[1] - 0.5 && y <= r[3] + 0.5);
+  let best: { text: string; d: number } | null = null;
+  for (const l of lines) {
+    // 字も数字もない行（日付の「/ /」・罫の点線）は見出しにしない
+    if (Math.abs(l.direction[0] - 1) > 1e-3 || Math.abs(l.direction[1]) > 1e-3 || !/[\p{L}\p{N}]/u.test(l.text)) continue;
+    // 横書き（右へ進む）では、行送りの向きは下：position は -y
+    const y = -l.position;
+    if (inside((l.start + l.end) / 2, y)) continue;
+    let d = Infinity;
+    // 左：同じ高さ（欄の上下の中）で、欄の左の端より前に終わる
+    if (y >= y0 - l.size * 0.3 && y <= y1 + l.size * 0.3 && l.end <= x0 + 1) d = x0 - l.end;
+    // 上：欄の上の端より上で、幅が重なる（字の大きさの3つ分まで）
+    else if (y >= y1 && y - y1 <= l.size * 3 + 4 && l.start < x1 && l.end > x0) d = y - y1;
+    if (d <= 200 && (!best || d < best.d)) best = { text: l.text.trim(), d };
+  }
+  return best ? (best.text.length > 120 ? best.text.slice(0, 120) + "…" : best.text) : null;
 }
