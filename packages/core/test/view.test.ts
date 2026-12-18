@@ -258,6 +258,79 @@ describe("page views", () => {
     if (fit >= 1) expect(form().page(0).edit(at, at, "a".repeat(fit))).toMatchObject({ changed: true });
     expect(form().page(0).edit(at, at, "a".repeat(fit + 1))).toMatchObject({ changed: false, refused: "room" });
   });
+
+  it("reports whether erasing one character stays on the line (room.erase), as the edit itself decides", () => {
+    const res = "<< /Font << /F1 11 0 R >> >>";
+    const adv = (556 / 1000) * 10;
+    // 1. 次の行の頭の語（"da"）が、1字消して空く幅より狭くても、core は後ろから引き上げない：erase は "start"
+    const stay = "BT /F1 10 Tf 100 700 Td (aaaa bbbb cccc) Tj 0 -12 Td (da eeee ffff gggg hhhh iiii) Tj 0 -12 Td (jjjj kkkk) Tj ET";
+    {
+      const e = open(stay, { 11: HELVETICA }, res);
+      const p = e.page(0);
+      const at = { line: 0, index: p.lines[0]!.elements.length };
+      const room = caretRoom(p, at, e.encoders, "a", adv)!;
+      expect(room.erase).toBe("start");
+      const before = p.lines.slice(1).map(lineText);
+      const r = e.page(0).erase(at, -1);
+      expect(r.changed).toBe(true);
+      expect(e.page(0).lines.slice(1).map(lineText)).toEqual(before);
+    }
+    // 2. 1字消すと次の行の頭の語（"i"）が前の行へ移る：erase は false
+    const pull = "BT /F1 10 Tf 100 700 Td (WWWW WWWW) Tj 0 -12 Td (i WWWW WWW) Tj ET";
+    {
+      const e = open(pull, { 11: HELVETICA }, res);
+      const p = e.page(0);
+      const at = { line: 0, index: p.lines[0]!.elements.length };
+      const room = caretRoom(p, at, e.encoders, "a", adv)!;
+      expect(room.erase).toBe(false);
+      const before = p.lines.slice(1).map(lineText);
+      const r = e.page(0).erase(at, -1);
+      expect(r.changed).toBe(true);
+      expect(e.page(0).lines.slice(1).map(lineText)).not.toEqual(before);
+    }
+    // 3. 両端ぞろえの行（両端を揃えて語の間を広げる）・中央・右寄せ・行頭や空白の後ろ（undefined）
+    const justified = "BT /F2 10 Tf 100 700 Td [(aaaa)-1000(bbbb)-1000(cccc)] TJ 0 -12 Td [(dddd)-1000(eeee)-1000(ffff)] TJ 0 -12 Td (gggg hhhh) Tj ET";
+    {
+      const e = open(justified);
+      const p = e.page(0);
+      const at = { line: 0, index: p.lines[0]!.elements.length };
+      const room = caretRoom(p, at, e.encoders, "a", 6)!;
+      expect(room.erase).toBe("justify");
+      const before = p.lines.slice(1).map(lineText);
+      expect(e.page(0).erase(at, -1).changed).toBe(true);
+      expect(e.page(0).lines.slice(1).map(lineText)).toEqual(before);
+      expect(caretRoom(open(justified).page(0), { line: 0, index: 0 }, e.encoders, "a", 6)!.erase).toBeUndefined();
+      expect(caretRoom(open(justified).page(0), { line: 0, index: 5 }, e.encoders, "a", 6)!.erase).toBeUndefined();
+    }
+    for (const [label, x0, second, dx, expected] of [
+      ["center", 280, "dd eeee ff", 12, "center"],
+      ["end", 400, "dd eeee fff", 18, "end"],
+    ] as const) {
+      const aligned = `BT /F2 10 Tf ${x0} 700 Td (aaaa bbbb cccc) Tj ${dx} -12 Td (${second}) Tj ET`;
+      const e = open(aligned);
+      const p = e.page(0);
+      const at = { line: 0, index: p.lines[0]!.elements.length };
+      const room = caretRoom(p, at, e.encoders, "a", 6)!;
+      expect(room.erase, label).toBe(expected);
+      const before = p.lines.slice(1).map(lineText);
+      expect(e.page(0).erase(at, -1).changed, label).toBe(true);
+      expect(e.page(0).lines.slice(1).map(lineText), label).toEqual(before);
+    }
+    // 4. 外観を作り直せない注釈を動かすため、消す編集が断られる（decor）：erase は false
+    const linkObjects = {
+      30: "<< /Type /Annot /Subtype /Link /Rect [100 685.5 244 708] /QuadPoints [220 708 244 708 220 697.5 244 697.5 100 696 124 696 100 685.5 124 685.5] /Border [0 0 0] /A << /S /URI /URI (https://example.com) >> /AP << /N 31 0 R >> >>",
+      31: ["/Type /XObject /Subtype /Form /BBox [100 685.5 244 708]", "1 0 0 rg 220 698 24 0.5 re f 100 686 24 0.5 re f"] as [string, string],
+    };
+    const linkContent = "BT /F2 10 Tf 100 700 Td (aaaa bbbb cccc dddd eeee) Tj 0 -12 Td (ffff gggg hhhh iiii) Tj ET";
+    {
+      const e = open(linkContent, linkObjects, undefined, "30 0 R");
+      const p = e.page(0);
+      const at = { line: 0, index: "aaaa bbbb".length };
+      const room = caretRoom(p, at, e.encoders, "a", 6)!;
+      expect(room.erase).toBe(false);
+      expect(e.page(0).erase(at, -1)).toMatchObject({ changed: false, refused: "decor" });
+    }
+  });
 });
 
 // 写しの字の置き方（ViewRun・kerns）：書き直しが書いた数を、読んだまま渡す（画面が pdf.js と同じ足し方で字を置く）

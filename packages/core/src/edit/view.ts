@@ -317,6 +317,11 @@ export interface CaretRoom {
    * この内に収まる間だけ、移した形を先に映す（apps/web の predict.ts）
    */
   readonly wrap?: number;
+  /**
+   * キャレットの前の1字を消しても、段落のほかの行が変わらず、この行だけがその寄せ方で縮む（両端ぞろえの
+   * 最後でない行は両端を保つ）なら、その寄せ方。ほかの行が動く・断られるなら false。確かめていなければ undefined
+   */
+  readonly erase?: "start" | "center" | "end" | "justify" | false;
 }
 
 /** 幅を確かめる、足す字の数の上限（2 のべき） */
@@ -372,6 +377,42 @@ export function caretRoom(page: ParagraphPage, pos: Position, encoders: FontEnco
   // 2 のべきの間を詰める
   for (let step = fit / 2; step >= 1 && fit < ROOM_PROBES; step /= 2) if (fits(fit + step)) fit += step;
   /**
+   * キャレットの前の1字を消す編集が、段落のほかの行を変えず、断られもせず、この行だけを縮めるか（予測できる形か）。
+   * 画面の予測（predictErase）と同じ条件の1字の削除だけ、実際の計画（planParagraphEdit）で確かめる
+   */
+  const eraseAnchor = (): CaretRoom["erase"] => {
+    if (pos.index < 1) return undefined;
+    const gone = line.elements[pos.index - 1];
+    if (!gone || gone.kind !== "cell" || gone.blank || /^\s+$/u.test(gone.text) || [...gone.text].length !== 1 || /^[-\u2010\u00ad]$/u.test(gone.text)) return undefined;
+    const blank = (e: (typeof line.elements)[number] | undefined) => !!e && (e.kind === "gap" || e.blank || /^\s+$/u.test(e.text));
+    if (!line.elements.some((e, k) => k !== pos.index - 1 && e.kind === "cell" && !blank(e))) return undefined;
+    if (blank(line.elements[pos.index - 2]) && (pos.index === line.elements.length || blank(line.elements[pos.index]))) return undefined;
+    const w = line.stops[pos.index]! - line.stops[pos.index - 1]!;
+    if (!(w > 2 * eps)) return undefined;
+    const flow = (page.flows?.().length ?? 0) > 0;
+    const p = widestPlan((widen) => planParagraphEdit(page, pos, pos, "", encoders, -1, { ...(flow ? {} : { flow: false }), ...(widen ? { widen: true } : {}) })).plan;
+    if (p.problem || p.rejected.length > 0 || refusesPlan(p) || p.lines.length !== base.lines.length || p.added !== 0 || p.caretAt.line !== at) return false;
+    let found: CaretRoom["anchor"] | null = null;
+    for (let j = 0; j < p.lines.length; j++) {
+      const [a, b] = [p.lines[j]!, base.lines[j]!];
+      if (Math.abs(a.baseline - b.baseline) > eps) return false;
+      if (j !== at) {
+        if (Math.abs(a.start - b.start) > eps || Math.abs(a.end - b.end) > eps) return false;
+        continue;
+      }
+      if (Math.abs(a.start - b.start) <= eps && Math.abs(a.end - b.end) <= eps) {
+        if (!line.elements.some((e, k) => k !== pos.index - 1 && k < line.elements.length - 1 && blank(e))) return false;
+        found = "justify";
+      } else {
+        if (Math.abs(a.end - a.start - (b.end - b.start - w)) > eps) return false;
+        const moved = (a.start - b.start) / w;
+        found = Math.abs(moved) < 0.05 ? "start" : Math.abs(moved - 0.5) < 0.05 ? "center" : Math.abs(moved - 1) < 0.05 ? "end" : null;
+      }
+    }
+    return found ?? false;
+  };
+  const erase = eraseAnchor();
+  /**
    * k 字を足す編集は、足す行が収まらない・伸びた行がほかのものに重なる・字に付いた注釈を動かせないなどで断られるか
    * （編集と同じ計画）
    */
@@ -382,13 +423,13 @@ export function caretRoom(page: ParagraphPage, pos: Position, encoders: FontEnco
   if (fit >= 1 && refused(fit)) {
     let ok = 0;
     for (let step = 2 ** Math.floor(Math.log2(fit)); step >= 1; step /= 2) if (ok + step < fit && !refused(ok + step)) ok += step;
-    return { limit: ok * advance, anchor: ok === 0 ? "start" : (anchor ?? "start"), full: true };
+    return { limit: ok * advance, anchor: ok === 0 ? "start" : (anchor ?? "start"), full: true, ...(erase !== undefined ? { erase } : {}) };
   }
   /** 幅を1字越えた編集は、足す行が収まらない・字に付いた注釈を動かせないで断られるか */
   const over = fit < ROOM_PROBES ? widestPlan((widen) => planParagraphEdit(page, pos, pos, probe.repeat(fit + 1), encoders, 0, widen ? { widen: true } : {})) : null;
   const full = !!over && refusesPlan(over.plan);
   const wrap = over && !full && !over.widen ? wrapsToNext(over.plan, base, at, eps) : null;
-  return { limit: fit * advance, anchor: fit === 0 ? "start" : (anchor ?? "start"), ...(full ? { full: true } : {}), ...(wrap !== null ? { wrap } : {}) };
+  return { limit: fit * advance, anchor: fit === 0 ? "start" : (anchor ?? "start"), ...(full ? { full: true } : {}), ...(wrap !== null ? { wrap } : {}), ...(erase !== undefined ? { erase } : {}) };
 }
 
 /**

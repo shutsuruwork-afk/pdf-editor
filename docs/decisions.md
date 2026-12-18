@@ -2376,3 +2376,11 @@
       あって初めて見える。紙の色の面が下にあるかないかで、字の縁が 1 階調変わる）。画素だけで決めずに、ものの
       範囲と描く順で分けて比べる。比べ方が甘くなっていないことは、わざと間違えた画（何も描かない写し・何も
       消さない写し）を見つけられる数で確かめる（408 枚のうち、396・378）。
+- 2026-12-19（消す Backspace の予測を、次の行の語が入りうる行にも広げる。B07・#61）：
+  - `perf_text_truetype.pdf` の1行目の終わりにキャレットがあるとき、次の行の頭の語「da」は見かけ上、1字消して空く幅より狭いが、core（`planParagraphEdit`）は元の行切れ目を保つため引き上げない。画面の `predictErase` は他の行が変わらないことを確かめられず予測を見送り、worker の答えと描き直しを待っていた（85〜114ms）。
+  - 決め方：core の `CaretRoom`（`packages/core/src/edit/view.ts`）に読み取り専用の `erase?: "start" | "center" | "end" | "justify" | false` を足し、予測できる1字の削除について実際の計画（`widestPlan` + `planParagraphEdit(..., -1, ...)`）で他の行が変わらず断られもしないかを確かめてその寄せ方を返す（動く・断られるなら `false`、前提外の行頭・空白・1字語などは `undefined`）。編集の判定と出力のバイト列は変えない。`typing-palette.ts` の `inlineOnly` はこれまで通り単一行の省略形 `{ limit, anchor }` のままとする。
+  - 画面の `predictErase`（`apps/web/src/edit/predict.ts`）は `room.erase === false` なら予測せず、`room.erase` が寄せ方ならその寄せ方で即座に予測を映し、`undefined` のときだけ従来の発見則を使う。
+  - 測った（ヘッドレス Chromium、main `ac7be0c` と `claude/b07-erase-room` を交互に 5 回ずつ、`1100×900`）：
+    - `perf_text_truetype.pdf`：予測 `0/5→5/5`、正しい紙面（`row-ink` の rAF）まで `107.9〜196.1ms（中央 146.2ms）→9.1〜10.0ms（中央 9.4ms）`、最初に変わるこま（CDP screencast）`119.9〜232.2ms（中央 165.2ms）→17.1〜36.1ms（中央 26.4ms）`、最初のこまと最終描画（`data-rendered-revision`）の違う画素 `0/5565`（5 回とも 0 画素）。worker の `palette` 中央値 `181.0→185.3ms`。
+    - `tracemonkey.pdf`（対照）：予測 `5/5→5/5`、正しい紙面 rAF `8.2〜18.3ms（中央 15.1ms）→10.3〜24.1ms（中央 13.7ms）`、最初に変わるこま `27.6〜43.3ms（中央 34.6ms）→30.1〜53.5ms（中央 41.8ms）`、違う画素 `0`（5 回とも 0 画素）。worker の `palette` 中央値 `16.2→10.2ms`。
+

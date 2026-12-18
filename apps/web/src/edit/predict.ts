@@ -206,16 +206,18 @@ function lineCells(view: PageView, L: number, line: EditableLine): (readonly Vie
 
 /**
  * キャレットの前の1字を消す（Backspace）予測：worker の編集を待たずに、届いた状態 real のキャレットの行から、前の字を
- * 抜いた行を映す。寄せ方は、見本（palette）の caretRoom の寄せ方：始まりぞろえは後ろを戻し、終わりぞろえは前を送り、
- * 中央は半分ずつ、両端ぞろえ（最後でない行）は両端を保って、語の間を同じだけ広げる。
- * 段落の組み直しが、ほかの行を動かしうるときは予測しない：次の行の頭の語が、空いた幅に入りうる（見本の、折り返さない
+ * 抜いた行を映す。寄せ方は、見本（palette）の CaretRoom.erase（core が1字消す計画で確かめたもの。確かめていなければ
+ * caretRoom の寄せ方）：始まりぞろえは後ろを戻し、終わりぞろえは前を送り、中央は半分ずつ、両端ぞろえ（最後でない行）は
+ * 両端を保って、語の間を同じだけ広げる。
+ * core がほかの行も動く・断られると確かめたとき（CaretRoom.erase が false）は予測しない。確かめていない見本では、
+ * 段落の組み直しがほかの行を動かしうるときに予測しない：次の行の頭の語が、空いた幅に入りうる（見本の、折り返さない
  * 幅に、消す字の幅を足した内に収まる）・行の頭の語を縮めて、前の行に入りうる。消す字は、空白でない1字の要素だけ
  * （語の区切り・行末のハイフンを消すと、語がつながる）。行に、ほかの字が残らないなら予測しない（字のない段落になる）。
  * 予測は core の実際の編集と違いうる：違えば、答えが届いたときに本当の形に置き換わる
  */
 export function predictErase(real: Snapshot, view: PageView, palette: TypingPalette | null): Prediction | null {
   const sel = real.selection;
-  if (!palette?.room || !sel || !samePosition(sel.anchor, sel.focus)) return null;
+  if (!palette?.room || palette.room.erase === false || !sel || !samePosition(sel.anchor, sel.focus)) return null;
   // 見本は、今のキャレットのもの（前の打鍵の見本は、字を足した後の幅を知らない）
   if (sel.page !== view.index || palette.page !== view.index || palette.line !== sel.focus.line || palette.index !== sel.focus.index) return null;
   const echo = real.echo && real.echo.page === view.index ? real.echo : null;
@@ -232,8 +234,9 @@ export function predictErase(real: Snapshot, view: PageView, palette: TypingPale
   if (!cells) return null;
   const width = line.stops[at]! - line.stops[at - 1]!;
   if (!(width > 0)) return null;
-  const { anchor, limit } = palette.room;
-  if (!palette.inlineOnly) {
+  const { limit } = palette.room;
+  const anchor = palette.room.erase ?? palette.room.anchor;
+  if (!palette.inlineOnly && !palette.room.erase) {
     const paragraph = view.paragraphs[view.paragraphOf(L)] ?? [];
     const i = paragraph.indexOf(L);
     if (i < 0) return null;
