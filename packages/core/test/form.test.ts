@@ -295,6 +295,10 @@ describe("form fields", () => {
     expect(captionOf([line("CAF No.", 100, 130, 616), line("PTIN", 70, 92, 606)], field)).toBe("PTIN");
     // 行の番号（数だけ）は見出しにしない
     expect(captionOf([line("12", 88, 96, 606), line("Other taxes", 100, 150, 616)], field)).toBe("Other taxes");
+    // 同点なら元の読む順。既に近い候補が見つかっても、別の欄に入ったもっと近い値は選ばない。
+    const near: [number, number, number, number] = [70, 600, 98, 612];
+    expect(captionOf([line("First", 40, 68, 606), line("Tie", 39, 68, 606), line("Other value", 71, 97, 606)], field, [field, near])).toBe("First");
+    expect(captionOf([line("Inside another field", 71, 97, 606), line("First", 40, 68, 606)], field, [field, near])).toBe("First");
     // チェック・ラジオは、右に並ぶ字も見る
     const box: [number, number, number, number] = [100, 600, 108, 608];
     const choices = [line("Filing Status", 100, 160, 612), line("Single", 112, 140, 602), line("Head of household", 30, 90, 602)];
