@@ -36,7 +36,7 @@ export interface BridgeDocument {
   /** ページの文（EditSession.pageText） */
   read(page: number): Promise<string | "copy" | "page">;
   /** 開いたファイルへの上書き保存（別の保存先を選ぶ窓は出さない） */
-  save(): Promise<{ status: "saved"; name: string } | { status: "refused"; message: string }>;
+  save(): Promise<{ status: "saved"; name: string; unchanged?: true } | { status: "refused"; message: string }>;
   /** AI（by）の直接編集の1回の依頼（EditSession.aiReplace を順に。1回で取り消せる。注意の要る直しから後は提案に回す） */
   edit(edits: readonly AiEdit[], by: string): Promise<AiEdited>;
   /** AI の直しの取り消し（版 revision のあとに何も直していないときだけ） */
@@ -282,10 +282,11 @@ class Link {
       case "save": {
         const doc = host.document();
         if (!doc) throw refuse("document", "タブで文書を開いていません。");
-        // 変えていなければ書かない（開いたファイルのバイト列を、書き直しで変えない）
-        if (!doc.dirty) return { saved: doc.name, unchanged: true };
+        // 画面の dirty が false でも、先に打った字が処理中のことがある。書かずに済むかも保存の入口で確かめる。
         const result = await doc.save();
         if (result.status === "refused") throw refuse("save", result.message);
+        // 何も書かなかった場合は、別名保存で勧める名前ではなく、今開いている文書名を返す。
+        if (result.unchanged) return { saved: doc.name, unchanged: true };
         // 保存済みの印が今の文書に届いてから答える（すぐ後の tab_status が「保存していない」と言わない）
         await until(() => host.document()?.dirty === false || null, 5_000);
         return { saved: result.name };

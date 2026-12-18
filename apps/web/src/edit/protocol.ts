@@ -74,7 +74,7 @@ export type ToWorker =
   /** 編集を始める（字を読む表を読み込み、EditSession を作る） */
   | { readonly type: "start"; readonly id: number; readonly similar: boolean }
   /** 描く・保存するバイト列（前の版を残さない書き直し） */
-  | { readonly type: "render"; readonly id: number }
+  | { readonly type: "render"; readonly id: number; readonly save?: { readonly skipClean?: boolean } }
   /** 実際に開いたバイト列の照合用。上書きするときにだけ調べる。 */
   | { readonly type: "originalHash"; readonly id: number }
   /** ページの文（EditSession.pageText）。先に送った操作を行ってから読む */

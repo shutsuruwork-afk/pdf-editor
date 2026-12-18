@@ -147,7 +147,7 @@ export class DocWorker {
   send(message: ToWorker, transfer: Transferable[] = []): void {
     if (this.closed) return;
     this.worker.postMessage(message, transfer);
-    if (message.type === "call" && canChangePaper(message.method)) this.changes++;
+    if ((message.type === "call" && canChangePaper(message.method)) || message.type === "aiEdit" || message.type === "aiUndo" || message.type === "proposalAccept") this.changes++;
   }
 
   /** まだ画面に反映されていない編集、文書の入れ替わりも保存候補を無効にする。 */
@@ -186,6 +186,11 @@ export class DocWorker {
   /** 描く・保存するバイト列（前の版を残さない書き直し）と、その版・中身の版（Snapshot.content） */
   render(): Promise<{ data: Uint8Array; revision: number; content: number }> {
     return this.ask((id) => ({ type: "render", id }));
+  }
+
+  /** 未確定の入力を保存せず、実際の版と書き直しを確かめる。 */
+  renderForSave(skipClean = false): Promise<{ data: Uint8Array; revision: number; content: number } | { unchanged: true; revision: number; content: number }> {
+    return this.ask(id => ({ type: "render", id, save: { skipClean } }));
   }
 
   /** 上書きする先が、開いたときの内容かを確かめるための値。 */

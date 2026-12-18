@@ -610,6 +610,14 @@ scope.onmessage = (event: MessageEvent<ToWorker>) => {
     }
     case "render": {
       try {
+        if (m.save) {
+          const now = session?.getSnapshot();
+          if (!session || !now || session.busy || now.signature?.asking || calls.length > 0 || aiEditing || afterCalls.length > 0) {
+            return fail(m.id, new Error("入力または編集が確定していません。確定してからもう一度保存してください。"));
+          }
+          // 表示側の dirty ではなく、先に届いた操作がすべて確定した文書で判断する。
+          if (m.save.skipClean && !now.dirty) return reply(m.id, { unchanged: true, revision: now.revision, content: now.content });
+        }
         const data = rewrite();
         const now = session?.getSnapshot();
         reply(m.id, { data, revision: now?.revision ?? 0, content: now?.content ?? 0 }, [data.buffer]);

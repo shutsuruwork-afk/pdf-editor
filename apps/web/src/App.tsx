@@ -426,27 +426,39 @@ function Workspace({ worker, info, password, name, source, rerouted, writing, on
   const saveName = target.name;
   const files = useMemo(() => new SaveTargets(source, () => worker.originalHash()), [source, worker]);
   const [saving, setSaving] = useState(false);
+  // 保存の答えは、未確定の入力を待つ worker に戻さず、この操作の側で表示する。
+  const [saveNotice, setSaveNotice] = useState<{ text: string } | null>(null);
+  useEffect(() => {
+    if (!saveNotice) return;
+    const timer = setTimeout(() => setSaveNotice(null), 8000);
+    return () => clearTimeout(timer);
+  }, [saveNotice]);
   /** 保存する。only：開いたファイルへの上書きだけ（つないだ AI の保存。保存先を選ぶ窓・ダウンロードにしない）。答えは AI に返す */
   const save = useCallback(
-    async (choose = false, only = false): Promise<{ status: "saved"; name: string } | { status: "refused"; message: string }> => {
+    async (choose = false, only = false): Promise<{ status: "saved"; name: string; unchanged?: true } | { status: "refused"; message: string }> => {
       const refused = (message: string) => ({ status: "refused" as const, message });
       if (!session) return refused("編集の準備ができていません。");
       if (writing.current) {
-        if (writing.current !== worker) session.notify("先の保存が終わってから、もう一度保存してください。");
+        if (writing.current !== worker) setSaveNotice({ text: "先の保存が終わってから、もう一度保存してください。" });
         return refused("先の保存が終わっていません。");
       }
       const composing = () => !!document.querySelector(".edit-input.composing");
       if (composing()) {
-        session.notify("文字の変換を確定してから保存してください。");
+        setSaveNotice({ text: "文字の変換を確定してから保存してください。" });
         return refused("人が文字の変換を確定していません。");
       }
+      setSaveNotice(null);
       const guard = worker.saveGuard();
       writing.current = worker;
       setSaving(true);
       try {
-        const written = await worker.render();
-        const current = () => guard() && session.getSnapshot().revision === written.revision && !composing();
+        const written = await worker.renderForSave(only);
+        const current = () => {
+          const now = session.getSnapshot();
+          return guard() && now.revision === written.revision && now.content === written.content && !composing();
+        };
         requireCurrent(current);
+        if ("unchanged" in written) return { status: "saved", name: saveName, unchanged: true };
         // 署名のある文書を直したら、署名した元のファイルには上書きしない（最初の保存は別名）
         const signed = !!session.getSnapshot().signature;
         const to = signedSaveTarget(saveName, handle.current, source, signed);
@@ -456,20 +468,20 @@ function Workspace({ worker, info, password, name, source, rerouted, writing, on
         if (result.status === "downloaded") {
           // ブラウザに頼んだだけでは、止められずにファイルが届いたか分からない。
           // 保存済み・保存先の確定にはせず、未保存の作業を離れるときの警告を残す。
-          session.notify(`ブラウザに「${to.name}」のダウンロードを要求しました。保存完了は確認できていません。`);
+          setSaveNotice({ text: `ブラウザに「${to.name}」のダウンロードを要求しました。保存完了は確認できていません。` });
           return refused("ダウンロードを始めただけで、保存は確かめられていません。");
         }
         handle.current = result.handle;
         if (!current()) {
-          session.notify("保存した後に変更がありました。今の内容をもう一度保存してください。");
+          setSaveNotice({ text: "保存した後に変更がありました。今の内容をもう一度保存してください。" });
           return refused("保存した後に変更がありました。もう一度保存してください。");
         }
         session.saved(written.revision);
-        session.notify(`「${result.name}」に保存しました。`);
+        setSaveNotice({ text: `「${result.name}」に保存しました。` });
         return { status: "saved", name: result.name };
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
-        session.notify(`保存できませんでした：${message}`);
+        setSaveNotice({ text: `保存できませんでした：${message}` });
         return refused(message);
       } finally {
         if (writing.current === worker) writing.current = null;
@@ -615,7 +627,7 @@ function Workspace({ worker, info, password, name, source, rerouted, writing, on
             <button type="button" className="quiet" onMouseDown={keepFocus} onClick={() => session.declineSignature()}>やめる</button>
           </div>
         )}
-        {notice && (
+        {saveNotice ? <p className="notice" role="status">{saveNotice.text}</p> : notice && (
           <p className={notice.tone === "info" ? "notice info" : "notice"} role="status">
             {notice.text}
           </p>
