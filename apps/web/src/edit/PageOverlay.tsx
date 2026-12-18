@@ -374,7 +374,7 @@ export function PageOverlay({ session, page, geometry }: Props) {
       {words && <TextLayer lines={words.lines} paragraphs={words.paragraphs} pending={words !== snap.view} page={page} a={a} b={b} c={c} d={d} e={e} f={f} />}
       {echo && <canvas ref={echoCanvas} data-echo-picture="" style={{ position: "absolute", display: "none", pointerEvents: "none" }} aria-hidden="true" />}
       {ink && (
-        <div data-echo={snap.revision} data-row-ink="" aria-hidden="true" style={{ position: "absolute", pointerEvents: "none", overflow: "clip", ...ink.area }}>
+        <div data-echo={snap.revision} data-predicted={snap.predicted || undefined} data-row-ink="" aria-hidden="true" style={{ position: "absolute", pointerEvents: "none", overflow: "clip", ...ink.area }}>
           <canvas ref={inkCanvas} data-echo-picture="" style={{ position: "absolute", display: "none", left: -ink.area.left, top: -ink.area.top, width: ink.width, height: ink.height }} />
         </div>
       )}
