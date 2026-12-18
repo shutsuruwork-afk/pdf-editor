@@ -164,4 +164,6 @@ export interface AiEdited {
   readonly refused?: { readonly index: number; readonly code: string; readonly count?: number; readonly reason?: string };
   /** 注意の要る直し（index 番目）から後を、直さずに提案に回した（直接編集でも。reason は注意の中身） */
   readonly proposed?: { readonly index: number; readonly request: number; readonly ids: readonly number[]; readonly reason: string };
+  /** 直した所（index 番目）ごとの、組み直しが何をしたか（字を入れ替えただけの直しは載せない） */
+  readonly effects?: readonly { readonly index: number; readonly effect: import("./session").EditEffect }[];
 }

@@ -439,6 +439,7 @@ async function aiEdit(id: number, edits: readonly AiEdit[], proposals?: readonly
   let applied = 0;
   let refused: AiEdited["refused"];
   let proposed: AiEdited["proposed"];
+  const effects: { index: number; effect: NonNullable<ReturnType<EditSession["aiEffect"]>> }[] = [];
   const dirty = !!s.getSnapshot().dirty;
   try {
     for (const [index, e] of edits.entries()) {
@@ -466,12 +467,14 @@ async function aiEdit(id: number, edits: readonly AiEdit[], proposals?: readonly
         else proposed = { index, request: put.request, ids: put.ids, reason: caution };
         break;
       }
+      const effect = s.aiEffect();
+      if (effect) effects.push({ index, effect });
       if (applied > 0) s.aiJoin();
       applied++;
     }
     if (proposals && !refused) s.dropProposals(proposals.slice(-1), "applied");
     s.aiFinish();
-    reply(id, { applied, revision: s.getSnapshot().revision, ...(refused && { refused }), ...(proposed && { proposed }) } satisfies AiEdited);
+    reply(id, { applied, revision: s.getSnapshot().revision, ...(refused && { refused }), ...(proposed && { proposed }), ...(effects.length > 0 && { effects }) } satisfies AiEdited);
   } catch (e) {
     fail(id, e);
   } finally {

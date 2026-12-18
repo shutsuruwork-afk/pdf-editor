@@ -183,6 +183,34 @@ export interface Proposal {
   readonly at: { readonly from: Position; readonly to: Position } | null;
 }
 
+/**
+ * 1つの直しで、組み直しが何をしたか（core の EditResult から、AI が次の手を決めるのに要るものだけ）：段落に足した行の数・
+ * 後ろに続くものを下へ送った長さ（pt）・似た書体で形を合わせて補った字・ほかから字形を取り寄せた字・一緒に動かした飾りの数・
+ * 動かしきれずに元の所に残した飾りの数
+ */
+export interface EditEffect {
+  readonly linesAdded?: number;
+  readonly pushedDown?: number;
+  readonly similarGlyphs?: string;
+  readonly suppliedGlyphs?: string;
+  readonly decorationsMoved?: number;
+  readonly decorationsLeft?: number;
+}
+
+function effectOf(r: EditResult): EditEffect | null {
+  const similar = [...new Set((r.similar ?? []).map((u) => u.char))].join("");
+  const supplied = (r.supplied ?? []).filter((c) => !similar.includes(c)).join("");
+  const e: EditEffect = {
+    ...((r.added ?? 0) > 0 && { linesAdded: r.added }),
+    ...((r.sent ?? 0) > 0.01 && { pushedDown: Math.round(r.sent! * 10) / 10 }),
+    ...(similar && { similarGlyphs: similar }),
+    ...(supplied && { suppliedGlyphs: supplied }),
+    ...((r.decorated?.length ?? 0) > 0 && { decorationsMoved: r.decorated!.length }),
+    ...((r.left ?? 0) > 0 && { decorationsLeft: r.left }),
+  };
+  return Object.keys(e).length > 0 ? e : null;
+}
+
 /** 提案の行方：まだ帳面にある・人が反映した・人が捨てた・AI が取り下げた */
 export type ProposalState = "pending" | "applied" | "dropped" | "withdrawn";
 
@@ -350,6 +378,8 @@ export class EditSession {
   private toldSimilar = false;
   /** 最後の編集の、注意（設計の三つの重さの「認めれば通る」。今は字に付いた飾りを動かしきれなかったこと）。なければ null */
   private caution: string | null = null;
+  /** 最後の編集で、組み直しが何をしたか（AI に返す。設計 §6「どの答えにも差分と注意を」） */
+  private effect: EditEffect | null = null;
   /**
    * 続けて打っている・消している途中：次の同じ操作が、この選択（前の操作の結果そのもの）から始まるなら、
    * 取り消しの同じ単位にまとめる。語の区切り（空白のあとの字）で改める。
@@ -475,6 +505,7 @@ export class EditSession {
     if (used.length > 0) this.toldSimilar = true;
     const full = (result.left ?? 0) > 0 ? LEFT : "";
     this.caution = full || null;
+    this.effect = effectOf(result);
     if (full) return this.say(used.length > 0 ? `${full}${similarNotice(used)}` : full);
     return used.length > 0 ? this.say(similarNotice(used), "info") : null;
   }
@@ -642,6 +673,7 @@ export class EditSession {
     if (at.text === clean) return { status: "same" };
     this.run = null;
     this.caution = null;
+    this.effect = null;
     this.apply(index, { from: at.from, to: at.to, text: clean }, null);
     return { status: "sent" };
   }
@@ -755,6 +787,11 @@ export class EditSession {
     const first = this.done.pop()!;
     this.done.push({ ...last, before: first.before });
     this.set({});
+  }
+
+  /** 最後の直しで、組み直しが何をしたか（字を入れ替えただけなら null） */
+  aiEffect(): EditEffect | null {
+    return this.effect;
   }
 
   /** 最後の直しの注意（直接編集でも、注意の要る直しは提案に回す：docs/tab-bridge.md） */

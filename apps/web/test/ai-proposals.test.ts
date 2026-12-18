@@ -67,9 +67,12 @@ it("tells when a direct edit needs care, and takes it back without leaving it to
   // 注意のない直し
   expect(s.aiReplace(0, "pppppp", "rrrrrr")).toEqual({ status: "sent" });
   expect(s.aiCaution()).toBeNull();
+  // 字を入れ替えただけ：組み直しは何もしていない
+  expect(s.aiEffect()).toBeNull();
   // 下線の語を次の行へ送る直し：注意（動かせない飾りを残した）
   expect(s.aiReplace(0, "bbbb", "xxxbbbb")).toEqual({ status: "sent" });
   expect(s.aiCaution()).toContain("動かせない");
+  expect(s.aiEffect()).toMatchObject({ decorationsLeft: 1 });
   const revision = s.getSnapshot().revision;
   expect(s.aiRetract(true)).toBe(true);
   expect(s.getSnapshot().revision).toBeGreaterThan(revision);
@@ -102,4 +105,18 @@ it("finds a word split by a hyphen at the end of a line, with or without the hyp
   expect(s.pageText(0)).toContain("isolates basic losses");
   // 直した後は、もうない
   expect(s.aiReplace(0, "fundamental", "x")).toEqual({ status: "missing" });
+});
+
+// 直しの結果に、組み直しが何をしたかを返す（設計 §6「どの答えにも差分と注意を」）：段落に行を足し、下の段落を送った
+it("tells what the reflow did: lines added to the paragraph and how far the rest was pushed down", () => {
+  const lines = ["aaaa bbbb cccc dddd eeee", "ffff gggg hhhh iiiiiii", "kkkk llll mmmm nnnn oo", "pppppp qqqq."];
+  const s = new EditSession(PdfDocument.load(makePdf([
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F2 5 0 R >> >> >>",
+    { dict: "", stream: `BT /F2 10 Tf 100 700 Td ${lines.map((l, i) => `${i ? "0 -12 Td " : ""}(${l}) Tj`).join(" ")} ET BT /F2 10 Tf 100 640 Td (Next paragraph here.) Tj ET` },
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>",
+  ])));
+  expect(s.aiReplace(0, "qqqq.", `qqqq. ${"zzzz ".repeat(5)}end.`)).toEqual({ status: "sent" });
+  expect(s.aiEffect()).toMatchObject({ linesAdded: 1, pushedDown: 12 });
 });
