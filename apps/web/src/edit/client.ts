@@ -600,6 +600,11 @@ export class SessionClient {
     this.call({ method: "notify", args: [text] });
   }
 
+  /** 記入欄に入れる（EditSession.fill：人の記入。断れば知らせが出る） */
+  fill(name: string, value: import("@pdf-editor/core").FieldValue): void {
+    this.call({ method: "fill", args: [name, value] });
+  }
+
   /** 選択のあるページの写しで、先に動かす */
   private onSelection(nav: (p: PageView | null, sel: Snapshot["selection"]) => Nav): () => Nav | undefined {
     return () => {

@@ -3,7 +3,7 @@
 // 編集した行を描いて見せる：echo.ts）。入力は、キャレットの位置に置いた見えない
 // textarea で受ける（IME の候補の窓がキャレットのそばに出る。変換中の文字列は、その textarea を見せて表示する）。
 import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import type { EditableLine, Position, Vector } from "@pdf-editor/core";
+import type { EditableLine, FormField, Position, Vector } from "@pdf-editor/core";
 import type { PageGeometry } from "../view/PdfView";
 import { drawEcho, paintEcho, warmColors } from "./echo";
 import { paintRow, prepareRow } from "./row-ink";
@@ -15,6 +15,7 @@ import { nativeDeletion } from "./native-deletion";
 import { paperPress } from "./paper-press";
 import type { Snapshot } from "./session";
 import { TextLayer } from "./TextLayer";
+import { FormFields } from "./FormFields";
 
 /** 行の枠から、これだけ離れたところまでを行の上とみなす（CSS px） */
 const REACH = 5;
@@ -50,6 +51,17 @@ interface PageSnapshot {
   readonly view: PageView | null;
   /** つないだ AI の提案（このページに当たる所があるときだけ。ほかのページは undefined：提案が変わっても描き直さない） */
   readonly proposals: Snapshot["proposals"];
+  /** 文書の記入欄（このページに欄があるときだけ） */
+  readonly form: Snapshot["form"];
+}
+
+/** 記入欄の配列（版ごとに1つ）ごとの、欄のあるページ */
+const formPages = new WeakMap<readonly FormField[], ReadonlySet<number>>();
+function hasFields(form: readonly FormField[] | undefined, page: number): boolean {
+  if (!form) return false;
+  let pages = formPages.get(form);
+  if (!pages) formPages.set(form, (pages = new Set(form.flatMap((f) => (f.refusal ? [] : f.widgets.map((w) => w.page))).filter((p): p is number => p !== null))));
+  return pages.has(page);
 }
 
 function pageSnapshot(session: SessionClient, page: number, visible: boolean, before: PageSnapshot | null): PageSnapshot {
@@ -59,7 +71,8 @@ function pageSnapshot(session: SessionClient, page: number, visible: boolean, be
   const echo = s.echo?.page === page ? s.echo : null;
   const mine = !!(selection || ghost || echo);
   const proposals = s.proposals?.some((p) => (p.kind === "field" ? p.at?.page === page : p.page === page && p.at)) ? s.proposals : undefined;
-  const next: PageSnapshot = { revision: visible || mine ? s.revision : -1, selection, ghost, echo, predicted: mine ? s.predicted : undefined, view: session.known(page), proposals };
+  const form = hasFields(s.form, page) ? s.form : undefined;
+  const next: PageSnapshot = { revision: visible || mine ? s.revision : -1, selection, ghost, echo, predicted: mine ? s.predicted : undefined, view: session.known(page), proposals, form };
   if (before && (Object.keys(next) as (keyof PageSnapshot)[]).every((k) => before[k] === next[k])) return before;
   return next;
 }
@@ -586,6 +599,7 @@ export function PageOverlay({ session, page, geometry }: Props) {
           />
         )}
       </svg>
+      {snap.form && visible && <FormFields fields={snap.form} page={page} toView={toView} unit={unit} session={session} />}
       {active && caret && (
         <span id={`edit-where-${page}`} className="visually-hidden">{where(page, selection, line, collapsed, session)}</span>
       )}

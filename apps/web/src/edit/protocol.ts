@@ -51,6 +51,7 @@ export type SessionCall =
   | { readonly method: "remove"; readonly args: [step: 1 | -1, unit: "element" | "word", copied?: CutSource] }
   | { readonly method: "acceptSignature"; readonly args: [] }
   | { readonly method: "declineSignature"; readonly args: [] }
+  | { readonly method: "fill"; readonly args: [name: string, value: import("@pdf-editor/core").FieldValue] }
   | { readonly method: "undo"; readonly args: [] }
   | { readonly method: "redo"; readonly args: [] }
   | { readonly method: "saved"; readonly args: [revision: number] }
@@ -59,7 +60,7 @@ export type SessionCall =
 
 /** 返事まで文書を離れると失われうる操作。下見・選択を動かすことは含めない。 */
 export function canChangePaper(method: SessionCall["method"]): boolean {
-  return method === "insert" || method === "remove" || method === "undo" || method === "redo" || method === "acceptSignature";
+  return method === "insert" || method === "remove" || method === "fill" || method === "undo" || method === "redo" || method === "acceptSignature";
 }
 
 /** 画面 → worker。id のあるものには、同じ id で答える */

@@ -2,6 +2,7 @@
 // 文字の書き換えそのもの（どの命令をどう書き直すか・段落をどう組み直すか）は core の DocumentEditor が行う。
 // ここは操作を編集に結ぶだけ。
 import { DocumentEditor, EditError, FillError, captionOf, checkSignatures, type FieldValue, type FillRefusal, type FormField, type FormReading, docMdpLevel, isSigned, PLAIN_MARGIN, PageEditor, PdfError, textSpacePath, type EditResult, type EditableLine, type LineLock, type PageText, type PdfDocument, type Position, type ReflowProblem, offsetOf, positionAt, type SimilarFit, type SimilarFontFile, type SimilarSamples, type SimilarSignature, type Vector, bestFit } from "@pdf-editor/core";
+import { fillRefused } from "./fill-refusals";
 import { exactColor } from "./color";
 import { changedPart, findIn, lineEndHyphens, lineKey, lineQuad, lineString, ordered, plainMap, plainText, samePosition } from "./lines";
 import { navDrag, navLine, navMove, navParagraph, navPress, navToEdge, wordEdge, type Nav } from "./navigate";
@@ -167,6 +168,11 @@ export interface Snapshot {
    * いる。added：署名した版のあとに追記がある（署名した版は保たれている）
    */
   readonly signatureCheck?: "broken" | "added";
+  /**
+   * 文書の記入欄（core の readForm。版ごとに1つの配列：同じ版なら同じもの）。欄がなければ undefined。紙面に、欄を押して
+   * 入れる口を置くのに使う（PageOverlay）
+   */
+  readonly form?: readonly FormField[];
 }
 
 /**
@@ -465,7 +471,7 @@ export class EditSession {
       : font
         ? this.say(`この文書には、ライセンスで編集を禁じた書体（${font.name || "名前のない書体"}）があります。その書体の字の行は直せません。`, "info")
         : null;
-    this.snapshot = { revision: 0, content: this.contentOf(), ...this.restores(), selection: null, ghost: null, notice, canUndo: false, canRedo: false, dirty: false, echo: null, ...(!doc.mayCopy && { copyRestricted: true }), ...(signature ? { signature } : {}) };
+    this.snapshot = { revision: 0, content: this.contentOf(), ...this.formOf(), ...this.restores(), selection: null, ghost: null, notice, canUndo: false, canRedo: false, dirty: false, echo: null, ...(!doc.mayCopy && { copyRestricted: true }), ...(signature ? { signature } : {}) };
   }
 
   /**
@@ -501,8 +507,11 @@ export class EditSession {
     // 版が変わったのに映しを渡さない変更（取り消しなど）は、映しを消す
     const echo = "echo" in change ? change.echo! : this.editor.revision === this.snapshot.revision ? this.snapshot.echo : null;
     // 中身は、版が変わったときだけ求め直す（版が同じなら、文書は変わっていない）
-    const content = this.editor.revision === this.snapshot.revision ? this.snapshot.content : this.contentOf();
-    this.snapshot = { ...this.snapshot, ...change, echo, revision: this.editor.revision, content, ...this.restores(), canUndo: this.editor.canUndo, canRedo: this.editor.canRedo };
+    const same = this.editor.revision === this.snapshot.revision;
+    const content = same ? this.snapshot.content : this.contentOf();
+    // 記入欄も、版が変わったときだけ読み直す（欄のない文書は、1度読んだら読まない）
+    const form = same || this.formless ? { form: this.snapshot.form } : this.formOf();
+    this.snapshot = { ...this.snapshot, ...change, echo, revision: this.editor.revision, content, ...form, ...this.restores(), canUndo: this.editor.canUndo, canRedo: this.editor.canRedo };
     // 版が変わったら、提案の当たる所を求め直す（提案がなければ何もしない）
     if (this.proposals.length > 0 && this.locatedAt !== this.editor.revision && !("proposals" in change)) return this.relocate();
     for (const l of this.listeners) l();
@@ -918,6 +927,14 @@ export class EditSession {
     });
   }
 
+  /** 欄のない文書（編集では欄は増えない：読み直さない） */
+  private formless = false;
+  private formOf(): { form: readonly FormField[] | undefined } {
+    const fields = this.form().fields;
+    if (fields.length === 0) this.formless = true;
+    return { form: fields.length ? fields : undefined };
+  }
+
   /** 記入欄に value を入れられるか（文書は変えない）。入れられれば null、だめなら理由 */
   private checkFill(name: string, value: FieldValue): FillRefusal | null {
     try {
@@ -949,8 +966,9 @@ export class EditSession {
       // 入れられると分かってから、前の復旧用コピーを消す（断る記入で消さない）
       r = this.editor.fill(name, value, () => (mutated = this.recoveryMutation()));
     } catch (e) {
-      if (e instanceof FillError) return { status: "refused", reason: e.reason, ...(e.detail !== undefined && { detail: e.detail }) };
-      throw e;
+      if (!(e instanceof FillError)) throw e;
+      this.set({ notice: this.say(fillRefused(e.reason, e.detail)) });
+      return { status: "refused", reason: e.reason, ...(e.detail !== undefined && { detail: e.detail }) };
     }
     if (!mutated) return { status: "recovery" };
     if (!r.changed) return { status: "same", field: r.field };

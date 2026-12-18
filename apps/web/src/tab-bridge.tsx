@@ -5,6 +5,8 @@ import { useState } from "react";
 import type { AiEdit, AiEdited } from "./edit/protocol";
 import type { EditSession, ProposalState } from "./edit/session";
 import type { SaveHandle } from "./save";
+import type { FillRefusal } from "@pdf-editor/core";
+import { FILL_REFUSED } from "./edit/fill-refusals";
 
 export interface BridgeOffer {
   readonly key: string;
@@ -142,20 +144,19 @@ const EDIT_ISSUES: Record<string, string> = {
   copy: "この文書は字の書き出しが禁じられているため、字を探して直せません。",
 };
 
-/** 記入欄に入れられない理由を、AI が次の手を決められる言葉に（core の FillRefusal） */
+/** 記入欄に入れられない理由を、AI が次の手を決められる言葉に：人への知らせと同じ文（`FILL_REFUSED`）に、次の手を足す */
+const FILL_NEXT: Partial<Record<FillRefusal, string>> = {
+  missing: "tab_fields の name をそのまま使ってください。",
+  "signature-field": "署名は記入とは別の操作です。",
+  xfa: "人に伝えてください。",
+  value: "文字の欄・一つ選ぶ選択・ラジオは value、チェックは checked、複数選べる選択は values を1つだけ渡してください。",
+  option: "tab_fields の options から選んでください。",
+  length: "tab_fields の maxLength までにしてください。",
+  font: "reason の字を書ける字にするか、人に伝えてください。",
+  appearance: "人に伝えてください。",
+};
 const FILL_ISSUES: Record<string, string> = {
-  missing: "その名前の欄はありません。tab_fields の name をそのまま使ってください。",
-  readonly: "その欄は読み取り専用です。",
-  "signature-field": "署名欄には入れられません（署名は記入とは別の操作です）。",
-  button: "押しボタンには値がありません。",
-  permission: "この文書の権限では、欄への記入が許されていません。",
-  xfa: "この書式は動的な XFA フォームで、欄に入れても表示が変わりません。人に伝えてください。",
-  value: "値の形が欄に合いません：文字の欄・一つ選ぶ選択・ラジオは value、チェックは checked、複数選べる選択は values を1つだけ渡してください。",
-  option: "選べる値にありません。tab_fields の options から選んでください。",
-  length: "欄の字数の上限（maxLength）を超えています。",
-  lines: "1行の欄に改行は入れられません。",
-  font: "欄の書体で書けない字があります（reason の字）。書ける字にするか、人に伝えてください。",
-  appearance: "この欄の見た目を作れませんでした。人に伝えてください。",
+  ...Object.fromEntries(Object.entries(FILL_REFUSED).map(([k, v]) => [k, v + (FILL_NEXT[k as FillRefusal] ?? "")])),
   recovery: "前の復旧用コピーを消せなかったため、入れていません。",
   restricted: "この文書は変更が禁じられています。",
   signature: "この文書には署名があります。人が画面で署名の確認をしてから入れられます。",

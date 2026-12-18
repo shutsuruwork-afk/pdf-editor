@@ -406,6 +406,53 @@ main [data-page] {
   box-shadow: 0 0 0 1px var(--accent);
 }
 
+/* 記入欄（FormFields.tsx）：欄の上に重ねた入力。値の見た目はページの画が描くので、ふだんは見せない（押せる場所だけ）。
+   打っているあいだ・選ぶあいだは、白地に打った字を見せる */
+.form-fields {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.form-field {
+  position: absolute;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0 2px;
+  border: 0;
+  outline: 0;
+  resize: none;
+  background: transparent;
+  color: transparent;
+  caret-color: transparent;
+  font-family: Helvetica, Arial, sans-serif;
+  pointer-events: auto;
+  cursor: text;
+}
+
+.form-field:hover {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 50%, transparent);
+}
+
+.form-field.toggle,
+select.form-field {
+  opacity: 0;
+  cursor: pointer;
+}
+
+.form-field.text:focus {
+  color: #000;
+  caret-color: auto;
+  background: #fff;
+  box-shadow: 0 0 0 2px var(--accent);
+}
+
+.form-field.toggle:focus-visible,
+select.form-field:focus-visible {
+  opacity: 1;
+  box-shadow: 0 0 0 2px var(--accent);
+}
+
 /* クラッシュ時の復旧の切り替え（Recovery.tsx の RecoveryMode）：道具の行の、押した状態で有効を示す小さな切り替え */
 .toolbar .recovery-mode {
   display: inline-flex;

@@ -187,6 +187,7 @@
   （直接編集と同じ入口・判定。押した1回が1回の取り消し）。外した提案の行方（`proposalStates`）を AI に返す。
 - 記入欄（core `edit/form.ts`）：入れるのは `EditSession.fill`（人と AI の同じ入口・1つの取り消しの単位）、一覧は `fields`
   （印刷された見出しを添える）。AI の直しの1か所（`AiChange`）は字の置き換えか欄の記入で、直接・提案・反映の流れは同じ。
+  人の記入は `src/edit/FormFields.tsx`（欄の上の見えない入力。打ち終えたら1回で入れる。値の見た目はページの画）。
 
 ## 作成画面・そのほかの置き場
 - `src/studio/`：白紙からの作成画面（core の `src/authoring/`）。文書は作成用の worker（`studio/worker.ts`）が持つ。
