@@ -1023,7 +1023,8 @@ export class EditSession {
     this.run = null;
     this.pending = null;
     this.caution = null;
-    this.effect = null;
+    // 欄の書体にない字を、ほかの書体で書いた（AI の答えの effects に）
+    this.effect = r.fallback?.size ? { suppliedGlyphs: [...r.fallback.keys()].join("") } : null;
     this.done.push({ before: this.snapshot.selection, after: null, ghost: null, pending: null });
     this.undone.length = 0;
     // 補った字は、文書ごとに初めてのときだけ小さく知らせる（字の編集の似た書体と同じ）

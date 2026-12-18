@@ -476,6 +476,8 @@ async function aiEdit(id: number, edits: readonly AiEdit[], proposals?: readonly
           refused = { index, code: f.status === "refused" ? f.reason : f.status, ...(f.status === "refused" && f.detail !== undefined && { reason: f.detail }) };
           break;
         }
+        const effect = s.aiEffect();
+        if (effect) effects.push({ index, effect });
         if (applied > 0) s.aiJoin();
         applied++;
         continue;
