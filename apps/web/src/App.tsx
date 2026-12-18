@@ -51,11 +51,6 @@ function Screen({ bridge }: { bridge: React.RefObject<BridgeHost | null> | null 
   const [opened, setOpened] = useState<Opened | null>(null);
   const [password, setPassword] = useState("");
   const [wrongPassword, setWrongPassword] = useState(false);
-  /** 保存していない変更があるか（別のファイルを開く前に確かめる） */
-  const dirty = useRef(false);
-  const setDirty = useCallback((d: boolean) => {
-    dirty.current = d;
-  }, []);
 
   const input = useRef<HTMLInputElement>(null);
   const source = useRef<Source>(null);
@@ -77,43 +72,60 @@ function Screen({ bridge }: { bridge: React.RefObject<BridgeHost | null> | null 
     }
   }
 
-  /** reroute: 作成画面が開き直せなかった理由。あれば、印があっても通常の編集画面で開く */
-  async function load(f: File, handle: Source, reroute?: Reroute): Promise<DocInfo | string | undefined> {
-    if (dirty.current && !window.confirm("保存していない変更があります。変更を捨てて、別のファイルを開きますか？")) return;
+  /**
+   * reroute: 作成画面が開き直せなかった理由。あれば、印があっても通常の編集画面で開く。
+   * 保存していない変更（答えを待つ入力も）があれば、捨ててよいかを先に確かめる。新しい PDF を読めると分かるまで、
+   * 今の文書と履歴はそのまま持つ（読めなければ、今の文書のまま理由を知らせる）。
+   * ai：つないだ AI が開く（人に確かめの窓を出さない。保存していない変更があれば開かずに "unsaved"）
+   */
+  async function load(f: File, handle: Source, reroute?: Reroute, ai = false): Promise<DocInfo | string | undefined> {
+    if (current.current?.unsaved && (ai || !window.confirm("保存していない変更があります。変更を捨てて、別のファイルを開きますか？"))) {
+      return ai ? "unsaved" : undefined;
+    }
     if (!(await leave())) return;
     // ファイルはブラウザ内だけで読む。外部には送らない。
     const ticket = ++request.current;
     let data: Uint8Array;
     try { data = new Uint8Array(await timedAsync("file-read", () => f.arrayBuffer())); }
     catch {
-      if (ticket===request.current) window.alert("ファイルを読めませんでした。もう一度選んでください。");
+      if (ticket===request.current && !ai) window.alert("ファイルを読めませんでした。もう一度選んでください。");
       return;
     }
     if (ticket!==request.current) return;
-    dirty.current = false;
+    const old = current.current;
+    const worker = DocWorker.take();
+    let info: DocInfo | undefined;
+    let error: string | undefined;
+    try {
+      info = await timedAsync("doc-load", () => worker.load(data));
+    } catch (err) {
+      // 読めない文書（core の PdfError。worker が答えた理由）
+      error = err instanceof Error ? err.message : String(err);
+    }
+    if (ticket!==request.current) return void worker.terminate();
+    const unreadable = error ?? (info?.securityError ? `対応していない暗号の方式です（${info.securityError}）。` : undefined);
+    // 今の文書を開いて直しているときだけ、そのまま残す（パスワードの画面・読めなかった画面からは、これまでどおり替える）
+    if (old && opened?.worker === old && unreadable !== undefined) {
+      worker.terminate();
+      if (!ai) window.alert(`「${f.name}」を開けませんでした。${unreadable} 開いている PDF はそのままです。`);
+      return unreadable;
+    }
     source.current = handle;
     setPassword("");
     setWrongPassword(false);
     setOpened(null);
-    current.current?.terminate();
-    const worker = DocWorker.take();
+    old?.terminate();
     inputs.current.set(worker, f);
     if (reroute !== undefined) plain.current.add(worker);
     setRerouted(reroute ?? null);
     current.current = worker;
-    try {
-      const info = await timedAsync("doc-load", () => worker.load(data));
-      if (ticket!==request.current) return;
-      setFile({ name: f.name, size: f.size, info, worker });
-      if (!info.needsPassword && !info.securityError) setOpened({ worker, info, password: "", id: ++opens, source: handle });
-      return info;
-    } catch (err) {
-      if (ticket!==request.current) return;
-      // 読めない文書（core の PdfError。worker が答えた理由）
-      const error = err instanceof Error ? err.message : String(err);
-      setFile({ name: f.name, size: f.size, error });
+    if (!info) {
+      setFile({ name: f.name, size: f.size, error: error! });
       return error;
     }
+    setFile({ name: f.name, size: f.size, info, worker });
+    if (!info.needsPassword && !info.securityError) setOpened({ worker, info, password: "", id: ++opens, source: handle });
+    return info;
   }
 
   /** ファイルを選ぶ：できれば、保存でそのファイルに上書きできる形で */
@@ -150,9 +162,10 @@ function Screen({ bridge }: { bridge: React.RefObject<BridgeHost | null> | null 
   if (bridge) bridge.current = {
     document: () => shown.current,
     open: async (f, handle) => {
-      if (dirty.current) return "unsaved";
+      if (current.current?.unsaved) return "unsaved";
       if (studio) return { error: "作成画面を開いています。人に閉じてもらってください。" };
-      const info = await load(f, handle);
+      const info = await load(f, handle, undefined, true);
+      if (info === "unsaved") return "unsaved";
       if (typeof info === "string") return { error: info };
       if (!info) return { error: "開くのをやめました。" };
       if (info.securityError) return { error: `対応していない暗号の方式です（${info.securityError}）` };
@@ -193,9 +206,8 @@ function Screen({ bridge }: { bridge: React.RefObject<BridgeHost | null> | null 
 
   /** 最初の画面へ戻る（保存していない変更があれば確かめる） */
   async function back() {
-    if (dirty.current && !window.confirm("保存していない変更があります。変更を捨てて、最初の画面へ戻りますか？")) return;
+    if (current.current?.unsaved && !window.confirm("保存していない変更があります。変更を捨てて、最初の画面へ戻りますか？")) return;
     if (!(await leave())) return;
-    dirty.current = false;
     request.current++;
     current.current?.terminate();
     current.current = null;
@@ -210,7 +222,7 @@ function Screen({ bridge }: { bridge: React.RefObject<BridgeHost | null> | null 
     return (
       <Workspace key={opened.id} worker={opened.worker} info={opened.info} password={opened.password} name={file.name} source={opened.source}
         rerouted={rerouted}
-        writing={writing} onDirty={setDirty} onBack={back} onChoose={() => void choose()} picker={picker}
+        writing={writing} onBack={back} onChoose={() => void choose()} picker={picker}
         bridge={bridge ? shown : null} />
     );
   }
@@ -310,11 +322,11 @@ async function render(worker: DocWorker): Promise<View> {
 }
 
 /** 開いた文書の表示と編集 */
-function Workspace({ worker, info, password, name, source, rerouted, writing, onDirty, onBack, onChoose, picker, bridge }: {
+function Workspace({ worker, info, password, name, source, rerouted, writing, onBack, onChoose, picker, bridge }: {
   /** つないだ AI に答える、今の文書（つないでいないページでは null） */
   bridge?: React.RefObject<BridgeDocument | null> | null;
   writing: React.RefObject<DocWorker | null>;
-  worker: DocWorker; info: DocInfo; password: string; name: string; source: Source; onDirty: (dirty: boolean) => void;
+  worker: DocWorker; info: DocInfo; password: string; name: string; source: Source;
   /** 作成画面で開けなかったので、ここで開いた。その理由（閉じるまで見せる）と、見るだけか */
   rerouted?: Reroute | null;
   /** 最初の画面へ戻る・別の PDF を選ぶ（どちらも、保存していない変更があれば確かめる） */
@@ -409,15 +421,21 @@ function Workspace({ worker, info, password, name, source, rerouted, writing, on
   );
 
   useEffect(() => {
-    onDirty(snap.dirty);
-  }, [onDirty, snap.dirty]);
-  useEffect(() => {
-    if (!snap.dirty) return;
-    // 保存していない変更があるまま閉じようとしたら、確かめる
-    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
-    window.addEventListener("beforeunload", warn);
-    return () => window.removeEventListener("beforeunload", warn);
-  }, [snap.dirty]);
+    // 保存していない変更があるまま閉じようとしたら、確かめる。答えを待つ入力（打った直後・字形の取り寄せ中）も含める：
+    // worker の答えや React の描き直しを待たない（DocWorker.unsaved）。何も変えていないページには付けない
+    const warn = (e: BeforeUnloadEvent) => {
+      if (!worker.unsaved) return;
+      e.preventDefault();
+      e.returnValue = true; // preventDefault だけでは確かめないブラウザもある
+    };
+    const match = () => {
+      if (worker.unsaved) window.addEventListener("beforeunload", warn);
+      else window.removeEventListener("beforeunload", warn);
+    };
+    const stop = worker.watchUnsaved(match);
+    match();
+    return () => { stop(); window.removeEventListener("beforeunload", warn); };
+  }, [worker]);
 
   // 保存先：開いたファイル（上書き）。別名で保存したら、そのファイル。作成画面が断ったPDFは、保存先なしで開くので
   // 最初の保存は別名で、元とは別の名前を勧める

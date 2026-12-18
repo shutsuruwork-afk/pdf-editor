@@ -7,7 +7,7 @@ import { setOnMeasure, timed, timedAsync } from "../perf";
 import { saveFingerprint } from "../save-fingerprint";
 import { deviceRecoveryKey, openRecovery, recoveryFingerprint, recoveryLimit, recoverySlot, sealRecovery, type RecoverySecret, type RecoverySlot } from "./recovery-slot";
 import { lineKey, samePosition } from "./lines";
-import type { AiEdit, AiEdited, DocInfo, FromWorker, LocalFontInfo, RecoveryState, SentView, ToWorker, ViewData } from "./protocol";
+import { canChangePaper, type AiEdit, type AiEdited, type DocInfo, type FromWorker, type LocalFontInfo, type RecoveryState, type SentView, type ToWorker, type ViewData } from "./protocol";
 import { surface } from "./text-only";
 import type { FitAnswer, FitRequest } from "./similar-worker";
 import { EditSession } from "./session";
@@ -407,11 +407,14 @@ function prepareWhenIdle(): void {
  * 打った字が黙って消える。待っている操作の答え（snapshot・ack）は、やり直しの後に送る
  */
 const calls: Extract<ToWorker, { type: "call" }>[] = [];
+/** 紙面を変えうる操作を行ってから、まだ「行い終えた」（settled）を知らせていない */
+let unsettled = false;
 
 function runCalls(): void {
   if (!session) {
     // 編集の状態がない（まだ始めていない）：行うものはない。答えだけ返す
     for (const m of calls.splice(0)) post({ type: "ack", seq: (seq = m.seq) });
+    post({ type: "settled", seq });
     return;
   }
   const s = session;
@@ -419,11 +422,16 @@ function runCalls(): void {
     const m = calls.shift()!;
     seq = m.seq;
     published = false;
+    if (canChangePaper(m.method)) unsettled = true;
     (s[m.method] as (...args: unknown[]) => void).apply(s, m.args);
     if (s.busy) return void waitFor(s);
     if (!published) post({ type: "ack", seq });
   }
-  if (!aiEditing && calls.length === 0) for (const run of afterCalls.splice(0)) run();
+  if (!aiEditing && calls.length === 0) {
+    for (const run of afterCalls.splice(0)) run();
+    if (unsettled) post({ type: "settled", seq });
+    unsettled = false;
+  }
 }
 
 /**

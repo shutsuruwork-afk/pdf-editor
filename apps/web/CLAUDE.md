@@ -63,6 +63,9 @@
 - 編集のたびに文書の版（`revision`）が進む。`main[data-revision]` と、各ページの `data-rendered-revision`
   （その版を描き終えた）を、検査が待つのに使う。
 - 開く・保存は `src/save.ts`（File System Access API。なければ `<input type="file">` とダウンロード）。
+- 保存していない作業は `DocWorker.unsaved`（worker が知らせた dirty と、送ったがまだ行い終えていない紙面を変える操作。
+  worker の `settled` で外す）。閉じる前の確かめ・戻る・別の PDF・つないだ AI が開くのは、どれもこれで決める。別の PDF は
+  別の worker で読めると分かってから替え、読めなければ今の文書のまま知らせる。
 - 書体に字形のない字が断られ、core が字形を足せる書体の名前（`wantedFonts`）を返したら、パソコンのフォントを
   Local Font Access（`queryLocalFonts`。許可はブラウザが求めるだけで、画面からは改めて確かめない）で探し、名前の合う
   ものを `addFontSource` で渡してやり直す。同じ名前では1度だけ探す。同じ書体か（版）を確かめるのは core。

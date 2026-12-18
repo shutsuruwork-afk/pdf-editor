@@ -128,6 +128,11 @@ export class DocWorker {
   private next = 0;
   private closed = false;
   private changes = 0;
+  /** 最後に送った、紙面を変えうる操作の番号。worker が行い終えた（settled）と知らせるまで残す */
+  private pendingChange = 0;
+  /** worker が最後に知らせた、保存していない変更があるか（Snapshot.dirty） */
+  private dirty = false;
+  private readonly unsavedListeners = new Set<() => void>();
   private readonly replies = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
   /** 編集の状態・ページの写し・打つ字の見本を受け取る（SessionClient） */
   onSession: ((m: Extract<FromWorker, { type: "snapshot" | "view" | "ack" | "palette" }>) => void) | null = null;
@@ -147,7 +152,30 @@ export class DocWorker {
   send(message: ToWorker, transfer: Transferable[] = []): void {
     if (this.closed) return;
     this.worker.postMessage(message, transfer);
-    if (message.type === "call" && canChangePaper(message.method)) this.changes++;
+    if (message.type === "call" && canChangePaper(message.method)) {
+      this.changes++;
+      const was = this.unsaved;
+      this.pendingChange = message.seq;
+      this.unsavedChanged(was);
+    }
+  }
+
+  /**
+   * 保存していない作業があるか：worker が知らせた変更に加えて、送ったがまだ行い終えていない入力（打った直後・字形を
+   * 取り寄せている間）も含める。閉じる・離れる・別の PDF を開く前に確かめるのに使う（紙や React の描き直しを待たない）
+   */
+  get unsaved(): boolean {
+    return !this.closed && (this.dirty || this.pendingChange !== 0);
+  }
+
+  /** unsaved が変わったら呼ぶ。やめる関数を返す */
+  watchUnsaved(listener: () => void): () => void {
+    this.unsavedListeners.add(listener);
+    return () => this.unsavedListeners.delete(listener);
+  }
+
+  private unsavedChanged(was: boolean): void {
+    if (was !== this.unsaved) for (const listener of [...this.unsavedListeners]) listener();
   }
 
   /** まだ画面に反映されていない編集、文書の入れ替わりも保存候補を無効にする。 */
@@ -167,7 +195,10 @@ export class DocWorker {
   }
 
   terminate(): void {
+    const was = this.unsaved;
     this.closed = true;
+    this.unsavedChanged(was);
+    this.unsavedListeners.clear();
     this.worker.terminate();
     for (const { reject } of this.replies.values()) reject(new Error("文書が変わりました。"));
     this.replies.clear();
@@ -255,6 +286,13 @@ export class DocWorker {
   }
 
   private receive(m: FromWorker): void {
+    if (m.type === "snapshot" || m.type === "settled") {
+      const was = this.unsaved;
+      if (m.type === "snapshot") this.dirty = m.snapshot.dirty;
+      else if (m.seq >= this.pendingChange) this.pendingChange = 0;
+      this.unsavedChanged(was);
+      if (m.type === "settled") return;
+    }
     switch (m.type) {
       case "recoveryStatus":
         this.onRecovery?.(m.state);

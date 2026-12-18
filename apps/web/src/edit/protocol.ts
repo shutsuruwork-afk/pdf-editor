@@ -128,6 +128,11 @@ export type FromWorker =
   | { readonly type: "palette"; readonly seq: number; readonly palette: TypingPalette | null }
   /** 操作 seq までを行った（編集の状態は変わらなかった） */
   | { readonly type: "ack"; readonly seq: number }
+  /**
+   * 紙面を変えうる操作を受けた後、溜めた操作をすべて行い終えた（字形の取り寄せ・AI の直しの途中でもない）。seq までの
+   * 入力は、もう編集の状態（dirty）に表れている。画面が、答えを待つ入力も未保存として守るのに使う（DocWorker.unsaved）
+   */
+  | { readonly type: "settled"; readonly seq: number }
   | { readonly type: "view"; readonly view: SentView | null; readonly index: number }
   /** 計測の印（worker の時計の、ページを開いた時刻からの ms） */
   | { readonly type: "measure"; readonly name: string; readonly start: number; readonly end: number }
