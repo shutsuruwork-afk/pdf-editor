@@ -136,7 +136,7 @@ export function deriveSheet(doc: PdfDocument, page: PdfDict, text: PageText, ann
       const dict = new PdfDict(new Map(stream.dict.map));
       if (made.resources) dict.map.set("Resources", made.resources);
       const body = made.data ?? doc.decodeStream(stream);
-      copies.push({ op: op!, name: caller.name, copy: doc.createObject(contentStream(dict, body)) });
+      copies.push({ op: op!, name: caller.name, copy: doc.createObject(contentStream(doc, dict, body)) });
     }
     // 字の形での切り抜き（§9.4.3）：描画モード 4〜7 の字は、テキストオブジェクトの終わり（ET）で切り抜きに加わり、
     // 囲む q の対の終わり（Q。§8.4.2）まで、後ろに描くものを切り抜く。その字を消すと、切り抜きが変わる（1つも
@@ -209,7 +209,7 @@ export function deriveSheet(doc: PdfDocument, page: PdfDict, text: PageText, ann
   if (executions.length > 0) {
     const made = derive(0);
     if (made.data) {
-      out.map.set("Contents", doc.createObject(contentStream(new PdfDict(), made.data)));
+      out.map.set("Contents", doc.createObject(contentStream(doc, new PdfDict(), made.data)));
       changed = true;
     }
     if (made.resources) {

@@ -3,7 +3,7 @@
 // 行の中の書き換え（字を描く命令が1つのまま）は edit.test.ts。
 import { describe, expect, it } from "vitest";
 import {
-  PdfDict, PdfDocument, PdfRef, PdfStream, TextExtractor, hostProblem, originalGlyphs, pageContent, parseContent, patchContent, verifyWritten,
+  PdfDict, PdfDocument, PdfRef, PdfStream, TextExtractor, contentStream, hostProblem, originalGlyphs, pageContent, parseContent, patchContent, verifyWritten,
   type PageText, type PlacedGlyph, type TextRun,
 } from "../src";
 import { build, type Objects } from "./helpers/edit";
@@ -295,5 +295,19 @@ describe("checking what was written", () => {
     // 字が足りない・多い
     expect(check(good.replace("(cd)", "(c)"))).toMatch(/missing/);
     expect(check(good.replace("(cd)", "(cdd)"))).toMatch(/6 glyphs on the page, expected 4|glyphs on the page/);
+  });
+});
+
+describe("remembering what a rewritten content stream holds", () => {
+  it("reads back the newest rewritten streams without inflating them, and forgets the older ones", () => {
+    const doc = PdfDocument.load(build("BT /F1 12 Tf 72 700 Td (Hello) Tj ET"));
+    const made = Array.from({ length: 20 }, (_, k) => {
+      const data = new TextEncoder().encode(`BT /F1 12 Tf 72 700 Td (Version ${k}) Tj ET`);
+      return { data, stream: contentStream(doc, new PdfDict(), data) };
+    });
+    // 新しいもの：覚えたデータ（同じバイト列の写し）。古いもの：展開し直して、同じバイト列
+    for (const { data, stream } of made) expect(doc.decodeStream(stream)).toEqual(data);
+    const remembered = (doc as unknown as { decoded: WeakMap<PdfStream, Uint8Array> }).decoded;
+    expect(made.map(({ stream }) => remembered.has(stream))).toEqual(made.map((_, k) => k >= 4));
   });
 });

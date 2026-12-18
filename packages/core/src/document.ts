@@ -355,6 +355,11 @@ export class PdfDocument {
     this.decoded.set(stream, data.slice());
   }
 
+  /** setDecoded で覚えた、展開したデータを忘れる（展開し直せる：覚え続けると、編集の履歴の分だけ大きくなる） */
+  forgetDecoded(stream: PdfStream): void {
+    this.decoded.delete(stream);
+  }
+
   /** ストリームが暗号化されずに置かれるもの（xref ストリーム・平文のメタデータ）か（§7.6.2・§7.6.3）。 */
   private isCleartextStream(stream: PdfStream): boolean {
     const type = this.resolve(stream.dict.get("Type"));

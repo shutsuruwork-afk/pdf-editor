@@ -373,7 +373,17 @@ const sameMark = (a: BodyMark, b: BodyMark): boolean => {
 export function bodyRange(own: BodyPage, others: readonly BodyPage[]): (PageBody & { readonly depth: number }) | null {
   const pages = [own, ...others];
   /** どのページにも同じ所にある行（ほかのページの同じ所に、数のほかは同じ文の行がある） */
-  const repeated = (page: BodyPage, m: BodyMark) => m.text !== "" && pages.some((p) => p !== page && p.marks.some((x) => sameMark(m, x)));
+  // 同じ文の印だけを比べる（ページの行どうしを総当たりで比べると、行の多い5ページで数 ms かかる）
+  const byText = new Map<string, { page: BodyPage; mark: BodyMark }[]>();
+  for (const page of pages) {
+    for (const mark of page.marks) {
+      if (mark.text === "") continue;
+      const list = byText.get(mark.text);
+      if (list) list.push({ page, mark });
+      else byText.set(mark.text, [{ page, mark }]);
+    }
+  }
+  const repeated = (page: BodyPage, m: BodyMark) => m.text !== "" && (byText.get(m.text) ?? []).some((x) => x.page !== page && sameMark(m, x.mark));
   const bodies = pages.map((p) => p.marks.filter((m) => !repeated(p, m)));
   if (bodies[0]!.length === 0) return null;
   let [above, below] = [Infinity, Infinity];
