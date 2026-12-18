@@ -174,6 +174,13 @@ describe("tab bridge", () => {
       // 人が後で直したら、AI は自分の直しを取り消せない
       expect(await bridge.tool("tab_undo")).toMatchObject({ issue: { code: "changed" } });
 
+      // 直しの結果に、組み直しが何をしたかが付く（字を入れ替えただけの直しには付かない）
+      const grown = await bridge.tool("tab_edit", { edits: [{ page: 1, find: "Hello", replace: "Hi" }, { page: 1, find: "jumps over", replace: "jumps over the lazy dog and keeps running" }] });
+      expect(grown).toMatchObject({ applied: 2, effects: [{ edit: 2, linesAdded: 2 }] });
+      expect(grown.effects).toHaveLength(1);
+      expect((await bridge.tool("tab_read", { page: 1 })).text).toBe("Hi World\nQuick brown fox jumps over the lazy dog and keeps running");
+      expect(await bridge.tool("tab_undo")).toEqual({ undone: true });
+
       // 人が提案に戻したら、もう直接は直せない（提案になる）
       await page.getByRole("button", { name: "提案に戻す" }).click();
       expect(await bridge.tool("tab_edit", { edits: [{ page: 1, find: "World", replace: "There" }] })).toMatchObject({ proposed: 1 });

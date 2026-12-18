@@ -256,6 +256,8 @@ class Link {
         const refused = r && { index: r.index + 1, code: r.code, next: r.reason ?? EDIT_ISSUES[r.code] ?? "直せませんでした。", ...(r.count !== undefined && { count: r.count }) };
         return {
           applied: done.applied, ...(refused && { refused }),
+          // 組み直しが何をしたか（行を足した・後ろを送った・似た書体で補った…）。字を入れ替えただけの直しは載せない
+          ...(done.effects && { effects: done.effects.map((e) => ({ edit: e.index + 1, ...e.effect })) }),
           ...(turned && { proposed: turned.ids.length, caution: { index: turned.index + 1, reason: turned.reason, next: "注意の要る直しなので、そこから後は直さずに提案に回しました。人が反映するまで文書は変わりません。行方は tab_status の document.requests[0].edits です。" } }),
           ...(done.applied > 0 && { undo: "tab_undo で、この依頼の直しをまとめて取り消せます。" }),
         };

@@ -67,6 +67,10 @@ node packages/core/scripts/tab-mcp.mjs --allow ~/書類/見積 [--allow ほか�
   キャレットと選択は消す（次に打つ字が、AI の直した所に入らないように）。
 - 断る文書：変更を禁じた文書・署名の確かめが済んでいない文書（人の確かめの窓は、AI の頼みでは出さない）・字の書き出しを
   禁じた文書（読めない字を、探して当てられないように）。
+- 直した結果に、組み直しが何をしたかを付ける（`effects`：直しごとに、段落に足した行の数 `linesAdded`・後ろを下へ送った長さ
+  `pushedDown`（pt）・似た書体で補った字 `similarGlyphs`・ほかから字形を取り寄せた字 `suppliedGlyphs`・一緒に動かした飾りの数
+  `decorationsMoved`・動かしきれずに残した飾りの数 `decorationsLeft`。字を入れ替えただけの直しには付かない。
+  `EditSession.aiEffect`、core の `EditResult` から）。AI が画を見ずに、組みが変わったかを知るため（設計 §6）。
 - 注意の要る直し（設計の三つの重さの「認めれば通る」。今は、字に付いた下線などを動かしきれず元の所に残すこと）は、直接でも
   直さない：直した後で注意が出たら、その直しをやり直しにも残さずに戻し（core の `discardLast`）、そこから後の直しを提案に
   回す（`tab_edit` は `applied`・`proposed`・`caution {index, reason}` を返し、人には「注意の要る n か所を提案に回しました」）。
