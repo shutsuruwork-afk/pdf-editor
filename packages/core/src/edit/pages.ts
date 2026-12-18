@@ -1,0 +1,378 @@
+// ページをまたぐ流れ：ページ分け（どこで分けるか）と、縦に続く1枚（原本の読み方）。
+// 設計は docs/decisions.md の「ページをまたぐ流れの設計」。
+//
+// 行が増えて、ページの本文の下の端を越えた分は、すぐ後ろに足した続きのページに載せる。編集器は、元のページと続きの
+// ページを、縦に続く1枚のページ（下へ、どこまでも続く）として読み、直す：
+//
+//   - 文書：ページ木には、元のページと続きのページが並ぶ。どちらも、原本（内容のすべてを持つページのオブジェクト。
+//     ページ木の外）から、載らないものを消した写し（sheets.ts）。原本の中では、どのページのものも、そのページでの
+//     位置に置いてある（続きのページのものは、本文の上の端から）：別のページのものが、同じ所に重なる。
+//   - 読み方：続きのページ k のものを、ずれ offsets[k] だけ行送りの向きへ移して読む（tallText・tallGraphics・
+//     tallAnnotations）：縦に続く1枚の上では、どのものも、ページの下の端がなかったときの位置にある（送る長さは、
+//     これまでどおり、元の位置と段落の下の端だけで決まる：flow.ts の jointShifts）。行・段落の推定も、1枚の上で
+//     （ページの境で分かれた段落も、1つの段落）。元のページの、本文の下のもの（柱・ページ番号）だけは、別に読む
+//     （1枚の上では、続きのページのものと重なる）。
+//   - ページ分け（paginate）：1枚の上の配置だけから決める。本文の下の端を越えるものの上で切り、そこから先を次の
+//     ページへ。切れ目は、どのものもまたがない所（重なる行・触れ合う図形・表は、丸ごと送る）。打つ順によらない。
+//   - 書き戻し：計画は1枚の上で立て、動かす長さだけを、ページでの長さに直す（1枚の上の動き −（ずれの変わった分））。
+//     書き戻しと確かめは、原本の実際の位置で行う。
+
+import type { PdfRef } from "../objects";
+import type { Box, PageImage, PageShape, PageText, TextChar, TextRun } from "../text/extract";
+import { layoutText, type TextBreak, type TextLayout, type Vector } from "../text/layout";
+import type { PlacedAnnotation } from "./annotations";
+import type { PageGraphics } from "./graphics";
+
+/** ページ分けの単位：切れ目が、またがないもの（行・図形と画像のまとまり・注釈）。位置は、縦に続く1枚の上（行送りの向き） */
+export interface PageUnit {
+  /** 上の端・下の端（下の端が、本文の下の端を越えたら、次のページへ） */
+  readonly t0: number;
+  readonly t1: number;
+  /**
+   * 切れ目が、またげない範囲。字の行は、ベースラインのまわりだけ（行の上の端・下の端は、上下の行と重なりうる：
+   * 行の高さで比べると、行送りの詰まった段落は、どこでも切れない）。なければ、上の端から下の端まで
+   */
+  readonly core?: readonly [number, number];
+  /**
+   * 次のページへ送れるか：流れが動かすもの（組み直す段落の行・流れの層のもの）と、もう続きのページにあるもの。
+   * 送れないもの（流れの外の字・図形・画像）は、元のページの、元の所に残る
+   */
+  readonly rides: boolean;
+}
+
+/** 本文の範囲（行送りの向きの位置：上の端・下の端） */
+export interface PageBody {
+  readonly top: number;
+  readonly bottom: number;
+}
+
+/** ページ分け */
+export interface Pagination {
+  /** ページを分ける所（縦に続く1枚の上の位置。前から）：cuts[k − 1] が、続きのページ k の、本文の上の端に来る */
+  readonly cuts: readonly number[];
+  /** ものの載るページを決める境（core の位置と比べる：sheetAt）。cuts と同じ数 */
+  readonly marks: readonly number[];
+  /** 単位ごとの、載るページ（units と同じ並び。送れないものは 0） */
+  readonly sheets: readonly number[];
+}
+
+/** 字の行の、切れ目がまたげない範囲（上の端 t0・下の端 t1 から）：ベースラインの少し上から、ベースラインまで */
+export function lineCore(t0: number, t1: number): [number, number] {
+  return [t0 + 0.5 * (t1 - t0), t0 + 0.8 * (t1 - t0)];
+}
+
+/**
+ * ページを分ける（縦に続く1枚の上の配置だけから決まる：打つ順によらない）。本文の下の端を越えるもののうち、
+ * いちばん上のものから先を、次のページへ送る。同じ高さに並ぶもの・重なるもの（core が重なる：表・触れ合う図形と、
+ * その横の行）は、分けない。切れ目は、送るもののいちばん上（残るものの core より上へは、上げない）。
+ * 分けなくてよければ、cuts は空。分けられなければ null：
+ * - 送れないものが、最初の切れ目より下にある（流れの列の横に本文が並ぶ：段組み。下に動かせない図がある…）
+ * - 丸ごとでも、1ページに収まらないものがある
+ */
+export function paginate(units: readonly PageUnit[], body: PageBody, tolerance: number): Pagination | null {
+  const height = body.bottom - body.top;
+  if (!(height > 0)) return null;
+  const core = (u: PageUnit) => u.core ?? [u.t0, u.t1];
+  const sheets = units.map(() => 0);
+  let left: number[] = [];
+  units.forEach((u, i) => {
+    if (u.rides && u.t1 >= u.t0) left.push(i);
+  });
+  const cuts: number[] = [];
+  const marks: number[] = [];
+  let bottom = body.bottom;
+  for (;;) {
+    // このページに収まらないもの：その、いちばん上から先を、次のページへ
+    let mark = Infinity;
+    for (const i of left) if (units[i]!.t1 > bottom + tolerance) mark = Math.min(mark, core(units[i]!)[0]);
+    if (mark === Infinity) break;
+    // 同じ高さに並ぶもの・重なるものは、一緒に送る
+    const goes = (i: number) => core(units[i]!)[0] >= mark - tolerance || core(units[i]!)[1] > mark + tolerance;
+    for (let moved = true; moved; ) {
+      moved = false;
+      for (const i of left) {
+        if (goes(i) && core(units[i]!)[0] < mark) {
+          mark = core(units[i]!)[0];
+          moved = true;
+        }
+      }
+    }
+    const below = left.filter(goes);
+    const stay = left.filter((i) => !goes(i));
+    // 続きのページに、何も載らない：丸ごとでも収まらないものがある
+    if ((cuts.length > 0 && stay.length === 0) || cuts.length >= 256) return null;
+    let cut = Math.min(...below.map((i) => units[i]!.t0));
+    for (const i of stay) cut = Math.max(cut, core(units[i]!)[1]);
+    cut = Math.min(cut, mark);
+    cuts.push(cut);
+    marks.push(mark);
+    for (const i of below) sheets[i] = cuts.length;
+    left = below;
+    bottom = cut + height;
+  }
+  // 送れないものは、元のページの、最初の切れ目より上にあること
+  if (cuts.length > 0 && units.some((u) => !u.rides && u.t1 >= u.t0 && core(u)[1] > marks[0]! + tolerance)) return null;
+  return { cuts, marks, sheets };
+}
+
+/** 位置 at（core の位置。縦に続く1枚の上）のものが載るページ：単位にならないもの（見えない字の行・空の行）に使う */
+export function sheetAt(marks: readonly number[], at: number, tolerance: number): number {
+  let k = 0;
+  while (k < marks.length && at >= marks[k]! - tolerance) k++;
+  return k;
+}
+
+/** ページごとのずれ（縦に続く1枚の上の位置 − そのページでの位置）：続きのページの最初のものが、本文の上の端に来る */
+export function sheetOffsets(cuts: readonly number[], body: PageBody): number[] {
+  return [0, ...cuts.map((c) => c - body.top)];
+}
+
+/**
+ * ページを分けてある元のページの、覚え（DocumentEditor が、覚えた読み方と一緒に持つ：取り消しと一緒に戻る）。
+ * 字・図形・画像は原本の読み取りの番号、注釈は pageAnnotations の番号
+ */
+export interface Spread {
+  /** 原本：内容のすべてを持つページのオブジェクト（ページ木の外。保存されない） */
+  readonly master: PdfRef;
+  /** 元のページ（ページ木の中。しおり・リンクの行き先が指す、前からのオブジェクト）と、続きのページ（前から） */
+  readonly home: PdfRef;
+  readonly pages: readonly PdfRef[];
+  /** ページを分けた向き（行送りの向き。単位ベクトル）・本文の範囲と、ページごとのずれ（[0] は元のページ：0） */
+  readonly normal: Vector;
+  readonly body: PageBody;
+  readonly offsets: readonly number[];
+  /** 続きのページに載る字：[from, to, ページ]（to は含まない。番号の順。ここにない字は、元のページ） */
+  readonly chars: readonly (readonly [number, number, number])[];
+  /** 続きのページに載る図形・画像・注釈 → ページ */
+  readonly shapes: ReadonlyMap<number, number>;
+  readonly images: ReadonlyMap<number, number>;
+  readonly annotations: ReadonlyMap<number, number>;
+}
+
+/** 字ごとの、載るページ（count は、原本の字の数） */
+export function charSheets(spread: Pick<Spread, "chars">, count: number): Uint16Array {
+  const out = new Uint16Array(count);
+  for (const [from, to, sheet] of spread.chars) out.fill(sheet, Math.max(0, from), Math.min(count, to));
+  return out;
+}
+
+/** 字ごとの載るページ → 続きのページに載る字の範囲（Spread.chars） */
+export function charRanges(sheets: ArrayLike<number>): [number, number, number][] {
+  const out: [number, number, number][] = [];
+  for (let i = 0; i < sheets.length; ) {
+    const k = sheets[i]!;
+    let j = i + 1;
+    while (j < sheets.length && sheets[j] === k) j++;
+    if (k !== 0) out.push([i, j, k]);
+    i = j;
+  }
+  return out;
+}
+
+const moveBox = (b: Box, v: Vector): Box => [b[0] + v[0], b[1] + v[1], b[2] + v[0], b[3] + v[1]];
+const moveClip = (b: Box | null, v: Vector): Box | null => (b ? moveBox(b, v) : null);
+
+/** 図形・画像を描いたコンテンツの実行（フォームの中のものは、そのフォームの字と同じページ）ごとの、載るページを引く */
+export interface SheetLookup {
+  readonly char: (index: number) => number;
+  readonly shape: (index: number) => number;
+  readonly image: (index: number) => number;
+  readonly annotation: (index: number) => number;
+  /** ページ k のずれ（ユーザー空間のベクトル） */
+  readonly vector: (sheet: number) => Vector;
+  readonly count: number;
+}
+
+export function sheetLookup(spread: Spread, chars: number): SheetLookup {
+  const of = charSheets(spread, chars);
+  const vectors = spread.offsets.map((o): Vector => [o * spread.normal[0], o * spread.normal[1]]);
+  return {
+    char: (i) => of[i] ?? 0,
+    shape: (i) => spread.shapes.get(i) ?? 0,
+    image: (i) => spread.images.get(i) ?? 0,
+    annotation: (i) => spread.annotations.get(i) ?? 0,
+    vector: (k) => vectors[k] ?? [0, 0],
+    count: spread.offsets.length,
+  };
+}
+
+/**
+ * 原本の読み取り real を、縦に続く1枚の上の読み取りにする：続きのページのもの（字・その命令の実行・図形・画像）を、
+ * そのページのずれだけ移す。切り抜きの範囲も、ものと一緒に移す（ものと切り抜きの重なり方は、そのページでのまま）。
+ * 番号と並びは real と同じ：runs[k]・chars[i] は、real の同じ番号のもの。切り抜きの記録（clips）と実行（executions）は、
+ * いくつものページのものが共に使う：実際の位置のまま（図形・画像の運び手は、real から読んで tallGraphics で移す）
+ */
+export function tallText(real: PageText, at: SheetLookup): PageText {
+  const none = (v: Vector) => v[0] === 0 && v[1] === 0;
+  const runs = new Map<TextRun, TextRun>();
+  const runOf = (run: TextRun): TextRun => {
+    let found = runs.get(run);
+    if (!found) {
+      const v = at.vector(run.count > 0 ? at.char(run.first) : 0);
+      found = none(v)
+        ? run
+        : {
+            ...run,
+            matrix: [run.matrix[0], run.matrix[1], run.matrix[2], run.matrix[3], run.matrix[4] + v[0], run.matrix[5] + v[1]],
+            ctm: [run.ctm[0], run.ctm[1], run.ctm[2], run.ctm[3], run.ctm[4] + v[0], run.ctm[5] + v[1]],
+            clip: moveClip(run.clip, v),
+          };
+      runs.set(run, found);
+    }
+    return found;
+  };
+  // 字のない実行の載るページは、同じ行の行列を共にする組（segment）の、前の実行と同じ
+  const chars = real.chars.map((c, i): TextChar => {
+    const v = at.vector(at.char(i));
+    const run = runOf(c.run);
+    if (none(v)) return run === c.run ? c : { ...c, run };
+    return { ...c, run, matrix: [c.matrix[0], c.matrix[1], c.matrix[2], c.matrix[3], c.matrix[4] + v[0], c.matrix[5] + v[1]] };
+  });
+  const shapes = real.shapes.map((s, i): PageShape => {
+    const v = at.vector(at.shape(i));
+    if (none(v)) return s;
+    return { ...s, lines: s.lines.map((x, k) => x + v[k % 2]!), box: moveBox(s.box, v), clip: moveClip(s.clip, v) };
+  });
+  const images = real.images.map((s, i): PageImage => {
+    const v = at.vector(at.image(i));
+    if (none(v)) return s;
+    return { ...s, box: moveClip(s.box, v), clip: moveClip(s.clip, v) };
+  });
+  return { ...real, chars, shapes, images, runs: real.runs.map(runOf) };
+}
+
+/**
+ * 原本から読んだ運び手（graphics.ts。実際の位置）を、縦に続く1枚の上のものにする：続きのページの運び手の範囲・窓と、
+ * 伸ばせる経路の座標系を、そのページのずれだけ移す。命令の場所・番号は、そのまま
+ */
+export function tallGraphics(real: PageGraphics, text: PageText, at: SheetLookup): PageGraphics {
+  const firstChar = new Map<number, number>();
+  text.chars.forEach((c, i) => {
+    if (!firstChar.has(c.run.execution)) firstChar.set(c.run.execution, i);
+  });
+  let changed = false;
+  const carriers = real.carriers.map((c) => {
+    const inner = c.executions.map((e) => firstChar.get(e)).find((i) => i !== undefined);
+    const sheet = c.shapes.length > 0 ? at.shape(c.shapes[0]!) : c.images.length > 0 ? at.image(c.images[0]!) : inner !== undefined ? at.char(inner) : 0;
+    const v = at.vector(sheet);
+    if (v[0] === 0 && v[1] === 0) return c;
+    changed = true;
+    return { ...c, box: moveClip(c.box, v), extent: moveClip(c.extent, v), window: moveClip(c.window, v) };
+  });
+  const paths = new Map(real.paths);
+  for (const [shape, unit] of real.paths) {
+    const v = at.vector(at.shape(shape));
+    if (v[0] === 0 && v[1] === 0) continue;
+    changed = true;
+    const m = unit.matrix;
+    paths.set(shape, { ...unit, matrix: [m[0], m[1], m[2], m[3], m[4] + v[0], m[5] + v[1]] });
+  }
+  return changed ? { ...real, carriers, paths } : real;
+}
+
+/** ページの注釈（実際の位置）を、縦に続く1枚の上のものにする */
+export function tallAnnotations(real: readonly PlacedAnnotation[], at: SheetLookup): PlacedAnnotation[] {
+  return real.map((a, i) => {
+    const v = at.vector(at.annotation(i));
+    if (v[0] === 0 && v[1] === 0) return a;
+    return { ...a, box: moveBox(a.box, v), quads: a.quads ? a.quads.map((q) => q.map((x, k) => x + v[k % 2]!)) : null };
+  });
+}
+
+/** 縦に続く1枚の範囲：元のページの範囲から、最後の続きのページの範囲まで */
+export function tallBounds(bounds: readonly [number, number, number, number], at: SheetLookup): [number, number, number, number] {
+  const v = at.vector(at.count - 1);
+  return [Math.min(bounds[0], bounds[0] + v[0]), Math.min(bounds[1], bounds[1] + v[1]), Math.max(bounds[2], bounds[2] + v[0]), Math.max(bounds[3], bounds[3] + v[1])];
+}
+
+/**
+ * 縦に続く1枚の読み取り text の、行と段落の推定。本文（元のページの本文と、続きのページのもの）は、1枚の上で、
+ * ひと続きに読む（ページの境で分かれた段落も、1つの段落）。元のページの、本文の下にあるもの（柱・ページ番号）は、
+ * 別に読む：1枚の上では、続きのページのものと重なる。行・段落は、本文、本文の下のもの、の順
+ */
+export function spreadLayout(text: PageText, bounds: readonly [number, number, number, number], at: SheetLookup, body: PageBody, normal: Vector): TextLayout {
+  const along = (x: number, y: number) => x * normal[0] + y * normal[1];
+  const under = (i: number) => {
+    const c = text.chars[i]!;
+    return at.char(i) === 0 && along(c.matrix[4], c.matrix[5]) > body.bottom;
+  };
+  const slack = 1e-6 * Math.max(1, Math.abs(body.bottom));
+  const shapeUnder = (s: PageShape, i: number) => at.shape(i) === 0 && Math.max(along(s.box[0], s.box[1]), along(s.box[2], s.box[1]), along(s.box[0], s.box[3]), along(s.box[2], s.box[3])) > body.bottom + slack;
+  const some = text.chars.some((_, i) => under(i));
+  const upper = layoutText(text.chars, { bounds: tallBounds(bounds, at), shapes: text.shapes.filter((s, i) => !shapeUnder(s, i)), only: (i) => !under(i) });
+  if (!some) return upper;
+  const lower = layoutText(text.chars, { bounds, shapes: text.shapes.filter(shapeUnder), only: under });
+  const base = upper.lines.length;
+  return {
+    lines: [...upper.lines, ...lower.lines],
+    paragraphs: [...upper.paragraphs, ...lower.paragraphs],
+    breaks: [...upper.breaks, ...lower.breaks.map((b): TextBreak => ({ ...b, after: b.after + base, before: b.before + base }))],
+    duplicates: new Map([...upper.duplicates, ...lower.duplicates]),
+    rooms: new Map([...upper.rooms, ...lower.rooms]),
+  };
+}
+
+/** 本文の範囲を読むための、ページの行の印（何も直していないときのもの） */
+export interface BodyMark {
+  /** 数（とローマ数字だけの行）を "0" に置き換えた文・字の大きさ・行の向きの範囲（どのページにも同じ所にある行を見分ける） */
+  readonly text: string;
+  readonly size: number;
+  readonly start: number;
+  readonly end: number;
+  readonly baseline: number;
+  /** 行送りの向きの、上の端と下の端 */
+  readonly top: number;
+  readonly bottom: number;
+}
+
+/** 本文の範囲を読むページ：行の印（行送りの向きが同じ、見える行）と、ページの範囲（行送りの向き・行の向き） */
+export interface BodyPage {
+  readonly marks: readonly BodyMark[];
+  readonly top: number;
+  readonly bottom: number;
+  readonly left: number;
+  readonly right: number;
+}
+
+const sameMark = (a: BodyMark, b: BodyMark): boolean => {
+  const near = 0.05 * a.size;
+  return (
+    a.text === b.text && Math.abs(a.size - b.size) <= 0.01 * a.size && Math.abs(a.baseline - b.baseline) <= near &&
+    (Math.abs(a.start - b.start) <= near || Math.abs(a.end - b.end) <= near || Math.abs((a.start + a.end) / 2 - (b.start + b.end) / 2) <= near)
+  );
+};
+
+/**
+ * 本文の範囲（決定 7）：このページ own と、前後のページ others の、どのページにも同じ所にある行（柱・ページ番号）を
+ * 除いた行の、いちばん上・いちばん下（作者が、そこまで使った。ページの端からの余白で比べる）。
+ * - 下：前後のページより浅いページ（章の終わり）は、前後の深さまで。下に柱・ページ番号がなければ、いちばん狭い余白
+ *   （上・左・右）を下の余白に映した深さまで（短いページばかりの文書・1ページだけの文書で、場所があるのにページを
+ *   増やさない）。あれば、作者の使った深さまでで、柱・ページ番号は越えない。
+ * - 上：前後のページの、いちばん上まで。上の柱は越えない。
+ * 行がなければ null
+ */
+export function bodyRange(own: BodyPage, others: readonly BodyPage[]): PageBody | null {
+  const pages = [own, ...others];
+  /** どのページにも同じ所にある行（ほかのページの同じ所に、数のほかは同じ文の行がある） */
+  const repeated = (page: BodyPage, m: BodyMark) => m.text !== "" && pages.some((p) => p !== page && p.marks.some((x) => sameMark(m, x)));
+  const bodies = pages.map((p) => p.marks.filter((m) => !repeated(p, m)));
+  if (bodies[0]!.length === 0) return null;
+  let [above, below] = [Infinity, Infinity];
+  pages.forEach((p, k) => {
+    for (const m of bodies[k]!) [above, below] = [Math.min(above, m.top - p.top), Math.min(below, p.bottom - m.bottom)];
+  });
+  const ownTop = Math.min(...bodies[0]!.map((m) => m.top));
+  const ownBottom = Math.max(...bodies[0]!.map((m) => m.bottom));
+  // このページの柱・ページ番号：本文の下にあるもののいちばん上・本文の上にあるもののいちばん下
+  const pinned = own.marks.filter((m) => repeated(own, m));
+  const footer = Math.min(Infinity, ...pinned.filter((m) => m.top >= ownBottom).map((m) => m.top));
+  const header = Math.max(-Infinity, ...pinned.filter((m) => m.bottom <= ownTop).map((m) => m.bottom));
+  if (footer === Infinity) {
+    const sides = Math.min(...bodies[0]!.map((m) => Math.min(m.start - own.left, own.right - m.end)));
+    const narrow = Math.min(ownTop - own.top, sides);
+    if (narrow >= 0) below = Math.min(below, narrow);
+  }
+  const top = Math.max(own.top, own.top + Math.max(0, above), header);
+  const bottom = Math.min(own.bottom, own.bottom - Math.max(0, below), footer);
+  return bottom > top ? { top, bottom } : null;
+}
