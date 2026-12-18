@@ -93,12 +93,15 @@ const CHUNK = 80;
  * 段落の切れ目が分かる。置く場所は行ごとで、まとめの要素は場所を持たない。置いた行と違う行は、読む順に CHUNK ずつ
  * 置き換えていく（それまでは前の行のまま）
  */
-export const TextLayer = memo(function TextLayer({ lines, paragraphs, pending, page, a, b, c, d, e, f }: {
+export const TextLayer = memo(function TextLayer({ lines, paragraphs, pending, page, sheet = 0, sheets, a, b, c, d, e, f }: {
   lines: readonly EditableLine[];
   paragraphs: readonly (readonly number[])[];
   /** 今の写しより前の行を置いている（打っているあいだ）。data-complete を付けない */
   pending: boolean;
   page: number;
+  /** この層の枠（元のページの何枚目か）と、行ごとの載るページ（ページを分けてあるページだけ）：この枠に載る行だけを置く */
+  sheet?: number;
+  sheets?: readonly number[] | undefined;
 } & Omit<LineProps, "line" | "index">) {
   // 読む順の行（段落の順、段落に入らない行は後ろ）
   const order = useMemo(() => {
@@ -106,8 +109,8 @@ export const TextLayer = memo(function TextLayer({ lines, paragraphs, pending, p
     const out: number[] = [];
     for (const p of paragraphs) for (const i of p) if (lines[i] && !placed.has(i)) (placed.add(i), out.push(i));
     lines.forEach((_, i) => placed.has(i) || out.push(i));
-    return out;
-  }, [lines, paragraphs]);
+    return sheets ? out.filter((i) => (sheets[i] ?? 0) === sheet) : out;
+  }, [lines, paragraphs, sheets, sheet]);
   // 置いた行（行の番号ごと。描き終えた形）。今の行と違う行を、読む順に CHUNK ずつ置き換える：初めの CHUNK はすぐに、
   // 残りは手の空いたときに（tick を進めて、もう一度）
   const applied = useRef<readonly (EditableLine | undefined)[]>([]);
@@ -147,7 +150,7 @@ export const TextLayer = memo(function TextLayer({ lines, paragraphs, pending, p
   const inParagraph = new Set<number>();
   for (const p of paragraphs) for (const i of p) inParagraph.add(i);
   return (
-    <div className="text-layer" data-text-layer={page + 1} data-complete={(!rest && !pending) || undefined}>
+    <div className="text-layer" data-text-layer={sheet === 0 ? page + 1 : `${page + 1}.${sheet}`} data-complete={(!rest && !pending) || undefined}>
       {paragraphs.map((p, n) => (
         <div key={`p${n}`} role="paragraph" data-text-paragraph={n}>
           {p.map(line)}

@@ -3,7 +3,7 @@
 // もの（ページ木・ページごとの内容）と、分けたページの上での編集を確かめる。ページ分けそのものは test/pages.test.ts、
 // 後ろを送る流れとの組み合わせは test/flow.test.ts。
 import { describe, expect, it } from "vitest";
-import { DocumentEditor, PdfDict, PdfDocument, PdfRef, lineText, pageContent, type EditResult, type PageEditor } from "../src";
+import { DocumentEditor, PdfDict, PdfDocument, PdfRef, lineText, locateLine, neighbourLine, pageContent, pageView, type EditResult, type PageEditor } from "../src";
 import { PdfBuilder, enc } from "./helpers/build";
 import { COURIER, HELVETICA, drawn, edit, open, saved } from "./helpers/edit";
 
@@ -72,6 +72,62 @@ describe("a page continued on a page added after it", () => {
     expect([round(-last.baseline), round(-last.baseline - page.sheetVector(1)[1])]).toEqual([0, 60]);
     // 段落は、元のまま（ページの境で、段落を分けない）
     expect(page.paragraphs.map((p) => p.length)).toEqual([4, 1]);
+  });
+
+  it("finds a line on the page it stands on, and steps between the pages along the rows that continue", () => {
+    // 2ページ：どちらにも、同じ所に柱とページ番号（272）。1ページ目の段落（332 から）を、柱の上まで伸ばし、次の行を
+    // 続きのページへ送る
+    const b = new PdfBuilder();
+    b.obj(1, "<< /Type /Catalog /Pages 2 0 R >>");
+    b.obj(2, "<< /Type /Pages /Kids [20 0 R 22 0 R] /Count 2 >>");
+    b.obj(10, HELVETICA);
+    b.obj(11, COURIER);
+    [stack(100, 332, BODY), stack(100, 700, ["Another page", "of the document."])].forEach((text, p) => {
+      b.obj(20 + 2 * p, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents ${21 + 2 * p} 0 R /Resources << /Font << /F1 10 0 R /F2 11 0 R >> >> >>`);
+      b.stream(21 + 2 * p, "", enc(`${text} BT /F2 10 Tf 100 272 Td (Report of the year) Tj 300 0 Td (Page ${p + 1}) Tj ET`));
+    });
+    b.xrefTable("<< /Size 24 /Root 1 0 R >>");
+    const editor = new DocumentEditor(PdfDocument.load(b.bytes()));
+    // 分けていないページ：行の載るページの覚えは、ない
+    expect(editor.page(0).sheets()).toBeNull();
+    expect(insert(editor, "nnnn oo", " pppp qqqq rrrr ssss tttt uuuu vvvv wwww xxxx yyyy zzzz", 7)).toMatchObject({ changed: true, added: 3, sheets: { before: 1, after: 2 } });
+    expect(saved(editor).slice(0, 2)).toEqual([
+      ["332:aaaa bbbb cccc dddd eeee", "320:ffff gggg hhhh iiiiiii", "308:kkkk llll mmmm nnnn oo", "296:pppp qqqq rrrr ssss tttt", "284:uuuu vvvv wwww xxxx yyyy", "272:Report of the yearPage 1"],
+      ["700:zzzz"],
+    ]);
+    const page = editor.page(0);
+    const at = (text: string) => find(page, text).line;
+    const sheets = page.sheets()!;
+    // 行の載るページと、続く並びの中にあるか：柱・ページ番号は、元のページの、分けた所より下に残る（並びの外）
+    expect(page.lines.map((l, i) => [lineText(l).trimEnd(), sheets.lines[i], sheets.flowing[i]])).toEqual([
+      ["aaaa bbbb cccc dddd eeee", 0, true],
+      ["ffff gggg hhhh iiiiiii", 0, true],
+      ["kkkk llll mmmm nnnn oo", 0, true],
+      ["pppp qqqq rrrr ssss tttt", 0, true],
+      ["uuuu vvvv wwww xxxx yyyy", 0, true],
+      ["zzzz", 1, true],
+      ["Report of the year", 0, false],
+      ["Page 1", 0, false],
+    ]);
+    expect(sheets.vectors.map((v) => v.map(round))).toEqual([[0, 0], page.sheetVector(1).map(round)]);
+    // 縦に続く1枚の上では、柱と、続きのページの行が、同じ高さ（272）にある
+    expect([page.lines[at("zzzz")]!, page.lines[at("Report")]!].map((l) => round(-l.baseline))).toEqual([272, 272]);
+    // 点から行を探す：ページを言えば、そのページに載る行だけから
+    expect([page.locate([110, 274], 1, 0)?.line, page.locate([110, 274], 1, 1)?.line]).toEqual([at("Report"), at("zzzz")]);
+    expect(page.locate([110, 300], 1, 1)).toBeNull();
+    // 隣の行：本文の最後の行から下は、続きのページの行（同じ高さの柱ではなく）。そこから上は、本文の最後の行。
+    // 続きのページの行の下には、何もない（柱は、別のページ）。柱から上は、本文の最後の行。下には、何もない
+    expect(page.neighbour(at("uuuu"), 1, 110)?.line).toBe(at("zzzz"));
+    expect(page.neighbour(at("zzzz"), -1, 110)?.line).toBe(at("uuuu"));
+    expect(page.neighbour(at("zzzz"), 1, 110)).toBeNull();
+    expect(page.neighbour(at("Report"), -1, 110)?.line).toBe(at("uuuu"));
+    expect(page.neighbour(at("Report"), 1, 110)).toBeNull();
+    // 画面の写しも、同じ答え（同じ関数）
+    const view = pageView(page);
+    expect(view.sheets).toEqual(sheets);
+    expect(pageView(editor.page(1)).sheets).toBeUndefined();
+    expect(neighbourLine(view.lines, at("uuuu"), 1, 110, view.sheets)?.line).toBe(at("zzzz"));
+    expect(locateLine(view.lines, [110, 274], 1, (i) => view.sheets!.lines[i] === 1)?.line).toBe(at("zzzz"));
   });
 
   it("edits a line that stands on the added page", () => {

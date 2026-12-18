@@ -4,13 +4,23 @@
 import type { CaretPalette, EditableLine, PageViewData } from "@pdf-editor/core";
 import type { CutSource, Snapshot } from "./session";
 
+/**
+ * 文書のページ（ページ木の順）の1つ：ページのオブジェクトの番号と、元のページ（0 から。編集の単位）の何枚目か。
+ * sheet が 0 なら元のページ、1 からは、収まらない分を載せた続きのページ（core の DocumentEditor.documentPages）
+ */
+export interface DocPage {
+  readonly ref: { readonly num: number; readonly gen: number } | null;
+  readonly page: number;
+  readonly sheet: number;
+}
+
 /** 開いた文書のこと（App の見出しに出す） */
 export interface DocInfo {
   readonly version: string | null;
   /** 元の原稿がありそうな場合。再編集の許可は原稿専用workerが照合して決める。 */
   readonly authorSource?: boolean;
   /** ページ（ページのオブジェクトの番号）。ページ木が読めなければ null */
-  readonly pages: readonly { readonly ref: { readonly num: number; readonly gen: number } | null }[] | null;
+  readonly pages: readonly DocPage[] | null;
   readonly recovered: boolean;
   readonly isEncrypted: boolean;
   readonly securityError: string | null;
@@ -39,8 +49,8 @@ export interface SentView extends Omit<ViewData, "lines"> {
 
 /** EditSession の、画面から呼ぶ操作（worker でそのまま呼ぶ） */
 export type SessionCall =
-  | { readonly method: "press"; readonly args: [page: number, point: readonly [number, number], reach: number, mode: "caret" | "extend" | "word" | "paragraph"] }
-  | { readonly method: "drag"; readonly args: [page: number, point: readonly [number, number]] }
+  | { readonly method: "press"; readonly args: [page: number, point: readonly [number, number], reach: number, mode: "caret" | "extend" | "word" | "paragraph", sheet?: number] }
+  | { readonly method: "drag"; readonly args: [page: number, point: readonly [number, number], sheet?: number] }
   | { readonly method: "clear"; readonly args: [] }
   | { readonly method: "notify"; readonly args: [text: string] }
   | { readonly method: "move"; readonly args: [step: 1 | -1, extend: boolean, unit: "element" | "word"] }
@@ -55,12 +65,20 @@ export type SessionCall =
   | { readonly method: "undo"; readonly args: [] }
   | { readonly method: "redo"; readonly args: [] }
   | { readonly method: "saved"; readonly args: [revision: number] }
-  | { readonly method: "rendered"; readonly args: [page: number, revision: number] }
+  | { readonly method: "rendered"; readonly args: [page: number, revision: number, sheet?: number] }
   | { readonly method: "unshown"; readonly args: [revision: number] };
 
 /** 返事まで文書を離れると失われうる操作。下見・選択を動かすことは含めない。 */
 export function canChangePaper(method: SessionCall["method"]): boolean {
   return method === "insert" || method === "remove" || method === "fill" || method === "undo" || method === "redo" || method === "acceptSignature";
+}
+
+/** render の答え：描くバイト列と、その版・中身の版（Snapshot.content）・その文書のページ（編集で、続きのページが増え・減りする） */
+export interface Rendered {
+  readonly data: Uint8Array;
+  readonly revision: number;
+  readonly content: number;
+  readonly pages: readonly DocPage[] | null;
 }
 
 /** 画面 → worker。id のあるものには、同じ id で答える */
@@ -122,6 +140,8 @@ export type FromWorker =
       readonly snapshot: Snapshot;
       /** 小さく安く書ける版だけ、描画用の書き出しも状態と一緒に渡す。 */
       readonly display?: Uint8Array;
+      /** display の文書のページ（Rendered.pages） */
+      readonly pages?: readonly DocPage[] | null;
       readonly views: readonly SentView[];
       readonly stale: readonly number[];
       readonly seq: number;

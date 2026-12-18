@@ -33,7 +33,14 @@ const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigat
 
 interface Props {
   session: SessionClient;
+  /** 元のページ（0 から。編集の単位） */
   page: number;
+  /**
+   * その何枚目の枠か：0 は元のページ、1 からは、収まらない分を載せた続きのページ。ページの写し（行の位置）は、縦に
+   * 続く1枚の上のもの：この枠には、この枚のずれ（PageView.sheetVector）を引いた位置に、この枚に載る行だけを描く
+   */
+  sheet: number;
+  /** この枠（文書のページ）の座標の対応と、画 */
   geometry: PageGeometry;
 }
 
@@ -77,13 +84,24 @@ function pageSnapshot(session: SessionClient, page: number, visible: boolean, be
   return next;
 }
 
-export function PageOverlay({ session, page, geometry }: Props) {
+export function PageOverlay({ session, page, sheet, geometry: frame }: Props) {
   // 自分のページに関わる状態が変わったときだけ描き直す：200ページの本で、行を押す・1字打つたびに、全ページの層を
   // 描き直していた（監査 #53）
-  const visible = geometry.rendered !== null;
+  const visible = frame.rendered !== null;
   const sliced = useRef<PageSnapshot | null>(null);
   const getPage = useCallback(() => (sliced.current = pageSnapshot(session, page, visible, sliced.current)), [session, page, visible]);
   const snap = useSyncExternalStore(session.subscribe, getPage);
+  // 続きのページの枠：ページの写しの位置（縦に続く1枚の上）から、この枚のずれを引く（写しが届くまでは、行に触れない）
+  const tall = sheet > 0 ? snap.view : null;
+  const ready = sheet === 0 || tall !== null;
+  const [vx, vy] = tall?.sheetVector(sheet) ?? [0, 0];
+  const [fa, fb, fc, fd, fe, ff] = frame.toView;
+  const geometry = useMemo<PageGeometry>(
+    () => (vx === 0 && vy === 0 ? frame : { ...frame, toView: [fa, fb, fc, fd, fe - (fa * vx + fc * vy), ff - (fb * vx + fd * vy)] }),
+    // frame は描き直すたびに新しい：中身で比べる（canvas・shown・drawAlike は、枠の今の画を返す関数：どの回のものでも同じ）
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [frame.rendered, fa, fb, fc, fd, fe, ff, vx, vy],
+  );
   const root = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   // ソフトキーボードなどは Backspace・Delete をキーの名前でなく beforeinput だけで届ける。同じ本文の削除へ渡す。
@@ -119,9 +137,26 @@ export function PageOverlay({ session, page, geometry }: Props) {
     const r = root.current!.getBoundingClientRect();
     return toUser(ev.clientX - r.left, ev.clientY - r.top);
   };
+  /**
+   * ポインターのある枠（このページの、何枚目か）と、その枠でのポインターの点（縦に続く1枚の上の位置）。なぞって
+   * いる間、ポインターは、押した枠から、同じページの別の枚の枠へ出うる。このページの枠の上になければ、この枠
+   */
+  const frameOf = (ev: { clientX: number; clientY: number }): { sheet: number; point: Vector } => {
+    const over = document.elementFromPoint(ev.clientX, ev.clientY)?.closest<HTMLElement>("[data-overlay]");
+    const [p, k = "0"] = (over?.dataset.overlay ?? "").split(".");
+    const other = Number(k);
+    const view = over && Number(p) === page + 1 && other !== sheet ? session.page(page) : null;
+    if (!over || !view) return { sheet, point: pointOf(ev) };
+    // 同じページの枠は、どれも同じ大きさ・同じ向き：ずれだけが違う
+    const r = over.getBoundingClientRect();
+    const [x, y] = [ev.clientX - r.left, ev.clientY - r.top];
+    const v = view.sheetVector(other);
+    const [oe, of] = [fe - (fa * v[0] + fc * v[1]), ff - (fb * v[0] + fd * v[1])];
+    return { sheet: other, point: [(d * (x - oe) - c * (y - of)) / det, (a * (y - of) - b * (x - oe)) / det] };
+  };
 
   // 即時の映し（描き直しが届くまで、編集した行を描いて見せる。打った字の予測も：predict.ts）
-  const echoEditor = snap.echo?.page === page && geometry.rendered !== null && (geometry.rendered < snap.revision || !!snap.predicted) ? session.page(page) : null;
+  const echoEditor = snap.echo?.page === page && snap.echo.sheet === sheet && geometry.rendered !== null && (geometry.rendered < snap.revision || !!snap.predicted) ? session.page(page) : null;
   // （同じ版・同じ画・同じ倍率なら、作り直さない：キャレットの点滅やポインターの動きでも、この層は描き直される）
   const shown = useMemo(
     () => (echoEditor && snap.echo ? timed("echo", () => drawEcho(echoEditor, snap.echo!, geometry, !!snap.predicted)) : null),
@@ -136,8 +171,8 @@ export function PageOverlay({ session, page, geometry }: Props) {
   }, [session, echoEditor, snap.echo, snap.revision, shown]);
   // ページの画が届いた版を、編集の側に知らせる（次の編集の映しは、届いた画を基準に始める）
   useEffect(() => {
-    if (geometry.rendered !== null) session.rendered(page, geometry.rendered);
-  }, [session, page, geometry.rendered]);
+    if (geometry.rendered !== null) session.rendered(page, geometry.rendered, sheet);
+  }, [session, page, sheet, geometry.rendered]);
   // 層の幅（CSS px）：大きさが変わったときに読んでおく（打った直後に読むと、映しを足したばかりの層の配置を、
   // その場で計算させる：字の多いページで数 ms）
   const width = useRef<number | null>(null);
@@ -177,14 +212,16 @@ export function PageOverlay({ session, page, geometry }: Props) {
   const words = useDeferredValue(settled.current);
 
   const selection = snap.selection?.page === page ? snap.selection : null;
-  const ghost = snap.ghost?.page === page ? snap.ghost : null;
+  const ghost = snap.ghost?.page === page && snap.ghost.sheet === sheet ? snap.ghost : null;
   const editor = selection || hover || snap.proposals ? session.page(page) : null;
-  /** キャレットのある行 */
-  const line = selection ? (editor?.lines[selection.focus.line] ?? null) : null;
+  /** 行（写しの番号）が、この枠に載るか */
+  const here = (i: number) => (editor?.sheetOf(i) ?? 0) === sheet;
+  /** キャレットのある行（この枠に載るときだけ：入力は、キャレットのある枠で受ける） */
+  const line = selection && here(selection.focus.line) ? (editor?.lines[selection.focus.line] ?? null) : null;
   const active = !!(selection && line) || !!ghost;
   const collapsed = !selection || (selection.anchor.line === selection.focus.line && selection.anchor.index === selection.focus.index);
-  /** キャレットのある段落の、ほかの行（打つと一緒に組み直される範囲） */
-  const siblings = selection && line && editor ? (editor.paragraphs[editor.paragraphOf(selection.focus.line)] ?? []).filter((i) => i !== selection.focus.line) : [];
+  /** キャレットのある段落の、ほかの行（打つと一緒に組み直される範囲）のうち、この枠に載るもの */
+  const siblings = selection && editor?.lines[selection.focus.line] ? (editor.paragraphs[editor.paragraphOf(selection.focus.line)] ?? []).filter((i) => i !== selection.focus.line && here(i)) : [];
   /**
    * 選択の、行ごとの範囲（行の向きの座標）。行の後ろの切れ目まで選んでいる行は、行の終わりの少し先まで塗る
    * （切れ目だけを選んでいても、見える）
@@ -193,7 +230,7 @@ export function PageOverlay({ session, page, geometry }: Props) {
     const out: { line: EditableLine; from: number; to: number; key: number }[] = [];
     for (let i = from.line; editor && i <= to.line; i++) {
       const l = editor.lines[i];
-      if (!l) continue;
+      if (!l || !here(i)) continue;
       const a = l.stops[i === from.line ? from.index : 0]!;
       const b = l.stops[i === to.line ? to.index : l.elements.length]! + (i < to.line ? 0.25 * l.line.size : 0);
       if (a < b) out.push({ line: l, from: a, to: b, key: i });
@@ -239,10 +276,10 @@ export function PageOverlay({ session, page, geometry }: Props) {
   }, [session, page, visible, snap.revision]);
 
   // キャレットを置いた段落の行の色を、手が空いたときに先に読んでおく（最初の1字の映しを待たせない：echo.ts の warmColors）
-  const paragraph = selection && editor ? editor.paragraphOf(selection.focus.line) : -1;
+  const paragraph = selection && line && editor ? editor.paragraphOf(selection.focus.line) : -1;
   // キャレットの行を、ページの画と同じ描き方で描けるかを、手が空いたときに1度確かめる（row-ink.ts：映しを描き直しと
   // 同じ画にする）。今の版の画が届いていて、予測のないときだけ（確かめるのは、届いた画の行）
-  const focusLine = selection && collapsed ? selection.focus.line : -1;
+  const focusLine = selection && collapsed && line ? selection.focus.line : -1;
   const proofReady = !!editor && focusLine >= 0 && geometry.rendered === snap.revision && !snap.predicted && !!editor.cellChars(focusLine, 0);
   // 字の後ろに画像・図のある行（surface が behind）は、行の字を除いたページの画（下地）を背景にして確かめる：下地の
   // バイト列は手伝いの worker（backdrop.ts）が作り、ページの画と同じ描き方で別の読み手が描く（drawAlike）。どれも手の
@@ -276,7 +313,9 @@ export function PageOverlay({ session, page, geometry }: Props) {
       const key = `${page} ${focusLine} ${line.baseline} ${a} ${b} ${c} ${d} ${e} ${f} ${window.devicePixelRatio}`;
       const known = backdrop.current?.key === key ? backdrop.current.canvas : null;
       if (known && proof(known)) return;
-      const bytes = withoutLine(data, page, line);
+      // 続きのページの枠は、行の四角がその枚のずれの分だけ違う：下地は元のページの枠だけで作る
+      if (sheet !== 0 || geometry.index === undefined) return;
+      const bytes = withoutLine(data, geometry.index, line);
       pending.push(bytes);
       void bytes.promise.then((made) => {
         if (stopped || !made) return;
@@ -295,10 +334,10 @@ export function PageOverlay({ session, page, geometry }: Props) {
       for (const p of pending) p.cancel();
     };
     // geometry は描き直すたびに新しい：中身（a〜f と rendered）で比べる
-  }, [proofReady, editor, focusLine, page, geometry.rendered, a, b, c, d, e, f]);
+  }, [proofReady, editor, focusLine, page, sheet, geometry.rendered, a, b, c, d, e, f]);
   useEffect(() => {
     if (!editor || paragraph < 0 || geometry.rendered === null) return;
-    const rows = (editor.paragraphs[paragraph] ?? []).map((i) => editor.lines[i]!).filter(Boolean);
+    const rows = (editor.paragraphs[paragraph] ?? []).filter((i) => editor.sheetOf(i) === sheet).map((i) => editor.lines[i]!).filter(Boolean);
     // 長い段落（本の1ページが1段落など）を一度に読むと、遅い機械では1つの仕事が 50ms を越える（監査 #53）：手の空いた
     // あいだに、WARM_SLICE ms ずつ（少なくとも1行）。その間に届いた入力を待たせない
     if (typeof requestIdleCallback === "function") {
@@ -315,7 +354,7 @@ export function PageOverlay({ session, page, geometry }: Props) {
     const id = setTimeout(() => warmColors(rows, geometry), 50);
     return () => clearTimeout(id);
     // geometry は描き直すたびに新しい：中身（a〜f と rendered）で比べる
-  }, [editor, paragraph, geometry.rendered, a, b, c, d, e, f]);
+  }, [editor, paragraph, sheet, geometry.rendered, a, b, c, d, e, f]);
 
   // 次の打鍵の映しを、手の空いたときに先に用意する：試しの予測（client の rehearse）を描いて捨て、消す行の字形の
   // path・行の字の path・色を覚えさせる（打ってから作ると、最初の1字の映しが、そのぶん遅れる）。見本は、キャレットを
@@ -326,7 +365,7 @@ export function PageOverlay({ session, page, geometry }: Props) {
     const run = () => {
       id = 0;
       const p = session.rehearse();
-      if (p?.snapshot.echo && p.view.index === page) drawEcho(p.view, p.snapshot.echo, geometry);
+      if (p?.snapshot.echo && p.view.index === page && p.snapshot.echo.sheet === sheet) drawEcho(p.view, p.snapshot.echo, geometry);
     };
     const soon = () => {
       if (!id) id = requestIdleCallback(run, { timeout: 500 });
@@ -374,7 +413,9 @@ export function PageOverlay({ session, page, geometry }: Props) {
   function onPointerDown(ev: React.PointerEvent<HTMLDivElement>) {
     if (ev.button !== 0) return;
     const start = ev.nativeEvent;
-    paperPress(ev.currentTarget, start, session, page, (drag, count) => press(start, drag, count));
+    if (!ready) return;
+    // 連打は、同じ枠の中でだけ数える（続きのページの枠は、元のページと別の紙）
+    paperPress(ev.currentTarget, start, session, sheet === 0 ? page : page + sheet / 1000, (drag, count) => press(start, drag, count));
   }
 
   function press(ev: PointerEvent, drag: PointerEvent | null, count: number) {
@@ -389,13 +430,16 @@ export function PageOverlay({ session, page, geometry }: Props) {
       dragging.current = false;
       native.move = {
         page, pointer: ev.pointerId,
-        run: () => { if (root.current?.isConnected) session.press(page, point, reach, mode); },
+        run: () => { if (root.current?.isConnected) session.press(page, point, reach, mode, sheet); },
       };
       return;
     }
-    const selects = session.press(page, point, reach, mode);
+    const selects = session.press(page, point, reach, mode, sheet);
     if (ev.pointerType === "touch") {
-      if (selects && count === 1 && drag) session.drag(page, pointOf(drag));
+      if (selects && count === 1 && drag) {
+        const over = frameOf(drag);
+        session.drag(page, over.point, over.sheet);
+      }
     } else if (selects) {
       dragging.current = count === 1;
       root.current!.setPointerCapture(ev.pointerId);
@@ -404,9 +448,12 @@ export function PageOverlay({ session, page, geometry }: Props) {
 
   function onPointerMove(ev: React.PointerEvent) {
     if (ev.pointerType === "touch") return;
-    const point = pointOf(ev);
-    if (dragging.current) return session.drag(page, point);
-    const at = session.hit(page, point, REACH / unit);
+    if (!ready) return;
+    if (dragging.current) {
+      const over = frameOf(ev);
+      return session.drag(page, over.point, over.sheet);
+    }
+    const at = session.hit(page, pointOf(ev), REACH / unit, sheet);
     setHover((h) => (at ? (h && h.line === at.line && h.locked === !!at.locked ? h : { line: at.line, locked: !!at.locked }) : null));
   }
 
@@ -506,7 +553,8 @@ export function PageOverlay({ session, page, geometry }: Props) {
   return (
     <div
       ref={root}
-      data-overlay={page + 1}
+      // 元のページの枠は、その番号（1 から）。続きのページの枠は「番号.何枚目か」
+      data-overlay={sheet === 0 ? page + 1 : `${page + 1}.${sheet}`}
       // 押してもフォーカスを奪わせない（入力の textarea に置いたままにする）
       onMouseDown={(ev) => ev.preventDefault()}
       onPointerDown={onPointerDown}
@@ -522,7 +570,7 @@ export function PageOverlay({ session, page, geometry }: Props) {
       // ページの画とずれる）
       style={{ position: "absolute", inset: 0, overflow: "clip", cursor: hover ? (hover.locked ? "not-allowed" : "text") : "default", userSelect: "none", WebkitUserSelect: "none" }}
     >
-      {words && <TextLayer lines={words.lines} paragraphs={words.paragraphs} pending={words !== snap.view} page={page} a={a} b={b} c={c} d={d} e={e} f={f} />}
+      {words && <TextLayer lines={words.lines} paragraphs={words.paragraphs} pending={words !== snap.view} page={page} sheet={sheet} sheets={words.sheets?.lines} a={a} b={b} c={c} d={d} e={e} f={f} />}
       {echo && <canvas ref={echoCanvas} data-echo-picture="" style={{ position: "absolute", display: "none", pointerEvents: "none" }} aria-hidden="true" />}
       {/* 確かめた行の映しの面は、キャレットのあるページでは映しのない間も置いておく（手の空いたときに用意した面を、
           打ったときにそのまま使う：row-ink.ts の warmRow） */}
@@ -548,7 +596,7 @@ export function PageOverlay({ session, page, geometry }: Props) {
             ))}
           </g>
         )}
-        {hovered && (!selection || hover!.line !== selection.focus.line) && (
+        {hovered && here(hover!.line) && (!selection || hover!.line !== selection.focus.line) && (
           <polygon className={hover!.locked ? "line-hover locked" : "line-hover"} points={box(hovered, hovered.stops[0]!, hovered.stops[hovered.stops.length - 1]!)} />
         )}
         {siblings.map((i) => {
