@@ -220,6 +220,8 @@ export function PdfView({ data, password, pages, source, revision = 0, content =
 
   const ready = state.status === "ready" && state.scope === scope ? state : null;
   const readyPdfjs = ready?.pdfjs;
+  // 同じ読み手の印を全ページで使う。表に印を残しても、古い pdf.js の文書は生かさない。
+  const paperOwner = useMemo(() => Symbol(), [ready?.pdf]);
   // 下地を描くバイト列を開く（文書ごとの別の読み手。壊れたら捨て、次に頼まれたときに起こし直す）
   const openSide = useCallback((bytes: Uint8Array): Opened | null => {
     if (!readyPdfjs || source === undefined) return null;
@@ -252,7 +254,7 @@ export function PdfView({ data, password, pages, source, revision = 0, content =
     // 枠は、元のページと、その何枚目かで見分ける：続きのページが増え・減りしても、ほかのページの枠（と画）は、そのまま
     body = framesNow(state.slots, divided).map((slot) => (
       <PageSlot key={`${slot.page}.${slot.sheet}`} pdfjs={state.pdfjs} pdf={state.pdf} data={state.data} openSide={openSide} slot={slot} scale={scale} density={density} revision={state.revision} content={state.content}
-        ahead={focus === slot.page ? ahead : null} hold={hold} pictures={pictures} overlay={overlay} focus={focused} first={first.current} />
+        ahead={focus === slot.page ? ahead : null} hold={hold} pictures={pictures} owner={paperOwner} overlay={overlay} focus={focused} first={first.current} />
     ));
   }
   return (
@@ -308,7 +310,8 @@ const PICTURES = 3;
 const PICTURE_PIXELS = 2 ** 24;
 
 /** 重ねて見せる、前に描いた画の置き方（ページの画と同じ所・同じ大きさ） */
-const COVER_STYLE = "display:block;width:100%;height:100%;position:absolute;inset:0";
+const PAPER_STYLE = "display:block;width:100%;height:100%";
+const COVER_STYLE = PAPER_STYLE + ";position:absolute;inset:0";
 
 /**
  * 前に描いたページの画（canvas そのもの。写さない）を、ページ・描き方（pdf.js でのページ番号・倍率・画素の比・大きさ・
@@ -316,12 +319,12 @@ const COVER_STYLE = "display:block;width:100%;height:100%;position:absolute;inse
  */
 class Pictures {
   /** page は枠（元のページの番号.何枚目か） */
-  private list: { page: string; key: string; content: number; canvas: HTMLCanvasElement }[] = [];
-  keep(page: string, key: string, content: number, canvas: HTMLCanvasElement): void {
+  private list: { page: string; key: string; content: number; canvas: HTMLCanvasElement; revision: number; owner: symbol }[] = [];
+  keep(page: string, key: string, content: number, canvas: HTMLCanvasElement, revision: number, owner: symbol): void {
     const same = (p: { page: string; key: string; content: number }) => p.page === page && p.key === key && p.content === content;
     for (const p of this.list) if (same(p) && p.canvas !== canvas) release(p.canvas);
     this.list = this.list.filter((p) => !same(p) && p.canvas !== canvas);
-    this.list.push({ page, key, content, canvas });
+    this.list.push({ page, key, content, canvas, revision, owner });
     let pixels = this.list.reduce((n, p) => n + p.canvas.width * p.canvas.height, 0);
     while (this.list.length > PICTURES || (this.list.length > 1 && pixels > PICTURE_PIXELS)) {
       const old = this.list.shift()!;
@@ -331,6 +334,13 @@ class Pictures {
   }
   find(page: string, key: string, content: number): HTMLCanvasElement | null {
     return this.list.find((p) => p.page === page && p.key === key && p.content === content)?.canvas ?? null;
+  }
+  /** 同じ版を開いたまま、同じ寸法へ戻る。確認した画そのものだけを、表示用に引き取る。 */
+  takeViewport(page: string, key: string, content: number, revision: number, owner: symbol): HTMLCanvasElement | null {
+    const at = this.list.findIndex((p) =>
+      p.page === page && p.key === key && p.content === content && p.revision === revision && p.owner === owner &&
+      !p.canvas.isConnected && p.canvas.width > 0 && p.canvas.height > 0);
+    return at < 0 ? null : this.list.splice(at, 1)[0]!.canvas;
   }
   /** ページ page の画を忘れる（page がなければ、すべて） */
   clear(page?: string): void {
@@ -365,6 +375,7 @@ interface PageSlotProps {
   ahead: Ahead | null;
   hold: PdfViewProps["hold"];
   pictures: Pictures;
+  owner: symbol;
   overlay: PdfViewProps["overlay"];
   /** 直しているページ（元のページ。0 から）：その続きのページの枠も、先に描く */
   focus: { readonly current: number | null };
@@ -376,7 +387,7 @@ interface PageSlotProps {
  * 200ページの本では、行を押すだけで全ページの枠を作り直していた（監査 #53）。上の層（PageOverlay）は、自分のページに
  * 関わる状態だけを自分で見る
  */
-const PageSlot = memo(function PageSlot({ pdfjs, pdf, data, openSide, slot, scale, density, revision, content, ahead, hold, pictures, overlay, focus, first }: PageSlotProps) {
+const PageSlot = memo(function PageSlot({ pdfjs, pdf, data, openSide, slot, scale, density, revision, content, ahead, hold, pictures, owner, overlay, focus, first }: PageSlotProps) {
   // 枠の名前：元のページは、その番号（1 から）。続きのページは「元のページの番号.何枚目か」（元のページの番号は、
   // 続きのページが増えても変わらない）
   const number = slot.sheet === 0 ? `${slot.page + 1}` : `${slot.page + 1}.${slot.sheet}`;
@@ -387,7 +398,7 @@ const PageSlot = memo(function PageSlot({ pdfjs, pdf, data, openSide, slot, scal
   /** 今見えている画の版 */
   const [rendered, setRendered] = useState<number | null>(null);
   /** 今見えている画を描いた文書と倍率、その画（canvas）・版・中身の版と描き方 */
-  const drawn = useRef<{ pdf: PDFDocumentProxy; data: Uint8Array; scale: number; canvas: HTMLCanvasElement; revision: number; content: number; key: string } | null>(null);
+  const drawn = useRef<{ pdf: PDFDocumentProxy; data: Uint8Array; scale: number; canvas: HTMLCanvasElement; revision: number; content: number; key: string; owner: symbol } | null>(null);
   const cssWidth = slot.width * scale;
   const cssHeight = slot.height * scale;
   const { index } = slot;
@@ -435,6 +446,34 @@ const PageSlot = memo(function PageSlot({ pdfjs, pdf, data, openSide, slot, scal
       if (focused) first.done(revision);
       return;
     }
+    const show = (canvas: HTMLCanvasElement) => {
+      // 直しているページの前の画は覚えておく（取り消し・やり直し、同じ寸法に戻ったときに使う）。
+      const before = drawn.current;
+      if (before && focus.current === slot.page) pictures.keep(number, before.key, before.content, before.canvas, before.revision, before.owner);
+      el.replaceChildren(canvas);
+      cover.current = null;
+      drawn.current = { pdf, data, scale, canvas, revision, content, key, owner };
+      covering.current();
+      setStatus("rendered");
+      setRendered(revision);
+      if (focused) first.done(revision);
+    };
+    // 開いたままの同じ紙の、確定済みの画だけ。寸法が戻ったとき、同じ画なら台を作り直さない。
+    const current = drawn.current;
+    if (focused && current?.owner === owner && current.revision === revision && current.content === content &&
+        ahead?.revision === revision && ahead.content === content && !hold?.(revision)) {
+      if (current.key === key) {
+        setStatus("rendered");
+        first.done(revision);
+        return;
+      }
+      const returned = pictures.takeViewport(number, key, content, revision, owner);
+      if (returned) {
+        returned.style.cssText = PAPER_STYLE;
+        show(returned);
+        return;
+      }
+    }
     let stopped = false;
     let cancel = () => {};
     // 大きさが変わったときの描き直しは、変化が落ち着くまで少し待つ（それまでは前の画を伸び縮みさせて見せる）。
@@ -454,7 +493,7 @@ const PageSlot = memo(function PageSlot({ pdfjs, pdf, data, openSide, slot, scal
         const canvas = document.createElement("canvas");
         canvas.width = Math.round(viewport.width);
         canvas.height = Math.round(viewport.height);
-        canvas.style.cssText = "display:block;width:100%;height:100%";
+        canvas.style.cssText = PAPER_STYLE;
         const task = page.render({ canvas, viewport });
         cancel = () => task.cancel();
         await task.promise;
@@ -466,16 +505,7 @@ const PageSlot = memo(function PageSlot({ pdfjs, pdf, data, openSide, slot, scal
           await new Promise((r) => setTimeout(r, 16));
           if (stopped) return;
         }
-        // 直しているページの前の画は覚えておく（取り消し・やり直しで、その中身に戻ったら見せる）
-        const before = drawn.current;
-        if (before && focus.current === slot.page) pictures.keep(number, before.key, before.content, before.canvas);
-        el.replaceChildren(canvas);
-        cover.current = null;
-        drawn.current = { pdf, data, scale, canvas, revision, content, key };
-        covering.current();
-        setStatus("rendered");
-        setRendered(revision);
-        if (focused) first.done(revision);
+        show(canvas);
       } catch (err) {
         if (focused) first.done(revision);
         if (!stopped && !pdfjs.isCancelled(err)) setStatus("error");
@@ -488,8 +518,8 @@ const PageSlot = memo(function PageSlot({ pdfjs, pdf, data, openSide, slot, scal
       clearTimeout(timer);
       cancel();
     };
-    // data は pdf と一緒に替わる
-  }, [near, pdfjs, pdf, index, scale, density, cssWidth, cssHeight, revision, content, key, pictures, number, slot.page, focus, first, hold]);
+    // data は pdf と一緒に替わる。ahead は寸法が変わった時点でだけ見て、入力の状態が変わるたびに描かない。
+  }, [near, pdfjs, pdf, index, scale, density, cssWidth, cssHeight, revision, content, key, pictures, owner, number, slot.page, focus, first, hold]);
 
   // 見えている画と同じ描き方で、別のバイト列のこのページを描く（PageGeometry.drawAlike）
   const drawAlike = useCallback((bytes: Uint8Array) => {
