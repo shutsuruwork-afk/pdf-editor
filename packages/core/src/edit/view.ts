@@ -21,6 +21,43 @@ export interface ViewChar {
   readonly hidden: boolean;
   /** 字形の輪郭の番号（OutlineTable の通し番号：同じ書体の同じ字形は、どの写しでも同じ番号）。-1 は字形が分からない */
   readonly outline: number;
+  /**
+   * 字を描いた命令の、数のままの置き方（読むだけ。書き直した後の写しなら、書き直しが書いた数を読んだもの）。同じ命令の
+   * 字は、同じオブジェクト。ページの写しの字にだけある（打つ字の見本・画面が作った字にはない）
+   */
+  readonly run?: ViewRun;
+  /** 命令の中での字の番号（0 が命令の最初の字）。run と一緒にある */
+  readonly order?: number;
+  /** 命令の中で、この字の直前（同じ命令の前の字の後）に書かれた TJ の数（書かれた数のまま、順に）。run と一緒にある */
+  readonly kerns?: readonly number[];
+}
+
+/**
+ * 字を描いた命令の置き方（TextRun の、数のままの値）：表示するソフト（pdf.js）は、行の行列の積を求めずに、Tm で移して
+ * から移しの和（lineOffset）と、命令の始まりからの送り（TJ の数・字幅）を、自分の足し方で足して字を置く。画面が同じ
+ * 足し方で字を置くためのもの
+ */
+export interface ViewRun {
+  /** BT の後の最後の Tm の行列（なければ null）と、そこからの Td・TD・T*・'・" の移しの和（TextRun と同じ） */
+  readonly textMatrix: Matrix | null;
+  readonly lineOffset: readonly [number, number];
+  /**
+   * 行の行列を共有する続きの命令（区間）の、最初の命令か。最初でなければ、始まりのペン（start）は前の命令の送りの和で、
+   * 表示するソフトは、それを自分の足し方で求める
+   */
+  readonly opening: boolean;
+  /** 命令の始まりのペン（行の行列からの変位） */
+  readonly start: readonly [number, number];
+  readonly fontSize: number;
+  readonly charSpacing: number;
+  readonly wordSpacing: number;
+  readonly hScale: number;
+  readonly rise: number;
+  /**
+   * 書体の字形の曲線が2次（TrueType の glyf）か。写しの輪郭（outlines）は3次に直してある：表示するソフトは元の曲線で
+   * 描く（2次は2次のまま、3次の字形を2次に直さない）
+   */
+  readonly quadratic: boolean;
 }
 
 export interface PageViewData {
@@ -45,6 +82,8 @@ export interface PageViewData {
   readonly outlines: readonly (readonly [number, Float64Array])[];
 }
 
+const NO_KERNS: readonly number[] = Object.freeze([]);
+
 type ViewFont = Parameters<typeof textSpacePath>[0];
 type ViewGlyph = Parameters<typeof textSpacePath>[1];
 
@@ -65,8 +104,24 @@ export interface ViewSource {
       readonly font: ViewFont;
       readonly glyph: ViewGlyph;
       /** 字を描いた命令の状態（打つ字の見本の送りを求める：caretPalette） */
-      readonly run: { readonly fontSize: number; readonly charSpacing: number; readonly wordSpacing: number; readonly hScale: number; readonly matrix: Matrix };
+      readonly run: {
+        readonly fontSize: number;
+        readonly charSpacing: number;
+        readonly wordSpacing: number;
+        readonly hScale: number;
+        readonly matrix: Matrix;
+        readonly rise: number;
+        readonly segment: number;
+        readonly textMatrix: Matrix | null;
+        readonly lineOffset: readonly [number, number];
+        readonly start: readonly [number, number];
+        readonly first: number;
+        readonly adjustments: readonly (readonly [number, number])[];
+        readonly font: ViewFont;
+      };
     }[];
+    /** 文字を描く命令の実行（実行した順。ViewRun.opening を決める） */
+    readonly runs: readonly ViewSource["text"]["chars"][number]["run"][];
   };
 }
 
@@ -107,12 +162,44 @@ export class OutlineTable {
  */
 export function pageView(page: ViewSource, only?: Iterable<number>, table = new OutlineTable()): PageViewData {
   const outlines: [number, Float64Array][] = [];
+  // 命令ごとの置き方（写しの中で共有する）。区間の最初の命令は、要るときに1度だけ調べる
+  type SourceRun = ViewSource["text"]["runs"][number];
+  const runs = new Map<SourceRun, { view: ViewRun; kerns: Map<number, number[]> }>();
+  let opening: Set<SourceRun> | null = null;
+  const runOf = (r: SourceRun) => {
+    let known = runs.get(r);
+    if (!known) {
+      if (!opening) {
+        opening = new Set();
+        let segment = NaN;
+        for (const x of page.text.runs) {
+          if (x.segment !== segment) opening.add(x);
+          segment = x.segment;
+        }
+      }
+      const kerns = new Map<number, number[]>();
+      for (const [at, n] of r.adjustments) {
+        const list = kerns.get(at);
+        if (list) list.push(n);
+        else kerns.set(at, [n]);
+      }
+      const view: ViewRun = {
+        textMatrix: r.textMatrix, lineOffset: r.lineOffset, opening: opening.has(r), start: r.start, fontSize: r.fontSize,
+        charSpacing: r.charSpacing, wordSpacing: r.wordSpacing, hScale: r.hScale, rise: r.rise, quadratic: !!r.font.trueType,
+      };
+      runs.set(r, (known = { view, kerns }));
+    }
+    return known;
+  };
   const charOf = (i: number): ViewChar => {
     const c = page.text.chars[i]!;
     const outline = table.id(c.font, c.glyph);
     const packed = table.take(outline);
     if (packed) outlines.push([outline, packed]);
-    return { text: c.text, matrix: c.matrix, renderMode: c.renderMode, fill: c.fill, fillAlpha: c.fillAlpha, hidden: c.hidden, outline };
+    const run = runOf(c.run);
+    const order = i - c.run.first;
+    const kerns = run.kerns.get(order) ?? NO_KERNS;
+    return { text: c.text, matrix: c.matrix, renderMode: c.renderMode, fill: c.fill, fillAlpha: c.fillAlpha, hidden: c.hidden, outline, run: run.view, order, kerns };
   };
   const cells: [number, ViewChar[][]][] = [];
   for (const l of only ?? page.lines.keys()) {

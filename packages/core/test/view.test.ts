@@ -2,7 +2,7 @@
 // 同じ答えになり、詰めた字形の輪郭が、元の輪郭に戻ること
 import { describe, expect, it } from "vitest";
 import { OutlineTable, VIEW_LINE_KEYS, caretPalette, caretRoom, lineText, locateLine, nearestStop, neighbourLine, pageView, paragraphIndex, sameViewLine, textSpacePath, unpackOutline, withoutChars, type Vector } from "../src";
-import { HELVETICA, lineOf, open } from "./helpers/edit";
+import { HELVETICA, contentOf, edit, lineOf, open } from "./helpers/edit";
 import { empty, font as trueTypeFont, simple, square } from "./helpers/truetype";
 
 const str = (b: Uint8Array) => String.fromCharCode(...b);
@@ -29,6 +29,7 @@ describe("page views", () => {
     expect(view.cells.map(([l]) => l)).toEqual([...page.lines.keys()]);
     const embedded = page.text.chars.flatMap((c, i) => (c.font.trueType && c.text !== " " && byChar.has(i) ? [i] : []));
     expect(embedded.length).toBe(8);
+    expect(embedded.every((i) => byChar.get(i)!.run!.quadratic)).toBe(true);
     expect(new Set(embedded.map((i) => byChar.get(i)!.outline)).size).toBe(2);
     const outlines = new Map(view.outlines);
     expect(outlines.size).toBe(view.outlines.length);
@@ -38,6 +39,8 @@ describe("page views", () => {
       if (!path) expect(v.outline).toBe(-1);
       else expect(unpackOutline(outlines.get(v.outline)!)).toEqual(path);
       expect(v).toMatchObject({ text: c.text, matrix: c.matrix, renderMode: c.renderMode, fillAlpha: c.fillAlpha, hidden: c.hidden });
+      // 字形の曲線の次数：埋め込んだ TrueType は2次
+      expect(v.run!.quadratic).toBe(!!c.font.trueType);
     }
     // 行は、字の番号を外したもの
     view.lines.forEach((l, i) => {
@@ -254,5 +257,63 @@ describe("page views", () => {
     expect(fit).toBeLessThan(32);
     if (fit >= 1) expect(form().page(0).edit(at, at, "a".repeat(fit))).toMatchObject({ changed: true });
     expect(form().page(0).edit(at, at, "a".repeat(fit + 1))).toMatchObject({ changed: false, refused: "room" });
+  });
+});
+
+// 写しの字の置き方（ViewRun・kerns）：書き直しが書いた数を、読んだまま渡す（画面が pdf.js と同じ足し方で字を置く）
+describe("how a view char was placed", () => {
+  const resources = "<< /Font << /F1 11 0 R >> >>";
+  const objects = { 11: HELVETICA };
+  const widths: Record<string, number> = { A: 667, B: 667, C: 722 };
+  const charsOf = (view: ReturnType<typeof pageView>, line = 0) => view.cells.find(([l]) => l === line)![1].flat();
+
+  it("gives the Tm, the sum of the Td moves, and the TJ numbers before each glyph as written", () => {
+    const page = open("BT /F1 12 Tf 1 0 0 1 50 60 Tm 10 20 Td 5.5 0 Td [(AB) -250.5 (C) 120 -30 (D)] TJ ET", objects, resources).page(0);
+    const chars = page.lines.flatMap((_, l) => charsOf(pageView(page), l));
+    expect(chars.map((c) => c.text).join("")).toBe("ABCD");
+    const run = chars[0]!.run!;
+    expect(run).toEqual({ textMatrix: [1, 0, 0, 1, 50, 60], lineOffset: [15.5, 20], opening: true, start: [0, 0], fontSize: 12, charSpacing: 0, wordSpacing: 0, hScale: 1, rise: 0, quadratic: false });
+    expect(chars.every((c) => c.run === run)).toBe(true);
+    expect(chars.map((c) => c.order)).toEqual([0, 1, 2, 3]);
+    expect(chars.map((c) => c.kerns)).toEqual([[], [], [-250.5], [120, -30]]);
+    expect(structuredClone(chars)).toEqual(chars);
+  });
+
+  it("marks the later commands of the same line matrix as not opening", () => {
+    const page = open("BT /F1 12 Tf 100 700 Td (AB) Tj (CD) Tj 0 -14 Td (EF) Tj ET", objects, resources).page(0);
+    const view = pageView(page);
+    const runs = view.lines.flatMap((_, l) => charsOf(view, l)).map((c) => [c.text, c.run!.opening, c.run!.textMatrix, c.run!.lineOffset, c.run!.start[0]]);
+    expect(runs).toEqual([
+      ["A", true, null, [100, 700], 0],
+      ["B", true, null, [100, 700], 0],
+      ["C", false, null, [100, 700], expect.closeTo((667 + 667) * 0.012, 9)],
+      ["D", false, null, [100, 700], expect.closeTo((667 + 667) * 0.012, 9)],
+      ["E", true, null, [100, 686], 0],
+      ["F", true, null, [100, 686], 0],
+    ]);
+  });
+
+  it("after an edit, gives the numbers the rewrite wrote (the pen shift of a centred line)", () => {
+    const editor = open("BT /F1 12 Tf 100 700 Td (ABBA) Tj ET", objects, resources);
+    expect(edit(editor, "ABBA", "BB", "BBC", 0, "center").changed).toBe(true);
+    const content = contentOf(editor);
+    const written = /\[([^\]]*)\] TJ/.exec(content);
+    expect(written, content).not.toBeNull();
+    // 書き直しは、行の始まりを字幅の半分だけ戻す数を、最初の字の前に書いた
+    const numbers = [...written![1]!.matchAll(/(?<![\w(])-?\d+(\.\d+)?(?![\w)])/g)].map((m) => Number(m[0]));
+    expect(numbers.length).toBeGreaterThan(0);
+    const chars = charsOf(pageView(editor.page(0)));
+    expect(chars.map((c) => c.text).join("")).toBe("ABBCA");
+    expect(chars.flatMap((c) => c.kerns!)).toEqual(numbers);
+    expect(chars[0]!.kerns![0]).toBe(numbers[0]);
+    // pdf.js の足し方（行の始まり＋書いた数と字幅を順に足す）で、写しの字の原点に（計算の端数の範囲で）戻る
+    let x = 0;
+    for (const [k, c] of chars.entries()) {
+      for (const n of c.kerns!) x += (-1 * n * 12) / 1000;
+      expect(c.run).toBe(chars[0]!.run);
+      expect(c.order).toBe(k);
+      expect(c.run!.lineOffset[0] + x).toBeCloseTo(c.matrix[4], 9);
+      x += widths[c.text]! * (12 * 0.001);
+    }
   });
 });

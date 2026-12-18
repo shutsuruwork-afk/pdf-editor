@@ -20,6 +20,8 @@ import { BLACK, deviceColor, selectColorSpace, setColor, type Color } from "./co
 export type Matrix = readonly [number, number, number, number, number, number];
 
 export const IDENTITY: Matrix = [1, 0, 0, 1, 0, 0];
+/** 数のない実行の TextRun.adjustments（共有する空の並び。足すときは、新しい並びに替える） */
+const NO_ADJUSTMENTS: readonly (readonly [number, number])[] = Object.freeze([]);
 
 /** m × n（PDF の行ベクトルの約束：点 p は p × m × n と移る） */
 export function multiply(m: Matrix, n: Matrix): Matrix {
@@ -124,6 +126,19 @@ export interface TextRun {
   readonly clipExact: boolean;
   /** ソフトマスク（PageShape.mask と同じ） */
   readonly mask: MaskSource | null;
+  /**
+   * 行の行列を、命令の数のまま2つに分けたもの（読むだけ。書き直しと抽出の計算には使わない）：テキストオブジェクトの中で
+   * 最後の Tm の行列（BT の後に Tm がなければ null）と、そこからの Td・TD・T*・'・" の移しを、書かれた順に足した和。
+   * line はこの2つの積（Tlm = 移し × Tm）。表示するソフトには、積を求めずに、Tm で移してから和だけ移して字を置くもの
+   * がある（pdf.js）：その置き方を写す画面のためのもの
+   */
+  readonly textMatrix: Matrix | null;
+  readonly lineOffset: readonly [number, number];
+  /**
+   * 命令の中で、字の前に書かれた TJ の数（書かれた数のまま、順に）：[その数の後に描く字の、この実行の中の番号, 数]。
+   * 番号が count なら、最後の字の後の数。TJ でない命令・数のない TJ は空
+   */
+  readonly adjustments: readonly (readonly [number, number])[];
   /** 実行の始まりと終わりのペンの座標（行の行列からの変位。横書きは x、縦書きは y に進む） */
   readonly start: readonly [number, number];
   readonly end: readonly [number, number];
@@ -566,10 +581,18 @@ class Run {
     let px = 0;
     let py = 0;
     let segment = this.segments++;
+    // 行の行列の、命令の数のままの2つ（TextRun.textMatrix・lineOffset）。tlm の計算には使わない
+    let textMatrix: Matrix | null = null;
+    let lineX = 0;
+    let lineY = 0;
     const moveLine = (m: Matrix) => {
       tlm = m;
       px = py = 0;
       segment = this.segments++;
+    };
+    const moveBy = (tx: number, ty: number) => {
+      lineX += tx;
+      lineY += ty;
     };
     const fonts = asDict(this.doc.resolve(resources?.get("Font")));
 
@@ -737,6 +760,9 @@ class Run {
         clip: s.clip,
         clipExact: s.clipExact && !s.textClip,
         mask: s.mask,
+        textMatrix,
+        lineOffset: [lineX, lineY] as const,
+        adjustments: NO_ADJUSTMENTS,
         start: [px, py] as const,
         end: [px, py] as readonly [number, number],
         first,
@@ -752,14 +778,17 @@ class Run {
         }
         [px, py] = run.end = prior.end;
         run.count = prior.count;
+        run.adjustments = prior.adjustments;
         this.runs.push(run);
         return;
       }
+      let adjustments: [number, number][] | null = null;
       for (const item of items) {
         if (typeof item === "number") {
           const [tx, ty] = adjustAdvance(item, font.vertical, fs, s.hScale);
           px += tx;
           py += ty;
+          (adjustments ??= []).push([this.chars.length - first, item]);
           continue;
         }
         const [bytes, element] = item;
@@ -786,6 +815,7 @@ class Run {
       }
       run.end = [px, py];
       run.count = this.chars.length - first;
+      if (adjustments) run.adjustments = adjustments;
       this.runs.push(run);
     };
 
@@ -910,6 +940,8 @@ class Run {
           break;
         case "BT":
           moveLine(IDENTITY);
+          textMatrix = null;
+          lineX = lineY = 0;
           clipping = false;
           break;
         case "ET":
@@ -943,15 +975,21 @@ class Run {
           const ty = number(a[1], 0);
           if (operator === "TD") s.leading = -ty;
           moveLine(multiply([1, 0, 0, 1, tx, ty], tlm));
+          moveBy(tx, ty);
           break;
         }
         case "Tm": {
           const m = operandMatrix(a);
-          if (m) moveLine(m);
+          if (m) {
+            moveLine(m);
+            textMatrix = m;
+            lineX = lineY = 0;
+          }
           break;
         }
         case "T*":
           moveLine(multiply([1, 0, 0, 1, 0, -s.leading], tlm));
+          moveBy(0, -s.leading);
           break;
         case "Tj":
           if (a[0] instanceof PdfString) show(i, [[a[0].bytes, 0]]);
@@ -963,6 +1001,7 @@ class Run {
             s.charSpacing = number(a[1], s.charSpacing);
           }
           moveLine(multiply([1, 0, 0, 1, 0, -s.leading], tlm));
+          moveBy(0, -s.leading);
           const str = a[operator === "'" ? 0 : 2];
           if (str instanceof PdfString) show(i, [[str.bytes, 0]]);
           break;

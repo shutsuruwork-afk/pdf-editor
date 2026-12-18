@@ -386,19 +386,27 @@ function tidy(v: number): number {
   return Math.abs(rounded - v) <= 1e-9 * Math.max(1, Math.abs(v)) ? rounded : v;
 }
 
+/**
+ * 編集した行の字の前に書く、ペンを along だけ送る TJ の数（小数4桁に丸める）。unit は TJ の数 1000 あたりの送り。
+ * 書き直し（place）が書く数そのもの：書き直しを待たずに、同じ数で字を置いて見せる画面も、これで求める
+ */
+export function editedAdjustment(along: number, unit: number): number {
+  const exact = (-along * 1000) / unit;
+  if (!Number.isFinite(exact)) throw new EditError("text of zero size cannot be repositioned");
+  return Math.round(exact * 1e4) / 1e4 + 0;
+}
+
 /** ペンを along だけ送って target に置くための TJ の数。要らなければ 0 */
 function adjustment(along: number, target: number, current: number, unit: number, edited: boolean, advance: (n: number) => number): number {
   if (along === 0) return 0;
-  const exact = (-along * 1000) / unit;
-  if (!Number.isFinite(exact)) throw new EditError("text of zero size cannot be repositioned");
-  const rounded = Math.round(exact * 1e4) / 1e4 + 0;
+  const rounded = editedAdjustment(along, unit);
   if (edited) return rounded;
   // 変えない字：丸めた数で元の位置に（計算の誤差の範囲で）戻るなら、それを使う（元の命令の数がそのまま出る）。
   // 戻らなければ、丸めない数
   const tolerance = 1e-11 * Math.max(1, Math.abs(target));
   if (Math.abs(along) <= tolerance) return 0;
   if (Math.abs(current + advance(rounded) - target) <= tolerance) return rounded;
-  return Number(formatNumber(exact));
+  return Number(formatNumber((-along * 1000) / unit));
 }
 
 function concat(a: Uint8Array, b: Uint8Array): Uint8Array {
