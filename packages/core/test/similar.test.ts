@@ -90,7 +90,7 @@ describe("matching a similar typeface", () => {
 });
 
 /** 和文の書体：かな（と漢字）を SHAPES の形で、送り幅は advance（全角）。名前を付ける */
-const KANA_SHAPES: Record<string, string> = { あ: "A", い: "B", う: "C", え: "D", お: "E", か: "F", 漢: "G", 字: "H", 国: "Z", 日: "A", 一: "E", 会: "D", 人: "B" };
+const KANA_SHAPES: Record<string, string> = { あ: "A", い: "B", う: "C", え: "D", お: "E", か: "F", 漢: "G", 字: "H", 国: "Z", 日: "A", 一: "E", 会: "D", 人: "B", ...Object.fromEntries([..."ABCDEFGH"].map((c) => [c, c])) };
 /** lift は漢字を上げる量（単位） */
 function japanese(chars: string, s = 1, k = 0, advance = 1000, lift = 0): Uint8Array {
   const list = [...chars];
@@ -176,6 +176,34 @@ describe("matching a similar Japanese typeface", () => {
     expect(rankSimilar(similarSamples(kana, "MS-Mincho", "latin")!, index)).toEqual([mincho.id]);
   });
 
+  it("supplies kana and kanji to a font without kana from a Japanese typeface, chosen and fitted by its Latin letters (B19)", () => {
+    const latin = outlines(shapes("ABCDEFGH"), "ABCDEFGH");
+    // 和文の同梱の書体（英字とかなを持つ。1.1 倍）と、欧文の同梱の書体
+    const candidate = new SimilarFont("notoserifjp/a.ttf", "Noto Serif JP", parseSfnt(japanese("ABCDEFGHあいうえおか漢字", 1.1)));
+    const western = new SimilarFont("tinos/a.ttf", "Tinos", parseSfnt(shapes("ABCDEFGH")));
+    const index = [similarSignature(candidate), similarSignature(western)];
+    for (const script of ["kana", "ideograph"] as const) {
+      // かなのない書体でも、英字を手本に和文の書体から（前は手本がなく、何も入らなかった）
+      const samples = similarSamples(latin, "NimbusRomNo9L-Regu", script)!;
+      expect(samples.kana).toBe(true);
+      expect(samples.fullWidth).toBeNull();
+      expect(samples.kanaFixed).toBe(false);
+      expect([...samples.glyphs.keys()].every((ch) => /^[A-H]$/.test(ch))).toBe(true);
+      expect(rankSimilar(samples, index)).toEqual([candidate.id]);
+      // 和文の書体として合わせる：縦横は同じ倍率で、傾けない。英字の大きさに合わせたかな・漢字ができる
+      const match = matchSimilar(samples, [candidate])!;
+      expect(match.shear).toBe(0);
+      expect(match.sx).toBeCloseTo(match.sy, 6);
+      expect(match.sy).toBeCloseTo(1 / 1.1, 2);
+      const made = similarGlyph(match, "あ")!;
+      const truth = outlines(japanese("あ"), "あ").get("あ")!;
+      expect(outlineDistance(made, truth, 0.05)).toBeLessThan(0.01);
+      expect(similarGlyph(match, "漢")).not.toBeNull();
+    }
+    // 欧文の字は、これまでどおり欧文の書体から
+    expect(rankSimilar(similarSamples(latin, "NimbusRomNo9L-Regu", "latin")!, index)).toEqual([western.id]);
+  });
+
   it("reads Japanese font names written in Shift_JIS, also when they went through Windows-1252", () => {
     const latin1 = (b: number[]) => String.fromCharCode(...b);
     const utf8 = (text: string) => latin1([...new TextEncoder().encode(text)]);
@@ -224,6 +252,22 @@ describe("typing a character the typeface lacks, with similar typefaces allowed"
     expect(lines(e)).toEqual(["ABCDEFGH"]);
     // 足したあとも、似た書体と目録は覚えている
     expect(e.page(0).replace(at("ABCDEFGH"), { from: 8, to: 8, text: "Z" }, { similar: true })).toMatchObject({ changed: true, similar: [{ char: "Z" }] });
+  });
+
+  it("types kana into a line whose typeface has none, from a Japanese typeface fitted by its Latin letters (B19)", () => {
+    const e = open(content, objects, resources);
+    const at = (s: string) => lineOf(e.page(0), s);
+    const japaneseFont = japanese("ABCDEFGHあいうえおか", 1.1);
+    e.setSimilarIndex([similarSignature(new SimilarFont("similar.ttf", "Similar", parseSfnt(similar))), similarSignature(new SimilarFont("notoserifjp/a.ttf", "Noto Serif JP", parseSfnt(japaneseFont)))]);
+    // 欧文の書体は候補にせず、和文の書体を頼む（前は手本がなく、何も頼まずに断っていた）
+    expect(e.page(0).replace(at("ABCDEFGH"), { from: 8, to: 8, text: "あ" }, { similar: true })).toMatchObject({ changed: false, rejected: ["あ"], wantedSimilar: ["notoserifjp/a.ttf"] });
+    expect(e.addSimilarFont("notoserifjp/a.ttf", "Noto Serif JP", japaneseFont)).toBe(true);
+    const r = e.page(0).replace(at("ABCDEFGH"), { from: 8, to: 8, text: "あ" }, { similar: true });
+    expect(r).toMatchObject({ changed: true, rejected: [], supplied: ["あ"], similar: [{ char: "あ", typeface: "Noto Serif JP" }] });
+    expect(lines(e)).toEqual(["ABCDEFGHあ"]);
+    // 英字の大きさに合わせる（候補は 1.1 倍）：あ（A の形）の送り幅は、候補の 1100 を 1/1.1 倍
+    const a = e.page(0).text.chars.find((c) => c.text === "あ")!;
+    expect(Math.round(a.glyph.width)).toBe(1000);
   });
 
   it("fits with the base of a split typeface, then asks only for the part that has the character", () => {

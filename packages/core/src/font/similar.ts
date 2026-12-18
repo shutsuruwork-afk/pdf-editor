@@ -192,7 +192,8 @@ const MAX_SEGMENTS = 400;
  * "kana" はかなを手本に（和文の書体の英字・数字は、和文の形を表さない）、"ideograph" は手本の漢字（KANJI_SAMPLE）を
  * 手本に（4字に満たなければ "kana" と同じ）、"latin" は英字・数字を手本に（和文の書体の英字は、和文の同梱の書体の
  * 英字より、欧文の書体に近い）。"latin" で英字・数字が足りず、かなが足りれば、かなを手本にする（和文の同梱の書体の
- * 英字を使う）。script を渡さなければ、かなが4字以上あればかな、なければ英字・数字。
+ * 英字を使う）。"kana" でかなが足りず、英字・数字が足りれば（欧文の書体に和文の字）、英字・数字を手本に和文の同梱から
+ * （kana は true のまま）。script を渡さなければ、かなが4字以上あればかな、なければ英字・数字。
  * name は元の書体の名前（同じ形・同じ系統の書体だけを候補にする書体があるので）。4字に満たなければ null
  */
 export function similarSamples(glyphs: ReadonlyMap<string, GlyphOutline>, name?: string, script?: SimilarScript): SimilarSamples | null {
@@ -203,13 +204,16 @@ export function similarSamples(glyphs: ReadonlyMap<string, GlyphOutline>, name?:
   const ideographChars = script === "ideograph" ? usable(isKanjiSample) : [];
   const ideograph = ideographChars.length >= 4;
   const kana = script === "kana" || script === "ideograph" || (kanaChars.length >= 4 && (script === undefined || latinChars.length < 4));
-  const all = ideograph ? ideographChars : kana ? kanaChars : latinChars;
+  // かながない欧文の書体に和文の字を補う：英字・数字を手本に、和文の同梱の英字・数字と比べて和文の書体を選ぶ（和文の
+  // 同梱の書体は、英字とかなの大きさ・太さの釣り合いを持つ）。手本がなくて何も入らないより、近い和文の書体で入れる
+  const latinForKana = kana && !ideograph && kanaChars.length < 4 && latinChars.length >= 4;
+  const all = ideograph ? ideographChars : latinForKana ? latinChars : kana ? kanaChars : latinChars;
   if (all.length < 4) return null;
   const chars = all.filter((_, i) => i % Math.ceil(all.length / 24) === 0);
   // 全角の送り幅：漢字（glyphs にあれば）の中央値。なければ、かなが等幅なら、かなの送り幅
   const em = (ch: string) => glyphs.get(ch)!.advance / glyphs.get(ch)!.em;
   const kanaAdvances = kanaChars.map(em);
-  const kanaFixed = kana && kanaAdvances.every((a) => Math.abs(a - kanaAdvances[0]!) <= 0.01 * Math.max(a, 1e-9));
+  const kanaFixed = kana && kanaAdvances.length > 0 && kanaAdvances.every((a) => Math.abs(a - kanaAdvances[0]!) <= 0.01 * Math.max(a, 1e-9));
   const ideographs = [...glyphs.keys()].filter(isIdeograph).map(em).filter((a) => a > 0);
   const fullWidth = !kana ? null : (median(ideographs) ?? (kanaFixed ? kanaAdvances[0]! : null));
   const style = kana && name !== undefined ? japaneseStyle(name) : null;
