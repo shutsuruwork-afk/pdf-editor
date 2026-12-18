@@ -947,21 +947,23 @@ export class DocumentEditor {
    * 先読み（似た書体）：ページ index（編集器を作ったページだけ）の行 line の書体に、似た書体で字を補うときに使う候補の
    * うち、まだ加えていないものの id（同梱の書体の土台。読んで addSimilarFont で渡す）。行の字の書き方（欧文・かな・漢字）
    * のうち多いもので選ぶ。書体にない字の1字目で、候補の書体を読みに行くのを待たせない。計算は手本と目録の比べだけ
-   * （文書も、合わせ方も変えない）
+   * （文書も、合わせ方も変えない）。ch を渡せば、行の多い書き方の代わりに ch の書き方で（欧文の行に、これから和文を
+   * 打つ：IME の変換が始まったときなど）
    */
-  similarWantedAt(index: number, line: number): readonly string[] {
+  similarWantedAt(index: number, line: number, ch?: string): readonly string[] {
     const at = this.similarScriptAt(index, line);
-    return at ? this.sources.similarWanted(at.ref, at.ch) : [];
+    return at ? this.sources.similarWanted(at.ref, ch ?? at.ch) : [];
   }
 
   /**
    * 先回り（似た書体）：ページ index の行 line の書体に似た書体で字を補うときの、合わせ方を求める頼み（手本と、候補の
    * 書体の id。まだ渡していない候補も）。まだ合わせていないときだけ。別の流れで fitSimilar（font/similar.ts）を求め、
-   * 候補をすべて渡してから rememberSimilarFit で渡すと、書体にない字の1字目で、候補を合わせる（100〜200ms）のを待たせない
+   * 候補をすべて渡してから rememberSimilarFit で渡すと、書体にない字の1字目で、候補を合わせる（100〜200ms）のを待たせない。
+   * ch は similarWantedAt と同じ（その字の書き方で）
    */
-  similarJobAt(index: number, line: number): SimilarJob | null {
+  similarJobAt(index: number, line: number, ch?: string): SimilarJob | null {
     const at = this.similarScriptAt(index, line);
-    return at ? this.sources.similarJob(at.ref, at.ch) : null;
+    return at ? this.sources.similarJob(at.ref, ch ?? at.ch) : null;
   }
 
   /** similarJobAt の頼みに、別の流れで求めた合わせ方 fit を渡す（その間に候補が変わった・もう合わせてあれば、使わない） */

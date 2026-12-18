@@ -315,6 +315,34 @@ describe("typing a character the typeface lacks, with similar typefaces allowed"
     expect(e.similarWantedAt(0, 99)).toEqual([]);
   });
 
+  it("tells, for a Latin line, which Japanese typefaces to read and fit ahead before kana is typed (B57)", () => {
+    const japaneseFont = japanese("ABCDEFGHあいうえおか", 1.1);
+    const index = [similarSignature(new SimilarFont("similar.ttf", "Similar", parseSfnt(similar))), similarSignature(new SimilarFont("notoserifjp/a.ttf", "Noto Serif JP", parseSfnt(japaneseFont)))];
+    const run = (e: ReturnType<typeof open>) => e.page(0).replace(lineOf(e.page(0), "ABCDEFGH"), { from: 8, to: 8, text: "あ" }, { similar: true });
+    const inline = open(content, objects, resources);
+    inline.setSimilarIndex(index);
+    inline.addSimilarFont("notoserifjp/a.ttf", "Noto Serif JP", japaneseFont);
+    const expected = run(inline);
+    const e = open(content, objects, resources);
+    e.setSimilarIndex(index);
+    const line = lineOf(e.page(0), "ABCDEFGH");
+    // 行の書き方（欧文）では欧文の書体、和文の字を渡せば和文の書体
+    expect(e.similarWantedAt(0, line)).toEqual(["similar.ttf"]);
+    expect(e.similarWantedAt(0, line, "あ")).toEqual(["notoserifjp/a.ttf"]);
+    const job = e.similarJobAt(0, line, "あ")!;
+    expect([job.script, job.ids]).toEqual(["kana", ["notoserifjp/a.ttf"]]);
+    // 先に読んで合わせておけば、打ったときには合わせずに、1字目で合わせたのと同じ字形を書く。文書は変えない
+    e.addSimilarFont("notoserifjp/a.ttf", "Noto Serif JP", japaneseFont);
+    const file = { id: "notoserifjp/a.ttf", name: "Noto Serif JP", data: japaneseFont, parts: [] };
+    expect(e.rememberSimilarFit(job, fitSimilar(structuredClone(job.samples), [file])!)).toBe(true);
+    expect([e.similarJobAt(0, line, "あ"), e.canUndo]).toEqual([null, false]);
+    const r = run(e);
+    expect(r).toMatchObject({ changed: true, supplied: ["あ"], similar: [{ char: "あ", typeface: "Noto Serif JP" }] });
+    expect(r.similar![0]!.difference).toBe(expected.similar![0]!.difference);
+    const a = (x: ReturnType<typeof open>) => x.page(0).text.chars.find((c) => c.text === "あ")!;
+    expect(textSpacePath(a(e).font, a(e).glyph)).toEqual(textSpacePath(a(inline).font, a(inline).glyph));
+  });
+
   it("takes the fit made in another flow ahead of time, and writes the same glyph as fitting on the first character", () => {
     const run = (e: ReturnType<typeof open>) => e.page(0).replace(lineOf(e.page(0), "ABCDEFGH"), { from: 8, to: 8, text: "Z" }, { similar: true });
     const index = [similarSignature(new SimilarFont("similar.ttf", "Similar", parseSfnt(similar)))];
