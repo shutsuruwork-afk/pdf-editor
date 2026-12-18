@@ -429,13 +429,14 @@ describe("decorations attached to characters", () => {
       // "cccc" の下線（図形 0）と、続く段落の下の罫線（図形 1）。行を足して罫線を送った後で、下線の語を消す
       const editor = open(`${body} 0.5 w 160 698.5 m 184 698.5 l S ${next} 100 630 m 244 630 l S`);
       const rule = () => editor.page(0).text.shapes.map((x) => x.box.map(round)).pop();
-      expect(insert(editor, "qqqq.", " rrrr ssss tttt uuuu", 5)).toMatchObject({ changed: true, added: 1, sent: 12 });
+      // 打った語は、消して短くなった行へ上がりうる（元の行がない：まとめて入れたときと同じ）。消した後も行が足りないだけ打つ
+      expect(insert(editor, "qqqq.", " rrrr ssss tttt uuuu vvvv wwww", 5)).toMatchObject({ changed: true, added: 1, sent: 12 });
       expect(rule()).toEqual([100, 618, 244, 618]);
       expect(erase(editor, "cccc ", 5)).toMatchObject({ changed: true });
       expect(editor.page(0).text.shapes).toHaveLength(1);
       expect(rule()).toEqual([100, 618, 244, 618]);
       // 行が減れば、罫線は元の所へ戻る
-      expect(remove(editor, " rrrr", "uuuu")).toMatchObject({ changed: true, sent: -12 });
+      expect(remove(editor, " rrrr", "wwww")).toMatchObject({ changed: true, sent: -12 });
       expect(rule()).toEqual([100, 630, 244, 630]);
       expect(where(editor, "Caption")).toEqual([100, 640]);
     });

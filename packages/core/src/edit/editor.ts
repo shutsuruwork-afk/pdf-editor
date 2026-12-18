@@ -318,6 +318,22 @@ function reindexFlow(flow: StoredFlow, shape: (i: number) => number, annotation:
 export interface Reading {
   readonly pins: readonly Pin[];
   readonly composed: readonly Composed[];
+  /** 段落として組み直せずに、行の中で書き換えた行の、最初の書き換えの前の帯（LineHome） */
+  readonly lines?: readonly LineHome[];
+}
+
+/**
+ * 行の中で書き換えた行（PageEditor.replace）の、最初の書き換えの前の帯：伸びた所（ほかのものに重なれば断る）は、この帯の
+ * 外で見る。今の帯で見ると、前の打鍵で伸びた所が次の打鍵では元の場所になり、まとめて入れれば断る重なりまで、1字ずつなら
+ * 打てる（#51：issue13447）。行は、その字（ページの chars の番号）で覚え、書き換えるたびに付け直す。取り消しでは、内容と
+ * 一緒に戻る。行の中の書き換えのほかの編集（段落の組み直し）は、覚えを捨てる（段落の編集は、段落の場所を自分で覚える）
+ */
+export interface LineHome {
+  readonly chars: readonly number[];
+  readonly baseline: number;
+  /** 字のインクの範囲と、行の範囲（字のない終わりの空白も含む）。どちらも行の向きの座標 */
+  readonly ink: readonly [number, number];
+  readonly line: readonly [number, number];
 }
 
 const UNREAD: Reading = { pins: [], composed: [] };
@@ -970,7 +986,7 @@ export class DocumentEditor {
    * 版は、1つの編集で1つ進む（置き換えがあれば apply が進めている）
    */
   commit(changes: Change[], reading?: { readonly page: number } & Reading, edited?: { readonly page: number; readonly real: string; readonly edit: TextEdit; readonly held: boolean; readonly state: SettledState }): void {
-    const after: Reading | null = reading ? { pins: reading.pins, composed: reading.composed } : null;
+    const after: Reading | null = reading ? { pins: reading.pins, composed: reading.composed, ...(reading.lines && reading.lines.length > 0 ? { lines: reading.lines } : {}) } : null;
     const marks = { before: this.mark, after: this.doc.changeMark() };
     const markedAt = this.doc.changeCount;
     const text = edited ? { ...this.textAfter(edited.page, edited.real, edited.edit, edited.held), state: edited.state } : undefined;
@@ -1475,9 +1491,14 @@ export class PageEditor {
 
     // 行が伸びて、ほかの字・図形・画像に重なるか、ページの外へ出る：何も変えずに断る（段落の組み直しと同じ判定。
     // 監査役の pdf-editor#30・#44、#50：段落として組み直せない行が、伸びて隣の欄・ページの端を越えた）
-    if (plan.extent) {
-      const [b0, b1] = plan.extent.before;
-      const room = grownRoom(this, { baseline: line.baseline, ascent: line.ascent, descent: line.descent, start: Math.min(b0, b1), end: Math.max(b0, b1) }, [Math.min(...plan.extent.after), Math.max(...plan.extent.after)], line.direction, line.normal, new Set([lineIndex]));
+    // 伸びた所は、この行を最初に書き換える前の帯の外で見る（LineHome：1字ずつ打っても、まとめて入れても同じ判定）
+    const lineChars = new Set(line.elements.flatMap((e) => (e.kind === "cell" ? e.chars : [])));
+    const tol = 0.05 * Math.abs(line.ascent + line.descent);
+    const remembered = editor.reading(this.index).lines?.find((h) => Math.abs(h.baseline - line.baseline) <= tol && h.chars.some((c) => lineChars.has(c)));
+    const stops = line.stops.length > 0 ? ([Math.min(line.stops[0]!, line.stops[line.stops.length - 1]!), Math.max(line.stops[0]!, line.stops[line.stops.length - 1]!)] as const) : null;
+    const home = remembered ?? (plan.extent ? { baseline: line.baseline, ink: [Math.min(...plan.extent.before), Math.max(...plan.extent.before)] as const, line: stops ?? ([Math.min(...plan.extent.before), Math.max(...plan.extent.before)] as const) } : null);
+    if (plan.extent && home) {
+      const room = grownRoom(this, { baseline: line.baseline, ascent: line.ascent, descent: line.descent, start: home.ink[0], end: home.ink[1] }, [Math.min(...plan.extent.after), Math.max(...plan.extent.after)], line.direction, line.normal, new Set([lineIndex]), new Set(), {}, [], [], stops || remembered ? [home.line] : undefined);
       if (room.overlap || room.outside) {
         return { changed: false, rejected: [], caret: PageEditor.point(line, line.stops[change.from] ?? 0, line.baseline), index: change.from, added: 0, overlap: room.overlap, ...(room.outside ? { outside: true } : {}), refused: "room" };
       }
@@ -1496,12 +1517,19 @@ export class PageEditor {
     const current = editor.reading(this.index);
     // ページの文の直し（DocumentEditor.settle が辿る）
     const textEdit = { page: this.index, real: this.fullText().text, edit: this.textEdit({ line: lineIndex, index: change.from }, { line: lineIndex, index: change.to }, change.text, 0), held: holding, state: { overlap: false, outside: false } };
-    if (current.composed.length > 0) {
-      const to = charsAfter(this.text, plan.patches, written.placedAt);
-      const edited = new Set(line.elements.flatMap((e) => (e.kind === "cell" ? e.chars : [])));
-      // ほかの段落の覚えた流れは、残す（ページの流れの帳簿）：直した行は、伸び縮みしても、流れの中の同じもの
-      const now = [...new Set([...[...edited].map((c) => to[c] ?? -1), ...[...written.placedAt].filter(([g]) => g.source === undefined || edited.has(g.source)).map(([, at]) => at)])].filter((c) => c >= 0);
-      editor.commit(written.changes, { page: this.index, pins: current.pins, composed: carried(current.composed, edited, to, false, true, now) }, textEdit);
+    const to = charsAfter(this.text, plan.patches, written.placedAt);
+    const edited = lineChars;
+    // 書き戻した後の、この行の字
+    const now = [...new Set([...[...edited].map((c) => to[c] ?? -1), ...[...written.placedAt].filter(([g]) => g.source === undefined || edited.has(g.source)).map(([, at]) => at)])].filter((c) => c >= 0);
+    // 覚えた行の帯：ほかの行のものは字の番号を付け直し（字が残らなければ忘れる）、この行のものは書き戻した後の字で覚える
+    const homes: LineHome[] = (current.lines ?? []).filter((h) => h !== remembered).flatMap((h) => {
+      const chars = h.chars.map((c) => to[c] ?? -1).filter((c) => c >= 0);
+      return chars.length > 0 ? [{ ...h, chars }] : [];
+    });
+    if (home && now.length > 0) homes.push({ chars: now, baseline: home.baseline, ink: home.ink, line: home.line });
+    // ほかの段落の覚えた流れは、残す（ページの流れの帳簿）：直した行は、伸び縮みしても、流れの中の同じもの
+    if (current.composed.length > 0 || homes.length > 0 || (current.lines?.length ?? 0) > 0) {
+      editor.commit(written.changes, { page: this.index, pins: current.pins, composed: current.composed.length > 0 ? carried(current.composed, edited, to, false, true, now) : current.composed, lines: homes }, textEdit);
     } else editor.commit(written.changes, undefined, textEdit);
     // 文書に書けない隙間：行の終わりに残った隙間は、書き戻した行の最後の字につけて、並んだ隙間は、後ろの字につけて覚える
     const gaps: HeldGap[] = [];
