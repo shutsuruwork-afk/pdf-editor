@@ -474,6 +474,7 @@ export class EditSession {
       : font
         ? this.say(`この文書には、ライセンスで編集を禁じた書体（${font.name || "名前のない書体"}）があります。その書体の字の行は直せません。`, "info")
         : null;
+    this.savedPoint = this.editor.contentPoint;
     this.snapshot = { revision: 0, content: this.contentOf(), ...this.formOf(), ...this.restores(), selection: null, ghost: null, notice, canUndo: false, canRedo: false, dirty: false, echo: null, ...(!doc.mayCopy && { copyRestricted: true }), ...(signature ? { signature } : {}) };
   }
 
@@ -482,6 +483,18 @@ export class EditSession {
    * core に一つ：ここは点に版を添えるだけ（取り消しの単位を持たない）
    */
   private readonly contents = new WeakMap<object, number>();
+
+  /** 開いた・保存したときの中身の印（core の contentPoint）。分からなければ null */
+  private savedPoint: object | null = null;
+
+  /**
+   * 取り消し・やり直しの後に、保存していない変更があるか：中身が、開いた・保存したときの中身そのままに戻っていれば、ない
+   * （AI が依頼をすべて取り消した後に、別のファイルを開ける。分からなければ、ある）
+   */
+  private unsavedAfterUndo(): boolean {
+    const point = this.editor.contentPoint;
+    return !(point && point === this.savedPoint);
+  }
 
   /** 今の文書の中身が初めて表れた版（Snapshot.content）。中身の印がなければ（記録が履歴の点のままか分からない）今の版 */
   private contentOf(): number {
@@ -1409,7 +1422,7 @@ export class EditSession {
     const step = this.done.pop();
     if (step) this.undone.push(step);
     this.pending = null;
-    this.set({ selection: this.valid(step?.before ?? null), ghost: null, notice: null, dirty: true });
+    this.set({ selection: this.valid(step?.before ?? null), ghost: null, notice: null, dirty: this.unsavedAfterUndo() });
   }
 
   redo(): void {
@@ -1419,13 +1432,16 @@ export class EditSession {
     const step = this.undone.pop();
     if (step) this.done.push(step);
     this.pending = step?.pending ?? null;
-    this.set({ selection: this.valid(step?.after ?? null), ghost: step?.ghost ?? null, notice: null, dirty: true });
+    this.set({ selection: this.valid(step?.after ?? null), ghost: step?.ghost ?? null, notice: null, dirty: this.unsavedAfterUndo() });
   }
 
   /** 版 revision を保存した（そのあとに編集していれば、まだ保存していない変更がある） */
   saved(revision: number): void {
     // 保存できたら、復旧用コピーは要らない
-    if (this.editor.revision === revision && this.recoveryMutation()) this.set({ dirty: false });
+    if (this.editor.revision === revision && this.recoveryMutation()) {
+      this.savedPoint = this.editor.contentPoint;
+      this.set({ dirty: false });
+    }
   }
 
   /**

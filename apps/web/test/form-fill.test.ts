@@ -48,6 +48,23 @@ it("fills a field as one undo step, and the page text shows it", () => {
   expect(s.pageText(0)).toContain("Hanako");
 });
 
+it("has no unsaved changes once undone back to the opened content, and again after a save", () => {
+  const s = open();
+  s.fill("name", "Hanako");
+  expect(s.getSnapshot().dirty).toBe(true);
+  s.undo();
+  expect(s.getSnapshot().dirty).toBe(false);
+  s.redo();
+  expect(s.getSnapshot().dirty).toBe(true);
+  s.saved(s.getSnapshot().revision);
+  expect(s.getSnapshot().dirty).toBe(false);
+  s.fill("name", "Kim");
+  s.undo();
+  expect(s.getSnapshot().dirty).toBe(false);
+  s.undo();
+  expect(s.getSnapshot().dirty).toBe(true);
+});
+
 it("lists fills as proposals without touching the document, and checks them first", () => {
   const s = open();
   expect(s.propose("Agent", [{ field: "name", value: "Kim" }, { field: "agree", value: "Maybe" }])).toEqual({ refused: { index: 1, code: "option" } });
