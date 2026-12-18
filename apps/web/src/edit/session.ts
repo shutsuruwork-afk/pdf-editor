@@ -4,7 +4,7 @@
 import { DocumentEditor, EditError, FillError, captionOf, checkSignatures, type FieldValue, type FillRefusal, type FormField, type FormReading, docMdpLevel, isSigned, PLAIN_MARGIN, PageEditor, PdfError, textSpacePath, type EditResult, type EditableLine, type LineLock, type PageText, type PdfDocument, type Position, type ReflowProblem, offsetOf, positionAt, type SimilarFit, type SimilarFontFile, type SimilarSamples, type SimilarSignature, type Vector, bestFit } from "@pdf-editor/core";
 import { fillRefused } from "./fill-refusals";
 import { exactColor } from "./color";
-import { changedPart, findIn, lineEndHyphens, lineKey, lineQuad, lineString, ordered, plainMap, plainText, samePosition } from "./lines";
+import { changedPart, findIn, matchesOf, lineEndHyphens, lineKey, lineQuad, lineString, ordered, plainMap, plainText, samePosition } from "./lines";
 import { navDrag, navLine, navMove, navParagraph, navPress, navToEdge, wordEdge, type Nav } from "./navigate";
 
 // 行の形・選択の小さな関数は lines.ts（画面の流れでも使う）
@@ -218,6 +218,11 @@ export interface FieldProposal {
 
 /** AI の直しの1か所：ページの字の置き換えか、記入欄に値を入れること（tab-bridge.tsx の tab_edit・tab_fill） */
 export type AiChange = { readonly page: number; readonly find: string; readonly replace: string; readonly occurrence?: number } | { readonly field: string; readonly value: FieldValue };
+/**
+ * 部品の名前で指す直し：ページ page（0 から）の part 番目（0 から。pageParts の並び）の段落の中の find（なければ段落の文の
+ * 全体。頭と終わりの空白は残す）を replace に。名前は版ごと（resolveParts）
+ */
+export type AiPartChange = { readonly page: number; readonly part: number; readonly find?: string; readonly occurrence?: number; readonly replace: string };
 
 /** 欄の値を、人と AI に見せる文字にする（チェック：✓・空。ラジオ・選択：表示名） */
 export function fieldText(f: FormField, value: FormField["value"] | FieldValue = f.value): string {
@@ -251,6 +256,11 @@ export interface EditEffect {
   readonly decorationsLeft?: number;
   /** 記入欄：入れた値のうち、欄に収まらず紙面に描かれない字（値には入っている。下にはみ出た行・幅からはみ出た字） */
   readonly hiddenText?: string;
+}
+
+/** ページの段落ごとの最初と最後の行（読む順）：部品（pageParts）の並びと名前の番号 */
+function paragraphLines(page: PageEditor): (readonly [number, number])[] {
+  return page.paragraphs.map((rows) => [Math.min(...rows), Math.max(...rows)] as const).sort((a, b) => a[0] - b[0]);
 }
 
 function effectOf(r: EditResult): EditEffect | null {
@@ -727,15 +737,12 @@ export class EditSession {
    * 字の上下と少しの余白を含む）・直せない理由（行のどれかが直せなければ、人に出すのと同じ言葉で）。つないだ AI の見取り図（tab_parts）。
    * 字の書き出しを禁じた文書は "copy"、読めないページは "page"
    */
-  pageParts(index: number): { text: string; box: [number, number, number, number]; locked?: LineLock; why?: string }[] | "copy" | "page" {
+  pageParts(index: number): { version: number; parts: { text: string; box: [number, number, number, number]; locked?: LineLock; why?: string }[] } | "copy" | "page" {
     if (!this.doc.mayCopy) return "copy";
     const page = this.page(index);
     if (!page) return "page";
     const { text, starts } = page.fullText();
-    return page.paragraphs
-      .map((rows) => [Math.min(...rows), Math.max(...rows)] as const)
-      .sort((a, b) => a[0] - b[0])
-      .map(([first, last]) => {
+    const parts = paragraphLines(page).map(([first, last]) => {
         const box: [number, number, number, number] = [Infinity, Infinity, -Infinity, -Infinity];
         let locked: LineLock | undefined;
         for (let i = first; i <= last; i++) {
@@ -752,6 +759,60 @@ export class EditSession {
         const to = offsetOf(page, starts, { line: last, index: page.lines[last]!.elements.length });
         return { text: plainText(text.slice(from, to)), box, ...(locked && { locked, why: LOCKED[locked] }) };
       });
+    // 名前（何番目の段落か）は、この版の中だけ（resolveParts は版で確かめる）
+    return { version: this.snapshot.revision, parts };
+  }
+
+  /**
+   * 部品の名前で指す直しを、版 version の文の当たり（ページの文の何番目の find か）に直す。名前は版の中だけ：版が今と
+   * 違えば "stale"。直す順は、ページごとに後ろから（前の直しで、後の直しの当たる所がずれない）：order は、その順の
+   * 元の番号。同じ所に重なる直しは "overlap"。当たらなければ "part"（段落がない）・"missing"・"ambiguous"（段落の中で）
+   */
+  resolveParts(version: number, edits: readonly (AiChange | AiPartChange)[]): { edits: AiChange[]; order: number[] } | { refused: { index: number; code: string; count?: number } } {
+    if (version !== this.snapshot.revision) return { refused: { index: 0, code: "stale" } };
+    const placed: { edit: AiChange; index: number; page: number; from: number; to: number }[] = [];
+    const ranges = new Map<number, ReturnType<typeof this.paragraphRanges>>();
+    for (const [index, e] of edits.entries()) {
+      // 名前で指す直しと、文で探す直し・記入は1回に混ぜない（直す順が違う）
+      if (!("part" in e)) return { refused: { index, code: "mixed" } };
+      if (!ranges.has(e.page)) ranges.set(e.page, this.paragraphRanges(e.page));
+      const page = ranges.get(e.page)!;
+      if (page === "page") return { refused: { index, code: "page" } };
+      const range = page.parts[e.part];
+      if (!range) return { refused: { index, code: "part" } };
+      let hit: [number, number] | undefined;
+      if (e.find === undefined) {
+        // 段落の全体（頭と終わりの空白は残す）
+        const body = page.text.slice(range[0], range[1]);
+        const head = body.length - body.trimStart().length, tail = body.length - body.trimEnd().length;
+        hit = [range[0] + head, Math.max(range[0] + head, range[1] - tail)];
+        if (hit[0] === hit[1]) return { refused: { index, code: "missing" } };
+      } else {
+        const inside = matchesOf(page.text, e.find, page.soft).filter(([a, b]) => a >= range[0] && b <= range[1]);
+        if (e.occurrence === undefined && inside.length > 1) return { refused: { index, code: "ambiguous", count: inside.length } };
+        hit = inside[(e.occurrence ?? 1) - 1];
+        if (!hit) return { refused: { index, code: "missing" } };
+      }
+      const find = page.text.slice(hit[0], hit[1]);
+      // ページの文での何番目か（同じ字の並びは、前から数える）
+      const occurrence = matchesOf(page.text, find, page.soft).findIndex(([a]) => a === hit[0]) + 1;
+      if (occurrence === 0) return { refused: { index, code: "missing" } };
+      placed.push({ edit: { page: e.page, find, replace: e.replace, occurrence }, index, page: e.page, from: hit[0], to: hit[1] });
+    }
+    for (const a of placed) for (const b of placed) if (a !== b && a.page === b.page && a.from < b.to && b.from < a.to) return { refused: { index: Math.max(a.index, b.index), code: "overlap" } };
+    placed.sort((a, b) => a.page - b.page || b.from - a.from);
+    return { edits: placed.map((p) => p.edit), order: placed.map((p) => p.index) };
+  }
+
+  /** ページの段落ごとの、ページの文（合字を開いた文）での範囲と、行の終わりのハイフンの位置（resolveParts） */
+  private paragraphRanges(index: number): { text: string; soft: number[]; parts: [number, number][] } | "page" {
+    const page = this.page(index);
+    if (!page) return "page";
+    const { text, starts } = page.fullText();
+    const plain = plainMap(text);
+    const plainAt = (raw: number) => plain.at.indexOf(raw);
+    const parts = paragraphLines(page).map(([first, last]) => [plainAt(offsetOf(page, starts, { line: first, index: 0 })), plainAt(offsetOf(page, starts, { line: last, index: page.lines[last]!.elements.length }))] as [number, number]);
+    return { text: plain.text, soft: lineEndHyphens(text, starts, plain.at), parts };
   }
 
   /**

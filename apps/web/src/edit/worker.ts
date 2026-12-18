@@ -10,7 +10,7 @@ import { lineKey, samePosition } from "./lines";
 import { canChangePaper, type AiEdit, type AiEdited, type DocInfo, type FromWorker, type LocalFontInfo, type RecoveryState, type SentView, type ToWorker, type ViewData } from "./protocol";
 import { surface } from "./text-only";
 import type { FitAnswer, FitRequest } from "./similar-worker";
-import { EditSession } from "./session";
+import { EditSession, type AiChange } from "./session";
 import { copyMath } from "@pdf-editor/core";
 
 // 画面に見せる打鍵の見本だけ。正式な編集は EditSession がページ全体で行う。
@@ -439,11 +439,21 @@ function runCalls(): void {
  * 待つあいだに届いた人の操作は、依頼を終えてから行う（1回の依頼の直しを、1つの取り消しの単位にまとめるため）
  */
 let aiEditing = false;
+
+/**
+ * 部品の名前で指す直し（AiPartChange）を、版 version の文の当たりに（EditSession.resolveParts）。名前で指していなければ null
+ */
+function namedEdits(s: EditSession, edits: readonly AiEdit[], version: number | undefined): ReturnType<EditSession["resolveParts"]> | null {
+  if (!edits.some((e) => "part" in e)) return null;
+  return s.resolveParts(version ?? -1, edits);
+}
+
 /**
  * by：直接編集を頼んだ AI の名前。あれば、注意の要る直しは、戻して、そこから後を提案に回す（設計 §6。人が提案を反映する
- * ときは by を渡さない：人が見て選んだ直し）。proposals：人が反映する提案の番号（edits と同じ順）
+ * ときは by を渡さない：人が見て選んだ直し）。proposals：人が反映する提案の番号（edits と同じ順）。order：部品の名前で
+ * 指した直しの、元の番号（答えの番号を元に戻す）
  */
-async function aiEdit(id: number, edits: readonly AiEdit[], proposals?: readonly number[], by?: string): Promise<void> {
+async function aiEdit(id: number, edits: readonly AiChange[], proposals?: readonly number[], by?: string, order?: readonly number[]): Promise<void> {
   const s = session;
   if (!s) return fail(id, new Error("編集の準備ができていません。"));
   const blocked = s.aiBlocked();
@@ -510,7 +520,12 @@ async function aiEdit(id: number, edits: readonly AiEdit[], proposals?: readonly
     }
     if (proposals && !refused) s.dropProposals(proposals.slice(-1), "applied");
     s.aiFinish();
-    reply(id, { applied, revision: s.getSnapshot().revision, ...(refused && { refused }), ...(proposed && { proposed }), ...(effects.length > 0 && { effects }) } satisfies AiEdited);
+    const back = (i: number) => (order ? order[i]! : i);
+    reply(id, {
+      applied, revision: s.getSnapshot().revision,
+      ...(refused && { refused: { ...refused, index: back(refused.index) } }), ...(proposed && { proposed: { ...proposed, index: back(proposed.index) } }),
+      ...(effects.length > 0 && { effects: effects.map((e) => ({ ...e, index: back(e.index) })) }), ...(order && { order }),
+    } satisfies AiEdited);
   } catch (e) {
     fail(id, e);
   } finally {
@@ -673,7 +688,12 @@ scope.onmessage = (event: MessageEvent<ToWorker>) => {
       return;
     }
     case "aiEdit": {
-      whenSettled(() => void aiEdit(m.id, m.edits, undefined, m.by));
+      whenSettled(() => {
+        // 部品の名前で指す直しは、読んだ版の当たりに直してから（直す順はページごとに後ろから。答えは元の番号で）
+        const named = session && namedEdits(session, m.edits, m.version);
+        if (named && "refused" in named) return reply(m.id, { applied: 0, revision: session!.getSnapshot().revision, refused: named.refused } satisfies AiEdited);
+        void aiEdit(m.id, named ? named.edits : (m.edits as AiChange[]), undefined, m.by, named?.order);
+      });
       return;
     }
     case "aiPropose": {
@@ -682,10 +702,18 @@ scope.onmessage = (event: MessageEvent<ToWorker>) => {
         // 提案は文書を変えない：確かめる前の署名でも帳面に載せる（反映するときに、人が確かめる）
         const blocked = session.aiBlocked();
         if (blocked && blocked !== "signature") return reply(m.id, { refused: { index: 0, code: blocked } });
+        // 部品の名前で指す直しは、読んだ版の当たりに直してから
+        const named = namedEdits(session, m.edits, m.version);
+        if (named && "refused" in named) return reply(m.id, named);
+        const edits = named ? named.edits : (m.edits as AiChange[]);
         // 記入は、欄の書体にない字を補う書体を読んでから確かめる（文書は変えない）
         const s = session;
-        void s.readyFills(m.edits).then(
-          () => (session === s ? reply(m.id, s.propose(m.by, m.edits)) : fail(m.id, new Error("文書が替わりました。"))),
+        void s.readyFills(edits).then(
+          () => {
+            if (session !== s) return fail(m.id, new Error("文書が替わりました。"));
+            const put = s.propose(m.by, edits);
+            reply(m.id, !named ? put : "refused" in put ? { refused: { ...put.refused, index: named.order[put.refused.index]! } } : { ...put, order: named.order });
+          },
           (e) => fail(m.id, e),
         );
       });

@@ -230,13 +230,13 @@ export class DocWorker {
   }
 
   /** つないだ AI（by）の直接編集の1回の依頼（EditSession.aiReplace を順に。1回で取り消せる。注意の要る直しから後は提案に回す） */
-  aiEdit(edits: readonly AiEdit[], by: string): Promise<AiEdited> {
-    return this.ask(id => ({ type: "aiEdit", id, edits, by }));
+  aiEdit(edits: readonly AiEdit[], by: string, version?: number): Promise<AiEdited> {
+    return this.ask(id => ({ type: "aiEdit", id, edits, by, ...(version !== undefined && { version }) }));
   }
 
   /** AI の1回の依頼を提案として帳面に載せる（文書は変えない） */
-  aiPropose(by: string, edits: readonly AiEdit[]): Promise<{ request: number; ids: number[] } | { refused: { index: number; code: string; count?: number } }> {
-    return this.ask(id => ({ type: "aiPropose", id, by, edits }));
+  aiPropose(by: string, edits: readonly AiEdit[], version?: number): Promise<{ request: number; ids: number[]; order?: number[] } | { refused: { index: number; code: string; count?: number } }> {
+    return this.ask(id => ({ type: "aiPropose", id, by, edits, ...(version !== undefined && { version }) }));
   }
 
   /** 提案を反映する（並んだ順に、1つの取り消しの単位で） */

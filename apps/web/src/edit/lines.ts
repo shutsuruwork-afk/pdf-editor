@@ -55,7 +55,15 @@ const LETTER = /^\p{L}$/u;
  * あってもなくても当たる：「fundamental」は「funda-mental」にも当たる（範囲はハイフンを含む）
  */
 export function findIn(text: string, find: string, occurrence?: number, soft: readonly number[] = []): { from: number; to: number } | { status: "missing" } | { status: "ambiguous"; count: number } {
-  if (find === "") return { status: "missing" };
+  const all = matchesOf(text, find, soft);
+  if (occurrence === undefined && all.length > 1) return { status: "ambiguous", count: all.length };
+  const hit = all[(occurrence ?? 1) - 1];
+  return hit ? { from: hit[0], to: hit[1] } : { status: "missing" };
+}
+
+/** text の中の find の当たり（[始まり, 終わり]、前から。soft は findIn と同じ、抜いて探すハイフンの位置） */
+export function matchesOf(text: string, find: string, soft: readonly number[] = []): [number, number][] {
+  if (find === "") return [];
   const found = new Map<number, number>();
   for (let at = text.indexOf(find); at >= 0; at = text.indexOf(find, at + 1)) found.set(at, at + find.length);
   if (soft.length > 0) {
@@ -70,10 +78,7 @@ export function findIn(text: string, find: string, occurrence?: number, soft: re
       if (to - from > find.length && !found.has(from)) found.set(from, to);
     }
   }
-  const all = [...found].sort((a, b) => a[0] - b[0]);
-  if (occurrence === undefined && all.length > 1) return { status: "ambiguous", count: all.length };
-  const hit = all[(occurrence ?? 1) - 1];
-  return hit ? { from: hit[0], to: hit[1] } : { status: "missing" };
+  return [...found].sort((a, b) => a[0] - b[0]);
 }
 
 /**

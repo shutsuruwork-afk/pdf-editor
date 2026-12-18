@@ -15,8 +15,10 @@ const open = (catalog = "<< /Type /Catalog /Pages 2 0 R >>") => new EditSession(
 
 it("lists each paragraph with its text, in reading order, and the box around its lines", () => {
   const s = open();
-  const parts = s.pageParts(0);
-  if (typeof parts === "string") throw new Error(parts);
+  const read = s.pageParts(0);
+  if (typeof read === "string") throw new Error(read);
+  expect(read.version).toBe(0);
+  const parts = read.parts;
   expect(parts.map((p) => p.text)).toEqual(["Hello World", "Quick brown fox jumps over"]);
   // ページの文（tab_read）と同じ文を、同じ順に
   expect(parts.map((p) => p.text).join("\n")).toBe(s.pageText(0));
@@ -30,4 +32,23 @@ it("lists each paragraph with its text, in reading order, and the box around its
   expect(parts[1]!.box[3]).toBeGreaterThan(100 + 9);
   expect(parts.some((p) => p.locked)).toBe(false);
   expect(s.pageParts(1)).toBe("page");
+});
+
+it("turns edits that name a part into edits of the text read in that version, from the end of the page backwards", () => {
+  const s = open();
+  // 段落の中だけで探す（「o」はページに何度もあるが、1つめの段落の中の2つめ）。find がなければ段落の文の全体
+  const named = s.resolveParts(0, [{ page: 0, part: 0, find: "o", occurrence: 2, replace: "0" }, { page: 0, part: 1, replace: "Slow red cat" }]);
+  expect(named).toEqual({ edits: [{ page: 0, find: "Quick brown fox jumps over", replace: "Slow red cat", occurrence: 1 }, { page: 0, find: "o", replace: "0", occurrence: 2 }], order: [1, 0] });
+  // 直すのは、人の直しと同じ入口：後ろの段落から直せば、前の当たりはずれない
+  for (const e of (named as { edits: { page: number; find: string; replace: string; occurrence?: number }[] }).edits) expect(s.aiReplace(e.page, e.find, e.replace, e.occurrence).status).toBe("sent");
+  expect(s.pageText(0)).toBe("Hello W0rld\nSlow red cat");
+  // 名前は版の中だけ。段落がない・段落の中にない・段落の中で何度もある・重なる・混ぜる
+  expect(s.resolveParts(0, [{ page: 0, part: 0, replace: "x" }])).toEqual({ refused: { index: 0, code: "stale" } });
+  const v = s.getSnapshot().revision;
+  expect(s.resolveParts(v, [{ page: 0, part: 5, replace: "x" }])).toEqual({ refused: { index: 0, code: "part" } });
+  expect(s.resolveParts(v, [{ page: 0, part: 0, find: "cat", replace: "x" }])).toEqual({ refused: { index: 0, code: "missing" } });
+  expect(s.resolveParts(v, [{ page: 0, part: 0, find: "l", replace: "x" }])).toEqual({ refused: { index: 0, code: "ambiguous", count: 3 } });
+  expect(s.resolveParts(v, [{ page: 0, part: 1, find: "red", replace: "x" }, { page: 0, part: 1, replace: "y" }])).toEqual({ refused: { index: 1, code: "overlap" } });
+  expect(s.resolveParts(v, [{ page: 0, part: 1, replace: "y" }, { page: 0, find: "Hello", replace: "Hi" }])).toEqual({ refused: { index: 1, code: "mixed" } });
+  expect(s.resolveParts(v, [{ page: 3, part: 0, replace: "y" }])).toEqual({ refused: { index: 0, code: "page" } });
 });

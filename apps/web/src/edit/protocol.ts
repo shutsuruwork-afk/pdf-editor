@@ -87,9 +87,9 @@ export type ToWorker =
   /** ページの部品（EditSession.pageParts）。先に送った操作を行ってから読む */
   | { readonly type: "pageParts"; readonly id: number; readonly index: number }
   /** つないだ AI の直接編集の1回の依頼（順に直し、1回で取り消せる。答えは AiEdited） */
-  | { readonly type: "aiEdit"; readonly id: number; readonly edits: readonly AiEdit[]; readonly by?: string }
+  | { readonly type: "aiEdit"; readonly id: number; readonly edits: readonly AiEdit[]; readonly by?: string; readonly version?: number }
   /** AI の1回の依頼を提案として帳面に載せる（文書は変えない。答えは { request, ids } か { refused }） */
-  | { readonly type: "aiPropose"; readonly id: number; readonly by: string; readonly edits: readonly AiEdit[] }
+  | { readonly type: "aiPropose"; readonly id: number; readonly by: string; readonly edits: readonly AiEdit[]; readonly version?: number }
   /** 提案を反映する（並んだ順に、1つの取り消しの単位で。答えは AiEdited） */
   | { readonly type: "proposalAccept"; readonly id: number; readonly ids: readonly number[] }
   /** 提案を捨てる（ids か、依頼 request のまだ残っているもの。答えは外した数） */
@@ -159,7 +159,8 @@ export interface LocalFontInfo {
 export type RecoveryState = "waiting" | "ready" | "unavailable";
 
 /** AI の直しの1か所：ページ（0 から）の文の find の occurrence 番目（1 から。なければ、ちょうど1つのとき）を replace に */
-export type AiEdit = import("./session").AiChange;
+/** AI の直し。部品の名前で指す直し（AiPartChange）は、読んだ版（version）と一緒に送る（EditSession.resolveParts） */
+export type AiEdit = import("./session").AiChange | import("./session").AiPartChange;
 
 /**
  * AI の依頼の結果。applied 個を直した（1回で取り消せる）。refused は、直せずに止まった所（index 番目の直し）と理由：
@@ -173,4 +174,6 @@ export interface AiEdited {
   readonly proposed?: { readonly index: number; readonly request: number; readonly ids: readonly number[]; readonly reason: string };
   /** 直した所（index 番目）ごとの、組み直しが何をしたか（字を入れ替えただけの直しは載せない） */
   readonly effects?: readonly { readonly index: number; readonly effect: import("./session").EditEffect }[];
+  /** 部品の名前で指した直しを直した順（元の番号。ページごとに後ろから）。applied はこの順の頭から数える */
+  readonly order?: readonly number[];
 }
