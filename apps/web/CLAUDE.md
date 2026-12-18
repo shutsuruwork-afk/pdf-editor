@@ -152,6 +152,8 @@
 - `playwright` の版は、CI と手元のブラウザに合わせて固定している。上げるときは、監査リポジトリの gate.yml の導入と合わせて確かめる（版の上げは監査役と相談）。
 
 ## AI をタブにつなぐ
+- 入力欄（`PageOverlay` の textarea）は打った字を受けるだけで空。今のキャレットの場所（ページと前後の字）・選んだ字は、
+  見えない説明（`aria-describedby`、`where`）で読み上げとブラウザを操作する AI に伝える。字の書き出しを禁じた文書では場所だけ。
 - `src/tab-bridge.tsx`（docs/tab-bridge.md）：橋渡し（core `scripts/tab-mcp.mjs`）が配ったページ（`<meta name="pdf-editor-bridge">`
   がある）でだけ、つなぐかを人に聞く。つなぐ・切るのは人だけ。AI の頼みは、人と同じ入口で行う：開くのは `App` の `load`、
   読むのは worker の `EditSession.pageText`、保存は `Workspace` の `save`（`saveFile`・`SaveTargets` を通る。保存先を選ぶ窓

@@ -425,7 +425,8 @@ main [data-page] {
   color: #b42318;
 }
 
-.recovery-mode .visually-hidden {
+/* 見えないが、読み上げ・ブラウザを操作する AI には読める（Recovery.tsx の状態、PageOverlay の入力欄の説明） */
+.visually-hidden {
   position: absolute;
   width: 1px;
   height: 1px;

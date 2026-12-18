@@ -9,7 +9,7 @@ import { drawEcho, paintEcho, warmColors } from "./echo";
 import { paintRow, prepareRow } from "./row-ink";
 import { timed } from "../perf";
 import { COPY_RESTRICTED, PageView, type SessionClient } from "./client";
-import { ordered } from "./lines";
+import { lineString, ordered } from "./lines";
 import { paperPress } from "./paper-press";
 import type { Snapshot } from "./session";
 import { TextLayer } from "./TextLayer";
@@ -446,10 +446,14 @@ export function PageOverlay({ session, page, geometry }: Props) {
         )}
       </svg>
       {active && caret && (
+        <span id={`edit-where-${page}`} className="visually-hidden">{where(page, selection, line, collapsed, session)}</span>
+      )}
+      {active && caret && (
         <textarea
           ref={input}
           className={composing ? "edit-input composing" : "edit-input"}
           aria-label="選んだ段落の文字を編集"
+          aria-describedby={`edit-where-${page}`}
           autoCapitalize="off"
           autoCorrect="off"
           autoComplete="off"
@@ -499,4 +503,23 @@ export function PageOverlay({ session, page, geometry }: Props) {
       )}
     </div>
   );
+}
+
+/** 前後に見せる字の数 */
+const AROUND = 16;
+
+/**
+ * 入力欄の説明（見えない。読み上げとブラウザを操作する AI のため）：どのページの、行のどこにキャレットがあるか（前後の字）、
+ * 何を選んでいるか。入力欄そのものは空のまま（打った字を受けるだけ）なので、ここで今の場所を伝える。字の書き出しを禁じた
+ * 文書では、字を出さない（場所だけ）
+ */
+function where(page: number, selection: Snapshot["selection"], line: EditableLine | null, collapsed: boolean, session: SessionClient): string {
+  const at = `${page + 1}ページ`;
+  if (!selection || !line) return `${at}、字のない所`;
+  if (session.getSnapshot().copyRestricted) return `${at}、${selection.focus.line + 1}行目`;
+  if (!collapsed) return `${at}、選んだ字：「${session.selectedText()}」`;
+  const text = lineString(line);
+  const parts = line.elements.slice(0, selection.focus.index).map((e) => (e.kind === "cell" ? e.text : " "));
+  const i = parts.join("").length;
+  return `${at}、キャレット：「${text.slice(Math.max(0, i - AROUND), i)}｜${text.slice(i, i + AROUND)}」`;
 }
