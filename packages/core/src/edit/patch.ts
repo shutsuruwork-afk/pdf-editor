@@ -77,14 +77,34 @@ export type RunPatches = ReadonlyMap<TextRun, readonly PlacedGlyph[]>;
 
 type Item = Uint8Array | number;
 
-/** 書き換えたコンテンツのストリーム。辞書は元のものから、符号化に関わる項目を除いて Flate にする */
-export function contentStream(dict: PdfDict, data: Uint8Array): PdfStream {
+/**
+ * 書き換えたコンテンツのストリーム。辞書は元のものから、符号化に関わる項目を除いて Flate にする。展開したデータは
+ * 文書に覚えさせる（doc.setDecoded）：書いた直後に、編集器が同じページを読み直す（ページを分けたページでは、原本と
+ * 続きのページの写しを、編集のたびに読む）。圧縮したものを展開し直さない
+ */
+export function contentStream(doc: DecodedMemory, dict: PdfDict, data: Uint8Array): PdfStream {
   const map = new Map(dict.map);
   for (const key of ["Filter", "DecodeParms", "Length", "DL", "F", "FFilter", "FDecodeParms"]) map.delete(key);
   map.set("Filter", new PdfName("FlateDecode"));
   // 速い圧縮：字を打つたびに作り直すので（図形の多いページでは、ふつうの圧縮が編集1回の半分を占めた）
-  return new PdfStream(new PdfDict(map), deflate(data, { fast: true }), 0);
+  const stream = new PdfStream(new PdfDict(map), deflate(data, { fast: true }), 0);
+  doc.setDecoded(stream, data);
+  // 覚えるのは、新しいものから KEEP_DECODED 個だけ（取り消しの履歴に残る古い内容は、読むときに展開し直す）
+  let kept = recentlyMade.get(doc);
+  if (!kept) recentlyMade.set(doc, (kept = []));
+  kept.push(stream);
+  if (kept.length > KEEP_DECODED) doc.forgetDecoded(kept.shift()!);
+  return stream;
 }
+
+/** 展開したデータを覚えさせる文書（PdfDocument） */
+interface DecodedMemory {
+  setDecoded(stream: PdfStream, data: Uint8Array): void;
+  forgetDecoded(stream: PdfStream): void;
+}
+/** 展開したデータを覚えておく、書き換えたコンテンツのストリームの数（文書ごと。1回の編集で、原本と続きのページの写し） */
+const KEEP_DECODED = 16;
+const recentlyMade = new WeakMap<DecodedMemory, PdfStream[]>();
 
 /** 元の字を、そのままの位置に置く */
 export function originalGlyphs(run: TextRun, chars: readonly TextChar[]): PlacedGlyph[] {

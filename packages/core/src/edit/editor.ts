@@ -2729,7 +2729,7 @@ export class PageEditor {
       const content = this.content();
       const patched = patchContent(content, pageProgram(editor.extractor, content), runs, text.chars, patches, { edits });
       if (patched === content) return null;
-      page.map.set("Contents", doc.createObject(contentStream(new PdfDict(), patched)));
+      page.map.set("Contents", doc.createObject(contentStream(doc, new PdfDict(), patched)));
     } else {
       // 字のあるフォームの複製
       let at = text.executions[execution];
@@ -2737,7 +2737,7 @@ export class PageEditor {
       const data = this.decode(at.stream);
       const patched = patchContent(data, parseContent(data), runs, text.chars, patches, { edits });
       if (patched === data) return null;
-      let copy = doc.createObject(contentStream(at.stream.dict, patched));
+      let copy = doc.createObject(contentStream(doc, at.stream.dict, patched));
       // 呼んだ側を、ページまで辿る
       for (let depth = 0; ; depth++) {
         const caller: NonNullable<TextExecution["caller"]> | null = at.caller;
@@ -2747,12 +2747,12 @@ export class PageEditor {
         const linked = relink(doc, content, outer.resources, caller, copy);
         if (!outer.stream) {
           page.map.set("Resources", linked.resources);
-          if (linked.content) page.map.set("Contents", doc.createObject(contentStream(new PdfDict(), linked.content)));
+          if (linked.content) page.map.set("Contents", doc.createObject(contentStream(doc, new PdfDict(), linked.content)));
           break;
         }
         const dict = new PdfDict(new Map(outer.stream.dict.map));
         dict.map.set("Resources", linked.resources);
-        copy = doc.createObject(contentStream(dict, linked.content ?? content));
+        copy = doc.createObject(contentStream(doc, dict, linked.content ?? content));
         at = outer;
       }
     }
