@@ -960,7 +960,7 @@ export class EditSession {
     return list.map((f) => {
       const w = f.widgets.find((x) => x.page !== null && (page === undefined || x.page === page));
       const editor = w ? this.page(w.page!) : null;
-      return { ...f, caption: w && editor ? captionOf(editor.layout.lines, w.rect, rects.get(w.page!)) : null };
+      return { ...f, caption: w && editor ? captionOf(editor.layout.lines, w.rect, rects.get(w.page!), f.kind === "checkbox" || f.kind === "radio") : null };
     });
   }
 
