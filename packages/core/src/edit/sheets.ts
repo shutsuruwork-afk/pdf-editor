@@ -251,9 +251,12 @@ export function deriveSheet(doc: PdfDocument, page: PdfDict, text: PageText, ann
 
 /**
  * 確かめ：写しを読み直すと（sheet）、載せたものが、原本（master）と同じ並び・同じ位置にあり、ほかのものがない。
- * 合っていれば null、合わなければ理由。注釈の外観の中のものは、その注釈が載っていれば載る
+ * 合っていれば null、合わなければ理由。注釈の外観の中のものは、その注釈が載っていれば載る。
+ * 字の位置は、1ビットも違わないこと。tolerance があれば、その割合までの違いは認める：編集した原本の字は、ペンの
+ * 送りを足し合わせた位置にある（100.00000000000001 など）。前の字を消すと、同じ字が、足し合わせずに置かれる（100）。
+ * 編集器は、書き戻しの確かめ（verifyWritten）が変えない字に認めるのと同じ幅を渡す
  */
-export function verifySheet(master: PageText, sheet: PageText, annotations: readonly PlacedAnnotation[], keep: SheetKeep): string | null {
+export function verifySheet(master: PageText, sheet: PageText, annotations: readonly PlacedAnnotation[], keep: SheetKeep, tolerance = 0): string | null {
   const key = (r: PdfRef | null) => (r ? `${r.num} ${r.gen}` : "");
   const annotated = new Map(annotations.map((a, i) => [key(a.ref), i]));
   const ofAnnotation = (s: { readonly annotation: PdfRef | null }) => {
@@ -265,7 +268,7 @@ export function verifySheet(master: PageText, sheet: PageText, annotations: read
   for (let i = 0; i < chars.length; i++) {
     const [a, b] = [chars[i]!, sheet.chars[i]!];
     if (a.glyph.code !== b.glyph.code || a.text !== b.text || a.fontSize !== b.fontSize || a.renderMode !== b.renderMode) return `glyph ${i} of the sheet is not the one kept`;
-    if (!a.matrix.every((v, k) => v === b.matrix[k])) return `glyph ${i} of the sheet is not where it was`;
+    if (!a.matrix.every((v, k) => v === b.matrix[k] || Math.abs(v - b.matrix[k]!) <= tolerance * Math.max(1, Math.abs(v)))) return `glyph ${i} of the sheet is not where it was`;
   }
   const sameBox = (a: readonly number[] | null, b: readonly number[] | null) => (a === null || b === null ? a === b : a.every((v, k) => v === b[k]));
   const shapes = master.shapes.filter((s, i) => (s.fromAnnotation ? ofAnnotation(s) : keep.shape(i)));

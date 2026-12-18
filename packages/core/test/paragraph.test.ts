@@ -2,7 +2,7 @@
 // 編集して、行の切れ目と字の位置を確かめる。行の中だけの編集（折り返さない）は edit.test.ts。
 import { describe, expect, it } from "vitest";
 import { lineText, type DocumentEditor, type EditResult, type PageEditor } from "../src";
-import { contentOf, open, type Objects } from "./helpers/edit";
+import { contentOf, open, saved, type Objects } from "./helpers/edit";
 
 /** 行を、行送り 12 で積む（1つのテキストオブジェクト。行ごとに Td） */
 const stack = (x: number, y: number, lines: readonly string[], font = "F2", size = 10) =>
