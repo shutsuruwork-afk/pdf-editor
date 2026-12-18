@@ -102,7 +102,7 @@ AI（エージェント）にとって使いにくい点を先に直すこと。
 | 41 | B50 | 人向け：書き足しの画面がない（core はある） | AI | 大 | 未着手（人向けは後回し） |
 | 42 | B51 | 人向け：直す画面と作る画面を一つに | AI | 大 | 未着手（人向けは後回し） |
 | 43 | B52 | 承認・確認の済んだ issue が開いたまま（約45件） | — | 小 | 済み（12-18 22:45 JST、33件を閉じた） |
-| 44 | B53 | `docs/product/wishes.md` が main にない（ルートの CLAUDE.md が参照） | 細かな | 小 | 未着手 |
+| 44 | B53 | `docs/product/wishes.md` が main にない（ルートの CLAUDE.md が参照） | 細かな | 小 | 取った（細かな課題のスレッド。claude/b53-wishes） |
 | 45 | B54 | plan.md・packages/core と apps/web の CLAUDE.md が長い（33KB・29KB・26KB） | 細かな | 中 | 未着手 |
 | 46 | B55 | gate が1回約40分・一列で、promote が詰まる | — | ? | 未着手（監査役と相談） |
 | 47 | B56 | 確かめる範囲を広げる：Acrobat・Apple の描画、民間の Office の書類、縦書き | 細かな | 大 | 未着手（後回し） |
@@ -385,6 +385,7 @@ AI（エージェント）にとって使いにくい点を先に直すこと。
 ### B53 wishes.md を main に
 - ルートの CLAUDE.md は、承認されなかった案を `docs/product/wishes.md` に残すとしているが、ファイルは枝 claude/product-wishes
   にだけある（12-13）。入れれば、計画外の案の置き場ができる。
+- 12-19：枝の 3c5f154 の wishes.md をそのまま入れ、ルートの CLAUDE.md の「main 未投入」の但し書きを外した。
 
 ### B54 長い文書を短く
 - plan.md の見直しの項目。詳しいことは docs/ の各ファイルへ移す。
