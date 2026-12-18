@@ -157,14 +157,15 @@ describe("tab bridge", () => {
       // 字の層にも出る
       await expect.poll(() => page.locator('[data-text-layer="1"][data-complete]').getByText("cat", { exact: true }).count()).toBe(1);
 
-      // 見つからない・いくつもある・人の編集と同じく断る（足す行が下の字に重なる）は、止まった所と理由を返す
+      // 見つからない・いくつもある・人の編集と同じく断る（切れ目のない語がページの外にはみ出す）は、止まった所と理由を返す
+      // （空白で切れる長い文は、収まらない分が足したページへ流れる：B34。断る場面は、折り返せない語で）
       expect(await bridge.tool("tab_edit", { edits: [{ page: 1, find: "Hello", replace: "Hi" }, { page: 1, find: "nowhere", replace: "x" }] }))
         .toMatchObject({ applied: 1, refused: { index: 2, code: "missing" } });
       expect(await bridge.tool("tab_undo")).toEqual({ undone: true });
       expect(await bridge.tool("tab_edit", { edits: [{ page: 1, find: "o", replace: "0" }] })).toMatchObject({ applied: 0, refused: { index: 1, code: "ambiguous" } });
-      const long = await bridge.tool("tab_edit", { edits: [{ page: 1, find: "Hello World", replace: "Hello World ".repeat(60) }] });
+      const long = await bridge.tool("tab_edit", { edits: [{ page: 1, find: "Hello World", replace: "HelloWorld".repeat(60) }] });
       expect(long).toMatchObject({ applied: 0, refused: { index: 1, code: "refused" } });
-      expect(long.refused.next).toContain("重なる");
+      expect(long.refused.next).toContain("はみ出す");
       expect((await bridge.tool("tab_read", { page: 1 })).text).toBe("Hello World\nQuick red cat jumps over");
 
       // 人の「元に戻す」1回で、1回の依頼の3か所がまとめて戻る
