@@ -420,6 +420,11 @@ export class SessionClient {
     this.link.send({ type: "similar", value });
   }
 
+  /** IME の変換が始まった：確定する字の書体を、変換の間に先に用意させる（文書は変えない） */
+  composing(): void {
+    this.link.send({ type: "composing" });
+  }
+
   private changed(): void {
     for (const l of this.listeners) l();
   }

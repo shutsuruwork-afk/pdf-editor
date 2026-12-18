@@ -120,6 +120,8 @@ export interface EchoMove {
 
 /** これより多くの行を消すことになったら、映さずに描き直しを待つ（打つたびの手間が、行の数だけ増える） */
 const MAX_COVERS = 256;
+/** IME で入る字の書き方の見本（かな・漢字）：変換が始まったら、この書き方の似た書体を先に読む（readAheadComposing） */
+const COMPOSED = ["あ", "漢"] as const;
 
 export interface Snapshot {
   /** 文書の版（変わるたびに増える） */
@@ -1487,11 +1489,26 @@ export class EditSession {
     const at = `${sel.page} ${sel.focus.line}`;
     if (at === this.aheadAt) return;
     this.aheadAt = at;
-    const { page, focus } = sel;
+    this.readAheadAt(sel.page, sel.focus.line);
+  }
+
+  /**
+   * IME の変換が始まった：キャレットの行の書体に、和文の字（かな・漢字）を補うときの似た書体を先に読み、合わせておく。
+   * 欧文の行に初めて打つ和文の字で、和文の候補を読んで合わせる（400〜550ms）のを、変換の間に済ませる（B57）。
+   * 読み込みは待たずに返る。文書は変えない
+   */
+  readAheadComposing(): void {
+    const sel = this.snapshot.selection;
+    if (!this.similar || !sel) return;
+    for (const ch of COMPOSED) this.readAheadAt(sel.page, sel.focus.line, ch);
+  }
+
+  /** ページ page の行 line の書体に似た書体の候補を、先に読む（ch を渡せば、行の書き方の代わりに ch の書き方で） */
+  private readAheadAt(page: number, line: number, ch?: string): void {
     // 手伝いの流れがあれば、候補を読みながら、届いた候補から手本に合わせておく（書体にない字の1字目で、候補を
     // 合わせるのを待たせない）
-    if (this.fitAhead && this.fitSoon(page, focus.line)) return;
-    const ids = this.editor.similarWantedAt(page, focus.line).filter((id) => !this.loaded.has(id) && !this.readingAhead.has(id));
+    if (this.fitAhead && this.fitSoon(page, line, ch)) return;
+    const ids = this.editor.similarWantedAt(page, line, ch).filter((id) => !this.loaded.has(id) && !this.readingAhead.has(id));
     if (ids.length === 0) return;
     for (const id of ids) this.readingAhead.add(id);
     this.loadSimilar(ids).catch(() => {});
@@ -1500,11 +1517,11 @@ export class EditSession {
   /**
    * ページ page の行 line の書体に似た書体の候補を読み、届いたものから別の流れで手本に合わせ、すべて合わせたら、
    * 最もよく合うもの（core の bestFit。まとめて合わせたのと同じ）を編集器に覚えさせる（DocumentEditor.similarJobAt）。
-   * 合わせる頼みがなければ（もう合わせてある・補えない行）false
+   * ch は readAheadAt と同じ。合わせる頼みがなければ（もう合わせてある・補えない行）false
    */
-  private fitSoon(page: number, line: number): boolean {
+  private fitSoon(page: number, line: number, ch?: string): boolean {
     const fit = this.fitAhead;
-    const job = fit ? this.editor.similarJobAt(page, line) : null;
+    const job = fit ? this.editor.similarJobAt(page, line, ch) : null;
     if (!fit || !job) return false;
     const key = `${job.fontRef.num} ${job.fontRef.gen} ${job.script}\n${job.key}`;
     if (this.fitting.has(key)) return true;

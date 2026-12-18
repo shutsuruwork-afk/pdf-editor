@@ -76,7 +76,8 @@
   `addSimilarPart` で。キャレットを置いたら、その行の書体の候補の土台を先に読み、届いたものから手伝いの worker
   （`src/edit/similar-worker.ts`。開いて少し後に起こす）で手本に合わせておく（`EditSession.readAhead`・`fitSoon`。core の
   `similarJobAt`・`fitSimilar`・`bestFit`・`rememberSimilarFit`。結果は1字目で合わせたときと同じ。文書の worker の流れは
-  止めない）。補ったら小さく知らせる（`Notice.tone = "info"`）：使い始めて初めて補ったときだけ、切り替えの場所を
+  止めない）。IME の変換が始まったら（入力欄の compositionstart → `SessionClient.composing`）、行の書き方の代わりに
+  かな・漢字の書き方で同じことをする（`EditSession.readAheadComposing`。欧文の行に初めて確定する和文の字。B57）。補ったら小さく知らせる（`Notice.tone = "info"`）：使い始めて初めて補ったときだけ、切り替えの場所を
   添えて（`toldSimilar`。知らせたら `Notice.similar` で画面がブラウザに覚え、次に始めるときに渡す。ユーザーの判断、
   pdf-editor#45・`docs/decisions.md` 2026-12-18）。同梱の書体の目録は
   `src/edit/similar-fonts.json`（gate の `similar-fonts` が書体から作ったものと同じか確かめる）。書体は、`vite.config.ts`
