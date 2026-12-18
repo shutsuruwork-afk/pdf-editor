@@ -241,3 +241,34 @@ it("does not prove a row whose start or size has a fraction (the rewritten PDF m
   prepareRow(shifted([0, 1], 10.5), 0, geometry);
   expect(rowInk(shifted([0, 0, 1], 10.5), 0, quad, geometry)).not.toBeNull();
 });
+
+it("moves each glyph by the advances summed as pdf.js does, not by its page position minus a fractional line start", () => {
+  // 字幅 722・488・556（1000 単位）、大きさ 10、行頭 15.166：core は 行頭＋(字幅×0.001×大きさ) の和、pdf.js は 字幅×(大きさ×0.001) の和
+  const widths = [722, 488, 556];
+  const proportional = (count: number) => {
+    const row = view(widths.slice(0, count).map(() => 0));
+    const xs: number[] = [];
+    let pen = 0;
+    for (const w of widths.slice(0, count)) {
+      xs.push(15.166 + pen);
+      pen += w * 0.001 * 10;
+    }
+    const line = { ...row.lines[0]!, elements: widths.slice(0, count).map((w) => ({ kind: "cell", text: "A", advance: w * 0.001 * 10 })) } as unknown as EditableLine;
+    return { ...row, lines: [line], cellChars: (_: number, i: number) => [{ ...row.cellChars(0, i)![0]!, matrix: [10, 0, 0, 10, xs[i]!, 40] as ViewChar["matrix"] }] } as unknown as PageView;
+  };
+  const source = canvas(0xff000000).target;
+  const geometry: PageGeometry = { canvas: () => source, rendered: 1, toView: [1, 0, 0, -1, 0, 80] };
+  const before = proportional(2);
+  prepareRow(before, 0, geometry);
+  const ink = rowInk(proportional(3), 0, lineQuad(before.lines[0]!), geometry)!;
+  expect(ink).not.toBeNull();
+  const { ctx, target } = canvas(0);
+  expect(paintRow(target, ink)).toBe(true);
+  const scale = 10 / 16;
+  expect(ctx.translate.mock.calls).toEqual([[15.166, 40], [0, 0], [722 * (10 * 0.001) / scale, 0], [(722 * (10 * 0.001) + 488 * (10 * 0.001)) / scale, 0]]);
+  // 字間・送りの調整がある（字の位置が送りの和に戻らない）行は、行頭が 0.5 の倍数でなければ使わない
+  const kerned = proportional(2);
+  const shifted = { ...kerned, cellChars: (_: number, i: number) => [{ ...kerned.cellChars(0, i)![0]!, matrix: [10, 0, 0, 10, 15.166 + i * 7.5, 40] as ViewChar["matrix"] }] } as unknown as PageView;
+  prepareRow(shifted, 0, geometry);
+  expect(rowInk(shifted, 0, lineQuad(shifted.lines[0]!), geometry)).toBeNull();
+});

@@ -16,6 +16,8 @@ interface Glyph {
   outline: Outline;
   advance: number;
   matrix: ViewChar["matrix"];
+  /** 行頭（最初の字の原点）から、この字の原点まで。pdf.js が命令の中で足す送りと同じ値 */
+  x: number;
 }
 
 interface Row {
@@ -53,6 +55,8 @@ const BAND_PIXELS = 100_000;
 /** 照合する紙の画の大きさの上限（画素）。大きい紙は、試しに描く面も大きい */
 const MAX_PROOF_PIXELS = 1_200_000;
 const EXTRA_EM = 8;
+/** 帯のまわりに写す、ページの画の幅（画素） */
+const RING = 2;
 const paths = new WeakMap<readonly PathSegment[], Outline>();
 const bases = new WeakMap<HTMLCanvasElement, Basis>();
 const painted = new WeakMap<HTMLCanvasElement, RowInk>();
@@ -116,9 +120,15 @@ function rowOf(editor: PageView, index: number): Row | null {
   let size = 0, color = "";
   // 語の間の隙間（gap）は字を描かない：前の字からの送りの確かめだけを緩める
   let gap = false;
+  // pdf.js（showText）は、命令の始まりから、字幅×(大きさ×0.001) を順に足した送りだけ、行頭から移して字を描く。
+  // 写しの位置（core が 行頭＋送り で求めた値）から行頭を引くと、端数のある行頭では最後の桁が違う
+  // （15.166＋13.768−15.166 ≠ 13.768）。core の送り（字幅×0.001×大きさ）を順に足して、すべての字の位置に戻るとき
+  // （1つの命令の字、隙間・字間なし）だけ、字幅を戻して pdf.js と同じ足し方で送る
+  let exact = true, core = 0, pdf = 0;
   for (const [i, cell] of line.elements.entries()) {
     if (cell.kind === "gap") {
       gap = true;
+      exact = false;
       continue;
     }
     const chars = editor.cellChars(index, i);
@@ -126,21 +136,33 @@ function rowOf(editor: PageView, index: number): Row | null {
     const ch = chars[0]!;
     if (ch.hidden || ch.renderMode !== 0 || ch.fillAlpha !== 1) return null;
     const [a, b, c, d, x, y] = ch.matrix;
-    const prev = glyphs[glyphs.length - 1]?.matrix;
+    const prev = glyphs[glyphs.length - 1];
     // 横書き、正の送り。同じ基準線、同じ大きさ。描く位置には、編集の写しの値をそのまま使う。
-    // 字の大きさは整数、行頭と基準線は 0.5 の倍数：書き直した PDF を pdf.js が描くときの座標の足し方（命令の区切り）は
-    // 編集の前と変わりうる。端数のある値では、同じ位置でも丸めが違い、字の縁が1階調ずれる（issue12120_reduced：
-    // 行頭 15.166 で、前の行の照合は合ったのに、描き直しと 13 画素違った）
-    if (b || c || a !== d || a < 4 || !Number.isInteger(a) || !Number.isFinite(x) || (!prev && !Number.isInteger(x * 2)) || !Number.isInteger(y * 2)) return null;
-    if (prev && (a !== size || y !== prev[5] || x <= prev[4] || (!gap && x - prev[4] > size))) return null;
+    if (b || c || a !== d || a < 4 || !Number.isFinite(x) || !Number.isFinite(y)) return null;
+    if (prev && (a !== size || y !== prev.matrix[5] || x <= prev.matrix[4] || (!gap && x - prev.matrix[4] > size))) return null;
     gap = false;
     const fill = exactColor(ch.fill);
     if (!fill || (prev && color !== fill)) return null;
     const segments = editor.outline(ch);
     if (!segments || (!segments.length && ch.text !== " ")) return null;
+    if (prev) {
+      core += prev.advance;
+      // 予測の写しは、同じ位置を別の足し方で求める（最後の桁だけ違いうる）。字間・語間・送りの調整はこれより遥かに大きい
+      exact &&= Math.abs(glyphs[0]!.matrix[4] + core - x) <= 1e-9 * Math.max(1, Math.abs(x));
+    }
     color = fill;
     size = a;
-    glyphs.push({ outline: outline(segments), advance: cell.advance, matrix: ch.matrix });
+    glyphs.push({ outline: outline(segments), advance: cell.advance, matrix: ch.matrix, x: pdf });
+    const width = Math.round(cell.advance * 1000 / a);
+    if (exact && width * 0.001 * a === cell.advance) pdf += width * (a * 0.001);
+    else exact = false;
+  }
+  if (!glyphs.length) return null;
+  if (!exact) {
+    // 送りを戻せない行は、写しの位置から引く。字の大きさが整数・行頭と基準線が 0.5 の倍数の行だけ（引き算で戻る値）
+    const [, , , , left, baseline] = glyphs[0]!.matrix;
+    if (!Number.isInteger(size) || !Number.isInteger(left * 2) || !Number.isInteger(baseline * 2)) return null;
+    for (const g of glyphs) g.x = g.matrix[4] - left;
   }
   return { glyphs, color, size };
 }
@@ -174,16 +196,17 @@ function paint(canvas: HTMLCanvasElement, basis: Basis, row: Row): CanvasRenderi
   const [, , , , left, baseline] = row.glyphs[0]!.matrix;
   ctx.setTransform(a * r, b * r, c * r, d * r, e * r, f * r);
   ctx.translate(left, baseline);
-  // pdf.js の CanvasGraphics.setFont と同じく、16〜100 の範囲の字に対し、倍率を別に当てる。
-  // 先に積を求めると、特に縮小時、小さい字の縁で差が出る。
+  // pdf.js の CanvasGraphics.setFont と同じく、16〜100 の範囲の字に対し、倍率を別に当てる。字の大きさも同じ式
+  // （大きさ÷倍率）。先に積を求めると、特に縮小時、小さい字の縁で差が出る。
   const size = Math.min(100, Math.max(16, row.size));
   const scale = row.size / size;
   ctx.scale(1, -1);
   if (scale !== 1) ctx.scale(scale, scale);
+  const glyphSize = row.size / scale;
   for (const glyph of row.glyphs) {
     ctx.save();
-    ctx.translate((glyph.matrix[4] - left) / scale, 0);
-    ctx.scale(size, -size);
+    ctx.translate(glyph.x / scale, 0);
+    ctx.scale(glyphSize, -glyphSize);
     ctx.fill(glyph.outline.path);
     ctx.restore();
   }
@@ -324,7 +347,7 @@ export function paintRow(target: HTMLCanvasElement, ink: RowInk): boolean {
     if (previous?.basis === ink.basis && previous.keep === ink.keep && previous.row.glyphs.length === glyphs.length &&
         glyphs.every((g, i) => {
           const old = previous.row.glyphs[i]!;
-          return old.outline === g.outline && old.matrix[4] === g.matrix[4];
+          return old.outline === g.outline && old.matrix[4] === g.matrix[4] && old.x === g.x;
         })) return true;
     painted.delete(target);
     // 大きさが同じなら、面を作り直さない（帯を塗り直す）
@@ -332,8 +355,15 @@ export function paintRow(target: HTMLCanvasElement, ink: RowInk): boolean {
     if (target.height !== ink.source.height) target.height = ink.source.height;
     const ctx = paint(target, ink.basis, ink.row);
     if (!ctx) return false;
-    const { x, y, h } = ink.basis.box;
+    const { x, y, w, h } = ink.basis.box;
     if (ink.keep > x) ctx.drawImage(ink.source, x, y, ink.keep - x, h, x, y, ink.keep - x, h);
+    // 帯のまわりも、ページの画の画素にする。画面の大きさと画素がわずかに違うと、ブラウザは縮めるときに帯の外の
+    // 画素（不透明な面の黒）も混ぜ、帯の縁の1列が灰色になる（issue12120_reduced：行頭の左の 13 画素）
+    const { width: cw, height: ch } = ink.source;
+    const x0 = Math.max(0, x - RING), y0 = Math.max(0, y - RING);
+    const x1 = Math.min(cw, x + w + RING), y1 = Math.min(ch, y + h + RING);
+    const strips: [number, number, number, number][] = [[x0, y0, x1 - x0, y - y0], [x0, y + h, x1 - x0, y1 - y - h], [x0, y, x - x0, h], [x + w, y, x1 - x - w, h]];
+    for (const [sx, sy, sw, sh] of strips) if (sw > 0 && sh > 0) ctx.drawImage(ink.source, sx, sy, sw, sh, sx, sy, sw, sh);
     painted.set(target, ink);
     return true;
   } catch {
