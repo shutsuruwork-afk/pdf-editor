@@ -1,6 +1,8 @@
 // 単純な一行の即時表示。最終の描き直しは常に保存と同じ書き出しを pdf.js で行う。
 // 白紙に字だけで、既にある字を同じ大きさ・色・行で使う場合に限る。変更前の行を同じ画素の
 // 格子に描き、元の紙面と全画素で照合する。画面の側で送りや改行を決めない。
+// 字の後ろに画像・図のある行（surface が behind）は、白紙の代わりに、行の字を除いたページを pdf.js で描いた画
+// （下地。backdrop.ts と PageGeometry.drawAlike）を帯の背景にして、同じく全画素で照合する。
 import { editedAdjustment, type PathSegment, type Vector, type ViewChar } from "@pdf-editor/core";
 import type { PageGeometry } from "../view/PdfView";
 import type { PageView } from "./client";
@@ -34,6 +36,8 @@ interface Row {
 
 interface Basis {
   row: Row;
+  /** 帯の背景：行の字を除いたページの画（ページの画と同じ大きさ）。null なら白 */
+  backdrop: HTMLCanvasElement | null;
   single: boolean;
   line: number;
   quad: readonly Vector[];
@@ -41,6 +45,8 @@ interface Basis {
   view: PageGeometry["toView"];
   ratio: number;
   box: { x: number; y: number; w: number; h: number };
+  /** ページの画の大きさ（画素）。帯がその端まであれば、字のインクが端の外へ出てもよい（どちらの画にも描かれない） */
+  size: { width: number; height: number };
   /** 照合の合わなかった画素の、いちばん右の列（ページの画の画素）。すべて合えば -1 */
   mismatch: number;
 }
@@ -243,8 +249,13 @@ function byRun(glyphs: Glyph[], chars: readonly ViewChar[], size: number): Pick<
   return { origin: [lx, ly], textMatrix: tm };
 }
 
-/** 線分も曲線も制御点が囲む範囲に収まる。消す字・入れる字とも、照合する範囲と縁の余白から出さない。 */
-function fits({ box, view: [a, b, c, d, e, f], ratio }: Basis, row: Row): boolean {
+/**
+ * 線分も曲線も制御点が囲む範囲に収まる。消す字・入れる字とも、照合する範囲と縁の余白から出さない。
+ * 帯がページの画の端まである向きは、その端の外へ出てよい（ページの端で切れた行：描き直しにも映しにも描かれない）
+ */
+function fits({ box, size, view: [a, b, c, d, e, f], ratio }: Basis, row: Row): boolean {
+  const minX = box.x > 0 ? box.x + 2 : -Infinity, maxX = box.x + box.w < size.width ? box.x + box.w - 2 : Infinity;
+  const minY = box.y > 0 ? box.y + 2 : -Infinity, maxY = box.y + box.h < size.height ? box.y + box.h - 2 : Infinity;
   return row.glyphs.every(({ matrix: [, , , , x, y], outline: { bounds: [u, v, w, h] } }) => {
     if (w < u || h < v) return true; // 輪郭のない空白
     // 紙の回転は直角の整数倍。対角の二点を移せば、向きが変わっても左右・上下の端が分かる。
@@ -252,8 +263,7 @@ function fits({ box, view: [a, b, c, d, e, f], ratio }: Basis, row: Row): boolea
     const y0 = y + row.size * v, y1 = y + row.size * h;
     const left = (a * x0 + c * y0 + e) * ratio, right = (a * x1 + c * y1 + e) * ratio;
     const top = (b * x0 + d * y0 + f) * ratio, bottom = (b * x1 + d * y1 + f) * ratio;
-    return Math.min(left, right) >= box.x + 2 && Math.max(left, right) <= box.x + box.w - 2 &&
-      Math.min(top, bottom) >= box.y + 2 && Math.max(top, bottom) <= box.y + box.h - 2;
+    return Math.min(left, right) >= minX && Math.max(left, right) <= maxX && Math.min(top, bottom) >= minY && Math.max(top, bottom) <= maxY;
   });
 }
 
@@ -261,10 +271,17 @@ function paint(canvas: HTMLCanvasElement, basis: Basis, row: Row): CanvasRenderi
   // pdf.js と同じ不透明な面。透明な canvas は、白く埋めてもブラウザが縮めるときの補間が異なる。
   const ctx = canvas.getContext("2d", { alpha: false, willReadFrequently: true });
   if (!ctx) return null;
-  // 見せる・比べるのは帯だけ：帯だけを白くする（打つたびに、ページ全体の大きさの面を塗らない）
+  // 見せる・比べるのは帯だけ：帯だけを白く（下地があれば、下地の画素に）する（打つたびに、ページ全体の大きさの面を塗らない）
   ctx.resetTransform();
-  ctx.fillStyle = "#fff";
-  ctx.fillRect(basis.box.x, basis.box.y, basis.box.w, basis.box.h);
+  const { x, y, w, h } = basis.box;
+  if (basis.backdrop) {
+    ctx.globalCompositeOperation = "copy";
+    ctx.drawImage(basis.backdrop, x, y, w, h, x, y, w, h);
+    ctx.globalCompositeOperation = "source-over";
+  } else {
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(x, y, w, h);
+  }
   ctx.fillStyle = row.color;
   const [a, b, c, d, e, f] = basis.view;
   const r = basis.ratio;
@@ -290,8 +307,12 @@ function paint(canvas: HTMLCanvasElement, basis: Basis, row: Row): CanvasRenderi
   return ctx;
 }
 
-/** 手の空いた所で、一行と次の字の入るところを確かめる。大きい用紙は全体の写しを作らない。 */
-export function prepareRow(editor: PageView, line: number, geometry: PageGeometry): void {
+/**
+ * 手の空いた所で、一行と次の字の入るところを確かめる。大きい用紙は全体の写しを作らない。
+ * backdrop は、行の字を除いたページの画（ページの画と同じ描き方）：字の後ろに画像・図のある行（surface が behind）は、
+ * これがなければ確かめない。確かめられたら true
+ */
+export function prepareRow(editor: PageView, line: number, geometry: PageGeometry, backdrop: HTMLCanvasElement | null = null): boolean {
   const source = geometry.canvas();
   // 前に確かめた行は忘れる（確かめられなければ、どの行も近似の映し）
   if (source) bases.delete(source);
@@ -300,10 +321,11 @@ export function prepareRow(editor: PageView, line: number, geometry: PageGeometr
   const upright = a !== 0 && !b && !c && d === -a;
   const turned = b !== 0 && !a && !d && b === c;
   if (editor.surface === "obstructed" || !source || source.width * source.height > MAX_PROOF_PIXELS || geometry.rendered === null ||
-      (!upright && !turned) || !Number.isInteger(ratio)) return;
+      (!upright && !turned) || !Number.isInteger(ratio)) return false;
+  if (editor.surface === "behind" ? !backdrop || backdrop.width !== source.width || backdrop.height !== source.height : backdrop) return false;
   try {
     const row = rowOf(editor, line);
-    if (!row || (editor.surface !== "single" && row.size * Math.hypot(a, b) * ratio < 4)) return;
+    if (!row || (editor.surface !== "single" && row.size * Math.hypot(a, b) * ratio < 4)) return false;
     const quad = lineQuad(editor.lines[line]!);
     // 照合する帯の、行と直角の向きは、行の枠でなく字形の輪郭の上下まで（字の詰まった紙面では、行の枠の端に隣の行の
     // インクが掛かる）。入れる字は同じ行にある字形に限るので、上下は広がらない（fits が確かめる）
@@ -315,7 +337,7 @@ export function prepareRow(editor: PageView, line: number, geometry: PageGeometr
       low = Math.min(low, baseline + row.size * v);
       high = Math.max(high, baseline + row.size * h);
     }
-    if (!(high >= low)) return;
+    if (!(high >= low)) return false;
     const across = quad.map(([u], i): Vector => [u, i < 2 ? high : low]);
     const xs = across.map(([u, v]) => (u * a + v * c + e) * ratio);
     const ys = across.map(([u, v]) => (u * b + v * d + f) * ratio);
@@ -332,15 +354,15 @@ export function prepareRow(editor: PageView, line: number, geometry: PageGeometr
     const single = editor.surface === "single";
     let box = area(single ? EXTRA_EM : 1);
     if (box.w * box.h > BAND_PIXELS) box = area(1);
-    const basis = { row, single, line, quad, ratio, view: geometry.toView, rendered: geometry.rendered, box, mismatch: -1 };
+    const basis = { row, backdrop, single, line, quad, ratio, view: geometry.toView, rendered: geometry.rendered, box, size: { width: source.width, height: source.height }, mismatch: -1 };
     const { x, y, w, h } = box;
-    if (w <= 0 || h <= 0 || w * h > BAND_PIXELS || !fits(basis, row)) return;
+    if (w <= 0 || h <= 0 || w * h > BAND_PIXELS || !fits(basis, row)) return false;
     const test = document.createElement("canvas");
     test.width = source.width;
     test.height = source.height;
     const ctx = paint(test, basis, row);
     const original = source.getContext("2d");
-    if (!ctx || !original) return;
+    if (!ctx || !original) return false;
     const proposed = new Uint32Array(ctx.getImageData(x, y, w, h).data.buffer);
     const actual = new Uint32Array(original.getImageData(x, y, w, h).data.buffer);
     // 合わない画素は、横書きの紙（右へ進む）でだけ、いちばん右の列を覚えて許す（rowInk が、そこより右だけを描く）
@@ -349,13 +371,15 @@ export function prepareRow(editor: PageView, line: number, geometry: PageGeometr
     let printed = false, mismatch = -1;
     for (let i = 0; i < actual.length; i++) {
       if (actual[i] !== proposed[i]) {
-        if (!plain) return;
+        if (!plain) return false;
         mismatch = Math.max(mismatch, x + (i % w));
       } else if (actual[i] !== 0xffffffff) printed = true;
     }
     if (printed) bases.set(source, { ...basis, mismatch });
+    return printed;
   } catch {
     // 一時的な描画面の確保や画素の読み出しができなくても、入力と本来の描き直しを妨げない。
+    return false;
   }
 }
 

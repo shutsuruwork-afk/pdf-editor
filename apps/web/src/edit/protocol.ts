@@ -25,9 +25,10 @@ export interface DocInfo {
 export interface ViewData extends PageViewData {
   /**
    * 映しの字を確かめて描けるか（text-only.ts の surface）：single は字だけの一行のページ、text は字だけの小さなページで
-   * 行が離れている、obstructed は手前のもの・切り抜きなどが行に掛かる。undefined は、どれとも決めていない
+   * 行が離れている、behind は行の字の後ろにだけ図・画像がある（行の字を除いた画を下地にして確かめる：row-ink.ts）、
+   * obstructed は手前のもの・切り抜きなどが行に掛かる。undefined は、どれとも決めていない
    */
-  readonly surface?: "single" | "text" | "obstructed";
+  readonly surface?: "single" | "text" | "behind" | "obstructed";
 }
 
 export interface SentView extends Omit<ViewData, "lines"> {

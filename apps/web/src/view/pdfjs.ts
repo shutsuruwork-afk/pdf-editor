@@ -75,10 +75,11 @@ export class Reader {
   private readonly retiring = new Set<Promise<void>>();
   private closed = false;
 
-  constructor(private readonly retry: () => void) {
+  /** take が false なら、先に起こしたワーカーを引き取らない（画面に出さない画を描く、別の読み手：次に開く文書の分を取らない） */
+  constructor(private readonly retry: () => void, take = true) {
     // 先に起こしたワーカーがあれば引き取る（壊れていれば使わない）
-    const taken = spare && !spare.worker.destroyed ? spare : null;
-    spare = null;
+    const taken = take && spare && !spare.worker.destroyed ? spare : null;
+    if (take) spare = null;
     this.worker = taken?.worker ?? new PDFWorker();
     for (const d of taken?.drawers ?? []) {
       d.addEventListener("error", this.failed);

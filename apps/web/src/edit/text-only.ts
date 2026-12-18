@@ -69,8 +69,10 @@ function separated(page: PageEditor, independent: boolean): ViewData["surface"] 
 }
 
 /** 字の手前にあるものや切り抜きは、元の行から左右に1字ずつ伸ばした範囲で調べる。
- * before はその図を描く前に描かれた字の数。先の行の後・調べる行の前に描かれた図もある。 */
-function obstructed(page: PageEditor, index: number): boolean {
+ * before はその図を描く前に描かれた字の数。先の行の後・調べる行の前に描かれた図もある。
+ * 行に掛かるものが、どれも行の字より前に描いた図・画像（字の後ろ）で、字は通常の重ね方・不透明なら "behind"：
+ * 画面は、行の字を除いたページの画（row-ink.ts の下地）を背景にして確かめる。手前にあれば true、何もなければ false */
+function obstructed(page: PageEditor, index: number): boolean | "behind" {
   const { text } = page;
   const line = page.lines[index];
   if (!line || !line.line.chars.length || line.direction[0] !== 1 || line.direction[1] !== 0 || line.normal[1] !== -1) return false;
@@ -79,22 +81,44 @@ function obstructed(page: PageEditor, index: number): boolean {
   const top = quad[0]![1], bottom = quad[2]![1];
   const overlaps = ([x, y, u, v]: readonly [number, number, number, number], pad = 0) =>
     x - pad < right && u + pad > left && y - pad < top && v + pad > bottom;
-  let first = Infinity;
+  let first = Infinity, last = -1;
+  let plain = true;
   for (const i of line.line.chars) {
     first = Math.min(first, i);
+    last = Math.max(last, i);
     const r = text.chars[i]?.run;
     if (!r || r.mask || (r.clip && (!r.clipExact || r.clip[0] > left || r.clip[2] < right || r.clip[1] > bottom || r.clip[3] < top))) return true;
+    plain &&= !r.blended && r.fillAlpha === 1 && r.renderMode === 0;
   }
+  if (page.annotations().some((a) => a.visible && (a.drawn || a.subtype !== "Link") && overlaps(a.box))) return true;
   // 前景は白くても字を隠す。背景でも、一色と決めつけて字を消すと下の色が欠ける。
   // ほかに図も画像もない紙の白い下塗りだけは、紙と同じ。字に付いて動く飾りは専用の手順が判断する。
-  if (text.shapes.some((s) => {
-    if (s.hidden || !overlaps(s.box, (s.stroke?.width ?? 0) / 2)) return false;
-    return s.fromAnnotation || s.before > first || text.shapes.length > 1 || !!text.images.length || !!s.stroke ||
-      !s.fill || s.blended || !!s.mask || exactColor(s.fill.color) !== "rgb(255,255,255)";
-  }) ||
-    page.annotations().some((a) => a.visible && (a.drawn || a.subtype !== "Link") && overlaps(a.box))) return true;
-  // 画像が行に掛かれば、前後のどちらにあっても待つ（行を除いた画を、ここでは用意しない）
-  return text.images.some((i) => !i.hidden && (!i.box || overlaps(i.box)));
+  let behind = false;
+  for (const s of text.shapes) {
+    if (s.hidden || !overlaps(s.box, (s.stroke?.width ?? 0) / 2)) continue;
+    if (s.fromAnnotation || s.before > first) return true;
+    if (text.shapes.length > 1 || !!text.images.length || !!s.stroke || !s.fill || s.blended || !!s.mask || exactColor(s.fill.color) !== "rgb(255,255,255)") behind = true;
+  }
+  // 画像も、行の字より前に描いたもの（字の後ろ）だけ
+  for (const i of text.images) {
+    if (i.hidden || (i.box && !overlaps(i.box))) continue;
+    if (i.fromAnnotation || i.before > first) return true;
+    behind = true;
+  }
+  if (!behind) return false;
+  if (!plain) return true;
+  // 後ろの地を使うなら、行の字より後に描いたほかの字が行に掛からないことも（下地には、その字が字の下に入る）。
+  // 字の原点と大きさからの粗い枠で近い字だけを選び、その字形の枠で確かめる（大きなページでも、写しを作るたびに読める軽さ）
+  for (let k = last + 1; k < text.chars.length; k++) {
+    const c = text.chars[k]!;
+    if (c.hidden) continue;
+    const [a, b, cc, d, x, y] = c.matrix;
+    const size = Math.max(Math.hypot(a, b), Math.hypot(cc, d));
+    if (Number.isFinite(size) && !overlaps([x - 2 * size, y - 2 * size, x + 2 * size, y + 2 * size])) continue;
+    const box = ink(c);
+    if (box === undefined || (box && overlaps(box))) return true;
+  }
+  return "behind";
 }
 
 /** 絵や他の字の前後を入れ替えない。飾り・かたまりの移動は、従来の映しの専用の手順で扱う。 */
@@ -125,5 +149,8 @@ function classify(page: PageEditor, showing?: readonly number[]): ViewData["surf
     if (result || plain) return result;
   }
   const watched = showing ?? (single ? [0] : []);
-  if (watched.length >= 1 && watched.length <= SHORT_RUNS && watched.some((index) => obstructed(page, index))) return "obstructed";
+  if (watched.length < 1 || watched.length > SHORT_RUNS) return;
+  const found = watched.map((index) => obstructed(page, index));
+  if (found.includes(true)) return "obstructed";
+  if (found.includes("behind")) return "behind";
 }

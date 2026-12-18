@@ -7,6 +7,7 @@ import type { EditableLine, Position, Vector } from "@pdf-editor/core";
 import type { PageGeometry } from "../view/PdfView";
 import { drawEcho, paintEcho, warmColors } from "./echo";
 import { paintRow, prepareRow } from "./row-ink";
+import { withoutLine } from "./backdrop";
 import { timed } from "../perf";
 import { COPY_RESTRICTED, PageView, type SessionClient } from "./client";
 import { lineString, ordered } from "./lines";
@@ -189,17 +190,52 @@ export function PageOverlay({ session, page, geometry }: Props) {
   // 同じ画にする）。今の版の画が届いていて、予測のないときだけ（確かめるのは、届いた画の行）
   const focusLine = selection && collapsed ? selection.focus.line : -1;
   const proofReady = !!editor && focusLine >= 0 && geometry.rendered === snap.revision && !snap.predicted && !!editor.cellChars(focusLine, 0);
+  // 字の後ろに画像・図のある行（surface が behind）は、行の字を除いたページの画（下地）を背景にして確かめる：下地の
+  // バイト列は手伝いの worker（backdrop.ts）が作り、ページの画と同じ描き方で別の読み手が描く（drawAlike）。どれも手の
+  // 空いたときの仕事で、打鍵が来たら（予測・新しい版で、この effect が外れる）取り下げ、次に手が空いたときにやり直す。
+  // 下地は、その行の字だけが変わった版でも同じ：前に作った下地で確かめられれば、作り直さない
+  const backdrop = useRef<{ key: string; canvas: HTMLCanvasElement } | null>(null);
   useEffect(() => {
     if (!proofReady || !editor || editor.surface === "obstructed") return;
-    const run = () => timed("echo-proof", () => prepareRow(editor, focusLine, geometry));
-    if (typeof requestIdleCallback === "function") {
-      const id = requestIdleCallback(run, { timeout: 500 });
-      return () => cancelIdleCallback(id);
-    }
-    const id = setTimeout(run, 50);
-    return () => clearTimeout(id);
+    let stopped = false;
+    const pending: { cancel: () => void }[] = [];
+    const later = (run: () => void) => {
+      if (typeof requestIdleCallback === "function") {
+        const id = requestIdleCallback(run, { timeout: 500 });
+        pending.push({ cancel: () => cancelIdleCallback(id) });
+      } else {
+        const id = setTimeout(run, 50);
+        pending.push({ cancel: () => clearTimeout(id) });
+      }
+    };
+    later(() => {
+      if (editor.surface !== "behind") return void timed("echo-proof", () => prepareRow(editor, focusLine, geometry));
+      const line = editor.lines[focusLine];
+      const data = geometry.shown?.();
+      if (!line || !data || !geometry.drawAlike) return;
+      const key = `${page} ${focusLine} ${line.baseline} ${a} ${b} ${c} ${d} ${e} ${f} ${window.devicePixelRatio}`;
+      const known = backdrop.current?.key === key ? backdrop.current.canvas : null;
+      if (known && timed("echo-proof", () => prepareRow(editor, focusLine, geometry, known))) return;
+      const bytes = withoutLine(data, page, line);
+      pending.push(bytes);
+      void bytes.promise.then((made) => {
+        if (stopped || !made) return;
+        const drawing = geometry.drawAlike!(made);
+        pending.push(drawing);
+        return drawing.promise.then((canvas) => {
+          if (stopped || !canvas) return;
+          later(() => {
+            if (!stopped && timed("echo-proof", () => prepareRow(editor, focusLine, geometry, canvas))) backdrop.current = { key, canvas };
+          });
+        });
+      });
+    });
+    return () => {
+      stopped = true;
+      for (const p of pending) p.cancel();
+    };
     // geometry は描き直すたびに新しい：中身（a〜f と rendered）で比べる
-  }, [proofReady, editor, focusLine, geometry.rendered, a, b, c, d, e, f]);
+  }, [proofReady, editor, focusLine, page, geometry.rendered, a, b, c, d, e, f]);
   useEffect(() => {
     if (!editor || paragraph < 0 || geometry.rendered === null) return;
     const rows = (editor.paragraphs[paragraph] ?? []).map((i) => editor.lines[i]!).filter(Boolean);

@@ -199,8 +199,59 @@ it("does not lose a foreground letter behind an unrelated drawing or a colored g
   expect(surface(page("1 G BT /F 14 Tf 1 Tr 24 35 Td (C) Tj ET"), [0])).toBe("obstructed");
   expect(surface(page("1 g BT /F 14 Tf 4 Tr 24 35 Td (C) Tj ET"), [0])).toBe("obstructed");
   expect(surface(page(letter, "", "1 g 10 2 10 2 re f 0 g"), [0])).toBe("obstructed");
-  expect(surface(page("", "", "0.6 g 10 39 8 4 re f 0 g"), [0])).toBe("obstructed");
+  // 字の後ろの色の地：行の字を除いた画（下地）がなければ確かめない（behind）。字の後に描いた地は手前
+  expect(surface(page("", "", "0.6 g 10 39 8 4 re f 0 g"), [0])).toBe("behind");
+  expect(surface(page("0.6 g 10 39 8 4 re f 0 g"), [0])).toBe("obstructed");
   expect(surface(page("", "", "0.6 g 10 2 8 4 re f 0 g"), [0])).toBeUndefined();
+});
+
+it("takes a ground behind the line only for opaque letters in the normal blend, with nothing drawn later over the line", () => {
+  const ground = "0.6 g 10 39 8 4 re f 0 g";
+  const gs = (state: string) => `/ExtGState << /G << ${state} >> >>`;
+  const withState = (state: string) => new DocumentEditor(PdfDocument.load(makePdf([
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 80] /Contents 4 0 R /Resources << /Font << /F 5 0 R >> ${gs(state)} >> >>`,
+    { dict: "", stream: `${ground} /G gs BT /F 10 Tf 10 40 Td (AB) Tj ET` },
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+  ]))).page(0);
+  expect(surface(withState("/BM /Normal"), [0])).toBe("behind");
+  expect(surface(withState("/BM /Multiply"), [0])).toBe("obstructed");
+  expect(surface(withState("/ca 0.5"), [0])).toBe("obstructed");
+  // 後から描いた字が行に掛かる（下地では、その字が行の字の下になる）
+  expect(surface(page("BT /F 10 Tf 14 41 Td (C) Tj ET", "", ground), [0])).toBe("obstructed");
+});
+
+it("proves a line with a ground behind it only on its backdrop, and paints the band from the backdrop", () => {
+  const source = canvas(0xff000000).target;
+  const geometry: PageGeometry = { canvas: () => source, rendered: 1, toView: [1, 0, 0, -1, 0, 80] };
+  const behind = (seq: number[]) => ({ ...view(seq), surface: "behind" }) as unknown as PageView;
+  const quad = lineQuad(behind([0, 1]).lines[0]!);
+  expect(prepareRow(behind([0, 1]), 0, geometry)).toBe(false);
+  expect(prepareRow(behind([0, 1]), 0, geometry, canvas(0xff000000).target)).toBe(true);
+  const ink = rowInk(behind([0, 0, 1]), 0, quad, geometry)!;
+  expect(ink).not.toBeNull();
+  const backdrop = ink.basis.backdrop!;
+  const { ctx, target } = canvas(0);
+  expect(paintRow(target, ink)).toBe(true);
+  expect(ctx.fillRect).not.toHaveBeenCalled();
+  const { x, y, w, h } = ink.basis.box;
+  expect(ctx.drawImage).toHaveBeenCalledWith(backdrop, x, y, w, h, x, y, w, h);
+  // 大きさの違う下地・字だけの紙面の下地は使わない
+  expect(prepareRow(behind([0, 1]), 0, geometry, { ...canvas(0xff000000).target, width: 50 } as HTMLCanvasElement)).toBe(false);
+  expect(prepareRow(view([0, 1]), 0, geometry, canvas(0xff000000).target)).toBe(false);
+});
+
+it("lets a line cut by the edge of the page reach past that edge only", () => {
+  // 基準線 75（画の上端から 5 画素）、大きさ 10 の字の上は画の外へ出る
+  const at = (baseline: number) => {
+    const v = view([0, 1]);
+    return { ...v, lines: [{ ...v.lines[0]!, baseline: -baseline }], cellChars: (l: number, i: number) => v.cellChars(l, i)!.map((c) => ({ ...c, matrix: [10, 0, 0, 10, 10 + i * 10, baseline] })) } as unknown as PageView;
+  };
+  const source = canvas(0xff000000).target;
+  const geometry: PageGeometry = { canvas: () => source, rendered: 1, toView: [1, 0, 0, -1, 0, 80] };
+  expect(prepareRow(at(78), 0, geometry)).toBe(true);
+  expect(prepareRow(at(40), 0, geometry)).toBe(true);
 });
 
 it("keeps the page's own pixels left of the change when only they could not be matched, and waits when the change reaches them", () => {
