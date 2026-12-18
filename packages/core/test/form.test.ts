@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DocumentEditor, FillError, PdfDict, PdfDocument, PdfName, PdfStream, TextExtractor, captionOf, readForm } from "../src";
+import { DocumentEditor, FillError, PdfDict, PdfDocument, PdfName, PdfRef, PdfStream, PdfString, TextExtractor, captionOf, readForm } from "../src";
 import { PdfBuilder } from "./helpers/build";
 import { empty, font, simple } from "./helpers/truetype";
 
@@ -147,6 +147,29 @@ describe("form fields", () => {
     const text = pageText(reopened(doc));
     expect(text).toContain("first line");
     expect(text).toContain("12345");
+  });
+
+  it("tells which part of a value the field cannot show: lines below a multi-line field, characters past a fixed-size line", () => {
+    const { doc, editor } = open();
+    // notes：10pt、高さ 60pt（5行）。6行目から下は描かれない（値には入る）
+    const r = editor.fill("notes", "one\ntwo\nthree\nfour\nfive\nsix\nseven");
+    expect(r).toMatchObject({ changed: true, hidden: "six\nseven", field: { value: "one\ntwo\nthree\nfour\nfive\nsix\nseven" } });
+    expect(pageText(reopened(doc))).toContain("five");
+    expect(pageText(reopened(doc))).not.toContain("six");
+    expect(editor.fill("notes", "one\ntwo")).not.toHaveProperty("hidden");
+    // 大きさの決まった1行の欄：入らない値は、そろえに関わらず頭から書き、終わりが切れる
+    const name = doc.getObject(10, 0) as PdfDict;
+    doc.setObject(new PdfRef(10, 0), new PdfDict(new Map([...name.map, ["DA", new PdfString(new TextEncoder().encode("/Helv 14 Tf 0 g"), false)]])));
+    const long = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    expect(editor.fill("name", long).hidden).toBe("UVWXYZ0123456789");
+    const left = doc.getObject(10, 0) as PdfDict;
+    doc.setObject(new PdfRef(10, 0), new PdfDict(new Map([...left.map, ["Q", 0]])));
+    expect(editor.fill("name", long + "!").hidden).toBe("UVWXYZ0123456789!");
+    // 描かない字は外観に書かない（書き出しで紙面にない字を拾えない）。値には全部
+    expect(pageText(reopened(doc))).toContain("ABCDEFGHIJKLMNOPQRST");
+    expect(pageText(reopened(doc))).not.toContain("U");
+    expect(readForm(reopened(doc)).fields.find((f) => f.name === "name")?.value).toBe(long + "!");
+    expect(editor.fill("name", "Hanako")).not.toHaveProperty("hidden");
   });
 
   it("writes in the form's font when the field names a font that no resources hold", () => {

@@ -583,8 +583,11 @@ interface TextLook {
   readonly comb: number | null;
 }
 
-/** 文字の欄・選択の欄の外観（§12.7.4.3）。作れなければ FillError */
-function textAppearance(doc: PdfDocument, t: Terminal, form: PdfDict, widget: PdfDict, look: TextLook, glyphs: FormGlyphs | undefined, used: Map<string, string>): PdfRef {
+/**
+ * 文字の欄・選択の欄の外観（§12.7.4.3）。作れなければ FillError。hide：欄に収まらず描かれない字（下にはみ出た行は改行で
+ * つなぎ、幅からはみ出た字はその順に。一覧の欄は見ない）
+ */
+function textAppearance(doc: PdfDocument, t: Terminal, form: PdfDict, widget: PdfDict, look: TextLook, glyphs: FormGlyphs | undefined, used: Map<string, string>, hide?: (text: string) => void): PdfRef {
   const rect = rectOf(doc, widget);
   const a = appearanceOf(doc, t, form, widget);
   if (!rect || !a) throw new FillError("appearance", "font");
@@ -679,16 +682,36 @@ function textAppearance(doc: PdfDocument, t: Terminal, form: PdfDict, widget: Pd
       const e = encode(line);
       const x = look.selected ? pad : xFor(e.width * size);
       const y = box.height - pad - a.font.ascent * size - i * step - (look.selected ? (step - size) / 2 : 0);
-      if (y + a.font.descent * size < pad - INSET) break;
+      if (y + a.font.descent * size < pad - INSET) {
+        if (!look.selected) hide?.(lines.slice(i).join("\n"));
+        break;
+      }
       ops.push(op("Td", round(x - px), round(y - py)));
       show(e);
       [px, py] = [x, y];
     }
   } else {
-    const e = encode(lines[0] ?? "");
+    const line = lines[0] ?? "";
+    const e = encode(line);
     const y = (box.height - extent * size) / 2 - a.font.descent * size;
-    ops.push(op("Td", round(xFor(e.width * size)), round(y)));
-    show(e);
+    let x = xFor(e.width * size);
+    // 幅に入らない値（大きさの決まった欄に長い値）は、そろえに関わらず頭から書き、入らない終わりの字は書かない：
+    // 切り抜きで隠すと、紙面にない字を書き出しで拾える（docs/decisions.md の「見えなくなる字は入れない」。値 /V には全部入る）
+    let shown = e;
+    if (e.width * size > innerW + INSET + 1e-6) {
+      x = pad;
+      const right = box.width - pad + INSET / 2 + 0.01;
+      const chars = [...line];
+      let at = x, n = 0;
+      for (; n < chars.length; n++) {
+        at += encode(chars[n]!).width * size;
+        if (at > right) break;
+      }
+      hide?.(chars.slice(n).join(""));
+      shown = encode(chars.slice(0, n).join(""));
+    }
+    ops.push(op("Td", round(x), round(y)));
+    show(shown);
   }
   ops.push(op("ET"), op("Q"), op("EMC"));
   const map = new Map<string, PdfObject>([
@@ -735,8 +758,13 @@ function sameValue(a: FormField["value"], b: FormField["value"]): boolean {
  * 欄 name に value を入れる置き換え（まだ文書には当てない。外観のストリームは作る：取り消しは編集の印で消える）。
  * 値が今と同じなら空。入れられなければ FillError（文書の変更の記録は呼ぶ側が印で戻す）
  */
-export function fillChanges(doc: PdfDocument, name: string, value: FieldValue, glyphs?: FormGlyphs): { changes: Change[]; field: FormField; fallback?: FormFallback } {
+export function fillChanges(doc: PdfDocument, name: string, value: FieldValue, glyphs?: FormGlyphs): { changes: Change[]; field: FormField; fallback?: FormFallback; hidden?: string } {
   const used = new Map<string, string>();
+  // 欄に収まらず描かれない字（場所が複数なら、いちばん多く隠れる場所の）
+  let hidden = "";
+  const hide = (text: string) => {
+    if (text.length > hidden.length) hidden = text;
+  };
   const { list, form } = terminals(doc);
   const xfa = xfaOf(doc, form, list.length);
   const t = list.find((x) => x.node.name === name);
@@ -759,7 +787,7 @@ export function fillChanges(doc: PdfDocument, name: string, value: FieldValue, g
       const comb = ff & COMB && !(ff & (MULTILINE | PASSWORD | FILE_SELECT)) && field.maxLength ? field.maxLength : null;
       const shown = ff & PASSWORD ? "*".repeat([...text].length) : text;
       for (const w of t.widgets) {
-        const ap = textAppearance(doc, t, form, w.dict, { lines: shown.split("\n"), multiline: !!field.multiline, comb }, glyphs, used);
+        const ap = textAppearance(doc, t, form, w.dict, { lines: shown.split("\n"), multiline: !!field.multiline, comb }, glyphs, used, hide);
         edits.of(w.ref, w.dict).set("AP", new PdfDict(new Map([["N", ap]])));
       }
       fieldMap().set("V", textStringOf(text));
@@ -780,7 +808,7 @@ export function fillChanges(doc: PdfDocument, name: string, value: FieldValue, g
         const look: TextLook = combo
           ? { lines: [picked[0]?.label ?? exports[0] ?? ""], multiline: false, comb: null }
           : { lines: options.map((o) => o.label), selected: new Set(picked.map((p) => (p ? options.indexOf(p) : -1))), multiline: true, comb: null };
-        const ap = textAppearance(doc, t, form, w.dict, look, glyphs, used);
+        const ap = textAppearance(doc, t, form, w.dict, look, glyphs, used, hide);
         edits.of(w.ref, w.dict).set("AP", new PdfDict(new Map([["N", ap]])));
       }
       const map = fieldMap();
@@ -826,7 +854,7 @@ export function fillChanges(doc: PdfDocument, name: string, value: FieldValue, g
     if (raw instanceof PdfRef) edits.of(raw, form).delete("XFA");
     else throw new FillError("xfa");
   }
-  return { changes: edits.changes(), field: { ...field, value: next }, ...(used.size > 0 && { fallback: used }) };
+  return { changes: edits.changes(), field: { ...field, value: next }, ...(used.size > 0 && { fallback: used }), ...(hidden && { hidden }) };
 }
 
 // ---- 欄の見出し ---------------------------------------------------------------

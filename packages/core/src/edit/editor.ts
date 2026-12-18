@@ -717,8 +717,8 @@ export class DocumentEditor {
    * changed は false。入れられなければ FillError（文書は変えない。作りかけた外観も消す）。proceed：入れられると
    * 分かってから、文書を変える直前に呼ぶ。false なら変えない（確かめるだけ。changed は false）
    */
-  fill(name: string, value: FieldValue, proceed?: () => boolean, fallback: readonly string[] = []): { readonly changed: boolean; readonly field: FormField; readonly fallback?: FormFallback } {
-    let made: { changes: Change[]; field: FormField; fallback?: FormFallback };
+  fill(name: string, value: FieldValue, proceed?: () => boolean, fallback: readonly string[] = []): { readonly changed: boolean; readonly field: FormField; readonly fallback?: FormFallback; readonly hidden?: string } {
+    let made: { changes: Change[]; field: FormField; fallback?: FormFallback; hidden?: string };
     const count = this.doc.changeCount;
     // 作りかけた外観を消す（何も作っていなければ、記録に触らない：記録が印のときのままか、を変えない）
     const undoMade = () => {
@@ -739,7 +739,7 @@ export class DocumentEditor {
     this.pageCodes.clear();
     this.apply(made.changes);
     this.commit(made.changes);
-    return { changed: true, field: made.field, ...(made.fallback && { fallback: made.fallback }) };
+    return { changed: true, field: made.field, ...(made.fallback && { fallback: made.fallback }), ...(made.hidden && { hidden: made.hidden }) };
   }
 
   /** apply した置き換えを戻す（確かめて合わなかったとき） */
