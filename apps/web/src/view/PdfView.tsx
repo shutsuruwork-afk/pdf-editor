@@ -81,6 +81,8 @@ export interface PdfViewProps {
   overlay?: (page: number, geometry: PageGeometry) => React.ReactNode;
   /** 直しているページ（0 から）。新しい版では、このページを先に描く */
   focus?: number | null;
+  /** 記入欄を扱う文書で、字の選択が消えても、今見ている紙面は取り消し用に覚える。描く順序を変えるものではない。 */
+  formPaper?: number | null;
   /** 画面に出している版の文書（ページ一覧の縮小図に使う）。出していないあいだは null */
   onDocument?: (doc: ShownDocument | null) => void;
 }
@@ -119,12 +121,15 @@ class FirstDrawn {
 /** 直しているページを待つ長さの上限（ms）：描けないまま止まっても、ほかのページは描く */
 const FOCUS_WAIT = 1500;
 
-export function PdfView({ data, password, pages, source, revision = 0, content = revision, ahead = null, overlay, focus = null, onDocument }: PdfViewProps) {
+export function PdfView({ data, password, pages, source, revision = 0, content = revision, ahead = null, overlay, focus = null, formPaper = null, onDocument }: PdfViewProps) {
   const [state, setState] = useState<State>({ status: "loading" });
   const first = useRef(new FirstDrawn());
   // 直しているページは、描き方を決めるときに読む（変わっただけでは、描き直さない）
   const focused = useRef(focus);
   focused.current = focus;
+  const historyPage = focus ?? formPaper;
+  const history = useRef(historyPage);
+  history.current = historyPage;
   const box = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
 
@@ -221,7 +226,7 @@ export function PdfView({ data, password, pages, source, revision = 0, content =
     const scale = Math.min(MAX_SCALE, width / widest);
     body = state.slots.map((slot, i) => (
       <PageSlot key={i} pdfjs={state.pdfjs} pdf={state.pdf} data={state.data} openSide={openSide} slot={slot} number={i + 1} scale={scale} revision={state.revision} content={state.content}
-        ahead={focus === i ? ahead : null} pictures={pictures} overlay={overlay} focus={focused} first={first.current} />
+        ahead={historyPage === i ? ahead : null} pictures={pictures} overlay={overlay} focus={focused} history={history} first={first.current} />
     ));
   }
   return (
@@ -311,6 +316,7 @@ interface PageSlotProps {
   overlay: PdfViewProps["overlay"];
   /** 直しているページ（0 から） */
   focus: { readonly current: number | null };
+  history: { readonly current: number | null };
   first: FirstDrawn;
 }
 
@@ -319,7 +325,7 @@ interface PageSlotProps {
  * 200ページの本では、行を押すだけで全ページの枠を作り直していた（監査 #53）。上の層（PageOverlay）は、自分のページに
  * 関わる状態だけを自分で見る
  */
-const PageSlot = memo(function PageSlot({ pdfjs, pdf, data, openSide, slot, number, scale, revision, content, ahead, pictures, overlay, focus, first }: PageSlotProps) {
+const PageSlot = memo(function PageSlot({ pdfjs, pdf, data, openSide, slot, number, scale, revision, content, ahead, pictures, overlay, focus, history, first }: PageSlotProps) {
   const holder = useRef<HTMLDivElement>(null);
   const [near, setNear] = useState(false);
   const [status, setStatus] = useState<"pending" | "rendered" | "error">("pending");
@@ -399,9 +405,9 @@ const PageSlot = memo(function PageSlot({ pdfjs, pdf, data, openSide, slot, numb
         await task.promise;
         if (stopped) return;
         performance.measure("page-render", { start: started, end: performance.now() });
-        // 直しているページの前の画は覚えておく（取り消し・やり直しで、その中身に戻ったら見せる）
+        // 直した（または欄を記入して見ている）ページの前の画は、同じ中身に戻ったときのために覚える。
         const before = drawn.current;
-        if (before && focus.current === number - 1) pictures.keep(number, before.key, before.content, before.canvas);
+        if (before && history.current === number - 1) pictures.keep(number, before.key, before.content, before.canvas);
         el.replaceChildren(canvas);
         cover.current = null;
         drawn.current = { pdf, data, scale, canvas, revision, content, key };
@@ -422,7 +428,7 @@ const PageSlot = memo(function PageSlot({ pdfjs, pdf, data, openSide, slot, numb
       cancel();
     };
     // data は pdf と一緒に替わる
-  }, [near, pdfjs, pdf, index, scale, cssWidth, cssHeight, revision, content, key, pictures, number, focus, first]);
+  }, [near, pdfjs, pdf, index, scale, cssWidth, cssHeight, revision, content, key, pictures, number, focus, history, first]);
 
   // 見えている画と同じ描き方で、別のバイト列のこのページを描く（PageGeometry.drawAlike）
   const drawAlike = useCallback((bytes: Uint8Array) => {

@@ -420,6 +420,10 @@ function Workspace({ worker, info, password, name, source, rerouted, writing, on
     [foreseen, echoing, predicted, snap.revision, snap.content],
   );
 
+  // 記入欄では、見た目だけを先に戻すと、次に押したときに古いチェック状態の逆が送られる。
+  // 欄の値と同じ編集の答えが出てから、この紙面を戻す。字の選択の既存の先読みは変えない。
+  const formAhead = snap.form && snap.selection === null && foreseen !== undefined ? null : ahead;
+
   useEffect(() => {
     // 保存していない変更があるまま閉じようとしたら、確かめる。答えを待つ入力（打った直後・字形の取り寄せ中）も含める：
     // worker の答えや React の描き直しを待たない（DocWorker.unsaved）。何も変えていないページには付けない
@@ -673,8 +677,8 @@ function Workspace({ worker, info, password, name, source, rerouted, writing, on
           {!view ? null : "error" in view ? (
             <p role="alert">この文書は書き出せないため、表示できません：{view.error}</p>
           ) : (
-            <PdfView data={view.data} password={password} pages={pages} source={worker} revision={view.revision} content={view.content} ahead={ahead} overlay={session ? overlay : undefined}
-              focus={snap.selection?.page ?? null} onDocument={setOnScreen} />
+            <PdfView data={view.data} password={password} pages={pages} source={worker} revision={view.revision} content={view.content} ahead={formAhead} overlay={session ? overlay : undefined}
+              focus={snap.selection?.page ?? null} formPaper={snap.form ? page : null} onDocument={setOnScreen} />
           )}
         </main>
         {snap.proposals && (
