@@ -3,7 +3,7 @@
 // では何もしない。つなぐのも切るのも人だけ：AI は、人が「つなぐ」を押すまで何も頼めない。
 import { useState } from "react";
 import type { AiEdit, AiEdited } from "./edit/protocol";
-import type { ProposalState } from "./edit/session";
+import type { EditSession, ProposalState } from "./edit/session";
 import type { SaveHandle } from "./save";
 
 export interface BridgeOffer {
@@ -35,6 +35,8 @@ export interface BridgeDocument {
   readonly ready: boolean;
   /** ページの文（EditSession.pageText） */
   read(page: number): Promise<string | "copy" | "page">;
+  /** 記入欄の一覧（EditSession.fields。page は 0 から） */
+  fields(page?: number): Promise<ReturnType<EditSession["fields"]>>;
   /** 開いたファイルへの上書き保存（別の保存先を選ぶ窓は出さない） */
   save(): Promise<{ status: "saved"; name: string } | { status: "refused"; message: string }>;
   /** AI（by）の直接編集の1回の依頼（EditSession.aiReplace を順に。1回で取り消せる。注意の要る直しから後は提案に回す） */
@@ -124,7 +126,9 @@ type EditMode = "proposal" | "direct" | "off";
 /** tab_status で行方を返す、AI の提案の依頼の数（新しいものから） */
 const REQUESTS = 10;
 
-type Request = { id: number; op: "status" | "open" | "read" | "save" | "edit" | "undo"; file?: string; name?: string; page?: number; offset?: number; limit?: number; edits?: AiEdit[] };
+/** tab_fill の1か所：value（文字の欄・一つ選ぶ選択・ラジオ）、checked（チェック）、values（複数選べる選択）のどれか1つ */
+type Fill = { name: string; value?: string; checked?: boolean; values?: string[] };
+type Request = { id: number; op: "status" | "open" | "read" | "save" | "edit" | "undo" | "fields" | "fill"; file?: string; name?: string; page?: number; offset?: number; limit?: number; edits?: (AiEdit & { page: number })[]; fills?: Fill[] };
 
 /** AI の直しが止まった理由を、AI が次の手を決められる言葉に */
 const EDIT_ISSUES: Record<string, string> = {
@@ -137,6 +141,43 @@ const EDIT_ISSUES: Record<string, string> = {
   signature: "この文書には署名があります。人が画面で署名の確認をしてから直せます。",
   copy: "この文書は字の書き出しが禁じられているため、字を探して直せません。",
 };
+
+/** 記入欄に入れられない理由を、AI が次の手を決められる言葉に（core の FillRefusal） */
+const FILL_ISSUES: Record<string, string> = {
+  missing: "その名前の欄はありません。tab_fields の name をそのまま使ってください。",
+  readonly: "その欄は読み取り専用です。",
+  "signature-field": "署名欄には入れられません（署名は記入とは別の操作です）。",
+  button: "押しボタンには値がありません。",
+  permission: "この文書の権限では、欄への記入が許されていません。",
+  xfa: "この書式は動的な XFA フォームで、欄に入れても表示が変わりません。人に伝えてください。",
+  value: "値の形が欄に合いません：文字の欄・一つ選ぶ選択・ラジオは value、チェックは checked、複数選べる選択は values を1つだけ渡してください。",
+  option: "選べる値にありません。tab_fields の options から選んでください。",
+  length: "欄の字数の上限（maxLength）を超えています。",
+  lines: "1行の欄に改行は入れられません。",
+  font: "欄の書体で書けない字があります（reason の字）。書ける字にするか、人に伝えてください。",
+  appearance: "この欄の見た目を作れませんでした。人に伝えてください。",
+  recovery: "前の復旧用コピーを消せなかったため、入れていません。",
+  restricted: "この文書は変更が禁じられています。",
+  signature: "この文書には署名があります。人が画面で署名の確認をしてから入れられます。",
+  copy: "この文書は字の書き出しが禁じられているため、欄を読めません。",
+};
+
+/** 欄を AI に見せる形（false の印・空の値は省く。選択肢は、書き出し値と表示名が同じなら文字列だけ） */
+function fieldForAi(f: Exclude<Awaited<ReturnType<BridgeDocument["fields"]>>, "copy">[number]) {
+  const page = f.widgets.find((w) => w.page !== null)?.page;
+  return {
+    name: f.name, kind: f.kind,
+    ...(f.label && { label: f.label }), ...(f.caption && { caption: f.caption }),
+    value: f.value,
+    ...(f.options && { options: f.options.map((o) => (o.label === o.value ? o.value : o)) }),
+    ...(page !== undefined && page !== null && { page: page + 1 }),
+    ...(f.required && { required: true }), ...(f.multiline && { multiline: true }),
+    ...(f.maxLength !== undefined && { maxLength: f.maxLength }),
+    ...(f.multiple && { multiple: true }), ...(f.editable && { editable: true }),
+    ...(f.scripted && { scripted: true }),
+    ...(f.refusal && { fillable: false, why: FILL_ISSUES[f.refusal] ?? f.refusal }),
+  };
+}
 
 /** つないでいるあいだ：橋渡しからの頼みを受け、答える */
 class Link {
@@ -220,23 +261,46 @@ class Link {
         const offset = m.offset ?? 0, end = Math.min(text.length, offset + (m.limit ?? 8000));
         return { page: m.page, pages: doc.pages, text: text.slice(offset, end), offset, total: text.length, ...(end < text.length && { next: end }) };
       }
+      case "fields": {
+        const doc = await until(() => { const d = host.document(); return d?.ready ? d : null; }, 30_000);
+        if (!doc) throw refuse("document", "タブで文書を開いていないか、編集の準備ができていません。tab_open で開いてください。");
+        if (m.page !== undefined && m.page > doc.pages) throw refuse("page", `ページは 1〜${doc.pages} です。`);
+        const list = await doc.fields(m.page !== undefined ? m.page - 1 : undefined);
+        if (list === "copy") throw refuse("copy", FILL_ISSUES.copy!);
+        const offset = m.offset ?? 0, end = Math.min(list.length, offset + (m.limit ?? 50));
+        return {
+          fields: list.slice(offset, end).map(fieldForAi), offset, total: list.length, ...(end < list.length && { next: end }),
+          ...(list.length > 0 && { note: "tab_fill の name には name をそのまま。label は文書の付けた欄の名前、caption は欄の左か上に印刷された字（推定）。" }),
+        };
+      }
+      case "fill":
       case "edit": {
         if (this.mode === "off") throw refuse("direct", "人が直しを任せていません。直してほしい所は人に伝えてください。");
         const doc = host.document();
         if (!doc?.ready) throw refuse("document", "タブで文書を開いていないか、編集の準備ができていません。");
-        const edits = m.edits!.map((e) => ({ ...e, page: e.page - 1 }));
-        const bad = edits.findIndex((e) => e.page >= doc.pages);
-        if (bad >= 0) throw refuse("page", `${bad + 1} 番目の直し：ページは 1〜${doc.pages} です。`);
+        const filling = m.op === "fill";
+        const ISSUES = filling ? FILL_ISSUES : EDIT_ISSUES;
+        const noun = filling ? "記入" : "直し";
+        let edits: AiEdit[];
+        if (filling) {
+          edits = m.fills!.map((f) => ({ field: f.name, value: (f.checked ?? f.values ?? f.value)! }));
+          const bad = m.fills!.findIndex((f) => [f.value, f.checked, f.values].filter((v) => v !== undefined).length !== 1);
+          if (bad >= 0) throw refuse("value", `${bad + 1} 番目：${FILL_ISSUES.value}`);
+        } else {
+          edits = m.edits!.map((e) => ({ ...e, page: e.page - 1 }));
+          const bad = m.edits!.findIndex((e) => e.page > doc.pages);
+          if (bad >= 0) throw refuse("page", `${bad + 1} 番目の直し：ページは 1〜${doc.pages} です。`);
+        }
         if (this.mode === "proposal") {
           // 提案：帳面に載せるだけ。反映するのは人
           const put = await doc.propose(this.offer.client, edits);
           if ("refused" in put) {
             const r = put.refused;
-            return { proposed: 0, refused: { index: r.index + 1, code: r.code, next: EDIT_ISSUES[r.code] ?? "提案できませんでした。", ...(r.count !== undefined && { count: r.count }) } };
+            return { proposed: 0, refused: { index: r.index + 1, code: r.code, next: ISSUES[r.code] ?? "提案できませんでした。", ...(r.count !== undefined && { count: r.count }) } };
           }
           this.last = { kind: "proposal", request: put.request };
           this.requests = [{ opened: doc.opened, ids: put.ids }, ...this.requests].slice(0, REQUESTS);
-          doc.notify(`「${this.offer.client}」から ${put.ids.length} か所の直しの提案があります。右の一覧で反映するか捨ててください。`);
+          doc.notify(`「${this.offer.client}」から ${put.ids.length} か所の${noun}の提案があります。右の一覧で反映するか捨ててください。`);
           return { proposed: put.ids.length, note: "人が反映するまで文書は変わりません。tab_status の document.requests[0].edits が、この依頼の直しごとの行方（pending・applied・dropped・withdrawn）です。tab_undo で、残っている提案を取り下げられます。" };
         }
         const done = await doc.edit(edits, this.offer.client);
@@ -248,12 +312,12 @@ class Link {
           if (done.applied === 0) this.last = { kind: "proposal", request: turned.request };
           doc.notify(`「${this.offer.client}」の直し${done.applied > 0 ? `（${done.applied} か所は直しました）` : ""}のうち、注意の要る ${turned.ids.length} か所を提案に回しました。右の一覧で確かめてください。`);
         } else if (done.applied > 0) {
-          doc.notify(`「${this.offer.client}」が ${done.applied} か所を直しました。「元に戻す」1回で取り消せます。`);
+          doc.notify(`「${this.offer.client}」が ${done.applied} か所を${filling ? "記入" : "直"}しました。「元に戻す」1回で取り消せます。`);
         }
         const r = done.refused;
         // 断った知らせは人の操作と同じ文言なので、AI の直しだったと添えて出し直す
-        if (r?.reason) doc.notify(`「${this.offer.client}」の直しは入れませんでした：${r.reason}`);
-        const refused = r && { index: r.index + 1, code: r.code, next: r.reason ?? EDIT_ISSUES[r.code] ?? "直せませんでした。", ...(r.count !== undefined && { count: r.count }) };
+        if (r?.reason && !filling) doc.notify(`「${this.offer.client}」の直しは入れませんでした：${r.reason}`);
+        const refused = r && { index: r.index + 1, code: r.code, next: (filling ? ISSUES[r.code] : r.reason ?? ISSUES[r.code]) ?? "直せませんでした。", ...(filling && r.reason && { reason: r.reason }), ...(r.count !== undefined && { count: r.count }) };
         return {
           applied: done.applied, ...(refused && { refused }),
           // 組み直しが何をしたか（行を足した・後ろを送った・似た書体で補った…）。字を入れ替えただけの直しは載せない
@@ -348,8 +412,25 @@ export function TabBridge({ offer, host }: { offer: BridgeOffer; host: () => Bri
   );
 }
 
-/** 提案の一覧の1か所（EditSession の Proposal から、一覧に要るものだけ） */
-export interface LedgerEntry {
+/** 提案の一覧の1か所（EditSession の Proposal から、一覧に要るものだけ）：字の直しか、記入欄に入れること */
+export type LedgerEntry = TextEntry | FieldEntry;
+
+/** 記入欄に入れる提案：欄の名前（人に見せる名前があればそれ）、今の値（was）と入れる値（shown） */
+export interface FieldEntry {
+  readonly kind: "field";
+  readonly id: number;
+  readonly request: number;
+  readonly by: string;
+  /** 欄の最初の場所のページ（0 から）。欄がない・入れられなくなったなら null */
+  readonly page: number | null;
+  readonly name: string;
+  readonly shown: string;
+  readonly was: string;
+  readonly found: boolean;
+}
+
+export interface TextEntry {
+  readonly kind: "text";
   readonly id: number;
   readonly request: number;
   readonly by: string;
@@ -410,6 +491,16 @@ export function ProposalLedger({ entries, accept, drop, go }: {
           <ol>
             {list.map((e) => (
               <li key={e.id} data-proposal-entry={e.id} className={e.found ? undefined : "unplaced"}>
+                {e.kind === "field" ? (
+                  <button type="button" className="proposal-where" onClick={() => e.page !== null && go(e.page)} title={e.page !== null ? `${e.page + 1}ページを見る` : undefined}>
+                    {e.page !== null && <span className="page">{e.page + 1}ページ</span>}
+                    <span className="field">欄「{e.name}」</span>
+                    {e.was && <del>{e.was}</del>}
+                    {e.was && e.shown && <span className="arrow" aria-hidden="true">→</span>}
+                    {e.shown ? <ins>{e.shown}</ins> : <span className="note">空にする</span>}
+                    {!e.found && <span className="note">この欄には今は入れられません（欄がないか、入れられない値です）</span>}
+                  </button>
+                ) : (
                 <button type="button" className="proposal-where" onClick={() => go(e.page)} title={`${e.page + 1}ページを見る`}>
                   <span className="page">{e.page + 1}ページ</span>
                   <span className="context">{e.find.slice(0, e.head)}</span>
@@ -419,6 +510,7 @@ export function ProposalLedger({ entries, accept, drop, go }: {
                   <span className="context">{e.find.slice(e.find.length - e.tail)}</span>
                   {!e.found && <span className="note">今の字には当たりません（同じ依頼の前の直しの後に当たるか、字が変わりました）</span>}
                 </button>
+                )}
                 <span className="proposal-actions">
                   <button type="button" disabled={busy || !e.found} onClick={() => apply([e.id])}>反映</button>
                   <button type="button" className="quiet" disabled={busy} onClick={() => run(() => drop([e.id]))}>捨てる</button>

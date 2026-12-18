@@ -58,7 +58,7 @@ function pageSnapshot(session: SessionClient, page: number, visible: boolean, be
   const ghost = s.ghost?.page === page ? s.ghost : null;
   const echo = s.echo?.page === page ? s.echo : null;
   const mine = !!(selection || ghost || echo);
-  const proposals = s.proposals?.some((p) => p.page === page && p.at) ? s.proposals : undefined;
+  const proposals = s.proposals?.some((p) => (p.kind === "field" ? p.at?.page === page : p.page === page && p.at)) ? s.proposals : undefined;
   const next: PageSnapshot = { revision: visible || mine ? s.revision : -1, selection, ghost, echo, predicted: mine ? s.predicted : undefined, view: session.known(page), proposals };
   if (before && (Object.keys(next) as (keyof PageSnapshot)[]).every((k) => before[k] === next[k])) return before;
   return next;
@@ -193,7 +193,7 @@ export function PageOverlay({ session, page, geometry }: Props) {
    * 描く（紙面の字は動かさない。組み直した形は反映してから）
    */
   const proposed = (snap.proposals ?? []).flatMap((p) => {
-    if (p.page !== page || !p.at || !editor) return [];
+    if (p.kind !== "text" || p.page !== page || !p.at || !editor) return [];
     const parts = spans(p.at.from, p.at.to);
     // 字を足すだけの直し：足す所に細い印（消す字はないので、取り消し線は引かない）
     const l = editor.lines[p.at.from.line];
@@ -201,6 +201,15 @@ export function PageOverlay({ session, page, geometry }: Props) {
     if (insert && l) parts.push({ line: l, from: l.stops[p.at.from.index] ?? 0, to: (l.stops[p.at.from.index] ?? 0) + 0.08 * l.line.size, key: p.at.from.line });
     const replace = p.replace.slice(p.head, p.replace.length - p.tail);
     return parts.length ? [{ id: p.id, parts, replace, insert }] : [];
+  });
+
+  /** 記入欄への提案：欄を黄色で囲み、入れる値を欄の中に（欄の高さに合わせた大きさで）描く */
+  const proposedFields = (snap.proposals ?? []).flatMap((p) => {
+    if (p.kind !== "field" || p.at?.page !== page) return [];
+    const [x0, y0, x1, y1] = p.at.rect;
+    const corners = [toView([x0, y0]), toView([x1, y0]), toView([x1, y1]), toView([x0, y1])];
+    const size = Math.max(4, Math.min(12, (y1 - y0) * 0.7));
+    return [{ id: p.id, points: corners.map((c) => `${c[0].toFixed(2)},${c[1].toFixed(2)}`).join(" "), at: toView([x0 + 2, y0 + (y1 - y0 - size * 0.7) / 2]), size: size * unit, shown: p.shown }];
   });
 
   // キャレット（上端・下端。表示の座標）
@@ -549,6 +558,16 @@ export function PageOverlay({ session, page, geometry }: Props) {
                 </text>
               );
             })()}
+          </g>
+        ))}
+        {proposedFields.map((p) => (
+          <g key={p.id} data-proposal={p.id} data-proposal-field="">
+            <polygon className="proposal-mark" points={p.points} />
+            {p.shown && (
+              <text className="proposal-text" data-proposal-text="" x={p.at[0]} y={p.at[1]} fontSize={p.size}>
+                {p.shown.replace(/\n/g, " ⏎ ")}
+              </text>
+            )}
           </g>
         ))}
         {selected.map((s) => (

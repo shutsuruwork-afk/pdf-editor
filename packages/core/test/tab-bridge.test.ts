@@ -209,3 +209,25 @@ it("passes direct edits to the tab only when the human allowed them, and checks 
   await tab.answer({ id: m.id, value: { applied: 1 } });
   expect(await editing).toEqual({ applied: 1 });
 });
+
+it("lists form fields for anyone connected, and passes fills only when the human allowed edits", async () => {
+  let tab = await connect();
+  const listing = bridge.call("tab_fields", { page: 2 });
+  const asked = await tab.next();
+  expect(asked).toMatchObject({ op: "fields", page: 2, offset: 0, limit: 50 });
+  await tab.answer({ id: asked.id, value: { fields: [], total: 0 } });
+  expect(await listing).toEqual({ fields: [], total: 0 });
+  const fills = [{ name: "topmostSubform[0].Page1[0].TaxpayerName[0]", value: "Hanako" }, { name: "agree", checked: true }, { name: "langs", values: ["en"] }];
+  await expect(bridge.call("tab_fill", { fills })).rejects.toMatchObject({ info: { code: "direct" } });
+  for (const bad of [[], [{ value: "x" }], [{ name: "", value: "x" }], [{ name: "a", checked: "yes" }], [{ name: "a", value: "x", path: "/x" }]]) {
+    await expect(bridge.call("tab_fill", { fills: bad }), JSON.stringify(bad)).rejects.toMatchObject({ info: { code: "input" } });
+  }
+  tab.r.res.destroy();
+  await new Promise((w) => setTimeout(w, 50));
+  tab = await connectWith("&edit=1");
+  const filling = bridge.call("tab_fill", { fills });
+  const m = await tab.next();
+  expect(m).toMatchObject({ op: "fill", fills });
+  await tab.answer({ id: m.id, value: { applied: 3 } });
+  expect(await filling).toEqual({ applied: 3 });
+});

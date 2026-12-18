@@ -6,6 +6,7 @@
 // - AI の直しは、既定では提案（右の一覧と、紙面の黄色い印・取り消し線・直した後の字。人が反映するまで文書は変わらない。反映は「元に戻す」1回で戻る）。
 //   人が「直接直す」を選んだときだけ、直接直す。1回の依頼は「元に戻す」1回で戻り、断る判定は人と同じ。注意の要る直しから
 //   後は、直接でも提案に回す。「直させない」もある
+// - 記入欄：AI は欄の一覧（名前・見出し・値）を読み、値の記入を直しと同じく提案に出す。断る判定は人の記入と同じ
 // - 人が「切る」を押せば、もう頼めない。橋渡しの配ったページでなければ、窓は出ない
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -304,6 +305,59 @@ describe("tab bridge", () => {
       expect((await bridge.tool("tab_status")).document.requests[0]).toEqual({ edits: ["withdrawn"] });
       expect(await bridge.tool("tab_undo")).toMatchObject({ issue: { code: "changed" } });
       expect(await text(1)).toBe("Hello World\nQuick brown fox leaps over");
+      expect(s.problems.filter((p) => !/^(POST|PUT) http:\/\/127\.0\.0\.1:\d+\/_bridge\/(answer|close|file\/[a-f0-9]{32})$/.test(p))).toEqual([]);
+      await s.context.close();
+    } finally {
+      bridge.close();
+    }
+  });
+
+  it("lists form fields and fills them as proposals the human applies, refused exactly like the human's input", async () => {
+    // 印刷された見出し「Name」の右に文字の欄、その下にチェック（/TU はない）
+    writeFileSync(join(docs, "form.pdf"), makePdf([
+      "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R 7 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> >> >>",
+      "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> /Annots [6 0 R 7 0 R] >>",
+      { dict: "", stream: "BT /F1 10 Tf 20 150 Td (Name) Tj ET" },
+      "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+      "<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /Rect [60 146 200 162] /P 3 0 R >>",
+      "<< /Type /Annot /Subtype /Widget /FT /Btn /T (agree) /V /Off /AS /Off /Rect [60 120 72 132] /P 3 0 R /AP << /N << /Yes 8 0 R /Off 9 0 R >> >> >>",
+      { dict: "/Type /XObject /Subtype /Form /BBox [0 0 12 12]", stream: "0 0 12 12 re f" },
+      { dict: "/Type /XObject /Subtype /Form /BBox [0 0 12 12]", stream: "" },
+    ]));
+    const bridge = await startBridge();
+    try {
+      const { url } = await bridge.tool("tab_status");
+      const s = await openApp({ ...app, url }, { width: 900, height: 600 });
+      const { page } = s;
+      await page.getByRole("dialog", { name: "AI をこのタブにつなぐ" }).getByRole("button", { name: "つなぐ" }).click();
+      await expect.poll(async () => (await bridge.tool("tab_status")).edit).toBe("proposal");
+      await bridge.tool("tab_open", { name: "form.pdf" });
+      await waitRendered(page, 1);
+      const ledger = page.getByRole("complementary", { name: "AI の提案" });
+
+      // 欄の一覧：名前・種類・見出し（左に印刷された字）・今の値・選べる値
+      const listed = await bridge.tool("tab_fields");
+      expect(listed).toMatchObject({ total: 2, fields: [{ name: "name", kind: "text", caption: "Name", value: "", page: 1 }, { name: "agree", kind: "checkbox", value: false, options: ["Yes"] }] });
+
+      // 欄の書体で書けない字・選べない値は、人の記入と同じく断る（どれも載せない）
+      expect(await bridge.tool("tab_fill", { fills: [{ name: "name", value: "山田" }] })).toMatchObject({ proposed: 0, refused: { index: 1, code: "font" } });
+      expect(await bridge.tool("tab_fill", { fills: [{ name: "name", value: "Kim", checked: true }] })).toMatchObject({ issue: { code: "value" } });
+
+      // 提案：一覧と紙面の欄の黄色い印に入れる値。文書は変えない
+      expect(await bridge.tool("tab_fill", { fills: [{ name: "name", value: "Hanako" }, { name: "agree", checked: true }] })).toMatchObject({ proposed: 2 });
+      await expect.poll(() => ledger.locator("[data-proposal-entry]").count()).toBe(2);
+      await expect.poll(() => page.locator("[data-proposal-field] [data-proposal-text]").first().textContent()).toBe("Hanako");
+      expect((await bridge.tool("tab_fields")).fields[0].value).toBe("");
+
+      // 人が「すべて反映」：「元に戻す」1回でまとめて戻る
+      await ledger.getByRole("button", { name: "すべて反映" }).click();
+      await expect.poll(async () => (await bridge.tool("tab_fields")).fields.map((f: { value: unknown }) => f.value)).toEqual(["Hanako", true]);
+      expect((await bridge.tool("tab_read", { page: 1 })).text).toContain("Hanako");
+      expect((await bridge.tool("tab_status")).document.requests[0]).toEqual({ edits: ["applied", "applied"] });
+      await page.getByRole("button", { name: "元に戻す" }).click();
+      await expect.poll(async () => (await bridge.tool("tab_fields")).fields.map((f: { value: unknown }) => f.value)).toEqual(["", false]);
+      expect(await page.getByRole("button", { name: "元に戻す" }).isDisabled()).toBe(true);
       expect(s.problems.filter((p) => !/^(POST|PUT) http:\/\/127\.0\.0\.1:\d+\/_bridge\/(answer|close|file\/[a-f0-9]{32})$/.test(p))).toEqual([]);
       await s.context.close();
     } finally {

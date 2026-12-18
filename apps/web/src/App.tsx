@@ -567,6 +567,7 @@ function Workspace({ worker, info, password, name, source, rerouted, writing, on
       opened: info, name, pages: pages.length, page, dirty: snap.dirty,
       ready: !!session,
       read: (index) => worker.pageText(index),
+      fields: (index) => worker.fields(index),
       save: () => save(false, true),
       edit: (edits, by) => worker.aiEdit(edits, by),
       undo: (revision) => worker.aiUndo(revision),
@@ -678,7 +679,11 @@ function Workspace({ worker, info, password, name, source, rerouted, writing, on
         </main>
         {snap.proposals && (
           <ProposalLedger
-            entries={snap.proposals.map(({ id, request, by, page, find, replace, head, tail, at }) => ({ id, request, by, page, find, replace, head, tail, found: !!at }))}
+            entries={snap.proposals.map((p) =>
+              p.kind === "field"
+                ? { kind: "field" as const, id: p.id, request: p.request, by: p.by, page: p.at?.page ?? null, name: p.label ?? p.field, shown: p.shown, was: p.was, found: !!p.at }
+                : { kind: "text" as const, id: p.id, request: p.request, by: p.by, page: p.page, find: p.find, replace: p.replace, head: p.head, tail: p.tail, found: !!p.at },
+            )}
             accept={(ids) => worker.acceptProposals(ids)}
             drop={(ids) => worker.dropProposals({ ids })}
             go={go}
