@@ -1881,6 +1881,11 @@ export interface LayoutOptions {
    * 字と同じ層（ページの内容・注釈ごとの外観）の図形だけを使う。記入欄（Widget）の図形は、ページの字にも使う
    */
   readonly shapes?: readonly PageShape[];
+  /**
+   * 推定に使う字（chars の添字）。なければ、すべて。字の添字を変えずに、一部の字だけで推定する（ページを分けてある
+   * ページの、ページごとの推定：edit/pages.ts）
+   */
+  readonly only?: (index: number) => boolean;
 }
 
 // 行・段落の推定には、周りの行・重ね書き・欄外まで影響するので、毎回すべての字を渡す。
@@ -1964,11 +1969,13 @@ function formsOf(chars: readonly TextChar[], owner: object | undefined, reads: R
  * 大きさの分からない字（行列が退化したもの）は、どの行にも入らない。
  */
 export function layoutText(chars: readonly TextChar[], options: LayoutOptions = {}): TextLayout {
-  const owner = measuredBy.get(chars);
+  // 一部の字だけで推定するときは、前回の読みを使い回さない（別の字の組の読み）
+  const owner = options.only ? undefined : measuredBy.get(chars);
   if (owner) measuredBy.delete(chars);
   const last = owner && measured.get(owner)?.reads;
   const reads: Reads | undefined = owner ? new Map() : undefined;
-  const glyphs = formsOf(chars, owner, reads);
+  const only = options.only;
+  const glyphs = only ? formsOf(chars, owner, reads).filter((g) => only(g.index)) : formsOf(chars, owner, reads);
   // 注釈の外観は、ページの内容とも、注釈どうしでも、別の層。図形も同じ：その層の字には、その層の図形だけが罫線
   // （ページの上に重ねた注釈の枠・印は、ページの文を区切らない）。ただし記入欄（Widget）の図形は書式の一部で、
   // ページの字にも罫線になる
