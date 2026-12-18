@@ -286,3 +286,28 @@ it("maps a page into parts for anyone connected", async () => {
   await tab.answer({ id: m.id, value });
   expect(await mapping).toEqual(value);
 });
+
+it("passes edits that name a part with the version they were read in, never mixed with page and find", async () => {
+  const tab = await connectWith("&edit=1");
+  const bad = [
+    { edits: [{ part: "p1.b2", replace: "x" }, { page: 1, find: "a", replace: "b" }], version: 3 },
+    { edits: [{ part: "p1.b2", page: 1, replace: "x" }], version: 3 },
+    { edits: [{ page: 1, replace: "x" }] },
+    { edits: [{ page: 1, find: "a", replace: "b" }], version: 3 },
+    { edits: [{ part: "p0.b1", replace: "x" }], version: 3 },
+    { edits: [{ part: "../p1.b1", replace: "x" }], version: 3 },
+    { edits: [{ part: "p1.b1", replace: "x" }], version: -1 },
+  ];
+  for (const args of bad.slice(1)) await expect(bridge.call("tab_edit", args), JSON.stringify(args)).rejects.toMatchObject({ info: { code: "input" } });
+  // 混ぜた依頼は、形はよいのでタブが断る（どれが名前で指したかはタブが見る）
+  const mixed = expect(bridge.call("tab_edit", bad[0]!)).rejects.toMatchObject({ info: { code: "mixed" } });
+  let m = await tab.next();
+  expect(m).toMatchObject({ op: "edit", ...bad[0] });
+  await tab.answer({ id: m.id, issue: { code: "mixed", next: "別の依頼に" } });
+  await mixed;
+  const named = bridge.call("tab_edit", { edits: [{ part: "p2.b3", find: "Hello", replace: "Hi" }, { part: "p2.b1", replace: "Whole" }], version: 7 });
+  m = await tab.next();
+  expect(m).toMatchObject({ op: "edit", version: 7, edits: [{ part: "p2.b3", find: "Hello", replace: "Hi" }, { part: "p2.b1", replace: "Whole" }] });
+  await tab.answer({ id: m.id, value: { applied: 2, order: [1, 2] } });
+  expect(await named).toEqual({ applied: 2, order: [1, 2] });
+});
