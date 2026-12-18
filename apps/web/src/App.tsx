@@ -7,7 +7,7 @@ import type { StudioInput } from "./studio/protocol";
 import { DocWorker, type SessionClient } from "./edit/client";
 import { PageOverlay } from "./edit/PageOverlay";
 import { paperPress } from "./edit/paper-press";
-import type { DocInfo } from "./edit/protocol";
+import type { DocInfo, DocPage, Rendered } from "./edit/protocol";
 import type { Snapshot } from "./edit/session";
 
 /** 署名のある文書を編集しようとしたときに確かめること（edit/session.ts の signature） */
@@ -312,7 +312,7 @@ const IDLE: Snapshot = { revision: 0, content: 0, undoContent: null, redoContent
 const noSubscription = () => () => {};
 const idle = () => IDLE;
 
-type View = { data: Uint8Array; revision: number; content: number } | { error: string };
+type View = Rendered | { error: string };
 
 /** 画面に描くバイト列：保存と同じ、前の版を残さない書き直し（見えているもの＝保存されるもの）。worker が書き出す */
 async function render(worker: DocWorker): Promise<View> {
@@ -380,7 +380,7 @@ function Workspace({ worker, info, password, name, source, rerouted, writing, on
   }, [worker, readOnly]);
 
   const snap = useSyncExternalStore(session?.subscribe ?? noSubscription, session?.getSnapshot ?? idle);
-  const pages = useMemo(() => info.pages ?? [], [info]);
+
 
   // 描き直しを待ち直すのは、版が変わったとき・映しが出た（消えた）とき・打った字の予測が増えたときだけ。映しの中身が
   // 変わっただけ（キャレットの見本が届いて、予測を当て直した）では待ち直さない：大きなページでは、見本が打鍵の答えの
@@ -422,6 +422,8 @@ function Workspace({ worker, info, password, name, source, rerouted, writing, on
           : { revision: snap.revision, content: snap.content },
     [foreseen, echoing, predicted, snap.revision, snap.content],
   );
+  // ページの並びは、描くバイト列と一緒に届いたもの（編集で、続きのページが増え・減りする）
+  const pages = useMemo(() => (latest && !("error" in latest) ? latest.pages : null) ?? info.pages ?? [], [latest, info]);
 
   useEffect(() => {
     // 保存していない変更があるまま閉じようとしたら、確かめる。答えを待つ入力（打った直後・字形の取り寄せ中）も含める：
@@ -549,8 +551,9 @@ function Workspace({ worker, info, password, name, source, rerouted, writing, on
   const [rerouteSeen, setRerouteSeen] = useState(false);
 
   const { tools, overlay: math } = useMathCopy(worker, session, snap);
-  const overlay = useCallback((page: number, geometry: PageGeometry) => (session ? (
-    <><PageOverlay session={session} page={page} geometry={geometry} />{math?.(page, geometry)}</>
+  // 数式の写しは、元のページの枠だけ（続きのページの枠には、まだ出さない）
+  const overlay = useCallback((page: number, sheet: number, geometry: PageGeometry) => (session ? (
+    <><PageOverlay session={session} page={page} sheet={sheet} geometry={geometry} />{sheet === 0 ? math?.(page, geometry) : null}</>
   ) : null), [session, math]);
   // 道具を押しても、入力のフォーカス（キャレット）を奪わない
   const keepFocus = (e: React.MouseEvent) => e.preventDefault();
@@ -559,9 +562,14 @@ function Workspace({ worker, info, password, name, source, rerouted, writing, on
   const wide = useWide();
   const [onScreen, setOnScreen] = useState<ShownDocument | null>(null);
   // つないだ AI に見せる画像は、今の版を描き終えた画面の文書から（描き終えるのを待つ）
-  const screen = useRef<{ shown: ShownDocument | null; revision: number }>({ shown: null, revision: 0 });
-  screen.current = { shown: onScreen, revision: snap.revision };
-  const page = useCurrentPage(pages.length, onScreen);
+  // AI のページの番号は元のページのもの：画面の枠（続きのページも並ぶ）の番号に直す
+  const screen = useRef<{ shown: ShownDocument | null; revision: number; pages: readonly DocPage[] }>({ shown: null, revision: 0, pages: [] });
+  screen.current = { shown: onScreen, revision: snap.revision, pages };
+  /** 今読んでいる枠（文書のページの並びの番号）と、その元のページ（編集の単位。続きのページは、元のページのもの） */
+  const frame = useCurrentPage(pages.length, onScreen);
+  const page = pages[frame]?.page ?? frame;
+  /** 元のページの数（続きのページを数えない）：つないだ AI が使うページの番号は、元のページのもの */
+  const pageCount = useMemo(() => pages.filter((p) => p.sheet === 0).length, [pages]);
   // 今読んでいるページの字と行は、編集を始めたらすぐ worker に読ませておく（ページの画が描けるのを待たない：開いて
   // すぐに押したとき、読むのを待たせない）。画が描けたページは PageOverlay も頼む（同じ頼みは1度だけ送る）
   useEffect(() => {
@@ -571,7 +579,7 @@ function Workspace({ worker, info, password, name, source, rerouted, writing, on
   useEffect(() => {
     if (!bridge) return;
     bridge.current = {
-      opened: info, name, pages: pages.length, page, dirty: snap.dirty,
+      opened: info, name, pages: pageCount, page, dirty: snap.dirty,
       ready: !!session,
       read: (index) => worker.pageText(index),
       fields: (index) => worker.fields(index),
@@ -585,7 +593,8 @@ function Workspace({ worker, info, password, name, source, rerouted, writing, on
           }, 20_000);
           if (!now) return "page";
           try {
-            return (await pageImage(now, index, region, width)) ?? "page";
+            const frameAt = screen.current.pages.findIndex((p) => p.page === index && p.sheet === 0);
+            return (await pageImage(now, frameAt < 0 ? index : frameAt, region, width)) ?? "page";
           } catch (e) {
             if (tries >= 3 || screen.current.shown === now) throw e;
           }
@@ -600,11 +609,16 @@ function Workspace({ worker, info, password, name, source, rerouted, writing, on
       states: (ids) => worker.proposalStates(ids),
       notify: (text) => session?.notify(text),
     };
-  }, [bridge, info, name, pages.length, page, snap.dirty, snap.proposals, snap.copyRestricted, session, worker, save]);
+  }, [bridge, info, name, pageCount, page, snap.dirty, snap.proposals, snap.copyRestricted, session, worker, save]);
   useEffect(() => () => {
     if (bridge) bridge.current = null;
   }, [bridge]);
+  /** 枠 n（文書のページの並びの番号。ページ一覧の番号）へ */
   const go = useCallback((n: number) => {
+    document.querySelectorAll("main [data-page]")[n]?.scrollIntoView({ block: "start" });
+  }, []);
+  /** 元のページ n（0 から）へ（AI の提案の一覧：番号は元のページのもの） */
+  const goPage = useCallback((n: number) => {
     document.querySelector(`main [data-page="${n + 1}"]`)?.scrollIntoView({ block: "start" });
   }, []);
 
@@ -681,7 +695,7 @@ function Workspace({ worker, info, password, name, source, rerouted, writing, on
         )}
       </header>
       <div className="workspace">
-        {wide && pages.length > 0 && <PageRail doc={onScreen} current={page} onGo={go} />}
+        {wide && pages.length > 0 && <PageRail doc={onScreen} current={frame} onGo={go} />}
         <main
           data-revision={snap.revision}
           onPointerDown={(e) => {
@@ -709,7 +723,7 @@ function Workspace({ worker, info, password, name, source, rerouted, writing, on
             )}
             accept={(ids) => worker.acceptProposals(ids)}
             drop={(ids) => worker.dropProposals({ ids })}
-            go={go}
+            go={goPage}
           />
         )}
       </div>
@@ -717,7 +731,7 @@ function Workspace({ worker, info, password, name, source, rerouted, writing, on
         <span className={snap.dirty ? "state dirty" : "state"}>{state}</span>
         {info.recovered && <span className="note">壊れていた目次を組み立て直して開きました</span>}
         {info.isEncrypted && <span className="note">暗号を解いて開いています</span>}
-        {pages.length > 0 && <span className="page-count">{page + 1} / {pages.length} ページ</span>}
+        {pages.length > 0 && <span className="page-count">{frame + 1} / {pages.length} ページ</span>}
         <label className="option" onMouseDown={keepFocus}>
           <input type="checkbox" checked={similar} onChange={(e) => setSimilar(e.target.checked)} />
           書体にない字を似た書体で補う

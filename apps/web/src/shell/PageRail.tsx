@@ -71,7 +71,8 @@ export function PageRail({ doc, current, onGo }: { doc: ShownDocument | null; cu
         const target = rail.current?.querySelector<HTMLCanvasElement>(`[data-thumb="${n + 1}"] canvas`);
         const info = doc.pages[n];
         if (!target || !info) continue;
-        const slot = document.querySelector<HTMLElement>(`[data-page="${n + 1}"]`);
+        // 紙面の枠は、文書のページの並びの順（続きのページの枠は data-page が「番号.何枚目か」）
+        const slot = document.querySelectorAll<HTMLElement>("main [data-page]")[n];
         const shown = slot?.querySelector<HTMLCanvasElement>("canvas");
         // 紙面に今の版が描いてあれば、それを縮める
         if (slot && shown && slot.dataset.renderedRevision === String(doc.revision)) {
