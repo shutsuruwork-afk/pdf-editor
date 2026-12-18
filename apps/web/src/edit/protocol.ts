@@ -84,6 +84,8 @@ export type ToWorker =
   | { readonly type: "pageText"; readonly id: number; readonly index: number }
   /** 記入欄の一覧（EditSession.fields）。先に送った操作を行ってから読む */
   | { readonly type: "fields"; readonly id: number; readonly page?: number }
+  /** ページの部品（EditSession.pageParts）。先に送った操作を行ってから読む */
+  | { readonly type: "pageParts"; readonly id: number; readonly index: number }
   /** つないだ AI の直接編集の1回の依頼（順に直し、1回で取り消せる。答えは AiEdited） */
   | { readonly type: "aiEdit"; readonly id: number; readonly edits: readonly AiEdit[]; readonly by?: string }
   /** AI の1回の依頼を提案として帳面に載せる（文書は変えない。答えは { request, ids } か { refused }） */

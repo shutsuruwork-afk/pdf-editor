@@ -723,6 +723,38 @@ export class EditSession {
   }
 
   /**
+   * ページの部品（今は段落）：読む順に、段落の文（pageText と同じ読み方）・行を囲む枠（ユーザー空間の [x0, y0, x1, y1]、
+   * 字の上下と少しの余白を含む）・直せない理由（行のどれかが直せなければ、人に出すのと同じ言葉で）。つないだ AI の見取り図（tab_parts）。
+   * 字の書き出しを禁じた文書は "copy"、読めないページは "page"
+   */
+  pageParts(index: number): { text: string; box: [number, number, number, number]; locked?: LineLock; why?: string }[] | "copy" | "page" {
+    if (!this.doc.mayCopy) return "copy";
+    const page = this.page(index);
+    if (!page) return "page";
+    const { text, starts } = page.fullText();
+    return page.paragraphs
+      .map((rows) => [Math.min(...rows), Math.max(...rows)] as const)
+      .sort((a, b) => a[0] - b[0])
+      .map(([first, last]) => {
+        const box: [number, number, number, number] = [Infinity, Infinity, -Infinity, -Infinity];
+        let locked: LineLock | undefined;
+        for (let i = first; i <= last; i++) {
+          const line = page.lines[i]!;
+          locked ??= line.locked ?? undefined;
+          for (const [x, y] of lineQuad(line)) {
+            box[0] = Math.min(box[0], x);
+            box[1] = Math.min(box[1], y);
+            box[2] = Math.max(box[2], x);
+            box[3] = Math.max(box[3], y);
+          }
+        }
+        const from = offsetOf(page, starts, { line: first, index: 0 });
+        const to = offsetOf(page, starts, { line: last, index: page.lines[last]!.elements.length });
+        return { text: plainText(text.slice(from, to)), box, ...(locked && { locked, why: LOCKED[locked] }) };
+      });
+  }
+
+  /**
    * つないだ AI に直接編集させてよい文書か（apps/web/src/tab-bridge.tsx）。確かめる前の署名は断り、呼んだ側が人の画面に
    * 確かめを出す（askSignatureFor）。字の書き出しを禁じた文書は、字を探して直すことも断る（読めない字を、探して当てられないように）
    */

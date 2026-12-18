@@ -264,6 +264,11 @@ export class DocWorker {
     return this.ask(id => ({ type: "fields", id, ...(page !== undefined && { page }) }));
   }
 
+  /** ページの部品（EditSession.pageParts）。先に送った編集を行ってから読む */
+  pageParts(index: number): Promise<ReturnType<import("./session").EditSession["pageParts"]>> {
+    return this.ask(id => ({ type: "pageParts", id, index }));
+  }
+
   /** ページの文（EditSession.pageText）。先に送った編集を行ってから読む */
   pageText(index: number): Promise<string | "copy" | "page"> {
     return this.ask(id => ({ type: "pageText", id, index }));

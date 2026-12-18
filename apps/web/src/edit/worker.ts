@@ -727,11 +727,12 @@ scope.onmessage = (event: MessageEvent<ToWorker>) => {
       });
       return;
     }
+    case "pageParts":
     case "pageText": {
       whenSettled(() => {
         if (!session) return fail(m.id, new Error("編集の準備ができていません。"));
         try {
-          reply(m.id, session.pageText(m.index));
+          reply(m.id, m.type === "pageText" ? session.pageText(m.index) : session.pageParts(m.index));
         } catch (e) {
           fail(m.id, e);
         }
