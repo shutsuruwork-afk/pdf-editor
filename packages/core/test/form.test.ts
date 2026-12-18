@@ -3,7 +3,7 @@ import { DocumentEditor, FillError, PdfDict, PdfDocument, PdfName, PdfStream, Te
 import { PdfBuilder } from "./helpers/build";
 
 // 記入欄（§12.7）：欄を読み、値を入れ、外観を作る。取り消しは字の編集と同じ履歴。
-function formPdf(opts: { xfa?: "static" | "dynamic" } = {}): Uint8Array {
+function formPdf(opts: { xfa?: "static" | "dynamic"; notesFont?: string } = {}): Uint8Array {
   const b = new PdfBuilder();
   const fields = "[10 0 R 11 0 R 12 0 R 13 0 R 16 0 R 17 0 R 20 0 R 21 0 R 22 0 R 23 0 R 24 0 R]";
   const xfa = opts.xfa ? " /XFA 30 0 R" : "";
@@ -15,7 +15,7 @@ function formPdf(opts: { xfa?: "static" | "dynamic" } = {}): Uint8Array {
     // 文字の欄（人に見せる名前、中央そろえ、自動の大きさ）
     .obj(10, "<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /TU (Your name) /Q 1 /Rect [72 700 272 720] /P 3 0 R /MK << /BC [0 0 1] >> >>")
     // 複数行
-    .obj(11, "<< /Type /Annot /Subtype /Widget /FT /Tx /T (notes) /Ff 4096 /DA (/Helv 10 Tf 0 0 1 rg) /Rect [72 600 272 660] /P 3 0 R >>")
+    .obj(11, `<< /Type /Annot /Subtype /Widget /FT /Tx /T (notes) /Ff 4096 /DA (/${opts.notesFont ?? "Helv"} 10 Tf 0 0 1 rg) /Rect [72 600 272 660] /P 3 0 R >>`)
     // 升目（/MaxLen 5、Comb）
     .obj(12, "<< /Type /Annot /Subtype /Widget /FT /Tx /T (zip) /Ff 16777216 /MaxLen 5 /Rect [72 560 172 580] /P 3 0 R >>")
     // 親（addr）の子 city：2か所に表示
@@ -42,7 +42,7 @@ function formPdf(opts: { xfa?: "static" | "dynamic" } = {}): Uint8Array {
   return b.bytes();
 }
 
-function open(opts?: { xfa?: "static" | "dynamic" }) {
+function open(opts?: { xfa?: "static" | "dynamic"; notesFont?: string }) {
   const doc = PdfDocument.load(formPdf(opts));
   return { doc, editor: new DocumentEditor(doc) };
 }
@@ -146,6 +146,16 @@ describe("form fields", () => {
     const text = pageText(reopened(doc));
     expect(text).toContain("first line");
     expect(text).toContain("12345");
+  });
+
+  it("writes in the form's font when the field names a font that no resources hold", () => {
+    // IRS の書式にある：欄の /DA が /DR にない書体の名前。大きさと色は欄のまま
+    const { doc, editor } = open({ notesFont: "HelveticaLTStd-Bold" });
+    expect(editor.fill("notes", "Hi")).toMatchObject({ changed: true });
+    const n = doc.resolve((doc.resolve(annot(doc, 1).get("AP")) as PdfDict).get("N")) as PdfStream;
+    const content = new TextDecoder().decode(doc.decodeStream(n));
+    expect(content).toMatch(/\/Helv 10 Tf/);
+    expect(content).toContain("0 0 1 rg");
   });
 
   it("fills one field shown in two places", () => {

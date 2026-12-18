@@ -324,33 +324,52 @@ interface Appearance {
   readonly color: readonly ContentOp[];
 }
 
-/** /DA（§12.7.4.3）を読む：書体の名前・大きさ・色。書体は欄の /DR、なければ AcroForm の /DR から */
-function appearanceOf(doc: PdfDocument, t: Terminal, form: PdfDict, widget: PdfDict): Appearance | null {
-  const da = textOf(doc, widget.get("DA")) ?? textOf(doc, inheritedOf(t.node, "DA")) ?? textOf(doc, form.get("DA"));
+/** /DA の命令。読めなければ null */
+function daOps(da: string | null): ContentOp[] | null {
   if (da === null) return null;
-  let ops: ContentOp[];
   try {
-    ops = parseContent(new TextEncoder().encode(da));
+    return parseContent(new TextEncoder().encode(da));
   } catch {
     return null;
   }
+}
+
+/** /DA の書体の名前と大きさ（Tf） */
+function daFont(ops: readonly ContentOp[]): { name: string; size: number } | null {
   const tf = ops.filter((o) => o.operator === "Tf").at(-1);
-  const fontName = tf?.operands[0] instanceof PdfName ? tf.operands[0].name : null;
-  const size = typeof tf?.operands[1] === "number" ? Math.max(0, tf.operands[1]) : 0;
-  if (!fontName) return null;
+  if (!(tf?.operands[0] instanceof PdfName)) return null;
+  return { name: tf.operands[0].name, size: typeof tf.operands[1] === "number" ? Math.max(0, tf.operands[1]) : 0 };
+}
+
+/**
+ * /DA（§12.7.4.3）を読む：書体の名前・大きさ・色。書体は欄の /DR、なければ AcroForm の /DR から。欄の /DA の書体が
+ * どの /DR にもなければ（IRS の書式にある：/DR に置かれていない書体の名前）、AcroForm の /DA の書体で書く（大きさと色は
+ * 欄のもの。閲覧ソフトも、ない書体は置き換えて描く）
+ */
+function appearanceOf(doc: PdfDocument, t: Terminal, form: PdfDict, widget: PdfDict): Appearance | null {
+  const ops = daOps(textOf(doc, widget.get("DA")) ?? textOf(doc, inheritedOf(t.node, "DA")) ?? textOf(doc, form.get("DA")));
+  const own = ops && daFont(ops);
+  if (!own) return null;
   const color = ops.filter((o) => ["g", "rg", "k"].includes(o.operator) && o.operands.every((x) => typeof x === "number")).slice(-1);
-  for (const holder of [widget, t.node.dict, form]) {
-    const fonts = resolve(doc, resolve(doc, holder.get("DR"), PdfDict)?.get("Font"), PdfDict);
-    const raw = fonts?.get(fontName);
-    const dict = resolve(doc, raw, PdfDict);
-    if (!raw || !dict) continue;
-    try {
-      return { fontName, fontRef: raw, font: loadFont(doc, dict), size, color };
-    } catch {
-      return null;
+  const holders = [widget, t.node.dict, form];
+  const fontIn = (fontName: string): Appearance | null | undefined => {
+    for (const holder of holders) {
+      const fonts = resolve(doc, resolve(doc, holder.get("DR"), PdfDict)?.get("Font"), PdfDict);
+      const raw = fonts?.get(fontName);
+      const dict = resolve(doc, raw, PdfDict);
+      if (!raw || !dict) continue;
+      try {
+        return { fontName, fontRef: raw, font: loadFont(doc, dict), size: own.size, color };
+      } catch {
+        return null;
+      }
     }
-  }
-  return null;
+    return undefined;
+  };
+  const found = fontIn(own.name);
+  if (found !== undefined) return found;
+  const fallback = daFont(daOps(textOf(doc, form.get("DA"))) ?? []);
+  return fallback && fallback.name !== own.name ? (fontIn(fallback.name) ?? null) : null;
 }
 
 /** /MK の色（§12.5.6.19：成分の数で灰・RGB・CMYK）。なければ null */
