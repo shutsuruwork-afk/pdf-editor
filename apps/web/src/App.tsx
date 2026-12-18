@@ -16,7 +16,8 @@ import { rerouteFor, saveTarget, signedSaveTarget, type Reroute } from "./rerout
 import { canChooseDestination, canPickFile, pickFile, requireCurrent, saveFile, SaveTargets, type SaveHandle } from "./save";
 import { PdfView, type PageGeometry, type ShownDocument } from "./view/PdfView";
 import { PageRail, useCurrentPage, useWide } from "./shell/PageRail";
-import { bridgeOffer, ProposalLedger, TabBridge, type BridgeDocument, type BridgeHost } from "./tab-bridge";
+import { bridgeOffer, ProposalLedger, TabBridge, until, type BridgeDocument, type BridgeHost } from "./tab-bridge";
+import { pageImage } from "./view/page-image";
 
 /** 橋渡し（packages/core/scripts/tab-mcp.mjs）が配ったページなら、AI をこのタブにつなぐ鍵（ほかでは null） */
 const BRIDGE = bridgeOffer();
@@ -554,6 +555,9 @@ function Workspace({ worker, info, password, name, source, rerouted, writing, on
   // 左のページ一覧と、今読んでいるページ
   const wide = useWide();
   const [onScreen, setOnScreen] = useState<ShownDocument | null>(null);
+  // つないだ AI に見せる画像は、今の版を描き終えた画面の文書から（描き終えるのを待つ）
+  const screen = useRef<{ shown: ShownDocument | null; revision: number }>({ shown: null, revision: 0 });
+  screen.current = { shown: onScreen, revision: snap.revision };
   const page = useCurrentPage(pages.length, onScreen);
   // 今読んでいるページの字と行は、編集を始めたらすぐ worker に読ませておく（ページの画が描けるのを待たない：開いて
   // すぐに押したとき、読むのを待たせない）。画が描けたページは PageOverlay も頼む（同じ頼みは1度だけ送る）
@@ -568,6 +572,14 @@ function Workspace({ worker, info, password, name, source, rerouted, writing, on
       ready: !!session,
       read: (index) => worker.pageText(index),
       fields: (index) => worker.fields(index),
+      shot: async (index, region, width) => {
+        if (snap.copyRestricted) return "copy";
+        const now = await until(() => {
+          const { shown, revision } = screen.current;
+          return shown && shown.revision >= revision ? shown : null;
+        }, 20_000);
+        return (now && (await pageImage(now, index, region, width))) ?? "page";
+      },
       save: () => save(false, true),
       edit: (edits, by) => worker.aiEdit(edits, by),
       undo: (revision) => worker.aiUndo(revision),
@@ -577,7 +589,7 @@ function Workspace({ worker, info, password, name, source, rerouted, writing, on
       states: (ids) => worker.proposalStates(ids),
       notify: (text) => session?.notify(text),
     };
-  }, [bridge, info, name, pages.length, page, snap.dirty, snap.proposals, session, worker, save]);
+  }, [bridge, info, name, pages.length, page, snap.dirty, snap.proposals, snap.copyRestricted, session, worker, save]);
   useEffect(() => () => {
     if (bridge) bridge.current = null;
   }, [bridge]);

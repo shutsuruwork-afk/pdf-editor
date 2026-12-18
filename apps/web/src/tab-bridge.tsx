@@ -37,6 +37,11 @@ export interface BridgeDocument {
   readonly ready: boolean;
   /** ページの文（EditSession.pageText） */
   read(page: number): Promise<string | "copy" | "page">;
+  /**
+   * ページ page（0 から）の範囲 region（左上 0・右下 1 の [左, 上, 右, 下]）を、幅 width px の PNG（base64）に。画面に
+   * 描いている、今の版のバイト列で描く（描き終えるのを待つ）。字の書き出しを禁じた文書は "copy"、描けないページは "page"
+   */
+  shot(page: number, region: readonly [number, number, number, number], width: number): Promise<{ width: number; height: number; png: string } | "copy" | "page">;
   /** 記入欄の一覧（EditSession.fields。page は 0 から） */
   fields(page?: number): Promise<ReturnType<EditSession["fields"]>>;
   /** 開いたファイルへの上書き保存（別の保存先を選ぶ窓は出さない） */
@@ -77,7 +82,7 @@ const refuse = (code: string, next: string) => new Refusal({ code, next });
 const settle = (r: Response) => r.arrayBuffer().then(() => {}, () => {});
 
 const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
-async function until<T>(get: () => T | null | undefined, ms: number): Promise<T | null> {
+export async function until<T>(get: () => T | null | undefined, ms: number): Promise<T | null> {
   for (const end = performance.now() + ms; ; await wait(50)) {
     const v = get();
     if (v) return v;
@@ -130,7 +135,7 @@ const REQUESTS = 10;
 
 /** tab_fill の1か所：value（文字の欄・一つ選ぶ選択・ラジオ）、checked（チェック）、values（複数選べる選択）のどれか1つ */
 type Fill = { name: string; value?: string; checked?: boolean; values?: string[] };
-type Request = { id: number; op: "status" | "open" | "read" | "save" | "edit" | "undo" | "fields" | "fill"; file?: string; name?: string; page?: number; offset?: number; limit?: number; edits?: (AiEdit & { page: number })[]; fills?: Fill[] };
+type Request = { id: number; op: "status" | "open" | "read" | "save" | "edit" | "undo" | "fields" | "fill" | "shot"; file?: string; name?: string; page?: number; offset?: number; limit?: number; region?: [number, number, number, number]; width?: number; edits?: (AiEdit & { page: number })[]; fills?: Fill[] };
 
 /** AI の直しが止まった理由を、AI が次の手を決められる言葉に */
 const EDIT_ISSUES: Record<string, string> = {
@@ -261,6 +266,18 @@ class Link {
         if (text === "page") throw refuse("page", "このページの字は読めませんでした。");
         const offset = m.offset ?? 0, end = Math.min(text.length, offset + (m.limit ?? 8000));
         return { page: m.page, pages: doc.pages, text: text.slice(offset, end), offset, total: text.length, ...(end < text.length && { next: end }) };
+      }
+      case "shot": {
+        const doc = await until(() => { const d = host.document(); return d?.ready ? d : null; }, 30_000);
+        if (!doc) throw refuse("document", "タブで文書を開いていないか、編集の準備ができていません。tab_open で開いてください。");
+        const page = m.page! - 1;
+        if (page >= doc.pages) throw refuse("page", `ページは 1〜${doc.pages} です。`);
+        const region = m.region ?? [0, 0, 1, 1];
+        if (!(region[0] < region[2] && region[1] < region[3])) throw refuse("region", "region は [左, 上, 右, 下]（ページの左上を 0、右下を 1）で、左 < 右・上 < 下にしてください。");
+        const shot = await doc.shot(page, region, m.width ?? 1000);
+        if (shot === "copy") throw refuse("copy", "この文書は作った人が字の書き出しを禁じているため、画像でも見せられません。");
+        if (shot === "page") throw refuse("page", "このページは描けませんでした。");
+        return { page: m.page, region, width: shot.width, height: shot.height, image: shot.png };
       }
       case "fields": {
         const doc = await until(() => { const d = host.document(); return d?.ready ? d : null; }, 30_000);
