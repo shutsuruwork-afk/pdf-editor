@@ -8,6 +8,9 @@ import { createHash } from "node:crypto";
 import { afterEach, beforeEach, expect, it } from "vitest";
 // @ts-expect-error 型のない .mjs（MCP の入口と同じものを試す）
 import { options, tabBridge } from "../scripts/bridge/tab.mjs";
+// @ts-expect-error 型のない .mjs
+import { serve } from "../scripts/bridge/stdio.mjs";
+import { PassThrough } from "node:stream";
 
 type Bridge = { url: string; code: string; call: (name: string, args: object) => Promise<any>; spec: { onClient: (c: object) => void }; close: () => void };
 
@@ -230,4 +233,43 @@ it("lists form fields for anyone connected, and passes fills only when the human
   expect(m).toMatchObject({ op: "fill", fills });
   await tab.answer({ id: m.id, value: { applied: 3 } });
   expect(await filling).toEqual({ applied: 3 });
+});
+
+it("shows part of a page as a PNG to anyone connected, and passes only a PNG on", async () => {
+  const tab = await connect();
+  for (const bad of [{}, { page: 0 }, { page: 1, region: [0, 0, 1] }, { page: 1, region: [0, 0, 1.5, 1] }, { page: 1, width: 50 }, { page: 1, width: 3000 }, { page: 1, path: "/x" }]) {
+    await expect(bridge.call("tab_shot", bad), JSON.stringify(bad)).rejects.toMatchObject({ info: { code: "input" } });
+  }
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]).toString("base64");
+  const whole = bridge.call("tab_shot", { page: 2 });
+  let m = await tab.next();
+  expect(m).toMatchObject({ op: "shot", page: 2, region: [0, 0, 1, 1], width: 1000 });
+  await tab.answer({ id: m.id, value: { page: 2, width: 1000, height: 1294, image: png } });
+  expect(await whole).toEqual({ page: 2, width: 1000, height: 1294, image: png });
+  // タブの答えが PNG でなければ、AI に渡さない
+  for (const image of [undefined, "PHN2Zz4=", "iVBORw0KGgo<script>"]) {
+    const shot = expect(bridge.call("tab_shot", { page: 1, region: [0.5, 0, 1, 0.25], width: 400 })).rejects.toMatchObject({ info: { code: "local" } });
+    m = await tab.next();
+    expect(m).toMatchObject({ op: "shot", page: 1, region: [0.5, 0, 1, 0.25], width: 400 });
+    await tab.answer({ id: m.id, value: { page: 1, image } });
+    await shot;
+  }
+  // MCP では画像の中身と、残りの文字に分けて返す
+  const input = new PassThrough(), output = new PassThrough();
+  const lines: any[] = [];
+  output.setEncoding("utf8").on("data", (d: string) => lines.push(...d.trim().split("\n").map((l) => JSON.parse(l))));
+  const served = serve(bridge.call, input, output, bridge.spec);
+  input.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "t", version: "1" } } }) + "\n");
+  input.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
+  input.write(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "tab_shot", arguments: { page: 1 } } }) + "\n");
+  m = await tab.next();
+  await tab.answer({ id: m.id, value: { page: 1, region: [0, 0, 1, 1], width: 1000, height: 1294, image: png } });
+  input.end();
+  await served;
+  const result = lines.find((l) => l.id === 2).result;
+  expect(result).toEqual({
+    isError: false,
+    content: [{ type: "image", data: png, mimeType: "image/png" }, { type: "text", text: JSON.stringify({ page: 1, region: [0, 0, 1, 1], width: 1000, height: 1294 }) }],
+    structuredContent: { page: 1, region: [0, 0, 1, 1], width: 1000, height: 1294 },
+  });
 });

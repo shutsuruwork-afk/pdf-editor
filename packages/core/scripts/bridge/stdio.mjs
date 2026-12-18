@@ -57,6 +57,11 @@ function dispatch(call,{catalog,tools,instructions,serverInfo,onClient}) {
     let answer,isError=false;
     try { answer=await call(p.name,p.arguments??{}); }
     catch(e) { answer={issue:failure(e)};isError=true; }
+    // 画像の答え（tab_shot）は、PNG を image として、残りを文字として返す
+    if (!isError && typeof answer?.image==="string") {
+      const {image,...rest}=answer;
+      return result({isError,content:[{type:"image",data:image,mimeType:"image/png"},{type:"text",text:JSON.stringify(rest)}],structuredContent:rest});
+    }
     return result({isError,content:[{type:"text",text:JSON.stringify(answer)}],structuredContent:answer});
   };
 }
