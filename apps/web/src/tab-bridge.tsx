@@ -42,6 +42,13 @@ export interface BridgeDocument {
    * 描いている、今の版のバイト列で描く（描き終えるのを待つ）。字の書き出しを禁じた文書は "copy"、描けないページは "page"
    */
   shot(page: number, region: readonly [number, number, number, number], width: number): Promise<{ width: number; height: number; png: string } | "copy" | "page">;
+  /**
+   * ページ page（0 から）の部品（EditSession.pageParts）。box は shot の region と同じ測り方（左上 0・右下 1）。字の書き出しを
+   * 禁じた文書は "copy"、読めないページは "page"
+   */
+  parts(page: number): Promise<{ text: string; box: readonly [number, number, number, number]; locked?: string; why?: string }[] | "copy" | "page">;
+  /** ページ page（0 から）の上のユーザー空間の矩形を、shot の region と同じ測り方に（描けないページは null） */
+  regions(page: number, rects: readonly (readonly [number, number, number, number])[]): Promise<(readonly [number, number, number, number])[] | null>;
   /** 記入欄の一覧（EditSession.fields。page は 0 から） */
   fields(page?: number): Promise<ReturnType<EditSession["fields"]>>;
   /** 開いたファイルへの上書き保存（別の保存先を選ぶ窓は出さない） */
@@ -135,7 +142,7 @@ const REQUESTS = 10;
 
 /** tab_fill の1か所：value（文字の欄・一つ選ぶ選択・ラジオ）、checked（チェック）、values（複数選べる選択）のどれか1つ */
 type Fill = { name: string; value?: string; checked?: boolean; values?: string[] };
-type Request = { id: number; op: "status" | "open" | "read" | "save" | "edit" | "undo" | "fields" | "fill" | "shot"; file?: string; name?: string; page?: number; offset?: number; limit?: number; region?: [number, number, number, number]; width?: number; edits?: (AiEdit & { page: number })[]; fills?: Fill[] };
+type Request = { id: number; op: "status" | "open" | "read" | "save" | "edit" | "undo" | "fields" | "fill" | "shot" | "parts"; file?: string; name?: string; page?: number; offset?: number; limit?: number; region?: [number, number, number, number]; width?: number; edits?: (AiEdit & { page: number })[]; fills?: Fill[] };
 
 /** AI の直しが止まった理由を、AI が次の手を決められる言葉に */
 const EDIT_ISSUES: Record<string, string> = {
@@ -169,7 +176,7 @@ const FILL_ISSUES: Record<string, string> = {
 };
 
 /** 欄を AI に見せる形（false の印・空の値は省く。選択肢は、書き出し値と表示名が同じなら文字列だけ） */
-function fieldForAi(f: Exclude<Awaited<ReturnType<BridgeDocument["fields"]>>, "copy">[number]) {
+function fieldForAi(f: Exclude<Awaited<ReturnType<BridgeDocument["fields"]>>, "copy">[number], box: readonly number[] | null) {
   const page = f.widgets.find((w) => w.page !== null)?.page;
   return {
     name: f.name, kind: f.kind,
@@ -177,6 +184,7 @@ function fieldForAi(f: Exclude<Awaited<ReturnType<BridgeDocument["fields"]>>, "c
     value: f.value,
     ...(f.options && { options: f.options.map((o) => (o.label === o.value ? o.value : o)) }),
     ...(page !== undefined && page !== null && { page: page + 1 }),
+    ...(box && { box }),
     ...(f.required && { required: true }), ...(f.multiline && { multiline: true }),
     ...(f.maxLength !== undefined && { maxLength: f.maxLength }),
     ...(f.multiple && { multiple: true }), ...(f.editable && { editable: true }),
@@ -184,6 +192,9 @@ function fieldForAi(f: Exclude<Awaited<ReturnType<BridgeDocument["fields"]>>, "c
     ...(f.refusal && { fillable: false, why: FILL_ISSUES[f.refusal] ?? f.refusal }),
   };
 }
+
+/** tab_parts の部品の文の見本の長さ（字） */
+const PART_SAMPLE = 80;
 
 /** つないでいるあいだ：橋渡しからの頼みを受け、答える */
 class Link {
@@ -286,9 +297,34 @@ class Link {
         const list = await doc.fields(m.page !== undefined ? m.page - 1 : undefined);
         if (list === "copy") throw refuse("copy", FILL_ISSUES.copy!);
         const offset = m.offset ?? 0, end = Math.min(list.length, offset + (m.limit ?? 50));
+        const shown = list.slice(offset, end);
+        // 欄の場所（tab_shot の region と同じ測り方）：載せる欄の、最初の場所の
+        const boxes = await Promise.all(shown.map((f) => {
+          const w = f.widgets.find((x) => x.page !== null);
+          return w ? doc.regions(w.page!, [w.rect]).then((r) => r?.[0] ?? null) : null;
+        }));
         return {
-          fields: list.slice(offset, end).map(fieldForAi), offset, total: list.length, ...(end < list.length && { next: end }),
-          ...(list.length > 0 && { note: "tab_fill の name には name をそのまま。label は文書の付けた欄の名前、caption は欄の左か上に印刷された字（推定）。" }),
+          fields: shown.map((f, i) => fieldForAi(f, boxes[i]!)), offset, total: list.length, ...(end < list.length && { next: end }),
+          ...(list.length > 0 && { note: "tab_fill の name には name をそのまま。label は文書の付けた欄の名前、caption は欄の左か上に印刷された字（推定）。box は欄の場所（tab_shot の region と同じ測り方）。" }),
+        };
+      }
+      case "parts": {
+        const doc = await until(() => { const d = host.document(); return d?.ready ? d : null; }, 30_000);
+        if (!doc) throw refuse("document", "タブで文書を開いていないか、編集の準備ができていません。tab_open で開いてください。");
+        if (m.page! > doc.pages) throw refuse("page", `ページは 1〜${doc.pages} です。`);
+        const parts = await doc.parts(m.page! - 1);
+        if (parts === "copy") throw refuse("copy", "この文書は作った人が字の書き出しを禁じているため、読めません。");
+        if (parts === "page") throw refuse("page", "このページは読めませんでした。");
+        const offset = m.offset ?? 0, end = Math.min(parts.length, offset + (m.limit ?? 100));
+        return {
+          page: m.page, pages: doc.pages,
+          parts: parts.slice(offset, end).map((p, i) => ({
+            name: `p${m.page}.b${offset + i + 1}`, kind: "text", box: p.box,
+            text: [...p.text].length > PART_SAMPLE ? [...p.text].slice(0, PART_SAMPLE).join("") + "…" : p.text, length: p.text.length,
+            ...(p.locked && { editable: false, why: p.locked === "annotation" ? `${p.why} 記入欄は tab_fields・tab_fill で。` : p.why }),
+          })),
+          offset, total: parts.length, ...(end < parts.length && { next: end }),
+          note: "部品はページの段落（読む順）。name はこの版の中だけの名前。box は場所（tab_shot の region と同じ測り方）。text は頭だけ：全文は tab_read（段落は改行で分かれ、同じ順）。",
         };
       }
       case "fill":

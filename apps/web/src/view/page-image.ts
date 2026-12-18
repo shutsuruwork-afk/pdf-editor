@@ -1,3 +1,4 @@
+// ページの上の場所を、画像と同じ測り方（ページの左上 0・右下 1）で表す（tab_parts・tab_fields の box）。
 // ページ（の一部）を画像にする：画面に描いている版（PdfView の ShownDocument。保存されるものと同じバイト列）を、
 // 画面とは別の大きさで描き、PNG にする。つないだ AI が、直した結果を目で確かめるため（tab_shot、docs/tab-bridge.md）。
 // pdf.js を使うのは、この view/ の中だけ
@@ -42,4 +43,20 @@ async function draw(page: Page, whole: { width: number; height: number }, [l, t,
   await page.render({ canvas, viewport, background: "#fff" }).promise;
   const png = canvas.toDataURL("image/png").slice("data:image/png;base64,".length);
   return { width: canvas.width, height: canvas.height, png };
+}
+
+/**
+ * ユーザー空間の矩形（[x0, y0, x1, y1]）を、pageImage の region と同じ測り方（回転・切り抜きの後のページの左上を 0、
+ * 右下を 1 とした [左, 上, 右, 下]、小数 4 桁）に。描けないページは null
+ */
+export async function pageRegions(shown: ShownDocument, index: number, rects: readonly (readonly [number, number, number, number])[]): Promise<Region[] | null> {
+  const at = shown.pages[index]?.index;
+  if (at === null || at === undefined) return null;
+  const view = (await shown.pdf.getPage(at + 1)).getViewport({ scale: 1 });
+  const part = (v: number) => Math.round(Math.min(1, Math.max(0, v)) * 10_000) / 10_000;
+  return rects.map(([x0, y0, x1, y1]) => {
+    const corners = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]].map(([x, y]) => view.convertToViewportPoint(x!, y!) as [number, number]);
+    const xs = corners.map((c) => c[0] / view.width), ys = corners.map((c) => c[1] / view.height);
+    return [part(Math.min(...xs)), part(Math.min(...ys)), part(Math.max(...xs)), part(Math.max(...ys))] as const;
+  });
 }

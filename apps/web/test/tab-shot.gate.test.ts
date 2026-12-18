@@ -2,6 +2,7 @@
 // - 画像は MCP の image（PNG）で返り、範囲と幅の指定どおりの大きさ
 // - 直した直後に頼んでも、直した後の版で描く（画面が描き終えるのを待つ）。元に戻せば元の画像
 // - 範囲・ページの誤りは、次の手を添えて断る
+// - 見取り図（tab_parts）：段落ごとの名前・場所（region と同じ測り方）・文の頭。その場所をそのまま region に渡せる
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
@@ -26,7 +27,7 @@ const png = (data: string) => {
   return { signature: b.subarray(0, 8).toString("hex"), width: b.readUInt32BE(16), height: b.readUInt32BE(20) };
 };
 
-it("shows the AI the part of the page it asks for, drawn after its own edit", async () => {
+it("shows the AI the part of the page it asks for, drawn after its own edit, and where each paragraph is", async () => {
   writeFileSync(join(docs, "letter.pdf"), makePdf([
     "<< /Type /Catalog /Pages 2 0 R >>",
     "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
@@ -64,6 +65,20 @@ it("shows the AI the part of the page it asks for, drawn after its own edit", as
     expect(after).not.toBe(before);
     await bridge.tool("tab_undo");
     expect(await top()).toBe(before);
+
+    // 見取り図：段落ごとの名前・場所・文の頭。場所は字のある所（ページ 300×200pt の 20pt 目から、上から 50pt の行）
+    const map = await bridge.tool("tab_parts", { page: 1 });
+    expect(map).toMatchObject({ page: 1, pages: 1, total: 2, parts: [{ name: "p1.b1", kind: "text", text: "Hello World", length: 11 }, { name: "p1.b2", text: "Quick brown fox", length: 15 }] });
+    const [l, t, r, b] = map.parts[0].box as number[];
+    expect(l).toBeGreaterThan(0.03);
+    expect(l).toBeLessThan(20 / 300);
+    expect(r).toBeGreaterThan(0.3);
+    expect(r).toBeLessThan(0.45);
+    expect(t).toBeLessThan(50 / 200 - 0.04);
+    expect(b).toBeGreaterThan(50 / 200);
+    expect(b).toBeLessThan(map.parts[1].box[1]);
+    expect((await bridge.call("tab_shot", { page: 1, region: map.parts[0].box })).content[0]).toMatchObject({ type: "image" });
+    expect(await bridge.tool("tab_parts", { page: 2 })).toMatchObject({ issue: { code: "page" } });
 
     // 誤った範囲・ページは断る
     expect(await bridge.tool("tab_shot", { page: 1, region: [0.5, 0, 0.4, 1] })).toMatchObject({ issue: { code: "region" } });

@@ -17,7 +17,7 @@ import { canChooseDestination, canPickFile, pickFile, requireCurrent, saveFile, 
 import { PdfView, type PageGeometry, type ShownDocument } from "./view/PdfView";
 import { PageRail, useCurrentPage, useWide } from "./shell/PageRail";
 import { bridgeOffer, ProposalLedger, TabBridge, until, type BridgeDocument, type BridgeHost } from "./tab-bridge";
-import { pageImage } from "./view/page-image";
+import { pageImage, pageRegions } from "./view/page-image";
 
 /** 橋渡し（packages/core/scripts/tab-mcp.mjs）が配ったページなら、AI をこのタブにつなぐ鍵（ほかでは null） */
 const BRIDGE = bridgeOffer();
@@ -567,19 +567,33 @@ function Workspace({ worker, info, password, name, source, rerouted, writing, on
   // つないだ AI に、今の文書を答える（つないでいないページでは何もしない）
   useEffect(() => {
     if (!bridge) return;
+    // 画面が今の版を描き終えた文書（tab_shot・場所の測り方は、これで）
+    const drawn = () => until(() => {
+      const { shown, revision } = screen.current;
+      return shown && shown.revision >= revision ? shown : null;
+    }, 20_000);
+    // ページの上の場所を tab_shot の region と同じ測り方に（画面の文書の pdf.js のページの形で）
+    const regionsOn = async (index: number, rects: readonly (readonly [number, number, number, number])[]) => {
+      const now = await drawn();
+      return now ? pageRegions(now, index, rects) : null;
+    };
     bridge.current = {
       opened: info, name, pages: pages.length, page, dirty: snap.dirty,
       ready: !!session,
       read: (index) => worker.pageText(index),
       fields: (index) => worker.fields(index),
+      parts: async (index) => {
+        const parts = await worker.pageParts(index);
+        if (typeof parts === "string") return parts;
+        const boxes = await regionsOn(index, parts.map((p) => p.box));
+        return boxes ? parts.map((p, i) => ({ ...p, box: boxes[i]! })) : "page";
+      },
+      regions: regionsOn,
       shot: async (index, region, width) => {
         if (snap.copyRestricted) return "copy";
         // 描いているあいだに画面が版を替えると（直した直後など）、前の版は閉じられて描けない：今の版でもう一度
         for (let tries = 0; ; tries++) {
-          const now = await until(() => {
-            const { shown, revision } = screen.current;
-            return shown && shown.revision >= revision ? shown : null;
-          }, 20_000);
+          const now = await drawn();
           if (!now) return "page";
           try {
             return (await pageImage(now, index, region, width)) ?? "page";
