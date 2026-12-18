@@ -1,8 +1,8 @@
 // ページをまたぐ流れ（src/edit/pages.ts）：ページ分け（どこで分けるか）、本文の範囲、ページ木の中の場所。
 // 編集器を通した確かめ（続きのページが足される・戻る）は、test/spread.test.ts と test/flow.test.ts。
 import { describe, expect, it } from "vitest";
-import { PdfDict, PdfDocument, PdfRef, type PdfObject } from "../src";
-import { bodyPage, bodyRange, lineCore, pageSpot, paginate, relistPages, sheetAt, sheetOffsets, type AuthoredLine, type BodyPage, type PageUnit } from "../src/edit/pages";
+import { PdfDict, PdfDocument, PdfRef, type PageImage, type PageShape, type PageText, type PdfObject } from "../src";
+import { bodyPage, bodyRange, lineCore, pageGround, pageSpot, paginate, relistPages, sheetAt, sheetOffsets, type AuthoredLine, type BodyPage, type PageUnit } from "../src/edit/pages";
 import { PdfBuilder } from "./helpers/build";
 
 describe("where a page is divided", () => {
@@ -168,6 +168,91 @@ describe("the body of a page", () => {
     expect(bodyRange(page([]), [])).toBeNull();
     // どの行も、どのページにも同じ所にある（柱だけのページ）
     expect(bodyRange(page([authored(760, "Report of the year")]), [page([authored(760, "Report of the year")])])).toBeNull();
+  });
+});
+
+describe("the ground of a page", () => {
+  // 上から下へ読むページ（normal は [0, −1]）：本文は 100〜700（y は 700〜100）。本文の行は、x が 100〜400
+  const normal = [0, -1] as const;
+  const body = { top: -700, bottom: -100 };
+  const row = (y: number, x0 = 100, x1 = 400): AuthoredLine => ({ text: "x", size: 10, direction: [1, 0], normal, baseline: -y, start: x0, end: x1, ascent: 8, descent: 2 });
+  const lines = [row(692), row(400, 120, 380), row(102), row(40, 50, 550)];
+  const paint = { color: { space: "DeviceGray", resource: null, values: [0] }, alpha: 1 };
+  const rect = (x0: number, y0: number, x1: number, y1: number) => [x0, y0, x1, y0, x1, y0, x1, y1, x1, y1, x0, y1, x0, y1, x0, y0];
+  const shape = (edges: number[], more: Partial<PageShape> = {}): PageShape =>
+    ({ execution: 0, op: 0, annotation: null, fromAnnotation: false, widget: false, lines: edges, curves: 0, box: [0, 0, 0, 0], fill: { ...paint, evenOdd: false }, stroke: null, clip: null, clipExact: true, throughText: false, mask: null, blended: false, hidden: false, before: 0, ...more }) as PageShape;
+  const image = (box: PageImage["box"], more: Partial<PageImage> = {}): PageImage =>
+    ({ execution: 0, op: 0, kind: "image", annotation: null, fromAnnotation: false, widget: false, box, alpha: 1, clip: null, clipExact: true, upright: true, throughText: false, mask: null, hidden: false, before: 0, ...more }) as PageImage;
+  const ground = (shapes: PageShape[], images: PageImage[] = [], sent: (i: number) => boolean = () => false) => {
+    const found = pageGround({ shapes, images } as unknown as PageText, body, normal, lines, { shape: sent, image: sent });
+    return [[...found.shapes], [...found.images]];
+  };
+
+  it("is what covers or frames the whole of the body", () => {
+    expect(
+      ground([
+        shape(rect(0, 0, 600, 800)), // ページの地の色
+        shape(rect(90, 90, 410, 710), { fill: null, stroke: { ...paint, width: 1, dashed: false } }), // 本文を囲む枠
+        shape([...rect(0, 0, 600, 800), ...rect(95, 95, 405, 705)], { fill: { ...paint, evenOdd: true } }), // 枠の形の面
+        shape([95, 0, 95, 800, 405, 0, 405, 800], { fill: null, stroke: { ...paint, width: 1, dashed: false } }), // 本文の両脇の罫線（1つの経路）
+        shape(rect(100, 100, 400, 700)), // 本文ちょうど
+      ])[0],
+    ).toEqual([0, 1, 2, 3, 4]);
+    // 本文の外の行（柱：50〜550）は、本文の幅に数えない
+    expect(ground([shape(rect(60, 0, 540, 800))])[0]).toEqual([0]);
+  });
+
+  it("is not what only reaches a part of the body, or passes through it", () => {
+    const stroke = { fill: null, stroke: { ...paint, width: 1, dashed: false } };
+    expect(
+      ground([
+        shape(rect(0, 300, 600, 800)), // 本文の上のほうだけ
+        shape(rect(150, 0, 600, 800)), // 本文の右のほうだけ
+        shape([80, 0, 80, 800], stroke), // 本文の脇の罫線
+        shape([...rect(90, 90, 410, 710), 90, 500, 410, 500], stroke), // 枠と、本文を横切る罫線（1つの経路）
+        shape([...rect(0, 0, 600, 800), ...rect(200, 200, 300, 300)]), // 本文の中に、別の矩形のある経路
+        shape(rect(0, 0, 600, 800), { curves: 1 }), // 曲線のある経路：どこを通るか分からない
+        shape([0, 0, 600, 800], stroke), // 本文を横切る斜めの線（箱は、本文を含む）
+        shape([250, 400, 250, 400], stroke), // 本文の中の点
+      ])[0],
+    ).toEqual([]);
+  });
+
+  it("is not what cannot be seen over the whole of the body", () => {
+    expect(
+      ground([
+        shape(rect(0, 0, 600, 800), { hidden: true }),
+        shape(rect(0, 0, 600, 800), { throughText: true }),
+        shape(rect(0, 0, 600, 800), { fromAnnotation: true }),
+        shape(rect(0, 0, 600, 800), { fill: { ...paint, alpha: 0, evenOdd: false } }),
+        shape(rect(0, 0, 600, 800), { clip: [0, 0, 600, 400] }), // 切り抜きが、本文の一部だけ
+        shape(rect(0, 0, 600, 800), { clip: [0, 0, 600, 800], clipExact: false }), // 切り抜きが、矩形でない
+        shape(rect(0, 0, 600, 800), { clip: [50, 50, 550, 750] }), // 切り抜きが、本文を含む矩形
+      ])[0],
+    ).toEqual([6]);
+    // 続きのページへ送ったものは、地でない
+    expect(ground([shape(rect(0, 0, 600, 800)), shape(rect(0, 0, 600, 800))], [], (i) => i === 1)[0]).toEqual([0]);
+  });
+
+  it("takes the images and the shadings that hold the body", () => {
+    expect(
+      ground([], [
+        image([0, 0, 600, 800]),
+        image([0, 0, 600, 800], { upright: false }), // 回した画像：箱は、描く範囲より広い
+        image([100, 300, 400, 700]),
+        image(null, { kind: "shading" }), // 切り抜いていないシェーディング：どこまでも塗る
+        image([0, 0, 600, 800], { kind: "shading", clip: [0, 0, 600, 800] }),
+        image([0, 0, 600, 800], { kind: "shading", clip: [0, 0, 600, 800], clipExact: false }),
+        image([0, 0, 600, 800], { alpha: 0 }),
+        image(null),
+      ])[1],
+    ).toEqual([0, 3, 4]);
+  });
+
+  it("has no ground where the page has no lines of its own in the body", () => {
+    expect(pageGround({ shapes: [shape(rect(0, 0, 600, 800))], images: [] } as unknown as PageText, body, normal, [row(40)], { shape: () => false, image: () => false }).shapes.size).toBe(0);
+    // 行送りの向きの違う行は、本文を決めない
+    expect(pageGround({ shapes: [shape(rect(0, 0, 600, 800))], images: [] } as unknown as PageText, body, [1, 0], lines, { shape: () => false, image: () => false }).shapes.size).toBe(0);
   });
 });
 
