@@ -354,6 +354,9 @@ export interface LedgerEntry {
   readonly page: number;
   readonly find: string;
   readonly replace: string;
+  /** find と replace の、頭と終わりの同じ字の数（見せるのは、その間の変わる所。前後は薄く添える） */
+  readonly head: number;
+  readonly tail: number;
   /** 今の文書で当たる所があるか（前の提案を当てた後でないと見つからない・字が変わった、なら false） */
   readonly found: boolean;
 }
@@ -407,9 +410,11 @@ export function ProposalLedger({ entries, accept, drop, go }: {
               <li key={e.id} data-proposal-entry={e.id} className={e.found ? undefined : "unplaced"}>
                 <button type="button" className="proposal-where" onClick={() => go(e.page)} title={`${e.page + 1}ページを見る`}>
                   <span className="page">{e.page + 1}ページ</span>
-                  <del>{e.find}</del>
-                  <span aria-hidden="true">→</span>
-                  <ins>{e.replace || "（消す）"}</ins>
+                  <span className="context">{e.find.slice(0, e.head)}</span>
+                  {e.find.length > e.head + e.tail && <del>{e.find.slice(e.head, e.find.length - e.tail)}</del>}
+                  {e.find.length > e.head + e.tail && e.replace.length > e.head + e.tail && <span className="arrow" aria-hidden="true">→</span>}
+                  {e.replace.length > e.head + e.tail && <ins>{e.replace.slice(e.head, e.replace.length - e.tail)}</ins>}
+                  <span className="context">{e.find.slice(e.find.length - e.tail)}</span>
                   {!e.found && <span className="note">今の字には当たりません（同じ依頼の前の直しの後に当たるか、字が変わりました）</span>}
                 </button>
                 <span className="proposal-actions">

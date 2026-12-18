@@ -675,3 +675,12 @@ main [data-page] {
   paint-order: stroke;
   font-family: sans-serif;
 }
+
+.proposal-where .context {
+  color: #888;
+}
+
+.proposal-where .arrow {
+  margin: 0 3px;
+  color: #888;
+}

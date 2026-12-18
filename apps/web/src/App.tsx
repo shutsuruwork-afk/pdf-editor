@@ -643,7 +643,7 @@ function Workspace({ worker, info, password, name, source, rerouted, writing, on
         </main>
         {snap.proposals && (
           <ProposalLedger
-            entries={snap.proposals.map(({ id, request, by, page, find, replace, at }) => ({ id, request, by, page, find, replace, found: !!at }))}
+            entries={snap.proposals.map(({ id, request, by, page, find, replace, head, tail, at }) => ({ id, request, by, page, find, replace, head, tail, found: !!at }))}
             accept={(ids) => worker.acceptProposals(ids)}
             drop={(ids) => worker.dropProposals({ ids })}
             go={go}

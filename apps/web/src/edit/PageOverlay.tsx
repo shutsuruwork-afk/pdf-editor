@@ -167,8 +167,14 @@ export function PageOverlay({ session, page, geometry }: Props) {
    * 描く（紙面の字は動かさない。組み直した形は反映してから）
    */
   const proposed = (snap.proposals ?? []).flatMap((p) => {
-    const parts = p.page === page && p.at ? spans(p.at.from, p.at.to) : [];
-    return parts.length ? [{ id: p.id, parts, replace: p.replace }] : [];
+    if (p.page !== page || !p.at || !editor) return [];
+    const parts = spans(p.at.from, p.at.to);
+    // 字を足すだけの直し：足す所に細い印（消す字はないので、取り消し線は引かない）
+    const l = editor.lines[p.at.from.line];
+    const insert = parts.length === 0;
+    if (insert && l) parts.push({ line: l, from: l.stops[p.at.from.index] ?? 0, to: (l.stops[p.at.from.index] ?? 0) + 0.08 * l.line.size, key: p.at.from.line });
+    const replace = p.replace.slice(p.head, p.replace.length - p.tail);
+    return parts.length ? [{ id: p.id, parts, replace, insert }] : [];
   });
 
   // キャレット（上端・下端。表示の座標）
@@ -481,7 +487,7 @@ export function PageOverlay({ session, page, geometry }: Props) {
               return (
                 <g key={s.key}>
                   <polygon className="proposal-mark" points={box(s.line, s.from, s.to)} />
-                  <line className="proposal-strike" x1={a[0]} y1={a[1]} x2={b[0]} y2={b[1]} />
+                  {!p.insert && <line className="proposal-strike" x1={a[0]} y1={a[1]} x2={b[0]} y2={b[1]} />}
                 </g>
               );
             })}

@@ -31,6 +31,66 @@ export function plainMap(text: string): { text: string; at: number[] } {
   return { text: out, at };
 }
 
+/**
+ * ページの文（PageEditor.fullText）の、行の終わりに残ったハイフン（語の途中で折り返した印。core は、つないだ語がページの
+ * ほかの所にあるときだけ外す）の、plainMap の文字列での位置。字と字の間で、次の行の頭にあるものだけ。探すときに、
+ * あってもなくても当たるようにする（AI が「fundamental」で「funda-mental」を探せる）
+ */
+export function lineEndHyphens(text: string, starts: readonly number[], at: readonly number[]): number[] {
+  const breaks = new Set(starts);
+  const raw = new Set<number>();
+  for (const s of starts) {
+    const r = s - 1;
+    if (r > 0 && HYPHEN.test(text[r]!) && LETTER.test(text[r - 1]!) && breaks.has(r + 1) && LETTER.test(text[r + 1] ?? "")) raw.add(r);
+  }
+  const out: number[] = [];
+  for (let p = 0; p < at.length && raw.size > 0; p++) if (raw.has(at[p]!)) out.push(p);
+  return out;
+}
+const HYPHEN = /^[-\u2010]$/u;
+const LETTER = /^\p{L}$/u;
+
+/**
+ * text の find の occurrence 番目（1 から。なければ、ちょうど1つのとき）の範囲。soft（行の終わりのハイフンの位置）は、
+ * あってもなくても当たる：「fundamental」は「funda-mental」にも当たる（範囲はハイフンを含む）
+ */
+export function findIn(text: string, find: string, occurrence?: number, soft: readonly number[] = []): { from: number; to: number } | { status: "missing" } | { status: "ambiguous"; count: number } {
+  if (find === "") return { status: "missing" };
+  const found = new Map<number, number>();
+  for (let at = text.indexOf(find); at >= 0; at = text.indexOf(find, at + 1)) found.set(at, at + find.length);
+  if (soft.length > 0) {
+    // ハイフンを抜いた文で探し、元の文の範囲に戻す（ハイフンをまたぐものだけ：またがないものは上で見つけた）
+    const skip = new Set(soft);
+    let bare = "";
+    const back: number[] = [];
+    for (let i = 0; i < text.length; i++) if (!skip.has(i)) { bare += text[i]; back.push(i); }
+    back.push(text.length);
+    for (let at = bare.indexOf(find); at >= 0; at = bare.indexOf(find, at + 1)) {
+      const from = back[at]!, to = back[at + find.length - 1]! + 1;
+      if (to - from > find.length && !found.has(from)) found.set(from, to);
+    }
+  }
+  const all = [...found].sort((a, b) => a[0] - b[0]);
+  if (occurrence === undefined && all.length > 1) return { status: "ambiguous", count: all.length };
+  const hit = all[(occurrence ?? 1) - 1];
+  return hit ? { from: hit[0], to: hit[1] } : { status: "missing" };
+}
+
+/**
+ * 直しの、変わる所：find と replace の頭と終わりの、同じ字の数（重ならない。サロゲートの組は割らない）。AI は前後の字を
+ * 添えて指すので（「主な評価軸（案）」→「主な評価軸（最終案）」）、人に見せる・印を付けるのは変わる所（「案」→「最終案」）
+ */
+export function changedPart(find: string, replace: string): { head: number; tail: number } {
+  const max = Math.min(find.length, replace.length);
+  let head = 0;
+  while (head < max && find[head] === replace[head]) head++;
+  if (head > 0 && /[\uD800-\uDBFF]/.test(find[head - 1]!)) head--;
+  let tail = 0;
+  while (tail < max - head && find[find.length - 1 - tail] === replace[replace.length - 1 - tail]) tail++;
+  if (tail > 0 && /[\uDC00-\uDFFF]/.test(find[find.length - tail]!)) tail--;
+  return { head, tail };
+}
+
 /** 行の形（基準線・両端・文字列）。同じ版の同じ行は、同じ形 */
 export function lineKey(line: EditableLine): string {
   return `${line.baseline}|${line.stops[0]!}|${line.stops[line.stops.length - 1]!}|${lineString(line)}`;
