@@ -49,6 +49,9 @@ interface Basis {
   size: { width: number; height: number };
   /** 照合の合わなかった画素の、いちばん右の列（ページの画の画素）。すべて合えば -1 */
   mismatch: number;
+  /** ページの画の、画面での大きさ（CSS px）。確かめたとき（手の空いたとき）に読む：打つたびに読むと、キーの処理の
+   * 中で配置を計算させる。変われば、この確かめは捨てる（sized） */
+  css: { width: number; height: number };
 }
 
 export interface RowInk {
@@ -58,8 +61,15 @@ export interface RowInk {
   /** この画素の列（ページの画の画素）より左は、ページの画のまま（照合の合わなかった所を描かない） */
   keep: number;
   area: { left: number; top: number; width: number; height: number };
-  width: number;
-  height: number;
+  /** 見せる面の置き場所（CSS px。area の左上から） */
+  place: { left: number; top: number; width: number; height: number };
+  /**
+   * 見せる面に写す、ページの画の画素の範囲（帯とまわり）。null なら、見せる面がページの画と同じ大きさの面そのもの。
+   * ページの画が画面で伸び縮みしない（画面の大きさ×画素の比＝画素）ときだけ、描いた面から帯とまわりだけを写して見せる
+   * （打つたびに、ページの大きさの面を画面に送らない）。伸び縮みするときは、ブラウザが縮める補間がページの画と同じに
+   * なるよう、同じ大きさの面を同じ所に重ねる
+   */
+  band: { x: number; y: number; w: number; h: number } | null;
 }
 
 // 独立した一行か、ほかの行を照合できる紙面なら、後の打鍵の分も一緒に確かめる。広くても元の読取上限まで。
@@ -74,6 +84,22 @@ const paths = new WeakMap<readonly PathSegment[], Outline>();
 const cubicPaths = new WeakMap<readonly PathSegment[], Outline>();
 const bases = new WeakMap<HTMLCanvasElement, Basis>();
 const painted = new WeakMap<HTMLCanvasElement, RowInk>();
+/** 映しの面に、帯のまわり（RING）をページの画から写し終えた確かめ（同じ確かめの間は、打つたびに写し直さない） */
+const ringed = new WeakMap<HTMLCanvasElement, Basis>();
+/** 帯とまわりだけを見せるとき（RowInk の band）の、描く面（ページの画と同じ大きさ。画面には置かない） */
+const works = new WeakMap<HTMLCanvasElement, HTMLCanvasElement>();
+/** 確かめた行のあるページの画の、画面での大きさを見張る（変われば、その確かめを捨てる） */
+const sized = typeof ResizeObserver === "function"
+  ? new ResizeObserver((entries) => {
+    for (const { target, contentRect } of entries) {
+      // ページの画は描き直すたびに替わる：外された画は見張らない
+      if (!target.isConnected) sized!.unobserve(target);
+      const basis = bases.get(target as HTMLCanvasElement);
+      // （getBoundingClientRect と、端数の桁が違うことがある）
+      if (basis && (Math.abs(contentRect.width - basis.css.width) > 0.01 || Math.abs(contentRect.height - basis.css.height) > 0.01)) bases.delete(target as HTMLCanvasElement);
+    }
+  })
+  : null;
 
 // pdf.js（Commands.getPath）は、文字空間での座標を、使える環境では半精度で渡す。
 // 例：2048単位の書体の 1368.5 は、半精度なら 1368。以後の描画だけ合わせても字の縁が違う。
@@ -267,17 +293,19 @@ function fits({ box, size, view: [a, b, c, d, e, f], ratio }: Basis, row: Row): 
   });
 }
 
-function paint(canvas: HTMLCanvasElement, basis: Basis, row: Row): CanvasRenderingContext2D | null {
-  // pdf.js と同じ不透明な面。透明な canvas は、白く埋めてもブラウザが縮めるときの補間が異なる。
-  const ctx = canvas.getContext("2d", { alpha: false, willReadFrequently: true });
-  if (!ctx) return null;
+function paint(ctx: CanvasRenderingContext2D, basis: Basis, row: Row): void {
   // 見せる・比べるのは帯だけ：帯だけを白く（下地があれば、下地の画素に）する（打つたびに、ページ全体の大きさの面を塗らない）
   ctx.resetTransform();
   const { x, y, w, h } = basis.box;
   if (basis.backdrop) {
+    // copy は、描く画の外（面のほかの所すべて）も消す：帯の中だけに限る（帯のまわりは、写したまま残す）
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(x, y, w, h);
+    ctx.clip();
     ctx.globalCompositeOperation = "copy";
     ctx.drawImage(basis.backdrop, x, y, w, h, x, y, w, h);
-    ctx.globalCompositeOperation = "source-over";
+    ctx.restore();
   } else {
     ctx.fillStyle = "#fff";
     ctx.fillRect(x, y, w, h);
@@ -304,7 +332,6 @@ function paint(canvas: HTMLCanvasElement, basis: Basis, row: Row): CanvasRenderi
     ctx.restore();
   }
   ctx.resetTransform();
-  return ctx;
 }
 
 /**
@@ -354,15 +381,13 @@ export function prepareRow(editor: PageView, line: number, geometry: PageGeometr
     const single = editor.surface === "single";
     let box = area(single ? EXTRA_EM : 1);
     if (box.w * box.h > BAND_PIXELS) box = area(1);
-    const basis = { row, backdrop, single, line, quad, ratio, view: geometry.toView, rendered: geometry.rendered, box, size: { width: source.width, height: source.height }, mismatch: -1 };
+    const basis = { row, backdrop, single, line, quad, ratio, view: geometry.toView, rendered: geometry.rendered, box, size: { width: source.width, height: source.height }, mismatch: -1, css: { width: 0, height: 0 } };
     const { x, y, w, h } = box;
     if (w <= 0 || h <= 0 || w * h > BAND_PIXELS || !fits(basis, row)) return false;
-    const test = document.createElement("canvas");
-    test.width = source.width;
-    test.height = source.height;
-    const ctx = paint(test, basis, row);
+    const ctx = surface(document.createElement("canvas"), source);
     const original = source.getContext("2d");
     if (!ctx || !original) return false;
+    paint(ctx, basis, row);
     const proposed = new Uint32Array(ctx.getImageData(x, y, w, h).data.buffer);
     const actual = new Uint32Array(original.getImageData(x, y, w, h).data.buffer);
     // 合わない画素は、横書きの紙（右へ進む）でだけ、いちばん右の列を覚えて許す（rowInk が、そこより右だけを描く）
@@ -375,8 +400,11 @@ export function prepareRow(editor: PageView, line: number, geometry: PageGeometr
         mismatch = Math.max(mismatch, x + (i % w));
       } else if (actual[i] !== 0xffffffff) printed = true;
     }
-    if (printed) bases.set(source, { ...basis, mismatch });
-    return printed;
+    if (!printed) return false;
+    const { width: cssWidth, height: cssHeight } = source.getBoundingClientRect();
+    bases.set(source, { ...basis, mismatch, css: { width: cssWidth, height: cssHeight } });
+    sized?.observe(source);
+    return true;
   } catch {
     // 一時的な描画面の確保や画素の読み出しができなくても、入力と本来の描き直しを妨げない。
     return false;
@@ -441,11 +469,88 @@ export function rowInk(editor: PageView, line: number, quad: readonly Vector[] |
     keep = Math.floor(left) - 2;
     if (!Number.isFinite(keep) || basis.mismatch >= keep) return null;
   }
-  const { width, height } = source.getBoundingClientRect();
+  const { width, height } = basis.css;
   if (Math.round(width * basis.ratio) !== source.width || Math.round(height * basis.ratio) !== source.height) return null;
   const { x, y, w, h } = basis.box;
   const scaleX = width / source.width, scaleY = height / source.height;
-  return { source, basis, row, keep, width, height, area: { left: x * scaleX, top: y * scaleY, width: w * scaleX, height: h * scaleY } };
+  const area = { left: x * scaleX, top: y * scaleY, width: w * scaleX, height: h * scaleY };
+  if (!unscaled(basis, source)) return { source, basis, row, keep, area, place: { left: -area.left, top: -area.top, width, height }, band: null };
+  const band = ringBox(basis.box, source);
+  const place = { left: (band.x - x) * scaleX, top: (band.y - y) * scaleY, width: band.w * scaleX, height: band.h * scaleY };
+  return { source, basis, row, keep, area, place, band };
+}
+
+/** ページの画が画面で伸び縮みしないか（画面の大きさ×画素の比が、画素の数そのもの） */
+const unscaled = (basis: Basis, source: HTMLCanvasElement) =>
+  basis.css.width * basis.ratio === source.width && basis.css.height * basis.ratio === source.height;
+
+/** 帯とまわり（RING）の範囲（ページの画の画素。画の端で切る） */
+function ringBox({ x, y, w, h }: Basis["box"], source: HTMLCanvasElement): { x: number; y: number; w: number; h: number } {
+  const x0 = Math.max(0, x - RING), y0 = Math.max(0, y - RING);
+  const x1 = Math.min(source.width, x + w + RING), y1 = Math.min(source.height, y + h + RING);
+  return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+}
+
+/** 映しの面を、ページの画と同じ大きさ・不透明な面にする（大きさが同じなら作り直さない） */
+function surface(target: HTMLCanvasElement, source: HTMLCanvasElement): CanvasRenderingContext2D | null {
+  if (target.width !== source.width || target.height !== source.height) {
+    ringed.delete(target);
+    target.width = source.width;
+    target.height = source.height;
+  }
+  // pdf.js と同じ不透明な面。透明な canvas は、白く埋めてもブラウザが縮めるときの補間が異なる。
+  return target.getContext("2d", { alpha: false, willReadFrequently: true });
+}
+
+/** 帯とまわりだけを見せるときの、描く面（見せる面ごとに1つ） */
+function workOf(target: HTMLCanvasElement): HTMLCanvasElement {
+  let work = works.get(target);
+  if (!work) works.set(target, (work = document.createElement("canvas")));
+  return work;
+}
+
+/** 帯とまわりだけを見せる面（その大きさの、不透明な面） */
+function shown(target: HTMLCanvasElement, band: { w: number; h: number }): CanvasRenderingContext2D | null {
+  if (target.width !== band.w || target.height !== band.h) {
+    ringed.delete(target);
+    target.width = band.w;
+    target.height = band.h;
+  }
+  return target.getContext("2d", { alpha: false, willReadFrequently: true });
+}
+
+/**
+ * 帯のまわりも、ページの画の画素にする。画面の大きさと画素がわずかに違うと、ブラウザは縮めるときに帯の外の
+ * 画素（不透明な面の黒）も混ぜ、帯の縁の1列が灰色になる（issue12120_reduced：行頭の左の 13 画素）。
+ * 帯の外には描かないので、同じ確かめの間は1度だけ
+ */
+function ring(target: HTMLCanvasElement, ctx: CanvasRenderingContext2D, source: HTMLCanvasElement, basis: Basis): void {
+  if (ringed.get(target) === basis) return;
+  const { x, y, w, h } = basis.box;
+  const { x: x0, y: y0, w: rw, h: rh } = ringBox(basis.box, source);
+  const x1 = x0 + rw, y1 = y0 + rh;
+  const strips: [number, number, number, number][] = [[x0, y0, x1 - x0, y - y0], [x0, y + h, x1 - x0, y1 - y - h], [x0, y, x - x0, h], [x + w, y, x1 - x - w, h]];
+  ctx.resetTransform();
+  for (const [sx, sy, sw, sh] of strips) if (sw > 0 && sh > 0) ctx.drawImage(source, sx, sy, sw, sh, sx, sy, sw, sh);
+  ringed.set(target, basis);
+}
+
+/**
+ * 手の空いた所で、確かめた行の映しを描く面を先に用意する：ページの画と同じ大きさの面を作り、帯のまわりを写しておく
+ * （打ってから作ると、大きな面を作る時間だけ、最初の1字の映しが遅れる）。描いて見せるのは paintRow
+ */
+export function warmRow(target: HTMLCanvasElement, geometry: PageGeometry): void {
+  const source = geometry.canvas();
+  const basis = source && bases.get(source);
+  if (!source || !basis) return;
+  try {
+    const work = unscaled(basis, source) ? workOf(target) : target;
+    const ctx = surface(work, source);
+    if (ctx) ring(work, ctx, source, basis);
+    if (work !== target) shown(target, ringBox(basis.box, source));
+  } catch {
+    // 面を用意できなくても、打ったときに paintRow が作る
+  }
 }
 
 export function paintRow(target: HTMLCanvasElement, ink: RowInk): boolean {
@@ -459,20 +564,21 @@ export function paintRow(target: HTMLCanvasElement, ink: RowInk): boolean {
           return old.outline === g.outline && old.matrix[4] === g.matrix[4] && old.x === g.x;
         })) return true;
     painted.delete(target);
-    // 大きさが同じなら、面を作り直さない（帯を塗り直す）
-    if (target.width !== ink.source.width) target.width = ink.source.width;
-    if (target.height !== ink.source.height) target.height = ink.source.height;
-    const ctx = paint(target, ink.basis, ink.row);
+    const work = ink.band ? workOf(target) : target;
+    const ctx = surface(work, ink.source);
     if (!ctx) return false;
-    const { x, y, w, h } = ink.basis.box;
+    paint(ctx, ink.basis, ink.row);
+    const { x, y, h } = ink.basis.box;
     if (ink.keep > x) ctx.drawImage(ink.source, x, y, ink.keep - x, h, x, y, ink.keep - x, h);
-    // 帯のまわりも、ページの画の画素にする。画面の大きさと画素がわずかに違うと、ブラウザは縮めるときに帯の外の
-    // 画素（不透明な面の黒）も混ぜ、帯の縁の1列が灰色になる（issue12120_reduced：行頭の左の 13 画素）
-    const { width: cw, height: ch } = ink.source;
-    const x0 = Math.max(0, x - RING), y0 = Math.max(0, y - RING);
-    const x1 = Math.min(cw, x + w + RING), y1 = Math.min(ch, y + h + RING);
-    const strips: [number, number, number, number][] = [[x0, y0, x1 - x0, y - y0], [x0, y + h, x1 - x0, y1 - y - h], [x0, y, x - x0, h], [x + w, y, x1 - x - w, h]];
-    for (const [sx, sy, sw, sh] of strips) if (sw > 0 && sh > 0) ctx.drawImage(ink.source, sx, sy, sw, sh, sx, sy, sw, sh);
+    ring(work, ctx, ink.source, ink.basis);
+    if (ink.band) {
+      // 帯とまわりの画素を、そのまま見せる面へ写す（画素の値そのもの。drawImage は描く面の写しを取り、次に描くときに
+      // ページの大きさの面を複製させる）
+      const out = shown(target, ink.band);
+      if (!out) return false;
+      const { x: bx, y: by, w: bw, h: bh } = ink.band;
+      out.putImageData(ctx.getImageData(bx, by, bw, bh), 0, 0);
+    }
     painted.set(target, ink);
     return true;
   } catch {

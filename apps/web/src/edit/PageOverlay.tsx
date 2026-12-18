@@ -6,7 +6,7 @@ import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, use
 import type { EditableLine, Position, Vector } from "@pdf-editor/core";
 import type { PageGeometry } from "../view/PdfView";
 import { drawEcho, paintEcho, warmColors } from "./echo";
-import { paintRow, prepareRow } from "./row-ink";
+import { paintRow, prepareRow, warmRow } from "./row-ink";
 import { withoutLine } from "./backdrop";
 import { timed } from "../perf";
 import { COPY_RESTRICTED, PageView, type SessionClient } from "./client";
@@ -240,14 +240,20 @@ export function PageOverlay({ session, page, geometry }: Props) {
         pending.push({ cancel: () => clearTimeout(id) });
       }
     };
+    // 確かめられたら、映しを描く面も先に用意する（row-ink.ts の warmRow）
+    const proof = (canvas: HTMLCanvasElement | null = null) => {
+      const ok = timed("echo-proof", () => prepareRow(editor, focusLine, geometry, canvas));
+      if (ok && inkCanvas.current) warmRow(inkCanvas.current, geometry);
+      return ok;
+    };
     later(() => {
-      if (editor.surface !== "behind") return void timed("echo-proof", () => prepareRow(editor, focusLine, geometry));
+      if (editor.surface !== "behind") return void proof();
       const line = editor.lines[focusLine];
       const data = geometry.shown?.();
       if (!line || !data || !geometry.drawAlike) return;
       const key = `${page} ${focusLine} ${line.baseline} ${a} ${b} ${c} ${d} ${e} ${f} ${window.devicePixelRatio}`;
       const known = backdrop.current?.key === key ? backdrop.current.canvas : null;
-      if (known && timed("echo-proof", () => prepareRow(editor, focusLine, geometry, known))) return;
+      if (known && proof(known)) return;
       const bytes = withoutLine(data, page, line);
       pending.push(bytes);
       void bytes.promise.then((made) => {
@@ -257,7 +263,7 @@ export function PageOverlay({ session, page, geometry }: Props) {
         return drawing.promise.then((canvas) => {
           if (stopped || !canvas) return;
           later(() => {
-            if (!stopped && timed("echo-proof", () => prepareRow(editor, focusLine, geometry, canvas))) backdrop.current = { key, canvas };
+            if (!stopped && proof(canvas)) backdrop.current = { key, canvas };
           });
         });
       });
@@ -312,9 +318,10 @@ export function PageOverlay({ session, page, geometry }: Props) {
     // geometry は描き直すたびに新しい：中身（a〜f と rendered）で比べる
   }, [session, page, selection, geometry.rendered, a, b, c, d, e, f]);
 
-  // 入力を受ける textarea に、キャレットがある間はフォーカスを置く
+  // 入力を受ける textarea に、キャレットがある間はフォーカスを置く（置いてあれば呼ばない：focus は、打つたびに
+  // その場で様式を計算させる）
   useEffect(() => {
-    if (active) input.current?.focus({ preventScroll: true });
+    if (active && input.current && document.activeElement !== input.current) input.current.focus({ preventScroll: true });
   }, [active, snap.selection, snap.ghost]);
 
   // 版が変わったら、ホバーしていた行はもう同じ行とは限らない
@@ -495,9 +502,12 @@ export function PageOverlay({ session, page, geometry }: Props) {
     >
       {words && <TextLayer lines={words.lines} paragraphs={words.paragraphs} pending={words !== snap.view} page={page} a={a} b={b} c={c} d={d} e={e} f={f} />}
       {echo && <canvas ref={echoCanvas} data-echo-picture="" style={{ position: "absolute", display: "none", pointerEvents: "none" }} aria-hidden="true" />}
-      {ink && (
-        <div data-echo={snap.revision} data-predicted={snap.predicted || undefined} data-row-ink="" aria-hidden="true" style={{ position: "absolute", pointerEvents: "none", overflow: "clip", ...ink.area }}>
-          <canvas ref={inkCanvas} data-echo-picture="" style={{ position: "absolute", display: "none", left: -ink.area.left, top: -ink.area.top, width: ink.width, height: ink.height }} />
+      {/* 確かめた行の映しの面は、キャレットのあるページでは映しのない間も置いておく（手の空いたときに用意した面を、
+          打ったときにそのまま使う：row-ink.ts の warmRow） */}
+      {(ink || selection) && (
+        <div data-echo={ink ? snap.revision : undefined} data-predicted={(ink && snap.predicted) || undefined} data-row-ink={ink ? "" : undefined} aria-hidden="true"
+          style={{ position: "absolute", pointerEvents: "none", overflow: "clip", ...(ink ? ink.area : { display: "none" }) }}>
+          <canvas ref={inkCanvas} data-echo-picture="" style={{ position: "absolute", display: "none", ...(ink ? ink.place : {}) }} />
         </div>
       )}
       <svg width="100%" height="100%" style={{ position: "absolute", inset: 0, pointerEvents: "none" }} aria-hidden="true">

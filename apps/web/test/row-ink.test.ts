@@ -71,6 +71,7 @@ function view(seq: number[], change: Partial<ViewChar> = {}, outlines = paths): 
 function canvas(ink: number, at: "first" | "second" | "last" = "first") {
   const ctx = {
     fillRect: vi.fn(), translate: vi.fn(), scale: vi.fn(), save: vi.fn(), restore: vi.fn(), setTransform: vi.fn(), transform: vi.fn(), fill: vi.fn(), resetTransform: vi.fn(), drawImage: vi.fn(),
+    beginPath: vi.fn(), rect: vi.fn(), clip: vi.fn(), putImageData: vi.fn(),
     getImageData: (_x: number, _y: number, w: number, h: number) => {
       const pixels = new Uint32Array(w * h).fill(0xffffffff);
       pixels[0] = at === "first" ? ink : 0xff000000;
@@ -78,7 +79,8 @@ function canvas(ink: number, at: "first" | "second" | "last" = "first") {
       return { data: new Uint8ClampedArray(pixels.buffer) };
     },
   };
-  const target = { width: 100, height: 80, getBoundingClientRect: () => ({ width: 100, height: 80 }), getContext: vi.fn(() => ctx) };
+  // 画面の大きさは画素と少し違う（ブラウザが伸び縮みさせる）：映しは、ページの画と同じ大きさの面に描いて重ねる
+  const target = { width: 100, height: 80, getBoundingClientRect: () => ({ width: 100.25, height: 80.25 }), getContext: vi.fn(() => ctx) };
   return { ctx, target: target as unknown as HTMLCanvasElement };
 }
 
@@ -119,6 +121,31 @@ it("paints precisely the supplied glyphs on an opaque surface only after matchin
   expect(fixture(0xff000001, "last").preview()).toBeNull();
   vi.stubGlobal("document", { createElement: () => canvas(0xffffffff).target });
   expect(fixture(0xffffffff).preview()).toBeNull();
+});
+
+it("shows only the band and its ring when the page picture is not scaled on screen, copying their pixels from a surface of the page's size", () => {
+  const source = { ...canvas(0xff000000).target, getBoundingClientRect: () => ({ width: 100, height: 80 }) } as HTMLCanvasElement;
+  const geometry: PageGeometry = { canvas: () => source, rendered: 1, toView: [1, 0, 0, -1, 0, 80] };
+  const before = view([0, 1]);
+  expect(prepareRow(before, 0, geometry)).toBe(true);
+  const ink = rowInk(view([0, 0, 1]), 0, lineQuad(before.lines[0]!), geometry)!;
+  expect(ink).not.toBeNull();
+  const { x, y, w, h } = ink.basis.box;
+  // 帯のまわり2画素（画の端で切る）
+  const x0 = Math.max(0, x - 2), y0 = Math.max(0, y - 2);
+  const band = { x: x0, y: y0, w: Math.min(100, x + w + 2) - x0, h: Math.min(80, y + h + 2) - y0 };
+  expect(ink.band).toEqual(band);
+  expect(band.h).toBe(h + 4);
+  expect(ink.place).toEqual({ left: x0 - x, top: -2, width: band.w, height: band.h });
+  // 描くのは画面に置かない面（ページの画と同じ大きさ）。見せる面は帯とまわりの大きさで、画素の値を写す
+  const work = canvas(0);
+  vi.stubGlobal("document", { createElement: () => work.target });
+  const { ctx, target } = canvas(0);
+  expect(paintRow(target, ink)).toBe(true);
+  expect(work.ctx.fill).toHaveBeenCalledTimes(3);
+  expect(ctx.fill).not.toHaveBeenCalled();
+  expect([target.width, target.height]).toEqual([band.w, band.h]);
+  expect(ctx.putImageData).toHaveBeenCalledWith(expect.anything(), 0, 0);
 });
 
 it("does not reuse a proof for the next page, another line, resolution, grid, quad or revision", () => {
@@ -237,6 +264,9 @@ it("proves a line with a ground behind it only on its backdrop, and paints the b
   expect(ctx.fillRect).not.toHaveBeenCalled();
   const { x, y, w, h } = ink.basis.box;
   expect(ctx.drawImage).toHaveBeenCalledWith(backdrop, x, y, w, h, x, y, w, h);
+  // 下地は帯の中だけに写す（copy は描く画の外も消す：帯のまわりに写したページの画素を残す）
+  expect(ctx.rect).toHaveBeenCalledWith(x, y, w, h);
+  expect(ctx.clip).toHaveBeenCalled();
   // 大きさの違う下地・字だけの紙面の下地は使わない
   expect(prepareRow(behind([0, 1]), 0, geometry, { ...canvas(0xff000000).target, width: 50 } as HTMLCanvasElement)).toBe(false);
   expect(prepareRow(view([0, 1]), 0, geometry, canvas(0xff000000).target)).toBe(false);
