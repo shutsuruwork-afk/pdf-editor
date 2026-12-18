@@ -89,7 +89,7 @@ export function extendFont(doc: PdfDocument, fontRef: PdfRef, additions: readonl
   const before = new FontLoader(doc).load(fontRef);
   if (forbidsEditing(before.permission)) throw new EditError("the font's licence forbids editing documents with it");
   let result: { changes: Change[]; codes: Map<string, Uint8Array>; added: Set<number>; check?: (after: PdfFont) => void };
-  if (subtype === "TrueType" || subtype === "Type1" || subtype === "MMType1") result = extendSimple(doc, fontRef, dict, additions, used);
+  if (subtype === "TrueType" || subtype === "Type1" || subtype === "MMType1") result = extendSimple(doc, fontRef, dict, before, additions, used);
   else if (subtype === "Type3") result = extendType3(doc, fontRef, dict, before, additions, used);
   else if (subtype === "Type0") result = extendComposite(doc, fontRef, dict, before, additions, used);
   else throw new EditError(`fonts of type ${subtype ?? "?"} are not extended yet`);
@@ -496,7 +496,7 @@ function toUnicodeWith(doc: PdfDocument, value: PdfObject | undefined, length: 1
 
 // ---- 単純フォント（§9.6.5.4） ------------------------------------------------------
 
-function extendSimple(doc: PdfDocument, fontRef: PdfRef, dict: PdfDict, additions: readonly FontAddition[], used: ReadonlySet<number>) {
+function extendSimple(doc: PdfDocument, fontRef: PdfRef, dict: PdfDict, font: PdfFont, additions: readonly FontAddition[], used: ReadonlySet<number>) {
   const descriptor = asDict(doc.resolve(dict.get("FontDescriptor")));
   if (!descriptor) throw new EditError("the font has no descriptor");
   const prog = program(doc, descriptor);
@@ -544,7 +544,6 @@ function extendSimple(doc: PdfDocument, fontRef: PdfRef, dict: PdfDict, addition
     for (let k = 1; ; k++) if (!existing.has(`${name}.${k}`)) return `${name}.${k}`;
   };
 
-  const font = new FontLoader(doc).load(fontRef);
   // 空きのコード：使われていなくて、字形がない（部分集合が番号だけ残して中身を抜いたグリフ＝空も含む）
   const free = (c: number) => {
     if (c === 32 || used.has(c)) return false;
