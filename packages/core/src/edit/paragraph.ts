@@ -2662,6 +2662,10 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
   const sentBy = (carrier: number | undefined): readonly [number, number] | undefined => (carrier === undefined ? undefined : carriedGraphics.get(carrier));
   const sentShape = (i: number) => sentBy(sentGraphics?.ofShape.get(i));
   const sentImage = (i: number) => sentBy(sentGraphics?.ofImage.get(i));
+  // ページを分けてあるページでは、同じページに載るものとだけ比べる（1枚の上では、元のページの柱・ページ番号と、
+  // 続きのページのものが重なる）
+  const sheetNow = paging && (paged || spread) ? { line: (i: number) => paged?.at.lines.get(i) ?? paging.line(i), shape: (i: number) => paged?.at.shapes.get(i) ?? paging.shape(i), image: (i: number) => paged?.at.images.get(i) ?? paging.image(i) } : null;
+  const beside = (r: Row) => (sheetNow ? { line: (i: number) => sheetNow.line(i) === sheetOfRow(r), shape: (i: number) => sheetNow.shape(i) === sheetOfRow(r), image: (i: number) => sheetNow.image(i) === sheetOfRow(r) } : undefined);
   // 元の行の場所の行が、元の字の範囲の外へ伸びた所（右寄せの数が左へ・1行が右へ）：足した行と同じく見る（grownRoom）
   const own = new Set(group.map((g) => g.index));
   const grown = rows.map((r) => {
@@ -2669,15 +2673,11 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     // 伸びたのは字のある所だけを見る（前後の空白の字は描かれない）
     const ink = r.items.filter(isInk).map((i) => [r.at.get(i)!, r.at.get(i)! + advanceOf(i)] as const);
     const extent = [Math.min(...ink.map((x) => x[0])), Math.max(...ink.map((x) => x[1]))] as const;
-    return grownRoom(page, r.slot, extent, d, n, own, attached.shapes, { carried: movedLines, sentShape, sentImage, stretched: (i) => stretchedShapes.get(i), sentAnnotations: carriedAnnotations, attachedAnnotations: attached.annotations }, homes, neighbors, undefined, rowOff(r));
+    return grownRoom(page, r.slot, extent, d, n, own, attached.shapes, { carried: movedLines, sentShape, sentImage, stretched: (i) => stretchedShapes.get(i), sentAnnotations: carriedAnnotations, attachedAnnotations: attached.annotations, beside: beside(r) }, homes, neighbors, undefined, rowOff(r));
   });
   // 足した行が注釈に入るか（#35・#51：折り返して足した行が、次の行の記入欄に入る）。元の段落の場所にかかっていた注釈は数えない
   const homeBoxes = homes.map(([baseline, start, end, ascent, descent]) => bandBox({ slot: { baseline, ascent, descent }, start, end }, d, n));
   const addedNotes = (r: Row) => annotationHit(page, [bandBox(r, d, n)], homeBoxes, 0.05 * Math.abs(r.slot.ascent + r.slot.descent), carriedAnnotations, attached.annotations);
-  // ページを分けてあるページでは、同じページに載るものとだけ比べる（1枚の上では、元のページの柱・ページ番号と、
-  // 続きのページのものが重なる）
-  const sheetNow = paging && (paged || spread) ? { line: (i: number) => paged?.at.lines.get(i) ?? paging.line(i), shape: (i: number) => paged?.at.shapes.get(i) ?? paging.shape(i), image: (i: number) => paged?.at.images.get(i) ?? paging.image(i) } : null;
-  const beside = (r: Row) => (sheetNow ? { line: (i: number) => sheetNow.line(i) === sheetOfRow(r), shape: (i: number) => sheetNow.shape(i) === sheetOfRow(r), image: (i: number) => sheetNow.image(i) === sheetOfRow(r) } : undefined);
   const overlap = addedRows.some((r) => overlaps(page, r, d, n, own, movedLines, sentShape, sentImage, (i) => stretchedShapes.get(i), attached.shapes, beside(r)) || addedNotes(r)) || grown.some((g) => g.overlap);
   const outside = addedRows.some((r) => leaves(page, r, d, n, rowOff(r))) || grown.some((g) => g.outside);
 
@@ -3594,6 +3594,8 @@ export function grownRoom(
     sentAnnotations?: ReadonlyMap<number, readonly [number, number]>;
     /** 段落の字に付いた注釈（リンク・蛍光ペンなど。字と一緒に動く）：重なりに数えない */
     attachedAnnotations?: ReadonlySet<number>;
+    /** ページを分けてあるページ：伸びた行と同じページに載るものか（overlaps の beside）。ほかのページのものは、見ない */
+    beside?: { readonly line: (i: number) => boolean; readonly shape: (i: number) => boolean; readonly image: (i: number) => boolean };
   } = {},
   /** 段落の場所（Composition.homes）：元はこの段落の場所だった帯 */
   places: readonly HomeBand[] = [],
@@ -3659,7 +3661,7 @@ export function grownRoom(
   own = before;
   return {
     overlap:
-      slices.some((r) => overlaps(page, r, d, n, own, moved.carried, moved.sentShape, moved.sentImage, moved.stretched, touching)) ||
+      slices.some((r) => overlaps(page, r, d, n, own, moved.carried, moved.sentShape, moved.sentImage, moved.stretched, touching, moved.beside)) ||
       annotationHit(page, noted.map((r) => bandBox(r, d, n)), homeBoxes, tol, moved.sentAnnotations, moved.attachedAnnotations),
     outside: !was.some((h) => leaves(page, h, d, n, lift)) && slices.some((r) => leaves(page, r, d, n, lift)),
   };

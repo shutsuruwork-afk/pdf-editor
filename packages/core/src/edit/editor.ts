@@ -39,7 +39,7 @@ import { charCorners, clipOverrun, elementText, inferAnchor, lineText, planLineE
 import { clipped, flowBelow, glyphBox, graphicMarks, jointShifts, lineMarks, pinnedGraphics, pinnedLines, type FlowOrigin, type FlowProp, type FlowRef, type FlowStop, type PageMarks } from "./flow";
 import { pageGraphics } from "./picture";
 import { carrierShift, moveGraphics, readGraphics, redrawPath, stretchPath, type PageGraphics } from "./graphics";
-import { authoredBodyLines, bodyPage, bodyRange, charRanges, charSheets, pageSpot, relistPages, sheetLookup, spreadLayout, tallAnnotations, tallGraphics, tallText, type AuthoredLine, type PageBody, type SheetLookup, type Spread } from "./pages";
+import { authoredBodyLines, bodyPage, bodyRange, charRanges, charSheets, pageGround, pageSpot, relistPages, sheetLookup, spreadLayout, tallAnnotations, tallGraphics, tallText, type AuthoredLine, type PageBody, type SheetLookup, type Spread } from "./pages";
 import { attachedDecor, flowMatches, grownRoom, jointHome, jointOf, lacksRoom, lineLift, offsetOf, pageText, planParagraphEdit, positionAt, sheetHomes, stuckDecor, textBetween, waitingExtent, widestPlan, type FlowEntry, type WaitingParagraph, type ComposedLine, type Composition, type DecorMemory, type FlowMemory, type MovedBlock, type PagePaging, type ParagraphPlan, type PlannedDecor, type Position, type ReflowProblem } from "./paragraph";
 import { EditError, contentStream, patchContent, type PlacedGlyph } from "./patch";
 import { fillChanges, readForm, type FieldValue, type FormFallback, type FormField, type FormReading } from "./form";
@@ -1875,7 +1875,7 @@ export class PageEditor {
     const stops = line.stops.length > 0 ? ([Math.min(line.stops[0]!, line.stops[line.stops.length - 1]!), Math.max(line.stops[0]!, line.stops[line.stops.length - 1]!)] as const) : null;
     const home = remembered ?? (plan.extent ? { baseline: line.baseline, ink: [Math.min(...plan.extent.before), Math.max(...plan.extent.before)] as const, line: stops ?? ([Math.min(...plan.extent.before), Math.max(...plan.extent.before)] as const) } : null);
     if (plan.extent && home) {
-      const room = grownRoom(this, { baseline: line.baseline, ascent: line.ascent, descent: line.descent, start: home.ink[0], end: home.ink[1] }, [Math.min(...plan.extent.after), Math.max(...plan.extent.after)], line.direction, line.normal, new Set([lineIndex]), new Set(), {}, [], [], stops || remembered ? [home.line] : undefined, lineLift(this, lineIndex));
+      const room = grownRoom(this, { baseline: line.baseline, ascent: line.ascent, descent: line.descent, start: home.ink[0], end: home.ink[1] }, [Math.min(...plan.extent.after), Math.max(...plan.extent.after)], line.direction, line.normal, new Set([lineIndex]), new Set(), { beside: this.sheetBeside(lineIndex) }, [], [], stops || remembered ? [home.line] : undefined, lineLift(this, lineIndex));
       if (room.overlap || room.outside) {
         return { changed: false, rejected: [], caret: PageEditor.point(line, line.stops[change.from] ?? 0, line.baseline), index: change.from, added: 0, overlap: room.overlap, ...(room.outside ? { outside: true } : {}), refused: "room" };
       }
@@ -2587,6 +2587,17 @@ export class PageEditor {
   }
 
   /**
+   * ページを分けてあるページで、行 line と同じページに載るものか（行・図形・画像の番号）。分けていなければ undefined
+   * （どれも同じページ）。行の書き換えの重なりの確かめ（grownRoom）は、ほかのページのものを見ない
+   */
+  private sheetBeside(line: number): { line: (i: number) => boolean; shape: (i: number) => boolean; image: (i: number) => boolean } | undefined {
+    const paging = this.paging();
+    if (!paging || paging.offsets.length < 2) return undefined;
+    const k = paging.line(line);
+    return { line: (i) => paging.line(i) === k, shape: (i) => paging.shape(i) === k, image: (i) => paging.image(i) === k };
+  }
+
+  /**
    * 命令ごとの新しい字の並びを、文書に書き戻す（まだ履歴には入れない）。触ったページの道筋だけを複製し、読み直して
    * 確かめ、合わなければ元に戻して EditError。書いても同じバイト列になるなら null（文書は変わらない）。
    * annotations は、一緒に送る注釈（annotations() の番号 → 送る向きと長さ）：辞書の、場所を表す項目をずらす。
@@ -2908,7 +2919,10 @@ export class PageEditor {
     const home = was?.home ?? entry.ref;
     const body = sheets.body ?? was?.body;
     if (!home || !body) return fail("the page is not an indirect object");
-    const keep = (k: number): SheetKeep => ({ char: (i) => of[i] === k, shape: (i) => (shapes.get(i) ?? 0) === k, image: (i) => (images.get(i) ?? 0) === k, annotation: (i) => (annotations.get(i) ?? 0) === k, others: k === 0 });
+    // ページの地（本文の全体を覆う・囲むもの）は、どのページにも載せる
+    const normal = sheets.body ? sheets.normal : (was?.normal ?? sheets.normal);
+    const ground = pageGround(after.text, body, normal, editor.authoredBodyOf(this.index)?.lines ?? [], { shape: (i) => (shapes.get(i) ?? 0) > 0, image: (i) => (images.get(i) ?? 0) > 0 });
+    const keep = (k: number): SheetKeep => ({ char: (i) => of[i] === k, shape: (i) => (shapes.get(i) ?? 0) === k || ground.shapes.has(i), image: (i) => (images.get(i) ?? 0) === k || ground.images.has(i), annotation: (i) => (annotations.get(i) ?? 0) === k, others: k === 0 });
     const dicts = offsets.map((_, k) => {
       let dict: PdfDict;
       try {
@@ -2936,7 +2950,7 @@ export class PageEditor {
     }
     changes.push({ ref: home, before: value(home), after: dicts[0]! });
     relist(home, pages);
-    return { changes, spread: { master: masterRef, home, pages, normal: sheets.body ? sheets.normal : (was?.normal ?? sheets.normal), body, offsets, chars: charRanges(of), shapes, images, annotations } };
+    return { changes, spread: { master: masterRef, home, pages, normal, body, offsets, chars: charRanges(of), shapes, images, annotations } };
   }
 
   /** ページの内容（展開してつないだもの） */
