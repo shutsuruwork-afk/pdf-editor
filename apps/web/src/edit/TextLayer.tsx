@@ -88,6 +88,56 @@ const TextLine = memo(function TextLine({ line, index, a, b, c, d, e, f }: LineP
  */
 const CHUNK = 80;
 
+type Matrix = Pick<LineProps, "a" | "b" | "c" | "d" | "e" | "f">;
+/** 表示上の区切りではない。同じ行のかたまりは React が中を歩き直さない。DOM の段落・行・語は不変。 */
+const GROUP = 32;
+type Section = { number: number | null; hasRows: boolean; ids: readonly number[]; blocks?: readonly (readonly number[])[] };
+type Group = { sections: readonly Section[]; ids: readonly number[] };
+function groupRows(paragraphs: readonly (readonly number[])[], count: number): Group[] {
+  const sections: Section[][] = [];
+  const part = (ids: readonly number[]) => {
+    const blocks: number[][] = [];
+    for (let i = 0; i < ids.length; i += GROUP) blocks.push(ids.slice(i, i + GROUP));
+    return blocks;
+  };
+  const included = new Set<number>();
+  let group: Section[] = [], cost = 0;
+  const put = (s: Section) => {
+    if (group.length && cost + s.ids.length > GROUP) { sections.push(group); group = []; cost = 0; }
+    group.push(s); cost += Math.max(1, s.ids.length);
+  };
+  paragraphs.forEach((ids, number) => {
+    for (const i of ids) included.add(i);
+    put({ number, ids, hasRows: ids.some(i => i >= 0 && i < count), blocks: ids.length > GROUP ? part(ids) : undefined });
+  });
+  const extra: number[] = [];
+  for (let i = 0; i < count; i++) if (!included.has(i)) extra.push(i);
+  for (const ids of part(extra)) put({ number: null, ids, hasRows: true });
+  if (group.length) sections.push(group);
+  return sections.map(group => ({ sections: group, ids: group.flatMap(s => s.ids) }));
+}
+type Drawn = readonly (EditableLine | undefined)[];
+function rowNode(i: number, line: EditableLine | undefined, matrix: Matrix) {
+  return line ? <TextLine key={i} line={line} index={i} {...matrix} /> : null;
+}
+const sameRows = (a: Drawn, b: Drawn) => a.length === b.length && a.every((line, i) => line === b[i]);
+const LineBlock = memo(function LineBlock({ ids, rows, matrix }: { ids: readonly number[]; rows: Drawn; matrix: Matrix }) {
+  return <>{ids.map((i, n) => rowNode(i, rows[n], matrix))}</>;
+}, (a, b) => a.ids === b.ids && a.matrix === b.matrix && sameRows(a.rows, b.rows));
+const SectionGroup = memo(function SectionGroup({ group, rows, matrix }: { group: Group; rows: Drawn; matrix: Matrix }) {
+  let start = 0;
+  return <>{group.sections.map(s => {
+    const at = start;
+    start += s.ids.length;
+    // まだ一行も読めない段落に空の箱だけを作らない。もともと空の段落はそのまま。
+    if (s.hasRows && !s.ids.some((_, n) => rows[at + n] !== undefined)) return null;
+    const nodes = s.blocks
+      ? s.blocks.map((ids, n) => <LineBlock key={n} ids={ids} rows={rows.slice(at + GROUP * n, at + GROUP * n + ids.length)} matrix={matrix} />)
+      : s.ids.map((i, n) => rowNode(i, rows[at + n], matrix));
+    return s.number === null ? nodes : <div key={`p${s.number}`} role="paragraph" data-text-paragraph={s.number}>{nodes}</div>;
+  })}</>;
+}, (a, b) => a.group === b.group && a.matrix === b.matrix && sameRows(a.rows, b.rows));
+
 /**
  * ページの行（view の lines）を、見えない字の層として置く。段落（view の paragraphs。読む順）ごとにまとめる：読む側には
  * 段落の切れ目が分かる。置く場所は行ごとで、まとめの要素は場所を持たない。置いた行と違う行は、読む順に CHUNK ずつ
@@ -140,20 +190,12 @@ export const TextLayer = memo(function TextLayer({ lines, paragraphs, pending, p
     return () => clearTimeout(id);
   }, [shown, rest]);
 
-  const line = (i: number) => {
-    const l = shown[i];
-    return l ? <TextLine key={i} line={l} index={i} a={a} b={b} c={c} d={d} e={e} f={f} /> : null;
-  };
-  const inParagraph = new Set<number>();
-  for (const p of paragraphs) for (const i of p) inParagraph.add(i);
+  const sections = useMemo(() => groupRows(paragraphs, lines.length), [paragraphs, lines.length]);
+  const matrix = useMemo(() => ({ a, b, c, d, e, f }), [a, b, c, d, e, f]);
   return (
     <div className="text-layer" data-text-layer={page + 1} data-complete={(!rest && !pending) || undefined}>
-      {paragraphs.map((p, n) => (
-        <div key={`p${n}`} role="paragraph" data-text-paragraph={n}>
-          {p.map(line)}
-        </div>
-      ))}
-      {lines.map((_, i) => (inParagraph.has(i) ? null : line(i)))}
+      {/* 各かたまりが前回の行を覚えるので、ページ全体の古い配列をかたまりごとに残さない。 */}
+      {sections.map((group, i) => <SectionGroup key={i} group={group} rows={group.ids.map(n => shown[n])} matrix={matrix} />)}
     </div>
   );
 });
