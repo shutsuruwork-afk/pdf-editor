@@ -10,6 +10,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Opened, PDFDocumentProxy, Reader } from "./pdfjs";
 import { timedAsync } from "../perf";
+import { RecentPaper, releaseCanvas } from "./recent-paper";
 
 type PdfJs = typeof import("./pdfjs");
 
@@ -81,6 +82,8 @@ export interface PdfViewProps {
   overlay?: (page: number, geometry: PageGeometry) => React.ReactNode;
   /** 直しているページ（0 から）。新しい版では、このページを先に描く */
   focus?: number | null;
+  /** 今読んでいるページ（0 から）。近くにあるだけの紙面は、遠くへ移ったら覚えない。 */
+  reading?: number;
   /** 画面に出している版の文書（ページ一覧の縮小図に使う）。出していないあいだは null */
   onDocument?: (doc: ShownDocument | null) => void;
 }
@@ -119,7 +122,7 @@ class FirstDrawn {
 /** 直しているページを待つ長さの上限（ms）：描けないまま止まっても、ほかのページは描く */
 const FOCUS_WAIT = 1500;
 
-export function PdfView({ data, password, pages, source, revision = 0, content = revision, ahead = null, overlay, focus = null, onDocument }: PdfViewProps) {
+export function PdfView({ data, password, pages, source, revision = 0, content = revision, ahead = null, overlay, focus = null, reading = -1, onDocument }: PdfViewProps) {
   const [state, setState] = useState<State>({ status: "loading" });
   const first = useRef(new FirstDrawn());
   // 直しているページは、描き方を決めるときに読む（変わっただけでは、描き直さない）
@@ -190,6 +193,12 @@ export function PdfView({ data, password, pages, source, revision = 0, content =
 
   const ready = state.status === "ready" && state.scope === scope ? state : null;
   const readyPdfjs = ready?.pdfjs;
+  const shownPdf = ready?.pdf;
+  const recent = useMemo(() => new RecentPaper(), [scope, shownPdf]);
+  // 読んだ紙面を戻せるのは、入力の予測・取り消しの先読みの途中でなく、本当に編集の画と資料の画が同じときだけ。
+  const settled = useRef<Ahead | null>(ahead);
+  settled.current = ahead;
+  useEffect(() => () => recent.clear(), [recent]);
   // 下地を描くバイト列を開く（文書ごとの別の読み手。壊れたら捨て、次に頼まれたときに起こし直す）
   const openSide = useCallback((bytes: Uint8Array): Opened | null => {
     if (!readyPdfjs || source === undefined) return null;
@@ -221,7 +230,7 @@ export function PdfView({ data, password, pages, source, revision = 0, content =
     const scale = Math.min(MAX_SCALE, width / widest);
     body = state.slots.map((slot, i) => (
       <PageSlot key={i} pdfjs={state.pdfjs} pdf={state.pdf} data={state.data} openSide={openSide} slot={slot} number={i + 1} scale={scale} revision={state.revision} content={state.content}
-        ahead={focus === i ? ahead : null} pictures={pictures} overlay={overlay} focus={focused} first={first.current} />
+        ahead={focus === i ? ahead : null} pictures={pictures} recent={recent} settled={settled} reading={i === reading} overlay={overlay} focus={focused} first={first.current} />
     ));
   }
   return (
@@ -264,14 +273,14 @@ class Pictures {
   private list: { page: number; key: string; content: number; canvas: HTMLCanvasElement }[] = [];
   keep(page: number, key: string, content: number, canvas: HTMLCanvasElement): void {
     const same = (p: { page: number; key: string; content: number }) => p.page === page && p.key === key && p.content === content;
-    for (const p of this.list) if (same(p) && p.canvas !== canvas) release(p.canvas);
+    for (const p of this.list) if (same(p) && p.canvas !== canvas) releaseCanvas(p.canvas);
     this.list = this.list.filter((p) => !same(p) && p.canvas !== canvas);
     this.list.push({ page, key, content, canvas });
     let pixels = this.list.reduce((n, p) => n + p.canvas.width * p.canvas.height, 0);
     while (this.list.length > PICTURES || (this.list.length > 1 && pixels > PICTURE_PIXELS)) {
       const old = this.list.shift()!;
       pixels -= old.canvas.width * old.canvas.height;
-      release(old.canvas);
+      releaseCanvas(old.canvas);
     }
   }
   find(page: number, key: string, content: number): HTMLCanvasElement | null {
@@ -279,14 +288,9 @@ class Pictures {
   }
   /** ページ page の画を忘れる（page がなければ、すべて） */
   clear(page?: number): void {
-    for (const p of this.list) if (page === undefined || p.page === page) release(p.canvas);
+    for (const p of this.list) if (page === undefined || p.page === page) releaseCanvas(p.canvas);
     this.list = this.list.filter((p) => page !== undefined && p.page !== page);
   }
-}
-
-/** 画面に出ていない canvas の画素を手放す（出ているものは、そのまま） */
-function release(canvas: HTMLCanvasElement): void {
-  if (!canvas.isConnected) canvas.width = canvas.height = 0;
 }
 
 /** 画の画素の比（画面の画素の比。canvas の画素数の上限を超えるなら下げる）。描くときと、前の画を探すときに使う */
@@ -308,6 +312,9 @@ interface PageSlotProps {
   /** 文書の今の版と中身（直しているページだけ。ほかは null） */
   ahead: Ahead | null;
   pictures: Pictures;
+  recent: RecentPaper;
+  settled: React.RefObject<Ahead | null>;
+  reading: boolean;
   overlay: PdfViewProps["overlay"];
   /** 直しているページ（0 から） */
   focus: { readonly current: number | null };
@@ -319,7 +326,7 @@ interface PageSlotProps {
  * 200ページの本では、行を押すだけで全ページの枠を作り直していた（監査 #53）。上の層（PageOverlay）は、自分のページに
  * 関わる状態だけを自分で見る
  */
-const PageSlot = memo(function PageSlot({ pdfjs, pdf, data, openSide, slot, number, scale, revision, content, ahead, pictures, overlay, focus, first }: PageSlotProps) {
+const PageSlot = memo(function PageSlot({ pdfjs, pdf, data, openSide, slot, number, scale, revision, content, ahead, pictures, recent, settled, reading, overlay, focus, first }: PageSlotProps) {
   const holder = useRef<HTMLDivElement>(null);
   const [near, setNear] = useState(false);
   const [status, setStatus] = useState<"pending" | "rendered" | "error">("pending");
@@ -327,6 +334,11 @@ const PageSlot = memo(function PageSlot({ pdfjs, pdf, data, openSide, slot, numb
   const [rendered, setRendered] = useState<number | null>(null);
   /** 今見えている画を描いた文書と倍率、その画（canvas）・版・中身の版と描き方 */
   const drawn = useRef<{ pdf: PDFDocumentProxy; data: Uint8Array; scale: number; canvas: HTMLCanvasElement; revision: number; content: number; key: string } | null>(null);
+  // 一度読んだ、今の画そのものだけを覚える（版や倍率が替わって近くで描いた別の画は、読んだことにしない）。
+  const readPaper = useRef<HTMLCanvasElement | null>(null);
+  useLayoutEffect(() => {
+    if (reading && drawn.current) readPaper.current = drawn.current.canvas;
+  }, [reading, rendered]);
   const cssWidth = slot.width * scale;
   const cssHeight = slot.height * scale;
   const { index } = slot;
@@ -363,14 +375,29 @@ const PageSlot = memo(function PageSlot({ pdfjs, pdf, data, openSide, slot, numb
   useEffect(() => {
     const el = holder.current!;
     const focused = focus.current === number - 1;
+    const current = settled.current?.revision === revision && settled.current.content === content;
     if (!near || index === null) {
+      const prior = drawn.current;
       el.replaceChildren();
       cover.current = null;
+      if (current && prior && readPaper.current === prior.canvas && prior.pdf === pdf && prior.key === key &&
+          prior.revision === revision && prior.content === content) recent.keep(number, prior);
       drawn.current = null;
+      readPaper.current = null;
       pictures.clear(number);
       setStatus("pending");
       setRendered(null);
       // 直しているページが見えていなければ、ほかのページは待たない
+      if (focused) first.done(revision);
+      return;
+    }
+    // 同じ画を同じ大きさの面に戻すだけ：縮小図は使わず、版・中身の印と座標も普通の紙面と同じ。
+    const returned = !current || drawn.current ? null : recent.take(number, key, revision, content);
+    if (returned) {
+      el.replaceChildren(returned);
+      drawn.current = { pdf, data, scale, canvas: returned, revision, content, key };
+      setStatus("rendered");
+      setRendered(revision);
       if (focused) first.done(revision);
       return;
     }
@@ -422,7 +449,7 @@ const PageSlot = memo(function PageSlot({ pdfjs, pdf, data, openSide, slot, numb
       cancel();
     };
     // data は pdf と一緒に替わる
-  }, [near, pdfjs, pdf, index, scale, cssWidth, cssHeight, revision, content, key, pictures, number, focus, first]);
+  }, [near, pdfjs, pdf, index, scale, cssWidth, cssHeight, revision, content, key, pictures, recent, settled, number, focus, first]);
 
   // 見えている画と同じ描き方で、別のバイト列のこのページを描く（PageGeometry.drawAlike）
   const drawAlike = useCallback((bytes: Uint8Array) => {
