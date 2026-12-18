@@ -126,6 +126,8 @@ export interface TextRun {
   readonly clipExact: boolean;
   /** ソフトマスク（PageShape.mask と同じ） */
   readonly mask: MaskSource | null;
+  /** 通常（Normal・Compatible）でない重ね方で描く（PageShape.blended と同じ。読むだけ：抽出と書き直しには使わない） */
+  readonly blended: boolean;
   /**
    * 行の行列を、命令の数のまま2つに分けたもの（読むだけ。書き直しと抽出の計算には使わない）：テキストオブジェクトの中で
    * 最後の Tm の行列（BT の後に Tm がなければ null）と、そこからの Td・TD・T*・'・" の移しを、書かれた順に足した和。
@@ -760,6 +762,7 @@ class Run {
         clip: s.clip,
         clipExact: s.clipExact && !s.textClip,
         mask: s.mask,
+        blended: s.blended,
         textMatrix,
         lineOffset: [lineX, lineY] as const,
         adjustments: NO_ADJUSTMENTS,
