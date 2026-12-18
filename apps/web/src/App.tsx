@@ -641,7 +641,7 @@ function Workspace({ worker, info, password, name, source, rerouted, writing, on
         )}
         {snap.signature?.asking && session && (
           <div className="notice signature" role="alertdialog" aria-label="電子署名の確認">
-            <p>{SIGNATURE_ASK}</p>
+            <p>{snap.signature.for !== undefined && <>「{snap.signature.for}」がこの文書を直そうとしています。</>}{SIGNATURE_ASK}</p>
             <button type="button" className="primary" onMouseDown={keepFocus} onClick={() => session.acceptSignature()}>確認して編集する</button>
             <button type="button" className="quiet" onMouseDown={keepFocus} onClick={() => session.declineSignature()}>やめる</button>
           </div>

@@ -447,6 +447,8 @@ async function aiEdit(id: number, edits: readonly AiEdit[], proposals?: readonly
   const s = session;
   if (!s) return fail(id, new Error("編集の準備ができていません。"));
   const blocked = s.aiBlocked();
+  // 確かめる前の署名：人の画面に確かめを出して断る（人が押した後に、もう一度頼む）
+  if (blocked === "signature") s.askSignatureFor(by);
   if (blocked) return reply(id, { applied: 0, revision: s.getSnapshot().revision, refused: { index: 0, code: blocked } } satisfies AiEdited);
   aiEditing = true;
   let applied = 0;
@@ -668,8 +670,9 @@ scope.onmessage = (event: MessageEvent<ToWorker>) => {
     case "aiPropose": {
       whenSettled(() => {
         if (!session) return fail(m.id, new Error("編集の準備ができていません。"));
+        // 提案は文書を変えない：確かめる前の署名でも帳面に載せる（反映するときに、人が確かめる）
         const blocked = session.aiBlocked();
-        reply(m.id, blocked ? { refused: { index: 0, code: blocked } } : session.propose(m.by, m.edits));
+        reply(m.id, blocked && blocked !== "signature" ? { refused: { index: 0, code: blocked } } : session.propose(m.by, m.edits));
       });
       return;
     }

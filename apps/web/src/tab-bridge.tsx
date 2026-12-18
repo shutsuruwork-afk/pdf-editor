@@ -140,7 +140,7 @@ const EDIT_ISSUES: Record<string, string> = {
   page: "そのページの字は読めませんでした。",
   unwritable: "その直しは文書に書けませんでした（行の終わりの空白だけ、など）。",
   restricted: "この文書は変更が禁じられています。",
-  signature: "この文書には署名があります。人が画面で署名の確認をしてから直せます。",
+  signature: "この文書には署名があります。人の画面に署名の確認を出しました。人が「確認して編集する」を押したら、もう一度頼んでください。",
   copy: "この文書は字の書き出しが禁じられているため、字を探して直せません。",
 };
 
@@ -159,7 +159,7 @@ const FILL_ISSUES: Record<string, string> = {
   ...Object.fromEntries(Object.entries(FILL_REFUSED).map(([k, v]) => [k, v + (FILL_NEXT[k as FillRefusal] ?? "")])),
   recovery: "前の復旧用コピーを消せなかったため、入れていません。",
   restricted: "この文書は変更が禁じられています。",
-  signature: "この文書には署名があります。人が画面で署名の確認をしてから入れられます。",
+  signature: "この文書には署名があります。人の画面に署名の確認を出しました。人が「確認して編集する」を押したら、もう一度頼んでください。",
   copy: "この文書は字の書き出しが禁じられているため、欄を読めません。",
 };
 

@@ -32,6 +32,26 @@ function caret(s: EditSession): void {
 const text = (s: EditSession) => s.page(0)!.lines.map(lineText).join("\n");
 
 describe("a signed document in the ordinary editor", () => {
+  it("asks the human when a connected AI tries to change it, and lets the AI through only once the human confirms", () => {
+    const s = open(signed(null));
+    expect(s.aiBlocked()).toBe("signature");
+    s.askSignatureFor("Hands");
+    expect(s.getSnapshot().signature).toEqual({ locked: false, asking: true, accepted: false, for: "Hands" });
+    // 人がやめれば、AI はまだ断られる
+    s.declineSignature();
+    expect(s.getSnapshot().signature).toEqual({ locked: false, asking: false, accepted: false });
+    expect(s.aiBlocked()).toBe("signature");
+    s.askSignatureFor("Hands");
+    s.acceptSignature();
+    expect(s.getSnapshot().signature).toEqual({ locked: false, asking: false, accepted: true });
+    expect(s.aiBlocked()).toBeNull();
+    // 変更を禁じた文書には、確かめを出さない
+    const locked = open(signed(1));
+    locked.askSignatureFor("Hands");
+    expect(locked.getSnapshot().signature?.asking).toBe(false);
+    expect(locked.aiBlocked()).toBe("restricted");
+  });
+
   it("asks before the first change, and makes the change once confirmed", () => {
     const s = open(signed(null));
     expect(s.getSnapshot().signature).toEqual({ locked: false, asking: false, accepted: false });

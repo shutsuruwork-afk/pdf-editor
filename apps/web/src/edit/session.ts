@@ -160,7 +160,7 @@ export interface Snapshot {
    * locked：署名した人が変更を禁じた（表示のみ）。asking：編集しようとしたので、署名が無効になると確かめるのを待っている。
    * accepted：確かめて、編集を始めた（保存は元のファイルに上書きせず、別名にする）
    */
-  readonly signature?: { readonly locked: boolean; readonly asking: boolean; readonly accepted: boolean };
+  readonly signature?: { readonly locked: boolean; readonly asking: boolean; readonly accepted: boolean; readonly for?: string };
   /** つないだ AI の提案（反映を待つ直し。文書には書いていない）。なければ undefined */
   readonly proposals?: readonly Proposal[];
   /**
@@ -705,8 +705,8 @@ export class EditSession {
   }
 
   /**
-   * つないだ AI に直接編集させてよい文書か（apps/web/src/tab-bridge.tsx）。人の確かめの窓（署名）は、AI の頼みでは
-   * 出さずに断る。字の書き出しを禁じた文書は、字を探して直すことも断る（読めない字を、探して当てられないように）
+   * つないだ AI に直接編集させてよい文書か（apps/web/src/tab-bridge.tsx）。確かめる前の署名は断り、呼んだ側が人の画面に
+   * 確かめを出す（askSignatureFor）。字の書き出しを禁じた文書は、字を探して直すことも断る（読めない字を、探して当てられないように）
    */
   aiBlocked(): "copy" | "restricted" | "signature" | null {
     const s = this.snapshot.signature;
@@ -956,7 +956,8 @@ export class EditSession {
       if (s.locked) this.set({ notice: this.say(SIGNATURE_LOCKED) });
       else {
         this.held = () => void this.fill(name, value);
-        this.set({ signature: { ...s, asking: true }, notice: null });
+        const { for: _, ...rest } = s;
+        this.set({ signature: { ...rest, asking: true }, notice: null });
       }
       return { status: "held" };
     }
@@ -1297,15 +1298,29 @@ export class EditSession {
       return true;
     }
     this.held = op;
-    this.set({ signature: { ...s, asking: true }, notice: null });
+    const { for: _, ...rest } = s;
+    this.set({ signature: { ...rest, asking: true }, notice: null });
     return true;
+  }
+
+  /**
+   * つないだ AI（by）か、AI の提案を反映しようとした人が、確かめる前の署名のある文書を直そうとした：人の画面に、同じ
+   * 確かめを出す（AI の名前を添えて）。頼みはそのまま断る（確かめた後に、AI がもう一度頼む。人が押さない限り通らない）
+   */
+  askSignatureFor(by?: string): void {
+    const s = this.snapshot.signature;
+    if (!s || s.locked || s.accepted) return;
+    this.held = null;
+    const { for: _, ...rest } = s;
+    this.set({ signature: { ...rest, asking: true, ...(by !== undefined && { for: by }) }, notice: null });
   }
 
   /** 署名が無効になると確かめた：編集を始め、待っていた操作を行う */
   acceptSignature(): void {
     const s = this.snapshot.signature;
     if (!s || s.locked || s.accepted) return;
-    this.set({ signature: { ...s, asking: false, accepted: true } });
+    const { for: _, ...rest } = s;
+    this.set({ signature: { ...rest, asking: false, accepted: true } });
     const op = this.held;
     this.held = null;
     op?.();
@@ -1343,7 +1358,10 @@ export class EditSession {
   declineSignature(): void {
     const s = this.snapshot.signature;
     this.held = null;
-    if (s?.asking) this.set({ signature: { ...s, asking: false } });
+    if (s?.asking) {
+      const { for: _, ...rest } = s;
+      this.set({ signature: { ...rest, asking: false } });
+    }
   }
 
   undo(): void {
