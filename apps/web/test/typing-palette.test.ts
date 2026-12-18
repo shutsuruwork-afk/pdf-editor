@@ -23,7 +23,7 @@ function sample(extra = "", count = 1100) {
 }
 
 const at = { line: 0, index: 0 };
-const first: Snapshot = { revision: 0, content: 0, selection: { page: 0, anchor: at, focus: at }, ghost: null, notice: null, canUndo: false, canRedo: false, dirty: false, echo: null };
+const first: Snapshot = { revision: 0, content: 0, undoContent: null, redoContent: null, selection: { page: 0, anchor: at, focus: at }, ghost: null, notice: null, canUndo: false, canRedo: false, dirty: false, echo: null };
 
 function fixture(extra = "", count = 1100) {
   const editor = new DocumentEditor(sample(extra, count));

@@ -293,7 +293,7 @@ const SIMILAR_KEY = "pdf-editor.similar";
 /** 即時の映しがあるときに、最後の編集から描き直しまで待つ時間（ms） */
 const ECHO_WAIT = 350;
 
-const IDLE: Snapshot = { revision: 0, content: 0, selection: null, ghost: null, notice: null, canUndo: false, canRedo: false, dirty: false, echo: null };
+const IDLE: Snapshot = { revision: 0, content: 0, undoContent: null, redoContent: null, selection: null, ghost: null, notice: null, canUndo: false, canRedo: false, dirty: false, echo: null };
 const noSubscription = () => () => {};
 const idle = () => IDLE;
 
@@ -395,10 +395,17 @@ function Workspace({ worker, info, password, name, source, rerouted, writing, on
   }, [worker, session, show, snap.revision, echoing, predicted]);
   const view = latest;
   // 文書の今の版と中身：取り消し・やり直しで前の中身に戻ったら、紙面は、その中身で前に描いた画をすぐ見せる（映し・
-  // 予測のあいだは、映しが紙面を見せる）
+  // 予測のあいだは、映しが紙面を見せる）。取り消し・やり直しを押して、答えを待っているあいだは、戻る先の中身
+  // （foreseen。今の版より後の版になる）
+  const foreseen = snap.foreseen;
   const ahead = useMemo(
-    () => (echoing || predicted ? null : { revision: snap.revision, content: snap.content }),
-    [echoing, predicted, snap.revision, snap.content],
+    () =>
+      foreseen !== undefined
+        ? { revision: snap.revision + 1, content: foreseen }
+        : echoing || predicted
+          ? null
+          : { revision: snap.revision, content: snap.content },
+    [foreseen, echoing, predicted, snap.revision, snap.content],
   );
 
   useEffect(() => {

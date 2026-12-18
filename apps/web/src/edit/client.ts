@@ -335,6 +335,11 @@ export class SessionClient {
   private prediction: Prediction | null = null;
   /** 予測を描けなかった：worker がこの番号の操作まで答えるまで、予測しない */
   private unpredictable = 0;
+  /**
+   * 答えを待たずに見せている取り消し・やり直しの戻る先（Snapshot.foreseen）：送った番号・そのときの版・隠した映し。
+   * その操作の答えが届けば（違っても、断られても）外す
+   */
+  private foresight: { seq: number; revision: number; content: number; echo: Snapshot["echo"] } | null = null;
 
   constructor(
     private readonly link: Pick<DocWorker, "send" | "onSession">,
@@ -368,6 +373,15 @@ export class SessionClient {
   private receive(m: Extract<FromWorker, { type: "snapshot" | "view" | "ack" | "palette" }>): void {
     if (m.type === "ack") {
       this.done = m.seq;
+      // 取り消し・やり直しが何も変えなかった（断られた）：先に見せた戻る先を外し、隠した映しを戻す
+      const f = this.foresight;
+      if (f && m.seq >= f.seq) {
+        this.foresight = null;
+        if (this.snapshot.foreseen === undefined) return;
+        const { foreseen: _, ...rest } = this.snapshot;
+        this.snapshot = { ...rest, echo: f.echo };
+        this.changed();
+      }
       return;
     }
     if (m.type === "palette") {
@@ -405,6 +419,13 @@ export class SessionClient {
       // ほかの操作（押す・動かす…）の答えも入っていれば、前の見本は、もう今のキャレットのものではない
       if (answered > typedAnswered) this.palette = { seq: -1, palette: null };
       if (!this.repredict()) this.typed.length = 0;
+      // 先に見せた取り消し・やり直しの戻る先は、その答えが届くまで残す（届いた答えの状態には、もうない）。待つあいだに
+      // 文書が変わった（版が違う）なら外す
+      const f = this.foresight;
+      if (f && m.seq < f.seq && m.snapshot.revision === f.revision && !this.snapshot.predicted) {
+        f.echo = this.snapshot.echo;
+        this.snapshot = { ...this.snapshot, echo: null, foreseen: f.content };
+      } else this.foresight = null;
     } else {
       this.requested.delete(m.index);
       if (m.view) this.accept(m.view);
@@ -623,11 +644,27 @@ export class SessionClient {
   }
 
   undo(): void {
-    this.call({ method: "undo", args: [] });
+    this.restore("undo");
   }
 
   redo(): void {
-    this.call({ method: "redo", args: [] });
+    this.restore("redo");
+  }
+
+  /**
+   * 取り消し・やり直しを送る。worker が先の操作をすべて答えていて、戻る中身の版（undoContent・redoContent）が分かれば、
+   * 答えを待たずに、その中身を見せる（foreseen：画面が、その中身で前に描いた画を重ねる。映しは、答えと同じく隠す）。
+   * 見せるだけで、履歴は worker の一つ。答えが届けば、答えの状態に替わる（中身が違えば・断られれば、すぐ外れる）
+   */
+  private restore(method: "undo" | "redo"): void {
+    const settled = this.done === this.sent;
+    this.call({ method, args: [] });
+    const real = this.real;
+    const content = method === "undo" ? real.undoContent : real.redoContent;
+    if (!settled || content === null || this.snapshot.predicted) return;
+    this.foresight = { seq: this.sent, revision: real.revision, content, echo: this.snapshot.echo };
+    this.snapshot = { ...this.snapshot, echo: null, foreseen: content };
+    this.changed();
   }
 
   saved(revision: number): void {
