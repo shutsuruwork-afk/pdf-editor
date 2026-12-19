@@ -11,6 +11,7 @@ import { withoutLine } from "./backdrop";
 import { timed } from "../perf";
 import { COPY_RESTRICTED, PageView, type SessionClient } from "./client";
 import { lineString, ordered } from "./lines";
+import { imeOwnsKey } from "./ime-key";
 import { nativeDeletion } from "./native-deletion";
 import { paperPress } from "./paper-press";
 import type { Snapshot } from "./session";
@@ -497,7 +498,7 @@ export function PageOverlay({ session, page, sheet, geometry: frame }: Props) {
 
   function onKeyDown(ev: React.KeyboardEvent) {
     // 変換中のキーは IME のもの
-    if (ev.nativeEvent.isComposing || ev.keyCode === 229) return;
+    if (imeOwnsKey(ev.nativeEvent)) return;
     const mod = isMac ? ev.metaKey : ev.ctrlKey;
     const word = isMac ? ev.altKey : ev.ctrlKey;
     const handled = () => ev.preventDefault();

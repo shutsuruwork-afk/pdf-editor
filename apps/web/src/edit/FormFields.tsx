@@ -3,6 +3,7 @@
 // EditSession.fill（AI の直しと同じ入口・1つの取り消しの単位。断れば上の帯に理由）。
 import type { FormField } from "@pdf-editor/core";
 import type { Vector } from "@pdf-editor/core";
+import { imeOwnsKey } from "./ime-key";
 import type { SessionClient } from "./client";
 
 /** 欄の名前の、人に見せる形（/TU がなければ、完全な名前の最後の部分名から [0] などを除いたもの） */
@@ -58,6 +59,8 @@ export function FormFields({ fields, page, toView, unit, session }: { fields: re
             };
             const keys = (ev: React.KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
               ev.stopPropagation();
+              // 変換候補を選ぶ Enter・Escape は IME の操作。欄を離れず、未確定の字を文書に入れない。
+              if (imeOwnsKey(ev.nativeEvent)) return;
               if (ev.key === "Escape") {
                 ev.currentTarget.value = value;
                 ev.currentTarget.blur();
