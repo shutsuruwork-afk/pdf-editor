@@ -5,9 +5,10 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { Entrance, StudioDoor } from "./studio/Door";
 import type { StudioInput } from "./studio/protocol";
 import { DocWorker, type SessionClient } from "./edit/client";
-import { PageOverlay } from "./edit/PageOverlay";
+import { PageOverlay, composingIn } from "./edit/PageOverlay";
+import { flushSync } from "react-dom";
 import { paperPress } from "./edit/paper-press";
-import type { DocInfo, DocPage, Rendered } from "./edit/protocol";
+import type { AiEdited, DocInfo, DocPage, Rendered } from "./edit/protocol";
 import type { Snapshot } from "./edit/session";
 
 /** 署名のある文書を編集しようとしたときに確かめること（edit/session.ts の signature） */
@@ -388,6 +389,32 @@ function Workspace({ worker, info, password, name, source, rerouted, writing, on
   }, [worker, readOnly]);
 
   const snap = useSyncExternalStore(session?.subscribe ?? noSubscription, session?.getSnapshot ?? idle);
+  // AI の途中のキャレットは、人が打つ先ではない。Worker へ頼むより前に入力欄を閉じ、
+  // 答えのあとも、押したページがその版を描くまでは古い画を入力先にしない。
+  const applying = useRef(false);
+  const applyGeneration = useRef(0);
+  const [approval, setApproval] = useState({ running: false, after: 0 });
+  const applyAi = useCallback(async (run: () => Promise<AiEdited>): Promise<AiEdited> => {
+    const base = session?.getSnapshot().revision ?? 0;
+    const refused = (code: string, reason: string): AiEdited => ({ applied: 0, revision: base, refused: { index: 0, code, reason } });
+    if (!session || applying.current) return refused("busy", "反映が終わってから、もう一度試してください。");
+    if (composingIn(session)) return refused("composing", "文字の変換を確定してから反映してください。");
+    if (document.activeElement?.matches(".form-field")) return refused("form-active", "記入欄の入力を確定してから反映してください。");
+    applying.current = true;
+    applyGeneration.current++;
+    let revision = base;
+    try {
+      flushSync(() => setApproval((was) => ({ ...was, running: true })));
+      const result = await run();
+      revision = result.revision;
+      return result;
+    } finally {
+      const finished = Math.max(revision, session.getSnapshot().revision);
+      applying.current = false;
+      setApproval((was) => ({ running: false, after: finished > base ? Math.max(was.after, finished) : was.after }));
+    }
+  }, [session]);
+
 
 
   // 描き直しの順番。書き直しは1度に1つ：走っているあいだに頼まれたら、終わってから、そのときの版をもう1度だけ書く
@@ -627,11 +654,11 @@ function Workspace({ worker, info, password, name, source, rerouted, writing, on
       if (key === "s") {
         e.preventDefault();
         void save();
-      } else if (!elsewhere && key === "z") {
+      } else if (!elsewhere && !applying.current && key === "z") {
         e.preventDefault();
         if (e.shiftKey) session.redo();
         else session.undo();
-      } else if (!elsewhere && key === "y") {
+      } else if (!elsewhere && !applying.current && key === "y") {
         e.preventDefault();
         session.redo();
       }
@@ -660,8 +687,10 @@ function Workspace({ worker, info, password, name, source, rerouted, writing, on
   const { tools, overlay: math } = useMathCopy(worker, session, snap);
   // 数式の写しは、元のページの枠だけ（続きのページの枠には、まだ出さない）
   const overlay = useCallback((page: number, sheet: number, geometry: PageGeometry) => (session ? (
-    <><PageOverlay session={session} page={page} sheet={sheet} geometry={geometry} />{sheet === 0 ? math?.(page, geometry) : null}</>
-  ) : null), [session, math]);
+    <><PageOverlay session={session} page={page} sheet={sheet} geometry={geometry}
+      editingPaused={approval.running || (approval.after > 0 && (geometry.rendered ?? -1) < approval.after)} />
+      {sheet === 0 ? math?.(page, geometry) : null}</>
+  ) : null), [session, math, approval]);
   // 道具を押しても、入力のフォーカス（キャレット）を奪わない
   const keepFocus = (e: React.MouseEvent) => e.preventDefault();
 
@@ -708,7 +737,7 @@ function Workspace({ worker, info, password, name, source, rerouted, writing, on
         }
       },
       save: () => save(false, true),
-      edit: (edits, by) => worker.aiEdit(edits, by),
+      edit: (edits, by) => applyAi(() => worker.aiEdit(edits, by)),
       undo: (revision) => worker.aiUndo(revision),
       propose: (by, edits) => worker.aiPropose(by, edits),
       withdraw: (request) => worker.dropProposals({ request }),
@@ -716,7 +745,7 @@ function Workspace({ worker, info, password, name, source, rerouted, writing, on
       states: (ids) => worker.proposalStates(ids),
       notify: (text) => session?.notify(text),
     };
-  }, [bridge, info, name, pageCount, page, snap.dirty, snap.proposals, snap.copyRestricted, session, worker, save]);
+  }, [bridge, info, name, pageCount, page, snap.dirty, snap.proposals, snap.copyRestricted, session, worker, save, applyAi]);
   useEffect(() => () => {
     if (bridge) bridge.current = null;
   }, [bridge]);
@@ -752,10 +781,10 @@ function Workspace({ worker, info, password, name, source, rerouted, writing, on
           {snap.dirty && <span className="unsaved" title="保存していない変更があります" aria-hidden="true" />}
         </div>
         <div className="topbar-tools">
-          <button type="button" onMouseDown={keepFocus} onClick={() => session?.undo()} disabled={!snap.canUndo} title="元に戻す（Ctrl+Z）">
+          <button type="button" onMouseDown={keepFocus} onClick={() => { if (!applying.current) session?.undo(); }} disabled={approval.running || !snap.canUndo} title="元に戻す（Ctrl+Z）">
             元に戻す
           </button>
-          <button type="button" onMouseDown={keepFocus} onClick={() => session?.redo()} disabled={!snap.canRedo} title="やり直す（Ctrl+Y）">
+          <button type="button" onMouseDown={keepFocus} onClick={() => { if (!applying.current) session?.redo(); }} disabled={approval.running || !snap.canRedo} title="やり直す（Ctrl+Y）">
             やり直す
           </button>
           {tools}
@@ -805,12 +834,17 @@ function Workspace({ worker, info, password, name, source, rerouted, writing, on
         {wide && pages.length > 0 && <PageRail doc={onScreen} current={frame} onGo={go} />}
         <main
           data-revision={snap.revision}
+          aria-busy={approval.running || undefined}
           onPointerDown={(e) => {
+            if (applying.current) return;
             // ページの外を押したら、選択をやめる
             if (session && !(e.target as Element).closest("[data-overlay], .toolbar")) {
               // 指を離した後の擬似マウス操作に、入力欄のフォーカスを奪わせない。
               if (e.pointerType === "touch") e.preventDefault();
-              paperPress(e.currentTarget, e.nativeEvent, session, null, () => session.clear());
+              const generation = applyGeneration.current;
+              paperPress(e.currentTarget, e.nativeEvent, session, null, () => {
+                if (!applying.current && generation === applyGeneration.current) session.clear();
+              });
             }
           }}
         >
@@ -828,14 +862,17 @@ function Workspace({ worker, info, password, name, source, rerouted, writing, on
                 ? { kind: "field" as const, id: p.id, request: p.request, by: p.by, page: p.at?.page ?? null, name: p.label ?? p.field, shown: p.shown, was: p.was, found: !!p.at }
                 : { kind: "text" as const, id: p.id, request: p.request, by: p.by, page: p.page, find: p.find, replace: p.replace, head: p.head, tail: p.tail, found: !!p.at },
             )}
-            accept={(ids) => worker.acceptProposals(ids)}
+            accept={(ids) => applyAi(() => worker.acceptProposals(ids))}
             drop={(ids) => worker.dropProposals({ ids })}
             go={goPage}
           />
         )}
       </div>
       <StatusLine>
-        <span className={snap.dirty ? "state dirty" : "state"}>{state}</span>
+        <span className={snap.dirty ? "state dirty" : "state"} role={approval.running ? "status" : undefined}
+          data-ai-applying={approval.running ? "" : undefined}>
+          {approval.running ? "反映中。終わるまで紙面の編集はできません。" : state}
+        </span>
         {info.recovered && <span className="note">壊れていた目次を組み立て直して開きました</span>}
         {info.isEncrypted && <span className="note">暗号を解いて開いています</span>}
         {pages.length > 0 && <span className="page-count">{frame + 1} / {pages.length} ページ</span>}

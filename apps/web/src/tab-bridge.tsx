@@ -503,7 +503,7 @@ export function ProposalLedger({ entries, accept, drop, go }: {
         <section key={list[0]!.request} className="proposal-request" aria-label={`${list[0]!.by} の提案`}>
           <header>
             <span className="by">{list[0]!.by}</span>
-            <button type="button" className="quiet" disabled={busy} onClick={() => apply(list.map((e) => e.id))}>すべて反映</button>
+            <button type="button" className="quiet" disabled={busy} onMouseDown={(e) => e.preventDefault()} onClick={() => apply(list.map((e) => e.id))}>すべて反映</button>
             <button type="button" className="quiet" disabled={busy} onClick={() => run(() => drop(list.map((e) => e.id)))}>すべて捨てる</button>
           </header>
           <ol>
@@ -530,7 +530,7 @@ export function ProposalLedger({ entries, accept, drop, go }: {
                 </button>
                 )}
                 <span className="proposal-actions">
-                  <button type="button" disabled={busy || !e.found} onClick={() => apply([e.id])}>反映</button>
+                  <button type="button" disabled={busy || !e.found} onMouseDown={(ev) => ev.preventDefault()} onClick={() => apply([e.id])}>反映</button>
                   <button type="button" className="quiet" disabled={busy} onClick={() => run(() => drop([e.id]))}>捨てる</button>
                 </span>
               </li>

@@ -26,6 +26,9 @@ const nativeInputs = new WeakMap<SessionClient, {
   input: HTMLTextAreaElement;
   move?: { page: number; pointer: number; run: () => void };
 }>();
+/** 変換中は文書を編集する別の操作で入力欄を外さない。 */
+export const composingIn = (session: SessionClient): boolean => nativeInputs.has(session);
+
 /** 手の空いたときに先に読む仕事の、1回の長さ（ms）。速い機械の値：遅い機械では数倍になっても1こま（16ms）に収まる */
 const WARM_SLICE = 4;
 
@@ -42,6 +45,8 @@ interface Props {
   sheet: number;
   /** この枠（文書のページ）の座標の対応と、画 */
   geometry: PageGeometry;
+  /** 反映の途中、または反映した版の画がまだない。旧版の座標を入力先にしない。 */
+  editingPaused?: boolean;
 }
 
 /**
@@ -84,7 +89,7 @@ function pageSnapshot(session: SessionClient, page: number, visible: boolean, be
   return next;
 }
 
-export function PageOverlay({ session, page, sheet, geometry: frame }: Props) {
+export function PageOverlay({ session, page, sheet, geometry: frame, editingPaused = false }: Props) {
   // 自分のページに関わる状態が変わったときだけ描き直す：200ページの本で、行を押す・1字打つたびに、全ページの層を
   // 描き直していた（監査 #53）
   const visible = frame.rendered !== null;
@@ -126,6 +131,12 @@ export function PageOverlay({ session, page, sheet, geometry: frame }: Props) {
   const [composing, setComposing] = useState(false);
   const [focused, setFocused] = useState(false);
   const dragging = useRef(false);
+  const editGeneration = useRef(0);
+  useLayoutEffect(() => {
+    if (!editingPaused) return;
+    dragging.current = false;
+    editGeneration.current++;
+  }, [editingPaused]);
 
   const [a, b, c, d, e, f] = geometry.toView;
   const toView = (p: Vector): Vector => [a * p[0] + c * p[1] + e, b * p[0] + d * p[1] + f];
@@ -224,8 +235,8 @@ export function PageOverlay({ session, page, sheet, geometry: frame }: Props) {
   if (!typing || !settled.current) settled.current = visible ? snap.view : null;
   const words = useDeferredValue(settled.current);
 
-  const selection = snap.selection?.page === page ? snap.selection : null;
-  const ghost = snap.ghost?.page === page && snap.ghost.sheet === sheet ? snap.ghost : null;
+  const selection = !editingPaused && snap.selection?.page === page ? snap.selection : null;
+  const ghost = !editingPaused && snap.ghost?.page === page && snap.ghost.sheet === sheet ? snap.ghost : null;
   const editor = selection || hover || snap.proposals ? session.page(page) : null;
   /** 行（写しの番号）が、この枠に載るか */
   const here = (i: number) => (editor?.sheetOf(i) ?? 0) === sheet;
@@ -421,17 +432,21 @@ export function PageOverlay({ session, page, sheet, geometry: frame }: Props) {
       .join(" ");
   };
 
-  const hovered = hover && !dragging.current ? (editor?.lines[hover.line] ?? null) : null;
+  const hovered = !editingPaused && hover && !dragging.current ? (editor?.lines[hover.line] ?? null) : null;
 
   function onPointerDown(ev: React.PointerEvent<HTMLDivElement>) {
-    if (ev.button !== 0) return;
+    if (ev.button !== 0 || root.current?.inert) return;
     const start = ev.nativeEvent;
     if (!ready) return;
     // 連打は、同じ枠の中でだけ数える（続きのページの枠は、元のページと別の紙）
-    paperPress(ev.currentTarget, start, session, sheet === 0 ? page : page + sheet / 1000, (drag, count) => press(start, drag, count));
+    const generation = editGeneration.current;
+    paperPress(ev.currentTarget, start, session, sheet === 0 ? page : page + sheet / 1000, (drag, count) => {
+      if (generation === editGeneration.current) press(start, drag, count);
+    });
   }
 
   function press(ev: PointerEvent, drag: PointerEvent | null, count: number) {
+    if (!root.current?.isConnected || root.current.inert) return;
     const point = pointOf(ev);
     const reach = REACH / unit;
     const mode = ev.shiftKey ? "extend" : count === 2 ? "word" : count >= 3 ? "paragraph" : "caret";
@@ -441,9 +456,12 @@ export function PageOverlay({ session, page, sheet, geometry: frame }: Props) {
       // 覚え、変換が決着してから移る（確定の後は、もう離したポインターを捕まえない）。
       ev.preventDefault();
       dragging.current = false;
+      const generation = editGeneration.current;
       native.move = {
         page, pointer: ev.pointerId,
-        run: () => { if (root.current?.isConnected) session.press(page, point, reach, mode, sheet); },
+        run: () => {
+          if (generation === editGeneration.current && root.current?.isConnected && !root.current.inert) session.press(page, point, reach, mode, sheet);
+        },
       };
       return;
     }
@@ -460,7 +478,7 @@ export function PageOverlay({ session, page, sheet, geometry: frame }: Props) {
   }
 
   function onPointerMove(ev: React.PointerEvent) {
-    if (ev.pointerType === "touch") return;
+    if (ev.pointerType === "touch" || root.current?.inert) return;
     if (!ready) return;
     if (dragging.current) {
       const over = frameOf(ev);
@@ -564,8 +582,14 @@ export function PageOverlay({ session, page, sheet, geometry: frame }: Props) {
   }
 
   return (
+    <>
+    {editingPaused && visible && <span aria-hidden="true"
+      style={{ position: "absolute", right: 8, top: 8, padding: "3px 8px", background: "var(--toolbar)", pointerEvents: "none" }}>
+      紙面を更新中。更新後に編集できます。
+    </span>}
     <div
       ref={root}
+      inert={editingPaused}
       // 元のページの枠は、その番号（1 から）。続きのページの枠は「番号.何枚目か」
       data-overlay={sheet === 0 ? page + 1 : `${page + 1}.${sheet}`}
       // 押してもフォーカスを奪わせない（入力の textarea に置いたままにする）
@@ -753,6 +777,7 @@ export function PageOverlay({ session, page, sheet, geometry: frame }: Props) {
         />
       )}
     </div>
+    </>
   );
 }
 
