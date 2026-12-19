@@ -3,6 +3,7 @@
 import type { PageEditor } from "../edit/editor";
 import type { Position } from "../edit/paragraph";
 import { textSpacePath } from "../font/draw";
+import type { PdfFont } from "../font/font";
 import type { Box, TextChar } from "../text/extract";
 import { toneOf } from "../text/rules";
 import { CannotRead, type Atom, type Bar, type MathSelection, type Reading } from "./model";
@@ -37,10 +38,35 @@ function visible(ch: TextChar): boolean {
   return !ch.hidden && ((mode === 0 || mode === 2) && ch.fillAlpha > 0 || (mode === 1 || mode === 2) && ch.strokeAlpha > 0);
 }
 
+type Outline = ReturnType<typeof textSpacePath>;
+
+/** 同じ Type 1 の文字コードで、輪郭を読む仕事だけを選択一つの間で使い回す。位置・切り抜き・警告は使い回さない。 */
+class Outlines {
+  private readonly fonts = new Map<PdfFont, Map<number, Outline>>();
+  private kept = 0;
+  private remaining = 8192;
+  path(ch: TextChar): Outline {
+    const { font, glyph } = ch;
+    if (!font.type1) return textSpacePath(font, glyph, "glyf");
+    const previous = this.fonts.get(font);
+    const found = previous?.get(glyph.code);
+    if (found !== undefined) return found;
+    const path = textSpacePath(font, glyph, "glyf");
+    const count = path?.length ?? 0;
+    if (this.kept < 128 && count <= this.remaining) {
+      if (previous) previous.set(glyph.code, path);
+      else this.fonts.set(font, new Map([[glyph.code, path]]));
+      this.kept++;
+      this.remaining -= count;
+    }
+    return path;
+  }
+}
+
 /** 文字の原点は、積分や大きな括弧では字の上端になる。送り幅だけで囲まず実際の輪郭を優先。 */
-function ink(ch: TextChar, width: number, em: number, read: Reading): Box | null {
+function ink(ch: TextChar, width: number, em: number, read: Reading, outlines: Outlines): Box | null {
   const [a, b, c, d, x, y] = ch.matrix;
-  const path = textSpacePath(ch.font, ch.glyph, "glyf");
+  const path = outlines.path(ch);
   if (!path) {
     if (!ch.text.trim() && ch.text) return null;
     return [x, y - 0.14 * em, x + Math.max(width, 0.15 * em), y + 0.71 * em];
@@ -137,6 +163,7 @@ export function selected(page: PageEditor, s: MathSelection, read: Reading): { a
   const scope = s.kind === "box" ? s.box : page.bounds;
   // CSS の幅の端数を紙面に戻した丸めを許す。欄外・CropBox の外にある字は含めない。
   if (!valid(scope) || !inside(scope, page.bounds, 0.1)) throw new CannotRead("selection");
+  const outlines = new Outlines();
   const letters: Ink[] = [];
   const other: Box[] = [];
   let measured = 0;
@@ -154,7 +181,7 @@ export function selected(page: PageEditor, s: MathSelection, read: Reading): { a
       continue;
     }
     if (++measured > 2048) throw new CannotRead("complex");
-    const box = ink(ch, width, em, read);
+    const box = ink(ch, width, em, read, outlines);
     if (!box || ch.run.clip && !crosses(box, ch.run.clip)) continue;
     if (!crosses(box, scope)) {
       if (box[0] < scope[2] && box[2] > scope[0] && box[1] >= scope[3]) other.push(box);
