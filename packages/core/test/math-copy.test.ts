@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { copyMath, DocumentEditor, PdfDocument, type Box } from "../src";
 import { PdfBuilder, enc } from "./helpers/build";
+import { rect } from "./helpers/cff";
+import { type1Font } from "./helpers/type1";
 
 const draw = (s: string, x: number, y: number, em = 10, attrs = "") =>
   "BT /F1 " + em + " Tf " + attrs + " " + x + " " + y + " Td (" + s + ") Tj ET";
@@ -51,6 +53,29 @@ describe("数式は紙面で選んだ字だけから読み取る", () => {
   });
   it("複雑すぎる選択を、先頭の字だけの式として返さない", () => {
     expect(read([draw("x".repeat(540), 16, 58, 0.5)])).toEqual({ status: "unavailable", reason: "complex" });
+  });
+  it("同じ Type 1 の字でも置いた場所を分け、別の書体の同じ文字コードで輪郭を取り違えない", () => {
+    const b = new PdfBuilder();
+    b.obj(1, "<< /Type /Catalog /Pages 2 0 R >>")
+      .obj(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+      .obj(3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R /F2 8 0 R >> >> >>")
+      .stream(4, "", enc(draw("x+x", 30, 60) + "\nBT /F2 10 Tf 70 60 Td (x) Tj ET"));
+    for (const [i, name, start] of [[5, "LeftGlyph", 0], [8, "RightGlyph", 1800]] as const) {
+      const binary = type1Font({ name, glyphs: [
+        { name: "x", width: 500, path: rect(start, 0, start + 450, 450) },
+        { name: "plus", width: 500, path: rect(150, 180, 350, 310) },
+      ] });
+      b.obj(i, "<< /Type /Font /Subtype /Type1 /BaseFont /" + name + " /FontDescriptor " + (i + 1) + " 0 R /Encoding /WinAnsiEncoding /FirstChar 43 /Widths [500] >>")
+        .obj(i + 1, "<< /Type /FontDescriptor /FontFile " + (i + 2) + " 0 R /MissingWidth 500 >>").stream(i + 2, "", binary);
+    }
+    b.xrefTable("<< /Root 1 0 R /Size 11 >>");
+    const editor = new DocumentEditor(PdfDocument.load(b.bytes()));
+    expect(editor.page(0).text.chars.filter((c) => c.font.type1)).toHaveLength(4);
+    const section = (box: Box) => copyMath(editor, 0, { kind: "box", box });
+    expect(section([26, 56, 82, 69])).toMatchObject({ latex: "x+x" });
+    expect(section([86, 56, 96, 69])).toMatchObject({ latex: "x" });
+    expect(section([39, 56, 49, 69])).toMatchObject({ latex: "x" });
+    expect(editor.canUndo).toBe(false);
   });
   it("分数線の中の、4pt に届かない分数線も読む", () => {
     const parts = [line(30, 70, 14), draw("1", 34, 74), draw("1+", 30, 60), line(41, 63, 3.8), draw("1", 41, 65, 6), draw("x", 41, 57, 6)];
