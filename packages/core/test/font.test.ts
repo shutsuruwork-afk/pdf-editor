@@ -22,6 +22,37 @@ const text = (f: PdfFont, s: string | Uint8Array) => f.decode(typeof s === "stri
 const widths = (f: PdfFont, s: string | Uint8Array) => f.decode(typeof s === "string" ? enc(s) : s).map((g) => g.width);
 const hex = (h: string) => Uint8Array.from(h.match(/../g)!, (x) => Number.parseInt(x, 16));
 
+describe("large CID width tables", () => {
+  const ranges = Array.from({ length: 70 }, (_, i) => [i * 731 + 11, i * 731 + 95, i * 17] as const);
+  const singles = [11, 12, 771, 0xffff];
+  const codes = new Uint8Array(0x20000);
+  for (let cid = 0; cid < 0x10000; cid++) {
+    codes[cid * 2] = cid >>> 8;
+    codes[cid * 2 + 1] = cid & 0xff;
+  }
+  it.each([
+    ["ordered disjoint ranges", ranges],
+    ["unsorted, reversed and overlapping ranges", [...ranges, [800, 780, 123], [11, 15, 89], [10, 11, 51]]],
+  ] as const)("preserves advance and declared-width semantics for every CID: %s", (_description, input) => {
+    const f = font({
+      10: "<< /Type /Font /Subtype /Type0 /BaseFont /Test /Encoding /Identity-H /DescendantFonts [11 0 R] >>",
+      11: `<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Test /DW 987 /W [${input.flat().join(" ")} ${singles.map((x) => `${x} [${x % 16}]`).join(" ")}] >>`,
+    });
+    const glyphs = f.decode(codes);
+    expect(glyphs.length).toBe(0x10000);
+    expect(f.widthDeclared({ ...glyphs[11]!, cid: Number.NaN })).toBe(false);
+    for (let cid = 0; cid < glyphs.length; cid++) {
+      const direct = singles.includes(cid);
+      let declared: number | undefined;
+      for (const [lo, hi, width] of input) if (lo <= cid && cid <= hi) declared = width;
+      const g = glyphs[cid]!;
+      if (g.width !== (direct ? cid % 16 : (declared ?? 987)) || f.widthDeclared(g) !== (direct || declared !== undefined)) {
+        throw new Error(`CID ${cid}: width or whether it was declared changed`);
+      }
+    }
+  });
+});
+
 const cmap = (body: string) => `/CIDInit /ProcSet findresource begin 12 dict begin begincmap
 /CMapName /Test def /CMapType 2 def
 ${body}
