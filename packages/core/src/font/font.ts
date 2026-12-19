@@ -419,10 +419,26 @@ function compositeFont(doc: PdfDocument, dict: PdfDict, programs: FontProgramCac
   const w = new Map<number, number>();
   const wRanges: [number, number, number][] = [];
   if (cidFont) readW(doc, doc.resolve(cidFont.get("W")), 1, (cid, v) => w.set(cid, v[0]!), (lo, hi, v) => wRanges.push([lo, hi, v[0]!]));
+  // 範囲が多い書体では、字のないところでも毎回すべての範囲を探すと重い。順に並び、重ならない範囲だけ二分する。
+  // 一つずつ書いた幅が先、範囲が重なれば後の指定が先（順番が不規則な入力も前と同じ形で読む）。
+  const orderedWidths = wRanges.length >= 16 && wRanges.every(([lo, hi], i) => lo <= hi && (i === 0 || wRanges[i - 1]![1] < lo));
   const listedWidth = (cid: number): number | undefined => {
     const v = w.get(cid);
     if (v !== undefined) return v;
-    for (let i = wRanges.length - 1; i >= 0; i--) if (cid >= wRanges[i]![0] && cid <= wRanges[i]![1]) return wRanges[i]![2];
+    if (orderedWidths) {
+      let lo = 0;
+      let hi = wRanges.length;
+      if (!(cid >= wRanges[lo]![0] && cid <= wRanges[hi - 1]![1])) return undefined;
+      while (lo < hi) {
+        const mid = lo + Math.floor((hi - lo) / 2);
+        const range = wRanges[mid]!;
+        if (cid < range[0]) hi = mid;
+        else if (cid > range[1]) lo = mid + 1;
+        else return range[2];
+      }
+    } else {
+      for (let i = wRanges.length - 1; i >= 0; i--) if (cid >= wRanges[i]![0] && cid <= wRanges[i]![1]) return wRanges[i]![2];
+    }
     return undefined;
   };
   const widthOf = (cid: number) => listedWidth(cid) ?? dw;
