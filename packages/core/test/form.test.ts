@@ -4,7 +4,7 @@ import { PdfBuilder } from "./helpers/build";
 import { empty, font, simple } from "./helpers/truetype";
 
 // 記入欄（§12.7）：欄を読み、値を入れ、外観を作る。取り消しは字の編集と同じ履歴。
-function formPdf(opts: { xfa?: "static" | "dynamic"; notesFont?: string } = {}): Uint8Array {
+function formPdf(opts: { xfa?: "static" | "dynamic"; notesFont?: string; notesSize?: number } = {}): Uint8Array {
   const b = new PdfBuilder();
   const fields = "[10 0 R 11 0 R 12 0 R 13 0 R 16 0 R 17 0 R 20 0 R 21 0 R 22 0 R 23 0 R 24 0 R]";
   const xfa = opts.xfa ? " /XFA 30 0 R" : "";
@@ -16,7 +16,7 @@ function formPdf(opts: { xfa?: "static" | "dynamic"; notesFont?: string } = {}):
     // 文字の欄（人に見せる名前、中央そろえ、自動の大きさ）
     .obj(10, "<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /TU (Your name) /Q 1 /Rect [72 700 272 720] /P 3 0 R /MK << /BC [0 0 1] >> >>")
     // 複数行
-    .obj(11, `<< /Type /Annot /Subtype /Widget /FT /Tx /T (notes) /Ff 4096 /DA (/${opts.notesFont ?? "Helv"} 10 Tf 0 0 1 rg) /Rect [72 600 272 660] /P 3 0 R >>`)
+    .obj(11, `<< /Type /Annot /Subtype /Widget /FT /Tx /T (notes) /Ff 4096 /DA (/${opts.notesFont ?? "Helv"} ${opts.notesSize ?? 10} Tf 0 0 1 rg) /Rect [72 600 272 660] /P 3 0 R >>`)
     // 升目（/MaxLen 5、Comb）
     .obj(12, "<< /Type /Annot /Subtype /Widget /FT /Tx /T (zip) /Ff 16777216 /MaxLen 5 /Rect [72 560 172 580] /P 3 0 R >>")
     // 親（addr）の子 city：2か所に表示
@@ -43,7 +43,7 @@ function formPdf(opts: { xfa?: "static" | "dynamic"; notesFont?: string } = {}):
   return b.bytes();
 }
 
-function open(opts?: { xfa?: "static" | "dynamic"; notesFont?: string }) {
+function open(opts?: { xfa?: "static" | "dynamic"; notesFont?: string; notesSize?: number }) {
   const doc = PdfDocument.load(formPdf(opts));
   return { doc, editor: new DocumentEditor(doc) };
 }
@@ -147,6 +147,23 @@ describe("form fields", () => {
     const text = pageText(reopened(doc));
     expect(text).toContain("first line");
     expect(text).toContain("12345");
+  });
+
+  it("wraps a long pasted value like the same explicit line breaks, including the unpainted tail", () => {
+    // 最低サイズの 4pt では欄の幅 196pt に Helvetica の W が51字（と空白）入るが52字は入らない。
+    const word = "W".repeat(51), words = Array<string>(88).fill(word);
+    const appearance = (value: string) => {
+      const { doc, editor } = open({ notesSize: 0 });
+      const { hidden } = editor.fill("notes", value);
+      const ap = doc.resolve(annot(doc, 1).get("AP")) as PdfDict;
+      const n = doc.resolve(ap.get("N")) as PdfStream;
+      expect(readForm(reopened(doc)).fields.find((f) => f.name === "notes")?.value).toBe(value);
+      return { ink: Array.from(doc.decodeStream(n)), hidden };
+    };
+    const explicit = appearance(words.join("\n"));
+    expect(explicit.hidden?.split("\n").length).toBeGreaterThan(60);
+    expect(appearance(words.join(" "))).toEqual(explicit);
+    expect(appearance(words.join(""))).toEqual(explicit);
   });
 
   it("tells which part of a value the field cannot show: lines below a multi-line field, characters past a fixed-size line", () => {

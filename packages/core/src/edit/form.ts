@@ -574,6 +574,45 @@ function wrap(lines: readonly string[], fits: (s: string) => boolean): string[] 
   return out;
 }
 
+/** 長い自由記入の欄は、試すたびに残り全文と接頭辞のバイト列を作らず、1字ずつ元と同じ順で送りを足す。
+ * 負の送りなど、途中が収まらなくても全文が収まり得る場合は元の判定を用いる。 */
+// 閾値より短い段落、または文字サイズ指定のある欄では、既存の折り返しに何も用意しない。
+const LONG_AUTO_WRAP = 4096;
+
+function measureWrap(lines: readonly string[], widthOf: (s: string) => number, innerW: number): (size: number) => string[] {
+  const measured = lines.map((text) => {
+    if (text.length < LONG_AUTO_WRAP) return null;
+    const chars = [...text];
+    const widths = chars.map(widthOf);
+    if (widths.some((w) => !Number.isFinite(w) || w < 0)) return null;
+    const offsets = [0];
+    for (const c of chars) offsets.push(offsets[offsets.length - 1]! + c.length);
+    return { chars, widths, offsets };
+  });
+  return (size) => lines.flatMap((text, i) => {
+    const m = measured[i];
+    if (!m || !(Number.isFinite(size) && size > 0 && Number.isFinite(innerW))) return wrap([text], (s) => widthOf(s) * size <= innerW + 1e-6);
+    const out: string[] = [];
+    const { chars, widths, offsets } = m;
+    let first = 0;
+    while (first < chars.length) {
+      let next = first, space = -1, w = 0;
+      while (next < chars.length) {
+        w += widths[next]!;
+        if (w * size > innerW + 1e-6) break;
+        if (chars[next] === " ") space = next;
+        next++;
+      }
+      if (next === chars.length) break;
+      const end = space > first ? space + 1 : Math.max(first + 1, next);
+      out.push(text.slice(offsets[first], offsets[end]).trimEnd());
+      first = end;
+    }
+    out.push(text.slice(offsets[first]));
+    return out;
+  });
+}
+
 interface TextLook {
   readonly lines: readonly string[];
   /** 一覧の欄で、選ばれた行（地を塗る） */
@@ -617,17 +656,19 @@ function textAppearance(doc: PdfDocument, t: Terminal, form: PdfDict, widget: Pd
   const leading = 1.15;
   let size = a.size;
   let lines = [...look.lines];
+
   const fitsAt = (s: number) => (text: string) => encode(text).width * s <= innerW + 1e-6;
   if (look.multiline && look.selected === undefined) {
+    const measured = size === 0 && look.lines.some((line) => line.length >= LONG_AUTO_WRAP) ? measureWrap(look.lines, (s) => encode(s).width, innerW) : null;
     if (size === 0) {
       // 自動：12 から、折った行が欄の高さに入るまで小さくする
       size = 12;
       for (; size > 4; size -= 0.5) {
-        const wrapped = wrap(look.lines, fitsAt(size));
+        const wrapped = measured ? measured(size) : wrap(look.lines, fitsAt(size));
         if (wrapped.length * size * leading <= innerH + 1e-6) break;
       }
     }
-    lines = wrap(look.lines, fitsAt(size));
+    lines = measured ? measured(size) : wrap(look.lines, fitsAt(size));
     for (const l of lines) encode(l);
   } else if (size === 0) {
     // 自動：高さに入る大きさ（12 まで）から、幅に入るまで小さくする
