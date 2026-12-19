@@ -3,7 +3,7 @@ import { jpeg } from "../add/jpeg";
 import { png } from "../add/png";
 import { name, stream } from "../add/primitives";
 import type { PdfDocument } from "../document";
-import { inflate } from "../filters";
+import { deflate, inflate } from "../filters";
 import { PdfName, PdfStream, type PdfObject } from "../objects";
 import type { AuthorAssets } from "./types";
 import { context, id, integer, keys, need, plain } from "./validate";
@@ -113,17 +113,60 @@ export function withPictures(lib: Library, inputs: NonNullable<AuthorAssets["ima
   return { fonts: lib.fonts, pictures };
 }
 
+interface PackedPlanes {
+  readonly samples: Uint8Array;
+  readonly alpha?: Uint8Array;
+  readonly bytes: number;
+}
+
+/**
+ * 素材集が持つ正規化済みの画素から作った、圧縮された画素だけを覚える。オブジェクト番号や配置には依存しない。
+ * 画像追加のため分けた素材集や、別の文書・開き直しには引き継がない。
+ */
+const prepared = new WeakMap<Library, { entries: Map<Raster, PackedPlanes>; bytes: number }>();
+const PREPARED_BYTES = 8 * 1024 * 1024;
+const PREPARED_PICTURES = 4;
+function packed(lib: Library, p: Raster): PackedPlanes {
+  let state = prepared.get(lib);
+  if (!state) prepared.set(lib, state = { entries: new Map(), bytes: 0 });
+  const before = state.entries.get(p);
+  if (before) {
+    state.entries.delete(p);
+    state.entries.set(p, before);
+    return before;
+  }
+  const alpha = p.alpha && deflate(p.alpha);
+  const samples = deflate(p.samples);
+  const bytes = samples.byteLength + (alpha?.byteLength ?? 0);
+  const made = { samples, ...(alpha && { alpha }), bytes };
+  if (bytes > PREPARED_BYTES) return made;
+  state.entries.set(p, made);
+  state.bytes += bytes;
+  while (state.entries.size > PREPARED_PICTURES || state.bytes > PREPARED_BYTES) {
+    const oldest = state.entries.keys().next().value!;
+    state.bytes -= state.entries.get(oldest)!.bytes;
+    state.entries.delete(oldest);
+  }
+  return made;
+}
+
 /** §8.9, §11.6.5. Recreate a closed Image XObject from pixels, never graft an
  * arbitrary object graph or untrusted dictionary from the input document. */
-export function paintAsset(doc: PdfDocument, p: Raster, cache: ImageCache): void {
+export function paintAsset(doc: PdfDocument, p: Raster, cache: ImageCache, lib: Library): void {
   if (cache.has(p.samples)) return;
   const properties = {
     Type: name("XObject"), Subtype: name("Image"), Width: p.width, Height: p.height, BitsPerComponent: p.bits,
   };
   const d: Record<string, PdfObject> = { ...properties, ColorSpace: name(p.color) };
-  if (p.alpha) d.SMask = stream(doc, { ...properties, ColorSpace: name("DeviceGray") }, p.alpha, true);
+  const planes = p.dct ? undefined : packed(lib, p);
+  if (p.alpha) {
+    const mask = { ...properties, ColorSpace: name("DeviceGray") };
+    d.SMask = planes?.alpha
+      ? stream(doc, { ...mask, Filter: name("FlateDecode") }, planes.alpha)
+      : stream(doc, mask, p.alpha, true);
+  }
   if (p.invert) d.Decode = [1, 0, 1, 0, 1, 0, 1, 0];
-  if (p.dct) d.Filter = name("DCTDecode");
-  const ref = stream(doc, d, p.samples, !p.dct);
+  d.Filter = name(p.dct ? "DCTDecode" : "FlateDecode");
+  const ref = stream(doc, d, planes?.samples ?? p.samples);
   cache.set(p.samples, { ref, orientation: p.orientation ?? 1 });
 }

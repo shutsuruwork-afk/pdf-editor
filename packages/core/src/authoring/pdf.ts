@@ -128,7 +128,7 @@ export function compile(state: State, lib: Library, epoch: number, publish=false
             Rect:[...mark.bounds],Border:[0,0,0],P:ref,Dest:targets.get(d.link)!})));
         } else if (d.kind==="image") {
           const raster=lib.pictures.get(d.asset)!;
-          paintAsset(doc,raster,cache);
+          paintAsset(doc,raster,cache,lib);
           const record=cache.get(raster.samples)!;
           const label="Im"+record.ref.num;
           images.set(d.asset,{asset:d.asset,number:record.ref.num,orientation:record.orientation});
