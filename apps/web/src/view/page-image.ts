@@ -12,9 +12,34 @@ const PIXEL_LIMIT = 2000 * 2000;
 /** 橋渡しが受け取る答えは 4 MiB まで（packages/core/scripts/bridge/tab.mjs）。base64 がこれを越えたら小さく描き直す */
 const IMAGE_BYTES_LIMIT = 3 * 1024 * 1024;
 
-export async function pageImage(shown: ShownDocument, index: number, region: Region, width: number): Promise<{ width: number; height: number; png: string } | null> {
+interface PageImage {
+  readonly width: number;
+  readonly height: number;
+  readonly png: string;
+}
+
+// 同じ版・ページ・切り抜き・幅を続けて見るなら、出来上がったPNGも、まだ描いている頼みもそのまま使う。
+// 版を替えたり閉じたりした文書は覚えない。今の版にも直近の頼み1つだけ（写真では数MB）を持つ。
+const recent = new WeakMap<ShownDocument, { readonly key: string; readonly result: Promise<PageImage> }>();
+
+export async function pageImage(shown: ShownDocument, index: number, region: Region, width: number): Promise<PageImage | null> {
   const at = shown.pages[index]?.index;
   if (at === null || at === undefined) return null;
+  const [l, t, r, b] = region;
+  const key = `${at}:${l}:${t}:${r}:${b}:${width}`;
+  const before = recent.get(shown);
+  if (before?.key === key) return before.result;
+  const result = renderImage(shown, at, [l, t, r, b], width);
+  const current = { key, result };
+  recent.set(shown, current);
+  const discard = () => { if (recent.get(shown) === current) recent.delete(shown); };
+  void result.then((image) => {
+    if (image.png.length > IMAGE_BYTES_LIMIT) discard();
+  }, discard);
+  return result;
+}
+
+async function renderImage(shown: ShownDocument, at: number, region: Region, width: number): Promise<PageImage> {
   const page = await shown.pdf.getPage(at + 1);
   const whole = page.getViewport({ scale: 1 });
   const [l, t, r, b] = region;
