@@ -4,7 +4,7 @@
 import { DocumentEditor, EditError, FillError, captionOf, checkSignatures, type FieldValue, type FillRefusal, type FormField, type FormReading, docMdpLevel, isSigned, PLAIN_MARGIN, PageEditor, PdfError, textSpacePath, type EditResult, type EditableLine, type LineLock, type PageText, type PdfDocument, type Position, type ReflowProblem, offsetOf, positionAt, type SimilarFit, type SimilarFontFile, type SimilarSamples, type SimilarSignature, type Vector, bestFit } from "@pdf-editor/core";
 import { fillRefused } from "./fill-refusals";
 import { exactColor } from "./color";
-import { changedPart, findIn, lineEndHyphens, lineKey, lineQuad, lineString, ordered, plainMap, plainText, samePosition } from "./lines";
+import { changedPart, findIn, lineKey, lineQuad, lineString, ordered, plainText, preparePageSearch, samePosition } from "./lines";
 import { navDrag, navLine, navMove, navParagraph, navPress, navToEdge, wordEdge, type Nav } from "./navigate";
 
 // 行の形・選択の小さな関数は lines.ts（画面の流れでも使う）
@@ -789,11 +789,11 @@ export class EditSession {
     const page = this.page(index);
     if (!page) return { status: "page" };
     const { text, starts } = page.fullText();
-    const plain = plainMap(text);
-    const hit = findIn(plain.text, find, occurrence, lineEndHyphens(text, starts, plain.at));
+    const plain = preparePageSearch(text, starts);
+    const hit = findIn(plain.text, find, occurrence, plain.soft);
     if (!("from" in hit)) return hit;
     const cut = (x: number, y: number) => {
-      const [a, b] = [plain.at[x]!, plain.at[y]!];
+      const [a, b] = [plain.fromPlain(x), plain.fromPlain(y)];
       const from = positionAt(page, starts, a), to = positionAt(page, starts, b);
       // 行の要素の途中（合字の途中・1つの要素の中）では切れない
       if (a < 0 || b < 0 || !from || !to || offsetOf(page, starts, from) !== a || offsetOf(page, starts, to) !== b) return null;
@@ -851,8 +851,8 @@ export class EditSession {
       const page = this.page(e.page);
       if (!page) return { refused: { index, code: "page" } };
       const { text, soft } = texts.get(e.page) ?? (() => {
-        const full = page.fullText(), plain = plainMap(full.text);
-        return { text: plain.text, soft: lineEndHyphens(full.text, full.starts, plain.at) };
+        const full = page.fullText();
+        return preparePageSearch(full.text, full.starts);
       })();
       const hit = findIn(text, e.find, e.occurrence, soft);
       if (!("from" in hit)) return { refused: { index, code: hit.status, ...("count" in hit && { count: hit.count }) } };

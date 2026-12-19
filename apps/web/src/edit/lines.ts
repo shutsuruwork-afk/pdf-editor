@@ -13,39 +13,49 @@ export function plainText(text: string): string {
 }
 const LIGATURE = /[\uFB00-\uFB06]/gu;
 
-/**
- * plainText で開いた文字列と、その各位置（と終わり）の元の文字列での位置。開いた合字の2字目からは -1（そこで切れない）。
- * 開いた文字列で探した所を、文書の字の位置に戻すのに使う
- */
-export function plainMap(text: string): { text: string; at: number[] } {
-  let out = "";
-  const at: number[] = [];
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i]!;
-    const code = c.charCodeAt(0);
-    const p = code >= 0xfb00 && code <= 0xfb06 ? c.normalize("NFKC") : c;
-    for (let j = 0; j < p.length; j++) at.push(j === 0 ? i : -1);
-    out += p;
+/** 小さい出来事の表（元の字から長さの変わった所、消したハイフン）の、位置 at 以下の件数。 */
+function through<T>(items: readonly T[], position: (item: T) => number, at: number): number {
+  let lo = 0, hi = items.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (position(items[mid]!) <= at) lo = mid + 1;
+    else hi = mid;
   }
-  at.push(text.length);
-  return { text: out, at };
+  return lo;
 }
 
 /**
- * ページの文（PageEditor.fullText）の、行の終わりに残ったハイフン（語の途中で折り返した印。core は、つないだ語がページの
- * ほかの所にあるときだけ外す）の、plainMap の文字列での位置。字と字の間で、次の行の頭にあるものだけ。探すときに、
- * あってもなくても当たるようにする（AI が「fundamental」で「funda-mental」を探せる）
+ * 探すために合字を開く。位置を戻すために覚えるのは、文字数の変わった合字の所だけ。
+ * 2字目から先では切れない（fromPlain は -1）。行末のハイフンは、その位置も読んだ字の数へ移す。
  */
-export function lineEndHyphens(text: string, starts: readonly number[], at: readonly number[]): number[] {
-  const breaks = new Set(starts);
-  const raw = new Set<number>();
-  for (const s of starts) {
-    const r = s - 1;
-    if (r > 0 && HYPHEN.test(text[r]!) && LETTER.test(text[r - 1]!) && breaks.has(r + 1) && LETTER.test(text[r + 1] ?? "")) raw.add(r);
+export function preparePageSearch(raw: string, starts: readonly number[]): {
+  text: string; fromPlain: (offset: number) => number; soft: number[];
+} {
+  const expanded: { raw: number; at: number; width: number; extra: number }[] = [];
+  let extra = 0;
+  const text = raw.replace(LIGATURE, (c, offset: number) => {
+    const open = c.normalize("NFKC");
+    const at = offset + extra;
+    extra += open.length - 1;
+    expanded.push({ raw: offset, at, width: open.length, extra });
+    return open;
+  });
+  const fromPlain = (offset: number): number => {
+    const near = expanded[through(expanded, (x) => x.at, offset) - 1];
+    if (!near) return offset;
+    if (offset === near.at) return near.raw;
+    return offset < near.at + near.width ? -1 : offset - near.extra;
+  };
+  // 次の行のすぐ手前に残った、両側が字のハイフンだけ。行の中のハイフンはそのまま探す。
+  const soft = new Set<number>();
+  for (const start of starts) {
+    const at = start - 1;
+    if (at > 0 && HYPHEN.test(raw[at]!) && LETTER.test(raw[at - 1]!) && LETTER.test(raw[at + 1] ?? "")) {
+      const before = expanded[through(expanded, (x) => x.raw, at) - 1];
+      soft.add(at + (before?.extra ?? 0));
+    }
   }
-  const out: number[] = [];
-  for (let p = 0; p < at.length && raw.size > 0; p++) if (raw.has(at[p]!)) out.push(p);
-  return out;
+  return { text, fromPlain, soft: [...soft].sort((a, b) => a - b) };
 }
 const HYPHEN = /^[-\u2010]$/u;
 const LETTER = /^\p{L}$/u;
@@ -60,13 +70,19 @@ export function findIn(text: string, find: string, occurrence?: number, soft: re
   for (let at = text.indexOf(find); at >= 0; at = text.indexOf(find, at + 1)) found.set(at, at + find.length);
   if (soft.length > 0) {
     // ハイフンを抜いた文で探し、元の文の範囲に戻す（ハイフンをまたぐものだけ：またがないものは上で見つけた）
-    const skip = new Set(soft);
-    let bare = "";
-    const back: number[] = [];
-    for (let i = 0; i < text.length; i++) if (!skip.has(i)) { bare += text[i]; back.push(i); }
-    back.push(text.length);
+    const drops = [...new Set(soft)].filter((i) => Number.isInteger(i) && i >= 0 && i < text.length).sort((a, b) => a - b);
+    const pieces: string[] = [], seams: number[] = [];
+    let begin = 0;
+    for (const at of drops) {
+      pieces.push(text.slice(begin, at));
+      seams.push(at - seams.length);
+      begin = at + 1;
+    }
+    pieces.push(text.slice(begin));
+    const bare = pieces.join("");
+    const back = (offset: number) => offset + through(seams, (x) => x, offset);
     for (let at = bare.indexOf(find); at >= 0; at = bare.indexOf(find, at + 1)) {
-      const from = back[at]!, to = back[at + find.length - 1]! + 1;
+      const from = back(at), to = back(at + find.length - 1) + 1;
       if (to - from > find.length && !found.has(from)) found.set(from, to);
     }
   }
