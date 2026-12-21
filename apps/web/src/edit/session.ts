@@ -354,7 +354,7 @@ const refused = (result: EditResult): string => {
   if (result.refused === "hidden") return HIDDEN;
   if (result.refused === "decor") return DECOR;
   if (result.refused !== "room") return `${REFUSED[result.refused as Exclude<ReflowProblem, "decor">]}、改行や行をまたぐ編集はできません（行の中の文字は書き換えられます）。`;
-  if (result.lost) return "つなぐ先の行がページの外（見えない所）にあり、見えている文字が紙面から消えるため、編集しませんでした。";
+  if (result.lost) return "つなぐ先がページの外（見えない所）になり、見えている文字が紙面から消えるため、編集しませんでした。";
   if (result.overlap) return `行が増えると、下にある文字や図に重なるため、編集しませんでした${result.held ? `（${HELD[result.held]}）` : ""}。`;
   return "行が増えると、ページの外にはみ出すため、編集しませんでした。";
 };

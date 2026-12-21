@@ -546,7 +546,7 @@ export interface ParagraphPlan {
   readonly overlap: boolean;
   /** 足した行（前の編集で足したものも）が、ページの範囲に収まっていない：描いても、見えないか切れる */
   readonly outside: boolean;
-  /** 見えていた字が、ページの外の行（見えない所に書かれた行）へ移って見えなくなる。outside も立つ（#70） */
+  /** 見えていた字が、元からページの外へ出ている行の、見えない所へ移って見えなくなる。outside も立つ（#70） */
   readonly lost: boolean;
   /**
    * 後ろに続くものを送った長さ（行送りの向き。下へが正、送っていなければ 0。層ごとに違うときは、いちばん大きいもの）と、
@@ -2763,22 +2763,33 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
   const homeBoxes = homes.map(([baseline, start, end, ascent, descent]) => bandBox({ slot: { baseline, ascent, descent }, start, end }, d, n));
   const addedNotes = (r: Row) => annotationHit(page, [bandBox(r, d, n)], homeBoxes, 0.05 * Math.abs(r.slot.ascent + r.slot.descent), carriedAnnotations, attached.annotations);
   const overlap = addedRows.some((r) => overlaps(page, r, d, n, own, movedLines, sentShape, sentImage, (i) => stretchedShapes.get(i), attached.shapes, beside(r)) || addedNotes(r)) || grown.some((g) => g.overlap);
-  const spills = addedRows.some((r) => leaves(page, r, d, n, rowOff(r))) || grown.some((g) => g.outside);
-  // 見えていた字が、行ごとページの外にある元の行へ移るか（見えない行とつなげた：#70）。その行は元からページの外なので、上の
-  // 2つ（足した行・伸びた所）には出ない。端を越えて続く行（元から一部が見える行）へ流れるのは、作者の組みのとおりなので
-  // 断らない。縁にかかるだけの行を数えないように、字の中ほどで見る
+  // 字の中ほどがページの中にあるか：組み直す前（元の行で）と、組んだ後（行 r で）
   const inView = (i: OldItem): boolean => {
     const { line } = group[i.line]!;
     return onPage(page, line.stops[i.k]! + advanceOf(i) / 2, line, d, n, lineOff(i.line));
   };
+  const inViewAt = (r: Row, i: Item): boolean => onPage(page, r.at.get(i)! + advanceOf(i) / 2, r.slot, d, n, rowOff(r));
+  /** 元の行 gi に、ページの中に見えている字があるか */
+  const seenLine = (gi: number): boolean => group[gi]!.line.elements.some((e, k) => {
+    const item: OldItem = { kind: "old", e, line: gi, k };
+    return isInk(item) && inView(item);
+  });
+  // 足した行のうち、流れが収まったとしたもの：傾いた字の流れは、ページの下の端を、四隅のいちばん下で見る。行の所では、その手前で
+  // ページの外へ出ていることがある（見えていた字が出る・見えていた段落の行が、行ごと見えない）
+  const sunk = (r: Row): boolean => {
+    if (!r.slot.added || unsettled(r) || !leaves(page, r, d, n, rowOff(r))) return false;
+    const inks = r.items.filter(isInk);
+    return inks.some((i) => i.kind === "old" && inView(i) && !inViewAt(r, i)) || (inks.length > 0 && inks.every((i) => !inViewAt(r, i)) && group.some((_, gi) => seenLine(gi)));
+  };
+  const spills = addedRows.some((r) => leaves(page, r, d, n, rowOff(r))) || grown.some((g) => g.outside) || rows.some(sunk);
+  // 見えていた字が、元からページの外へ出ている行の、見えない所へ移るか（#70）。元から外なので、上の2つ（足した行・伸びた
+  // 所）には出ない。数えるのは、行ごとページの外にある行へ移る字と、ほかの段落の行へつないだ字。同じ段落の中で、端を越えて
+  // 続く行の終わりへ流れるのは、作者の組みのとおりなので断らない。縁にかかるだけの行を数えないように、字の中ほどで見る
   const lost = !spills && rows.some((r) => {
     const { own } = r.slot;
     if (own === null || !leaves(page, r, d, n, rowOff(r))) return false;
-    const unseen = !group[own]!.line.elements.some((e, k) => {
-      const item: OldItem = { kind: "old", e, line: own, k };
-      return isInk(item) && inView(item);
-    });
-    return unseen && r.items.some((i) => i.kind === "old" && isInk(i) && inView(i) && !onPage(page, r.at.get(i)! + advanceOf(i) / 2, r.slot, d, n, rowOff(r)));
+    const unseen = !seenLine(own);
+    return r.items.some((i) => i.kind === "old" && isInk(i) && (unseen || group[i.line]!.para !== group[own]!.para) && inView(i) && !inViewAt(r, i));
   });
   const outside = spills || lost;
 

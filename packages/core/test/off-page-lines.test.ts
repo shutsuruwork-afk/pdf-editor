@@ -28,6 +28,13 @@ describe("joining a visible line to a line written off the page", () => {
     });
   }
 
+  it("refuses to join a visible line onto the unseen end of a line that runs past the edge", () => {
+    const editor = open([show(400, 700, "a".repeat(50)), show(40, 640, "Visible.")].join("\n"));
+    const before = [contentOf(editor), editor.revision, editor.canUndo];
+    expect(erase(editor, "Visible", -1)).toMatchObject(REFUSED);
+    expect([contentOf(editor), editor.revision, editor.canUndo]).toEqual(before);
+  });
+
   it("does not blame an unseen line when the joined line simply runs past the edge", () => {
     // ページを足せない文書（/Parent がない）で、つないだ行が右へ伸びてはみ出す：今までどおりの断り方（lost は立たない）
     const editor = open([show(400, 700, "a".repeat(30)), show(400, 640, "b".repeat(30))].join("\n"), {}, undefined, undefined, false);
@@ -41,6 +48,9 @@ describe("joining a visible line to a line written off the page", () => {
     expect(erase(visible, "Second", -1)).toMatchObject({ changed: true });
     const unseen = open([show(40, 840, "First."), show(40, 806, "Second."), show(40, 400, "Visible.")].join("\n"));
     expect(erase(unseen, "Second", -1)).toMatchObject({ changed: true });
+    // つないだ行の下に行を足す場合も（issue1350 の形：段落の幅に入らず、折り返す）
+    const wrapped = open([show(40, 850, "a".repeat(30)), show(40, 832, "b".repeat(30)), show(40, 400, "Visible.")].join("\n"));
+    expect(erase(wrapped, "bbb", -1)).toMatchObject({ changed: true });
   });
 
   it("still rewraps a paragraph whose lines already run past the edge of the page", () => {
@@ -58,5 +68,25 @@ describe("joining a visible line to a line written off the page", () => {
     const editor = open([show(40, 793.5, "Title."), show(40, 700, "Body.")].join("\n"));
     expect(erase(editor, "Body", -1)).toMatchObject({ changed: true });
     expect(drawn(editor)[0]!.every(([, , y]) => y < 800)).toBe(true);
+  });
+});
+
+// 傾いた字（10°）の流れは、ページの下の端を、四隅のいちばん下で見る：行の所ではその手前でページの外に出ていても、足した行が
+// 収まったと数えていた（pdf.js のコーパスの issue9949）
+describe("adding a line below slanted text at the bottom of the page", () => {
+  const slanted = (y: number) => `BT /F2 20 Tf 0.984808 0.173648 -0.173648 0.984808 20 ${y} Tm (First words then the rest) Tj ET`;
+  const breakAt = (editor: DocumentEditor) => editor.page(0).edit({ line: 0, index: 12 }, { line: 0, index: 12 }, "\n");
+
+  it("refuses a line break that would send the rest of the line off the page", () => {
+    const editor = open(slanted(8));
+    const before = [contentOf(editor), editor.revision, editor.canUndo];
+    const r = breakAt(editor);
+    expect(r).toMatchObject({ changed: false, refused: "room", outside: true });
+    expect(r.lost).toBeUndefined();
+    expect([contentOf(editor), editor.revision, editor.canUndo]).toEqual(before);
+  });
+
+  it("still breaks the line where there is room below", () => {
+    expect(breakAt(open(slanted(300)))).toMatchObject({ changed: true, added: 1 });
   });
 });
