@@ -21,5 +21,5 @@ it("keeps the visible line and says why when Backspace would join it to an unsee
   const after = session.getSnapshot();
   expect(session.page(0)!.lines.map(lineString)).toEqual(["15.40", "All rights reserved."]);
   expect(after).toMatchObject({ revision: 0, dirty: false, canUndo: false });
-  expect(after.notice?.text).toContain("見えている文字が紙面から消えるため");
+  expect(after.notice?.text).toContain("見えている文字がページの外（見えない所）へ移り、紙面から消えるため");
 });

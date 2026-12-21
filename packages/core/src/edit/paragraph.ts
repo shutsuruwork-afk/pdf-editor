@@ -546,7 +546,7 @@ export interface ParagraphPlan {
   readonly overlap: boolean;
   /** 足した行（前の編集で足したものも）が、ページの範囲に収まっていない：描いても、見えないか切れる */
   readonly outside: boolean;
-  /** 見えていた字が、元からページの外へ出ている行の、見えない所へ移って見えなくなる。outside も立つ（#70） */
+  /** 見えていた字が、元からページの外へ出ている行の見えない所へ移るか、後ろの行として送られて、見えなくなる。outside も立つ（#70） */
   readonly lost: boolean;
   /**
    * 後ろに続くものを送った長さ（行送りの向き。下へが正、送っていなければ 0。層ごとに違うときは、いちばん大きいもの）と、
@@ -2785,12 +2785,26 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
   // 見えていた字が、元からページの外へ出ている行の、見えない所へ移るか（#70）。元から外なので、上の2つ（足した行・伸びた
   // 所）には出ない。数えるのは、行ごとページの外にある行へ移る字と、ほかの段落の行へつないだ字。同じ段落の中で、端を越えて
   // 続く行の終わりへ流れるのは、作者の組みのとおりなので断らない。縁にかかるだけの行を数えないように、字の中ほどで見る
-  const lost = !spills && rows.some((r) => {
+  const left = rows.some((r) => {
     const { own } = r.slot;
     if (own === null || !leaves(page, r, d, n, rowOff(r))) return false;
     const unseen = !seenLine(own);
     return r.items.some((i) => i.kind === "old" && isInk(i) && (unseen || group[i.line]!.para !== group[own]!.para) && inView(i) && !inViewAt(r, i));
   });
+  // 後ろに続くものとして送った行の、見えていた字が、ページの外へ出るか（切り抜かれたページ：見えない行をつなぐと、後ろの
+  // 見えている行が上がって、切り抜きの上へ出る）。下の端は流れが見ている。ページを分けてあるときは、流れが決めたページに載る
+  const swept = !sheetNow && [...movedLines].some(([i, by]) => {
+    const l = page.lines[i]!;
+    if (l.locked === "invisible") return false;
+    const along = by * (n[0] * l.direction[0] + n[1] * l.direction[1]);
+    const across = by * (n[0] * l.normal[0] + n[1] * l.normal[1]);
+    return l.elements.some((e, k) => {
+      if (e.kind !== "cell" || e.text.trim() === "") return false;
+      const s = ((l.stops[k] ?? 0) + (l.stops[k + 1] ?? l.stops[k] ?? 0)) / 2;
+      return onPage(page, s, l, l.direction, l.normal, 0) && !onPage(page, s + along, l, l.direction, l.normal, -across);
+    });
+  });
+  const lost = !spills && (left || swept);
   const outside = spills || lost;
 
   // キャレットのある行の終わりの、文書に書けない隙間
