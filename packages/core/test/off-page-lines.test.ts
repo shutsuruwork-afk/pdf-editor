@@ -43,6 +43,16 @@ describe("joining a visible line to a line written off the page", () => {
     expect(erase(unseen, "Second", -1)).toMatchObject({ changed: true });
   });
 
+  it("still rewraps a paragraph whose lines already run past the edge of the page", () => {
+    // 行は x 480〜660：ページの右の端（600）を、どの行も元から越えている。1行目が短くなると、2行目の頭の見えていた語が
+    // 1行目の終わり（ページの外）へ上がる。作者の組みのとおりの流れなので断らない
+    const editor = open(`BT /F2 10 Tf 480 700 Td (aaaaaaaa bbbbbb cccccc dddddd) Tj 0 -12 Td (eeeee ffffff gggggg hhhhhhhh) Tj 0 -12 Td (iiii.) Tj ET`);
+    const line = lineOf(editor, "aaaaaaaa");
+    const r = editor.page(0).edit({ line, index: 0 }, { line, index: 7 }, "");
+    expect(r.changed).toBe(true);
+    expect(lineText(editor.page(0).lines[line]!)).toContain("eeeee");
+  });
+
   it("still joins onto a line that only touches the edge of the page", () => {
     // 1行目のベースラインは 793.5：字の上の端（アセント）は、ページの上の端（800）を越える
     const editor = open([show(40, 793.5, "Title."), show(40, 700, "Body.")].join("\n"));
