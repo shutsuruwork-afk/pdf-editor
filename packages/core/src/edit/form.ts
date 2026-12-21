@@ -125,7 +125,10 @@ interface Node {
 
 interface Terminal {
   readonly node: Node;
-  readonly widgets: readonly { readonly dict: PdfDict; readonly ref: PdfRef | null; readonly page: number | null }[];
+  /** 表示の場所。node は、その場所の書体・そろえを受け継ぐ欄の辞書（同じ名前の欄を束ねると、場所ごとに違う） */
+  readonly widgets: readonly { readonly dict: PdfDict; readonly ref: PdfRef | null; readonly page: number | null; readonly node: Node }[];
+  /** 値を持つ辞書：node と、同じ名前のほかの欄 */
+  readonly nodes: readonly Node[];
 }
 
 function resolve<T>(doc: PdfDocument, raw: PdfObject | undefined, type: new (...a: never[]) => T): T | null {
@@ -189,17 +192,33 @@ function terminals(doc: PdfDocument): { list: Terminal[]; form: PdfDict | null }
     // 子がみな部分名を持たない（表示の場所）か、子がない：この辞書が一つの欄
     if (children.every((k) => k.dict!.get("T") === undefined)) {
       const widgets = children.length
-        ? children.map((k) => ({ dict: k.dict!, ref: k.raw instanceof PdfRef ? k.raw : null, page: where(k.raw instanceof PdfRef ? k.raw : null) }))
-        : [{ dict, ref, page: where(ref) }];
+        ? children.map((k) => ({ dict: k.dict!, ref: k.raw instanceof PdfRef ? k.raw : null, page: where(k.raw instanceof PdfRef ? k.raw : null), node }))
+        : [{ dict, ref, page: where(ref), node }];
       for (const w of widgets) seen.add(w.dict);
-      list.push({ node, widgets });
+      list.push({ node, widgets, nodes: [node] });
       return;
     }
     for (const k of children) visit(k.raw, node, depth + 1);
   };
   const fields = doc.resolve(form.get("Fields"));
   for (const f of Array.isArray(fields) ? fields : []) visit(f, null, 0);
-  return { list, form };
+  return { list: joined(doc, list), form };
+}
+
+/**
+ * 完全な名前と種類が同じ欄は、同じ1つの欄の別の表示（§12.7.4.2：同じ値を持つ）：最初の欄に束ねる。束ねないと、記入が最初の
+ * 欄にしか入らず、ほかの場所に前の値が残る。名前のない欄は、同じ欄とは言えないので束ねない
+ */
+function joined(doc: PdfDocument, list: readonly Terminal[]): Terminal[] {
+  const out = new Map<string | Terminal, Terminal>();
+  for (const t of list) {
+    const kind = kindOf(doc, t);
+    const shared = t.node.name !== "" && (kind === "text" || kind === "choice" || kind === "checkbox" || kind === "radio");
+    const key = shared ? `${kind} ${t.node.name}` : t;
+    const first = out.get(key);
+    out.set(key, first ? { node: first.node, widgets: [...first.widgets, ...t.widgets], nodes: [...first.nodes, ...t.nodes] } : t);
+  }
+  return [...out.values()];
 }
 
 function kindOf(doc: PdfDocument, t: Terminal): FieldKind | null {
@@ -239,8 +258,14 @@ function choiceOptions(doc: PdfDocument, node: Node): FieldOption[] {
   return out;
 }
 
+/** 欄の値：同じ名前の欄を束ねていれば、値の入っている最初のもの */
 function currentValue(doc: PdfDocument, t: Terminal, kind: FieldKind): FormField["value"] {
-  const v = doc.resolve(inheritedOf(t.node, "V"));
+  const values = t.nodes.map((n) => valueOf(doc, n, kind));
+  return values.find((v) => (Array.isArray(v) ? v.length > 0 : !!v)) ?? values[0]!;
+}
+
+function valueOf(doc: PdfDocument, node: Node, kind: FieldKind): FormField["value"] {
+  const v = doc.resolve(inheritedOf(node, "V"));
   switch (kind) {
     case "text": return v instanceof PdfString ? textString(v) ?? "" : "";
     case "choice": {
@@ -254,7 +279,7 @@ function currentValue(doc: PdfDocument, t: Terminal, kind: FieldKind): FormField
 }
 
 function scriptedField(doc: PdfDocument, t: Terminal): boolean {
-  if (inheritedOf(t.node, "AA") !== undefined) return true;
+  if (t.nodes.some((n) => inheritedOf(n, "AA") !== undefined)) return true;
   return t.widgets.some((w) => w.dict.get("AA") !== undefined || resolve(doc, w.dict.get("A"), PdfDict) !== null);
 }
 
@@ -364,12 +389,12 @@ function daFont(ops: readonly ContentOp[]): { name: string; size: number } | nul
  * どの /DR にもなければ（IRS の書式にある：/DR に置かれていない書体の名前）、AcroForm の /DA の書体で書く（大きさと色は
  * 欄のもの。閲覧ソフトも、ない書体は置き換えて描く）
  */
-function appearanceOf(doc: PdfDocument, t: Terminal, form: PdfDict, widget: PdfDict): Appearance | null {
-  const ops = daOps(textOf(doc, widget.get("DA")) ?? textOf(doc, inheritedOf(t.node, "DA")) ?? textOf(doc, form.get("DA")));
+function appearanceOf(doc: PdfDocument, node: Node, form: PdfDict, widget: PdfDict): Appearance | null {
+  const ops = daOps(textOf(doc, widget.get("DA")) ?? textOf(doc, inheritedOf(node, "DA")) ?? textOf(doc, form.get("DA")));
   const own = ops && daFont(ops);
   if (!own) return null;
   const color = ops.filter((o) => ["g", "rg", "k"].includes(o.operator) && o.operands.every((x) => typeof x === "number")).slice(-1);
-  const holders = [widget, t.node.dict, form];
+  const holders = [widget, node.dict, form];
   const fontIn = (fontName: string): Appearance | null | undefined => {
     for (const holder of holders) {
       const fonts = resolve(doc, resolve(doc, holder.get("DR"), PdfDict)?.get("Font"), PdfDict);
@@ -626,9 +651,9 @@ interface TextLook {
  * 文字の欄・選択の欄の外観（§12.7.4.3）。作れなければ FillError。hide：欄に収まらず描かれない字（下にはみ出た行は改行で
  * つなぎ、幅からはみ出た字はその順に。一覧の欄は見ない）
  */
-function textAppearance(doc: PdfDocument, t: Terminal, form: PdfDict, widget: PdfDict, look: TextLook, glyphs: FormGlyphs | undefined, used: Map<string, string>, hide?: (text: string) => void): PdfRef {
+function textAppearance(doc: PdfDocument, node: Node, form: PdfDict, widget: PdfDict, look: TextLook, glyphs: FormGlyphs | undefined, used: Map<string, string>, hide?: (text: string) => void): PdfRef {
   const rect = rectOf(doc, widget);
-  const a = appearanceOf(doc, t, form, widget);
+  const a = appearanceOf(doc, node, form, widget);
   if (!rect || !a) throw new FillError("appearance", "font");
   const box = boxOf(doc, widget, rect);
   const encoder = new FontEncoder(a.font);
@@ -680,12 +705,12 @@ function textAppearance(doc: PdfDocument, t: Terminal, form: PdfDict, widget: Pd
     }
   }
   size = round(size);
-  const q = numberOf(doc, inheritedOf(t.node, "Q")) ?? numberOf(doc, form.get("Q")) ?? 0;
+  const q = numberOf(doc, inheritedOf(node, "Q")) ?? numberOf(doc, form.get("Q")) ?? 0;
   const ops: ContentOp[] = [op("BMC", new PdfName("Tx")), op("q"), ...frame(doc, widget, box)];
   ops.push(op("re", round(pad - INSET / 2), round(pad - INSET / 2), round(box.width - 2 * pad + INSET), round(box.height - 2 * pad + INSET)), op("W"), op("n"));
   const step = size * leading;
   if (look.selected) {
-    const top = numberOf(doc, t.node.dict.get("TI")) ?? 0;
+    const top = numberOf(doc, node.dict.get("TI")) ?? 0;
     lines = lines.slice(top);
     for (const [i] of lines.entries()) {
       if (!look.selected.has(i + top)) continue;
@@ -815,7 +840,9 @@ export function fillChanges(doc: PdfDocument, name: string, value: FieldValue, g
   if (field.refusal) throw new FillError(field.refusal);
   const ff = numberOf(doc, inheritedOf(t.node, "Ff")) ?? 0;
   const edits = new Edits(doc);
-  const fieldMap = () => edits.of(t.node.ref, t.node.dict);
+  const fieldMaps = () => t.nodes.map((n) => edits.of(n.ref, n.dict));
+  // 書く欄（文字・選択）は、束ねた欄のどれかに違う値が残っていれば、同じ値でも入れ直す
+  const settled = (v: FormField["value"]) => t.nodes.every((n) => sameValue(valueOf(doc, n, kind), v));
   let next: FormField["value"];
   switch (kind) {
     case "text": {
@@ -824,14 +851,14 @@ export function fillChanges(doc: PdfDocument, name: string, value: FieldValue, g
       if (!field.multiline && text.includes("\n")) throw new FillError("lines");
       if (field.maxLength !== undefined && [...text].length > field.maxLength) throw new FillError("length", String(field.maxLength));
       next = text;
-      if (sameValue(field.value, next)) return { changes: [], field };
+      if (settled(next)) return { changes: [], field };
       const comb = ff & COMB && !(ff & (MULTILINE | PASSWORD | FILE_SELECT)) && field.maxLength ? field.maxLength : null;
       const shown = ff & PASSWORD ? "*".repeat([...text].length) : text;
       for (const w of t.widgets) {
-        const ap = textAppearance(doc, t, form, w.dict, { lines: shown.split("\n"), multiline: !!field.multiline, comb }, glyphs, used, hide);
+        const ap = textAppearance(doc, w.node, form, w.dict, { lines: shown.split("\n"), multiline: !!field.multiline, comb }, glyphs, used, hide);
         edits.of(w.ref, w.dict).set("AP", new PdfDict(new Map([["N", ap]])));
       }
-      fieldMap().set("V", textStringOf(text));
+      for (const map of fieldMaps()) map.set("V", textStringOf(text));
       break;
     }
     case "choice": {
@@ -843,22 +870,21 @@ export function fillChanges(doc: PdfDocument, name: string, value: FieldValue, g
       if (picked.some((p) => !p) && !(field.editable && values.length === 1)) throw new FillError("option", values.join(", "));
       const exports = picked.map((p, i) => p?.value ?? values[i]!);
       next = field.multiple ? exports : exports[0] ?? "";
-      if (sameValue(field.value, next)) return { changes: [], field };
+      if (settled(next)) return { changes: [], field };
       const combo = (ff & COMBO) !== 0;
       for (const w of t.widgets) {
         const look: TextLook = combo
           ? { lines: [picked[0]?.label ?? exports[0] ?? ""], multiline: false, comb: null }
           : { lines: options.map((o) => o.label), selected: new Set(picked.map((p) => (p ? options.indexOf(p) : -1))), multiline: true, comb: null };
-        const ap = textAppearance(doc, t, form, w.dict, look, glyphs, used, hide);
+        const ap = textAppearance(doc, w.node, form, w.dict, look, glyphs, used, hide);
         edits.of(w.ref, w.dict).set("AP", new PdfDict(new Map([["N", ap]])));
       }
-      const map = fieldMap();
-      map.set("V", field.multiple ? exports.map(textStringOf) : textStringOf(exports[0] ?? ""));
-      if (!combo) {
-        const indices = picked.map((p) => (p ? options.indexOf(p) : -1)).filter((i) => i >= 0).sort((a, b) => a - b);
+      const indices = combo ? [] : picked.map((p) => (p ? options.indexOf(p) : -1)).filter((i) => i >= 0).sort((a, b) => a - b);
+      for (const map of fieldMaps()) {
+        map.set("V", field.multiple ? exports.map(textStringOf) : textStringOf(exports[0] ?? ""));
         if (indices.length) map.set("I", indices);
         else map.delete("I");
-      } else map.delete("I");
+      }
       break;
     }
     case "checkbox":
@@ -880,15 +906,14 @@ export function fillChanges(doc: PdfDocument, name: string, value: FieldValue, g
         const on = onState(doc, w.dict);
         edits.of(w.ref, w.dict).set("AS", new PdfName(state !== null && on === state ? state : "Off"));
       }
-      fieldMap().set("V", new PdfName(state ?? "Off"));
+      for (const map of fieldMaps()) map.set("V", new PdfName(state ?? "Off"));
       break;
     }
     default:
       throw new FillError("button");
   }
-  const map = fieldMap();
   // リッチテキストの値は古くなる：外す（§12.7.4.3。こちらの値と外観だけを残す）
-  map.delete("RV");
+  for (const map of fieldMaps()) map.delete("RV");
   // 静的な XFA：XFA の記述が古い値で欄を書き換えないよう外す（AcroForm の欄だけの書式になる）
   if (xfa === "static") {
     const raw = doc.catalog?.get("AcroForm");

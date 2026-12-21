@@ -323,3 +323,56 @@ describe("form fields", () => {
     expect(captionOf(choices, box)).toBe("Head of household");
   });
 });
+
+// 完全な名前が同じ欄は、同じ1つの欄の別の表示（§12.7.4.2）。別々の辞書に書かれていても、値はどこでも同じになる
+describe("fields that share one full name", () => {
+  const twins = () => {
+    const b = new PdfBuilder();
+    b.obj(1, "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [10 0 R 11 0 R 12 0 R 15 0 R 16 0 R] /DA (/Helv 10 Tf 0 g) /DR << /Font << /Helv 4 0 R >> >> >> >>")
+      .obj(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+      .obj(3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [10 0 R 11 0 R 13 0 R 14 0 R 15 0 R 16 0 R] >>")
+      .obj(4, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
+      // 同じ名前の文字の欄が2つ。2つめは右寄せ・18pt
+      .obj(10, "<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /V (Old) /Rect [72 700 272 720] >>")
+      .obj(11, "<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /V (Old) /Q 2 /DA (/Helv 18 Tf 0 g) /Rect [72 600 272 630] >>")
+      // ラジオの表示の場所が、それぞれ部分名を持つ（issue15096 の形）
+      .obj(12, "<< /FT /Btn /Ff 49152 /T (g) /V /A /Kids [13 0 R 14 0 R] >>")
+      .obj(13, "<< /Type /Annot /Subtype /Widget /Parent 12 0 R /T (g) /V /A /AS /A /Rect [72 500 84 512] /AP << /N << /A 20 0 R /Off 21 0 R >> >> >>")
+      .obj(14, "<< /Type /Annot /Subtype /Widget /Parent 12 0 R /T (g) /V /Off /AS /Off /Rect [92 500 104 512] /AP << /N << /B 20 0 R /Off 21 0 R >> >> >>")
+      // 名前のない欄どうしは、同じ欄とは言えない
+      .obj(15, "<< /Type /Annot /Subtype /Widget /FT /Tx /V (one) /Rect [72 400 172 420] >>")
+      .obj(16, "<< /Type /Annot /Subtype /Widget /FT /Tx /V (two) /Rect [72 370 172 390] >>")
+      .stream(20, "/Type /XObject /Subtype /Form /BBox [0 0 12 12]", new TextEncoder().encode("0 0 12 12 re f"))
+      .stream(21, "/Type /XObject /Subtype /Form /BBox [0 0 12 12]", new Uint8Array());
+    b.xrefTable("<< /Size 22 /Root 1 0 R >>");
+    const doc = PdfDocument.load(b.bytes());
+    return { doc, editor: new DocumentEditor(doc) };
+  };
+
+  it("reads them as one field shown in several places, but keeps nameless fields apart", () => {
+    const { doc } = twins();
+    expect(readForm(doc).fields.map((f) => [f.name, f.value, f.widgets.length])).toEqual([["name", "Old", 2], ["g.g", "A", 2], ["", "one", 1], ["", "two", 1]]);
+  });
+
+  it("fills every place, each in its own size, and undoes them together", () => {
+    const { doc, editor } = twins();
+    editor.fill("name", "Mika");
+    const after = reopened(doc);
+    for (const n of [10, 11]) expect((after.getObject(n, 0) as PdfDict).get("V")).toEqual((after.getObject(10, 0) as PdfDict).get("V"));
+    const chars = new TextExtractor(after).page(after.getPages()[0]!.dict).chars;
+    expect(chars.map((c) => c.text).join("")).toBe("MikaMika");
+    expect([chars[0]!.matrix[0], chars[4]!.matrix[0]].map(Math.round)).toEqual([10, 18]);
+    expect(chars[4]!.matrix[4]).toBeGreaterThan(200);
+    editor.undo();
+    expect(editor.canUndo).toBe(false);
+    expect((doc.getObject(11, 0) as PdfDict).get("AP")).toBeUndefined();
+  });
+
+  it("chooses any of the radio buttons, and only that one", () => {
+    const { doc, editor } = twins();
+    editor.fill("g.g", "B");
+    const after = reopened(doc);
+    expect(readForm(after).fields[1]!.value).toBe("B");
+    expect([13, 14].map((n) => ((after.getObject(n, 0) as PdfDict).get("AS") as PdfName).name)).toEqual(["Off", "B"]);
+  });
+});
