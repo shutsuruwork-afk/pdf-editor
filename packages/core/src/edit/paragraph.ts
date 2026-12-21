@@ -546,6 +546,8 @@ export interface ParagraphPlan {
   readonly overlap: boolean;
   /** 足した行（前の編集で足したものも）が、ページの範囲に収まっていない：描いても、見えないか切れる */
   readonly outside: boolean;
+  /** 見えていた字が、ページの外の行（見えない所に書かれた行）へ移って見えなくなる。outside も立つ（#70） */
+  readonly lost: boolean;
   /**
    * 後ろに続くものを送った長さ（行送りの向き。下へが正、送っていなければ 0。層ごとに違うときは、いちばん大きいもの）と、
    * 送った行（lines の番号 → 送った長さ。patches に入っている）。足した行の後ろを送りきれなかったときは、流れを
@@ -877,7 +879,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     const lines = page.paragraphs[p]!;
     lines.forEach((index, k) => group.push({ line: page.lines[index]!, index, para: p - pa, first: k === 0, last: k === lines.length - 1 }));
   }
-  const failed = (problem: ReflowProblem): ParagraphPlan => ({ problem, patches: new Map(), rejected: [], missing: new Map(), caret: [0, 0], caretAt: { line: 0, index: 0 }, lines: [], shapes: [], prefer: [], origins: [], homes: [], neighbors: [], anchors: [], open: 0, anchor: [0, 0], added: 0, overlap: false, outside: false, sent: 0, carried: new Map(), annotations: new Map(), graphics: new Map(), borne: new Map(), stretched: new Map(), moved: [], stop: null, sheets: null, decor: NO_DECOR, flow: null, scattered: false, trailing: [], last: null, splits: [], trails: [] });
+  const failed = (problem: ReflowProblem): ParagraphPlan => ({ problem, patches: new Map(), rejected: [], missing: new Map(), caret: [0, 0], caretAt: { line: 0, index: 0 }, lines: [], shapes: [], prefer: [], origins: [], homes: [], neighbors: [], anchors: [], open: 0, anchor: [0, 0], added: 0, overlap: false, outside: false, lost: false, sent: 0, carried: new Map(), annotations: new Map(), graphics: new Map(), borne: new Map(), stretched: new Map(), moved: [], stop: null, sheets: null, decor: NO_DECOR, flow: null, scattered: false, trailing: [], last: null, splits: [], trails: [] });
   if (group.some((g) => g.line.locked)) return failed("locked");
   const d = group[0]!.line.direction;
   const n = group[0]!.line.normal;
@@ -2761,7 +2763,16 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
   const homeBoxes = homes.map(([baseline, start, end, ascent, descent]) => bandBox({ slot: { baseline, ascent, descent }, start, end }, d, n));
   const addedNotes = (r: Row) => annotationHit(page, [bandBox(r, d, n)], homeBoxes, 0.05 * Math.abs(r.slot.ascent + r.slot.descent), carriedAnnotations, attached.annotations);
   const overlap = addedRows.some((r) => overlaps(page, r, d, n, own, movedLines, sentShape, sentImage, (i) => stretchedShapes.get(i), attached.shapes, beside(r)) || addedNotes(r)) || grown.some((g) => g.overlap);
-  const outside = addedRows.some((r) => leaves(page, r, d, n, rowOff(r))) || grown.some((g) => g.outside);
+  const spills = addedRows.some((r) => leaves(page, r, d, n, rowOff(r))) || grown.some((g) => g.outside);
+  // 見えていた字が、ページの外にある元の行へ移るか（ページの外の行とつなげた：#70）。その行は元からページの外なので、上の
+  // 2つ（足した行・伸びた所）には出ない。縁にかかるだけの行で断らないように、字の中ほどで見る
+  const lost = !spills && rows.some((r) => leaves(page, r, d, n, rowOff(r)) && r.items.some((i) => {
+    if (i.kind !== "old" || !isInk(i)) return false;
+    const { line } = group[i.line]!;
+    const half = advanceOf(i) / 2;
+    return onPage(page, line.stops[i.k]! + half, line, d, n, lineOff(i.line)) && !onPage(page, r.at.get(i)! + half, r.slot, d, n, rowOff(r));
+  }));
+  const outside = spills || lost;
 
   // キャレットのある行の終わりの、文書に書けない隙間
   const { point: caret, ...caretRowAt } = caretOf();
@@ -2902,7 +2913,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     });
     return { normal: n, body: paged ? body : null, offsets: newOffsets, rows: rows.map(sheetOfRow), chars: charsAt, shapes: shapesAt, images: imagesAt, annotations: annotationsAt, moves: paged ? paged.moves : { annotations: carriedAnnotations, graphics: carriedGraphics } };
   })();
-  return { problem: null, patches, rejected, missing: new Map(), caret, caretAt: caretRowAt, lines: composed, shapes: composedShapes, prefer, origins, homes, neighbors, anchors: anchorsOut, open, anchor, added: addedRowsCount, overlap, outside, sent, carried: carriedLines, annotations: carriedAnnotations, graphics: carriedGraphics, borne: borneLines, stretched: stretchedShapes, moved: movedBlocks, stop, sheets, decor, flow: flowed, scattered, trailing: last ? trailing : [], last, splits, trails };
+  return { problem: null, patches, rejected, missing: new Map(), caret, caretAt: caretRowAt, lines: composed, shapes: composedShapes, prefer, origins, homes, neighbors, anchors: anchorsOut, open, anchor, added: addedRowsCount, overlap, outside, lost, sent, carried: carriedLines, annotations: carriedAnnotations, graphics: carriedGraphics, borne: borneLines, stretched: stretchedShapes, moved: movedBlocks, stop, sheets, decor, flow: flowed, scattered, trailing: last ? trailing : [], last, splits, trails };
 }
 
 /**
@@ -3849,6 +3860,13 @@ function leaves(page: ParagraphPage, row: Band, d: Vector, n: Vector, lift = 0):
   return [point2(d, n, row.start, t0), point2(d, n, row.end, t0), point2(d, n, row.start, t1), point2(d, n, row.end, t1)].some(
     ([x, y]) => x < x0 - tol || x > x1 + tol || y < y0 - tol || y > y1 + tol,
   );
+}
+
+/** 行 row の、行の向きの座標 s にある字の中ほどが、ページの範囲にあるか。lift は leaves と同じ */
+function onPage(page: ParagraphPage, s: number, row: Pick<Slot, "baseline" | "ascent" | "descent">, d: Vector, n: Vector, lift: number): boolean {
+  const [x0, y0, x1, y1] = page.bounds;
+  const [x, y] = point2(d, n, s, row.baseline + (row.descent - row.ascent) / 2 - lift);
+  return x >= x0 && x <= x1 && y >= y0 && y <= y1;
 }
 
 /** 行（page.lines[i]、行送りの向きに moved だけ送った所）の字が、帯（row）に重なるか */

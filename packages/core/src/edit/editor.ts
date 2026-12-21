@@ -101,6 +101,8 @@ export interface EditResult {
    */
   readonly overlap?: boolean;
   readonly outside?: boolean;
+  /** refused が "room" で、見えていた字がページの外の行（見えない所に書かれた行）へ移って見えなくなる（outside も立つ） */
+  readonly lost?: boolean;
   /**
    * 後ろに続くもの（同じ流れの、段落より下の行）を送った長さ（行送りの向き。下へが正。送っていなければ 0。層ごとに
    * 違うときは、いちばん大きいもの）。足した行の後ろを送りきれなかったときは、held に、流れを止めたもの（送れた分
@@ -2019,7 +2021,7 @@ export class PageEditor {
       if (!lacksRoom(plan)) return null;
       if (options.follow) return { changed: false, rejected: [], caret: here, index: from.index, position: from };
       const stopped = options.unsent ?? (unsent ? "unwritable" : plan.stop);
-      return { changed: false, rejected: [], caret: here, index: from.index, position: from, added: 0, overlap: plan.overlap, ...(plan.outside ? { outside: true } : {}), sent: 0, ...(stopped ? { held: stopped } : {}), refused: "room" };
+      return { changed: false, rejected: [], caret: here, index: from.index, position: from, added: 0, overlap: plan.overlap, ...(plan.outside ? { outside: true } : {}), ...(plan.lost ? { lost: true } : {}), sent: 0, ...(stopped ? { held: stopped } : {}), refused: "room" };
     };
     // 落ち着かせるのは、行を残したときと同じ流れが読めたときだけ（今の配置から読み直した流れでは、動かさない）
     if (options.follow && (plan.problem || plan.rejected.length > 0 || !plan.flow?.resumed)) return { changed: false, rejected: [], caret: here, index: from.index, position: from };

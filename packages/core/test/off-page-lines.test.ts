@@ -1,0 +1,52 @@
+// ページの外（見えない所）に書かれた行と、見えている行をつなぐ編集（pdf-editor#70）。見えていた字が紙面から消える編集は、
+// 文書も履歴も変えずに断る。見えている字が残る編集は、これまでどおり通す。
+import { describe, expect, it } from "vitest";
+import { lineText, type DocumentEditor } from "../src";
+import { contentOf, drawn, open } from "./helpers/edit";
+
+const show = (x: number, y: number, text: string) => `BT /F2 10 Tf ${x} ${y} Td (${text}) Tj ET`;
+const lineOf = (editor: DocumentEditor, text: string): number => {
+  const i = editor.page(0).lines.findIndex((l) => lineText(l).includes(text));
+  expect(i, text).toBeGreaterThanOrEqual(0);
+  return i;
+};
+const erase = (editor: DocumentEditor, text: string, direction: -1 | 1) => {
+  const page = editor.page(0);
+  const line = lineOf(editor, text);
+  return page.erase({ line, index: direction < 0 ? 0 : page.lines[line]!.elements.length }, direction);
+};
+const REFUSED = { changed: false, refused: "room", outside: true, lost: true };
+
+describe("joining a visible line to a line written off the page", () => {
+  for (const [where, x, y] of [["above", 40, 806], ["left of", -90, 400]] as const) {
+    it(`refuses to pull the visible line ${where} the page out of sight, from either side`, () => {
+      const editor = open([show(x, y, "15.40"), show(40, 16, "All rights reserved.")].join("\n"));
+      const before = [contentOf(editor), editor.revision, editor.canUndo];
+      expect(erase(editor, "All rights", -1)).toMatchObject(REFUSED);
+      expect(erase(editor, "15.40", 1)).toMatchObject(REFUSED);
+      expect([contentOf(editor), editor.revision, editor.canUndo]).toEqual(before);
+    });
+  }
+
+  it("does not blame an unseen line when the joined line simply runs past the edge", () => {
+    // ページを足せない文書（/Parent がない）で、つないだ行が右へ伸びてはみ出す：今までどおりの断り方（lost は立たない）
+    const editor = open([show(400, 700, "a".repeat(30)), show(400, 640, "b".repeat(30))].join("\n"), {}, undefined, undefined, false);
+    const r = erase(editor, "bbb", -1);
+    expect(r).toMatchObject({ changed: false, refused: "room", outside: true });
+    expect(r.lost).toBeUndefined();
+  });
+
+  it("still joins visible lines, and lines that are both off the page", () => {
+    const visible = open([show(40, 700, "First."), show(40, 640, "Second.")].join("\n"));
+    expect(erase(visible, "Second", -1)).toMatchObject({ changed: true });
+    const unseen = open([show(40, 840, "First."), show(40, 806, "Second."), show(40, 400, "Visible.")].join("\n"));
+    expect(erase(unseen, "Second", -1)).toMatchObject({ changed: true });
+  });
+
+  it("still joins onto a line that only touches the edge of the page", () => {
+    // 1行目のベースラインは 793.5：字の上の端（アセント）は、ページの上の端（800）を越える
+    const editor = open([show(40, 793.5, "Title."), show(40, 700, "Body.")].join("\n"));
+    expect(erase(editor, "Body", -1)).toMatchObject({ changed: true });
+    expect(drawn(editor)[0]!.every(([, , y]) => y < 800)).toBe(true);
+  });
+});

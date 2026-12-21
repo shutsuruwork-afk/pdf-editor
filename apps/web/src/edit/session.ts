@@ -347,13 +347,14 @@ const HELD: Record<NonNullable<EditResult["held"]>, string> = {
 const HIDDEN = "この行は決まった枠の中だけに描かれる作りで、入れた文字が枠の外に出て紙面に見えなくなるため、編集しませんでした（見えない文字が保存されないように）。";
 /**
  * 断った編集の知らせ（EditResult.refused）。"room" は、行が増えて、足した行が収まらない：下のものに重なる（後ろを
- * 送りきれない理由を添える）か、ページの外に出る。収まらない編集は、文書を変えずに断る（ユーザーの決定：
- * docs/decisions.md の「収まらない編集は断る」）。ほかは、段落として組み直せない理由
+ * 送りきれない理由を添える）か、ページの外に出る（lost は、見えていた字がページの外の行へ移る）。収まらない編集は、
+ * 文書を変えずに断る（ユーザーの決定：docs/decisions.md の「収まらない編集は断る」）。ほかは、段落として組み直せない理由
  */
 const refused = (result: EditResult): string => {
   if (result.refused === "hidden") return HIDDEN;
   if (result.refused === "decor") return DECOR;
   if (result.refused !== "room") return `${REFUSED[result.refused as Exclude<ReflowProblem, "decor">]}、改行や行をまたぐ編集はできません（行の中の文字は書き換えられます）。`;
+  if (result.lost) return "つなぐ先の行がページの外（見えない所）にあり、見えている文字が紙面から消えるため、編集しませんでした。";
   if (result.overlap) return `行が増えると、下にある文字や図に重なるため、編集しませんでした${result.held ? `（${HELD[result.held]}）` : ""}。`;
   return "行が増えると、ページの外にはみ出すため、編集しませんでした。";
 };
