@@ -170,6 +170,14 @@ describe("moving glyphs between text-showing operators", () => {
     expect(moved2.content).toBe("BT /F1 10 Tf 100 700 Td (ab) Tj -8 Ts (c) Tj 0 Ts (d) Tj ET");
   });
 
+  it("sets the text rise again when the operator that is emptied before it took its own rise away", () => {
+    // a を消すと、効かなくなった 12 Ts も一緒に消える。b の頭の Ts は、立ち上がりがまだ 12 だと見て省いてはいけない
+    const p = read("BT /F1 10 Tf 100 700 Td 12 Ts (a) Tj 0 Ts (b) Tj ET");
+    const [a, b] = [runOf(p, "a"), runOf(p, "b")];
+    const { after } = write(p, new Map([[a, []], [b, own(p, b).map((g) => ({ ...g, pen: [g.pen[0], g.pen[1] + 12] as const, edited: true }))]]));
+    expect(at(after)).toEqual([["b", 105.56, 712]]);
+  });
+
   it("leaves no line matrix that has no effect: one overwritten at once, one restored before the next", () => {
     // 行ごとに Tm で置いた文書：行を下へ動かすと、直前の Tm が替わるだけ（戻す Tm は、次の Tm・ET の前には書かない）
     const p = read("BT /F1 10 Tf 1 0 0 1 100 700 Tm (ab) Tj 1 0 0 1 100 688 Tm (cd) Tj ET");

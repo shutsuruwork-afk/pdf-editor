@@ -154,8 +154,8 @@ export function patchContent(
       if (o === "Tm" || o === "BT") absolute = true;
       if (LINE.has(o)) break;
     }
-    /** 書き直した実行ごとの、書いたものの終わりでの立ち上がりと、一緒に消した後ろの Ts（命令の番号） */
-    const exits = new Map<TextRun, number>();
+    /** 書き直した実行ごとの、書いたものの終わりでの立ち上がり（前の Ts を消して、分からなければ null）と、一緒に消した後ろの Ts（命令の番号） */
+    const exits = new Map<TextRun, number | null>();
     let dropped = -1;
     for (let i = first; i < list.length; i++) {
       const run = list[i]!;
@@ -203,7 +203,7 @@ export function patchContent(
       if (plain && previous?.operator === "Ts" && dropped !== run.op - 1 && (lifts(pieces[0]) || (nothing && lifted))) {
         start = previous.start;
         const prior = list[i - 1];
-        entering = prior && prior.op === run.op - 2 ? (exits.get(prior) ?? prior.rise) : null;
+        entering = prior && prior.op === run.op - 2 ? (exits.has(prior) ? exits.get(prior)! : prior.rise) : null;
         const head = pieces[0];
         if (lifts(head) && head.rise === entering) pieces.shift();
       }
@@ -213,7 +213,7 @@ export function patchContent(
         stop = following.end;
         dropped = run.op + 1;
       }
-      exits.set(run, leaving ?? run.rise);
+      exits.set(run, leaving);
       const bytes = write(op, pieces);
       // 何も書かないなら、前の区切りの空白（0x20）も1つ消す。後ろに区切りが残るときだけ（空白は注釈を終わらせないので、
       // 消しても命令の読み方は変わらない）。入れた字を消すと、元のバイト列に戻る

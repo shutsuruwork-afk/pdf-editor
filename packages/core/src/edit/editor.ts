@@ -933,6 +933,23 @@ export class DocumentEditor {
     this.revision = revision;
   }
 
+  /**
+   * 編集 edit をする。できずに例外になったら、書き戻しを試した跡（版・使われなかったオブジェクト）を残さない：
+   * 文書は変わっていないのに、版だけが進む・保存に何も指さないオブジェクトが入る、がないように
+   */
+  attempt<T>(edit: () => T): T {
+    const { revision, mark } = this;
+    const exact = this.doc.changeCount === this.markedAt;
+    try {
+      return edit();
+    } catch (e) {
+      // 印が替わっていれば、途中までが履歴に入っている：触らない
+      if (exact && this.mark === mark && this.doc.changeCount !== this.markedAt) this.restoreMark(mark);
+      if (this.mark === mark) this.revision = revision;
+      throw e;
+    }
+  }
+
   /** 文書の変更の記録を、印の時に戻し、次の編集の前の印にする */
   private restoreMark(mark: ChangeMark): void {
     this.doc.restoreChanges(mark);
@@ -1830,7 +1847,7 @@ export class PageEditor {
   /** 編集の結果に、ページの数（EditResult.sheets）を付ける：編集の前か後に、ページを分けてあるとき */
   private counted(edit: () => EditResult): EditResult {
     const before = this.editor.sheetCount(this.index);
-    const result = edit();
+    const result = this.editor.attempt(edit);
     const after = this.editor.sheetCount(this.index);
     return before > 1 || after > 1 ? { ...result, sheets: { before, after } } : result;
   }

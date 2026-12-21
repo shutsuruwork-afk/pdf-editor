@@ -37,3 +37,21 @@ describe("guardedEdit", () => {
     expect(checks).toBe(0);
   });
 });
+
+describe("an edit that fails after it was written", () => {
+  it("leaves neither a new revision nor unused objects behind", () => {
+    const e = open("BT /F1 10 Tf 100 700 Td (abc) Tj ET");
+    edit(e, "abc", "c", "cd");
+    const before = { revision: e.revision, point: e.historyPoint, next: e.doc.changeMark().next, size: e.doc.changeMark().changes.size };
+    expect(() => e.attempt(() => {
+      const ref = e.doc.createObject(1);
+      const change = { ref, before: 1, after: 2 };
+      e.apply([change]);
+      e.revert([change]);
+      throw new Error("not written back as planned");
+    })).toThrow("not written back as planned");
+    expect({ revision: e.revision, point: e.historyPoint, next: e.doc.changeMark().next, size: e.doc.changeMark().changes.size }).toEqual(before);
+    expect(e.undo()).toBe(true);
+    expect(lines(e)).toEqual(["abc"]);
+  });
+});
