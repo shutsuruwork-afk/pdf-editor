@@ -462,6 +462,11 @@ export class EditSession {
    * 取り消しの同じ単位にまとめる。語の区切り（空白のあとの字）で改める。
    */
   private run: { kind: "type" | "erase"; at: Selection; space: boolean } | null = null;
+  /**
+   * 直前の編集が、キャレットの所での改行だったときの、その編集（done の要素）と、改行した後のキャレット。すぐ後の後退が
+   * 断られるとき（元の行が、もともと隣の欄に重なっていた・紙の端を越えていたなど）は、断らずに改行を取り消す
+   */
+  private broken: { step: object; at: Selection } | null = null;
   /** 字のない所にキャレットがある（snapshot.ghost に描いている）とき、次に打つ字の入れ方 */
   private pending: Pending | null = null;
   /** 署名が無効になると確かめるのを待っている操作（確かめたら、そのまま行う） */
@@ -1184,7 +1189,10 @@ export class EditSession {
       const locked = origin.locked ?? page.lines[to.line]!.locked;
       return this.set({ notice: this.say(locked ? LOCKED[locked] : CANNOT) });
     }
-    if (result.refused) return this.set({ notice: this.say(refused(result)) });
+    if (result.refused) {
+      if ("at" in change && change.erase < 0 && this.justBroke(pageIndex, change.at)) return this.undo();
+      return this.set({ notice: this.say(refused(result)) });
+    }
     if (result.rejected.length > 0) {
       return this.supply(result, similar, hasType3(page, from.line), () => this.snapshot.selection === sel && this.pending === pending, (allow) => this.apply(pageIndex, change, kind, allow));
     }
@@ -1221,11 +1229,18 @@ export class EditSession {
     this.done.push({ before, after: selection, ghost, pending: next });
     this.undone.length = 0;
     this.run = kind !== null && selection ? { kind, at: selection, space } : null;
+    this.broken = "text" in change && change.text === "\n" && same(from, to) && selection ? { step: this.done[this.done.length - 1]!, at: selection } : null;
     this.pending = next;
     // 送ったものを、かたまりで言い表せない編集（ほかの段落の流れのものも動いた：EditResult.scattered）は、映さない：
     // 描き直しを待つ（映しがなければ、打つ手が止まるのを待たない）
     const echo = result.scattered ? null : timed("echo", () => this.echoed(pageIndex, sheetBefore, revisionBefore, shapes, textBefore, after, result.moved ?? [], result.decorated ?? []));
     this.set({ selection, ghost, notice: this.told(result), dirty: true, echo });
+  }
+
+  /** 直前の編集が、page の at での改行だったか（キャレットは、改行した後の所のまま） */
+  private justBroke(page: number, at: Position): boolean {
+    const b = this.broken;
+    return !!b && this.done[this.done.length - 1] === b.step && b.at.page === page && same(b.at.focus, at);
   }
 
   /**
