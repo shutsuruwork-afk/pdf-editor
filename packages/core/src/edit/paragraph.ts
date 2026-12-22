@@ -23,6 +23,7 @@
 import type { FontGlyph, PdfFont } from "../font/font";
 import { glyphAdvance, type Box, type PageShape, type PageText, type TextChar, type TextRun } from "../text/extract";
 import { drawsNothing, type TextLayout, type Vector } from "../text/layout";
+import { THIN } from "../text/rules";
 import { findDecorations, redecorate, type DecorCandidate, type DecorChange, type DecorRect, type Decoration } from "./decor";
 import { REDRAWN_KINDS } from "./annotations";
 import { sameDigitPlace } from "./digit";
@@ -3898,10 +3899,14 @@ export function grownRoom(
   }
   // ただし、行を囲む枠の線（1つの四角で描いた欄など）は、元の行の帯を通っていなければ、伸びて越えると新しく重なる：
   // 欄を別々の線で描いた文書と、同じ判定にする（#44）。元から帯を通っていた線（下線など）・模様は、数えない
-  const crossed = [...touching].some((i) => {
+  // 元の行のない場所へ動いた行（間に仕切りの線がある段落をつないだ行など）は、行の全体を、どの図形の線とも比べる
+  const crossed = (added ? page.text.shapes.map((_, i) => i) : [...touching]).some((i) => {
     const shape = page.text.shapes[i]!;
-    if (attached.has(i) || !painted(shape) || !(shape.stroke !== null && shape.stroke.alpha > 0) || (moved.beside && !moved.beside.shape(i))) return false;
-    return shapeCuts(shape, pulledShape(shape, moved.stretched?.(i), n), slices, d, n, moved.sentShape?.(i), homes);
+    if (attached.has(i) || !painted(shape) || (moved.beside && !moved.beside.shape(i))) return false;
+    // 引いた線のほか、動いた行では、細い塗りで描いた線も（伸びた所の細い塗りは、overlaps が見る）
+    const b = shape.box;
+    if (!(shape.stroke !== null && shape.stroke.alpha > 0) && !(added && Math.min(b[2] - b[0], b[3] - b[1]) <= THIN)) return false;
+    return shapeCuts(shape, pulledShape(shape, moved.stretched?.(i), n), noted, d, n, moved.sentShape?.(i), homes);
   });
   // 元の行の帯に、元から重なっていた行の字も、新しく重なったのではない
   const before = new Set(own);

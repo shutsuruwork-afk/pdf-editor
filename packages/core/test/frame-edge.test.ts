@@ -83,3 +83,35 @@ describe("the edge of a frame around a line", () => {
     expect(add(`${turn} 80 190 m 80 213 l 190 213 l S`, "ggggggg", text)).toMatchObject({ changed: true });
   });
 });
+
+describe("a rule between two paragraphs that are joined", () => {
+  // つなぐと、3行目（基線 672）が、段落の間の y = 675 に載る
+  const join = (rule: string, joined = "", text = "") => {
+    const editor = open(`${rule} BT /F2 10 Tf 100 700 Td (aaaa bbbb cccc) Tj 0 -14 Td (dddd eeee) Tj ET ${text} BT /F2 10 Tf 100 650 Td (ffff gggg) Tj 0 -14 Td (hhhh) Tj ET`);
+    const page = editor.page(0);
+    const [above, below] = [page.paragraphs[0]!, page.paragraphs[1]!];
+    const last = above[above.length - 1]!;
+    const result = page.edit({ line: last, index: page.lines[last]!.elements.length }, { line: below[0]!, index: 0 }, joined);
+    return { result, rows: editor.page(0).lines.map((l) => Math.round(-l.baseline)) };
+  };
+
+  it.each([
+    ["a long line", "90 675 m 300 675 l S"],
+    ["a line as wide as the text", "100 675 m 150 675 l S"],
+    ["a line drawn as a thin filled rectangle", "90 674.7 210 0.6 re f"],
+    ["the edges of two frames", "90 675 200 40 re S 90 630 200 45 re S"],
+    ["a row of a table in one frame", "90 625 200 90 re S 90 675 m 290 675 l S"],
+  ])("is not written over: %s", (_, rule) => {
+    expect(join(rule)).toMatchObject({ result: { changed: false, refused: "room" }, rows: [700, 686, 650, 636] });
+  });
+
+  it("does not stop joining when the rows stay clear of it, or it is not seen", () => {
+    for (const [name, rule] of [
+      ["none", ""],
+      ["below the rows", "90 662 m 300 662 l S"],
+      ["beside the rows", "200 675 m 300 675 l S"],
+      ["a filled ground", "0.9 g 90 630 200 90 re f 0 g"],
+      ["not painted", "90 675 m 300 675 l n"],
+    ] as const) expect(join(rule), name).toMatchObject({ result: { changed: true }, rows: [700, 686, 672] });
+  });
+});
