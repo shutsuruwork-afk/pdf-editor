@@ -83,6 +83,11 @@ export class FontEncoder {
     return sent(this.observed.get(text)) ?? sent(this.all().get(text)) ?? this.spare.get(text) ?? null;
   }
 
+  /** この字を、文書が（読んだページで）この書体で描いているか */
+  drawn(text: string): boolean {
+    return this.observed.has(text);
+  }
+
   /** この書体で描ける字（encode で引けるもの） */
   characters(): string[] {
     return [...new Set([...this.observed.keys(), ...this.all().keys()])];

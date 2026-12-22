@@ -31,7 +31,7 @@ import { clipped as seenBox, flowBelow, jointExceeds, jointShifts, lineCarry, ty
 import { lineCore, paginate, sheetAt, sheetOffsets, type PageBody, type PageUnit } from "./pages";
 import { subpaths, type PageGraphics } from "./graphics";
 import { chooseModel, sameStyle } from "./script";
-import { UNSPACED, charCorners, clipOverrun, elementText, encodeIn, inferAnchor, keepEnds, penScale, runLeads, steadyLead, usualLead, wordLeads, type EditableLine, type LineCell, type LineElement, type PlannedEdit } from "./line";
+import { UNSPACED, charCorners, clipOverrun, elementText, encodeIn, inferAnchor, isSpace, keepEnds, penScale, runLeads, steadyLead, usualLead, wordLeads, type EditableLine, type LineCell, type LineElement, type PlannedEdit } from "./line";
 import { EditError, type PlacedGlyph } from "./patch";
 
 /** 行の中の位置：行（PageEditor.lines の番号）と、その行の境目（stops の番号） */
@@ -1379,7 +1379,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
         const item = chosen.write ? encode(ch, chosen.write.cell, chosen.write.side) : null;
         if (item) fallback = chosen.write!;
         if (item) fresh.push(item);
-        else if (ch === " " || ch === "\u00a0" || ch === "\u3000") {
+        else if (isSpace(ch)) {
           // 空白の字のない書体：字を置かずに、隙間を空ける。幅は段落の、広げる前の語の間（組みの形の space）：手本の字の
           // 行の語の間（両端ぞろえで広げた行のもの）にすると、手本の字がどの行にあるか（打つ順）で幅が変わる（#14）
           fresh.push({ kind: "gap", width: ch === "\u3000" ? g.line.line.size : shapes[g.para]!.space });
