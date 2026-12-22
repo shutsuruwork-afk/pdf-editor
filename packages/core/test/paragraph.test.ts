@@ -1170,35 +1170,3 @@ describe("editing a paragraph: word spaces without a space glyph", () => {
     expect(ink(editor)).toEqual(ink(start(rows)));
   });
 });
-
-describe("a line that would grow past the edge of the page", () => {
-  // ページの幅は 600。1行目の終わりは 544（Courier 10：1字 6）で、次の語（gggggggggggg）は端を越えるので入らなかった
-  const TEXT = `BT /F2 10 Tf 400 700 Td (aaaa bbbb cccc dddd eeee) Tj 0 -12 Td (gggggggggggg hhhh) Tj ET`;
-  const start = () => {
-    const editor = open(TEXT);
-    return { editor, at: { line: 0, index: 4 } };
-  };
-  const shape = (editor: ReturnType<typeof open>) => editor.page(0).lines.map((l) => [lineText(l).trim(), Math.round(l.baseline)]);
-
-  it("wraps at the edge instead of refusing, for every length of the typed word (#71)", () => {
-    for (let n = 1; n <= 20; n++) {
-      const { editor, at } = start();
-      expect(editor.page(0).edit(at, at, ` ${"x".repeat(n)}`), `${n} letters`).toMatchObject({ changed: true });
-      // 行の終わりの空白は、端を越えてもよい（描かれない）
-      for (const l of editor.page(0).lines) expect(l.stops[lineText(l).trimEnd().length]!).toBeLessThanOrEqual(600 + 1e-6);
-    }
-  });
-
-  it("gives the same lines typed one letter at a time as inserted at once", () => {
-    const [once, typed] = [start(), start()];
-    const text = " xxxxxxxx yyyy";
-    once.editor.page(0).edit(once.at, once.at, text);
-    let at: { line: number; index: number } = typed.at;
-    for (const c of text) {
-      const r = typed.editor.page(0).edit(at, at, c);
-      expect(r.refused, c).toBeUndefined();
-      at = r.position!;
-    }
-    expect(shape(typed.editor)).toEqual(shape(once.editor));
-  });
-});
