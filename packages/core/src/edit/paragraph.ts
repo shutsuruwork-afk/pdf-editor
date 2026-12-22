@@ -1256,10 +1256,13 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
         }
       }
       // 行ごとに切り抜いて描いた段落は、切り抜きの内まで（その先へ動かした字は、切り抜かれる）。枠・表のマスの中の
-      // 段落は、右の罫線の手前まで（越える字は断るので、ここで折り返す）
+      // 段落は、右の罫線の手前まで（越える字は断るので、ここで折り返す）。ページの先の端も越えない：越えた幅まで
+      // 「入る」と見ると、折らずに伸びて、はみ出しで断られる（監査役の pdf-editor#71）
       if (shape.align === "start") {
         const bodies = lines.map((_, k) => bodyStart(ownSlot(gi0 + k)));
-        const caps = [clipRoom(page, lines.map((g) => g.line), bodies), ruleRoom(page, lines.map((g) => g.line), bodies)].filter((v): v is number => v !== null);
+        const edge = pageEnd(page, d) - Math.max(...bodies);
+        // 元からページの端を越えている段落では、端を限りにしない
+        const caps = [clipRoom(page, lines.map((g) => g.line), bodies), ruleRoom(page, lines.map((g) => g.line), bodies), edge > shape.measure ? edge : null].filter((v): v is number => v !== null);
         raise(shape, reaches, candidate, eps, caps.length > 0 ? Math.min(...caps) : null);
       }
     }
@@ -1520,6 +1523,15 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     const g = group[gi]!;
     return shapes[g.para] === shape && g.first === first && (idle || gi <= edited - 2 || base[gi]! >= hi);
   };
+
+  // つないだ段落：上げた限り（raise）は、上の段落の切れ目だけから読んだ見立て。後ろの段落の、2行以上から読んだ限りも
+  // 越えない（越えると、どの元の行も入れずに折った所より先へ、行が出る）。上の段落の行が実際に使った幅（pull）は使える
+  for (const items of paragraphs) {
+    const paras = new Set(items.flatMap((x) => (x.kind === "old" ? [group[x.line]!.para] : [])));
+    const [own, ...joined] = [...paras].map((p, k) => (k === 0 || linesOf(p).length >= 2 ? shapes[p]! : null));
+    if (!own || own.align !== "start" || own.measure === null || own.pull == null) continue;
+    for (const s of joined) if (s && (s.align === "start" || s.align === "justify") && s.measure !== null) own.measure = Math.max(own.pull, Math.min(own.measure, s.measure));
+  }
 
   // 組む
   const rows: Row[] = [];
@@ -3723,13 +3735,16 @@ function besideStart(page: ParagraphPage, lines: readonly EditableLine[], from: 
   return near;
 }
 
+/** ページの範囲の、行の向き d の先の端 */
+function pageEnd(page: ParagraphPage, d: Vector): number {
+  const [x0, y0, x1, y1] = page.bounds;
+  return Math.max(x0 * d[0] + y0 * d[1], x1 * d[0] + y0 * d[1], x0 * d[0] + y1 * d[1], x1 * d[0] + y1 * d[1]);
+}
+
 /** 行が、使える幅の外へ出ているか：インクの終わりが、隣の段の始まり（besideStart）か、ページの範囲の先の端を越える */
 function overruns(page: ParagraphPage, line: EditableLine, beside: number | null): boolean {
-  const d = line.direction;
   const end = inkEnd(line);
-  const [x0, y0, x1, y1] = page.bounds;
-  const hi = Math.max(x0 * d[0] + y0 * d[1], x1 * d[0] + y0 * d[1], x0 * d[0] + y1 * d[1], x1 * d[0] + y1 * d[1]);
-  return end > hi + 1e-6 * line.line.size || (beside !== null && beside < end);
+  return end > pageEnd(page, line.direction) + 1e-6 * line.line.size || (beside !== null && beside < end);
 }
 
 /**

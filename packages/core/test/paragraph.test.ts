@@ -1170,3 +1170,47 @@ describe("editing a paragraph: word spaces without a space glyph", () => {
     expect(ink(editor)).toEqual(ink(start(rows)));
   });
 });
+
+describe("a line that would grow past the edge of the page", () => {
+  // ページの幅は 600。1行目の終わりは 544（Courier 10：1字 6）で、次の語（gggggggggggg）は端を越えるので入らなかった
+  const TEXT = `BT /F2 10 Tf 400 700 Td (aaaa bbbb cccc dddd eeee) Tj 0 -12 Td (gggggggggggg hhhh) Tj ET`;
+  const start = () => {
+    const editor = open(TEXT);
+    return { editor, at: { line: 0, index: 4 } };
+  };
+  const shape = (editor: ReturnType<typeof open>) => editor.page(0).lines.map((l) => [lineText(l).trim(), Math.round(l.baseline)]);
+
+  it("wraps at the edge instead of refusing, for every length of the typed word (#71)", () => {
+    for (let n = 1; n <= 20; n++) {
+      const { editor, at } = start();
+      expect(editor.page(0).edit(at, at, ` ${"x".repeat(n)}`), `${n} letters`).toMatchObject({ changed: true });
+      // 行の終わりの空白は、端を越えてもよい（描かれない）
+      for (const l of editor.page(0).lines) expect(l.stops[lineText(l).trimEnd().length]!).toBeLessThanOrEqual(600 + 1e-6);
+    }
+  });
+
+  it("gives the same lines typed one letter at a time as inserted at once", () => {
+    const [once, typed] = [start(), start()];
+    const text = " xxxxxxxx yyyy";
+    once.editor.page(0).edit(once.at, once.at, text);
+    let at: { line: number; index: number } = typed.at;
+    for (const c of text) {
+      const r = typed.editor.page(0).edit(at, at, c);
+      expect(r.refused, c).toBeUndefined();
+      at = r.position!;
+    }
+    expect(shape(typed.editor)).toEqual(shape(once.editor));
+  });
+
+  it("does not run past where the lines of the paragraph below were broken when the two are joined", () => {
+    // 上の段落の終わり 544（次の語は12字で、端を越える）、下の段落の終わり 544（次の語 kk は 562 まで来るので折った）
+    const editor = open(`BT /F2 10 Tf 400 700 Td (aaaa bbbb cccc dddd eeee) Tj 0 -12 Td (gggggggggggg hhhh.) Tj
+      0 -24 Td (iiii jjjj iiii jjjj iiii) Tj 0 -12 Td (kk llll mm nn oo pp qq r) Tj 0 -12 Td (ss tttt uu vv ww xx yy z) Tj 0 -12 Td (ss.) Tj ET`);
+    expect(editor.page(0).paragraphs).toEqual([[0, 1], [2, 3, 4, 5]]);
+    const end = { line: 1, index: 18 };
+    expect(editor.page(0).edit(end, { line: 2, index: 0 }, "")).toMatchObject({ changed: true });
+    expect(editor.page(0).paragraphs.length).toBe(1);
+    // 「入らなかった」のは 562 の手前まで：どの行も、そこより先へ出ない（ページの端の 600 までは伸びない）
+    for (const l of editor.page(0).lines) expect(l.stops[lineText(l).trimEnd().length]!, lineText(l)).toBeLessThan(562);
+  });
+});
