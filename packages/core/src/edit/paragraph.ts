@@ -1202,8 +1202,15 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
           if (over.length > 0) shape.overrun = over;
         }
       }
-      // 行ごとに切り抜いて描いた段落は、切り抜きの内まで（その先へ動かした字は、切り抜かれる）
-      if (shape.align === "start") raise(shape, reaches, candidate, eps, clipRoom(page, lines.map((g) => g.line), lines.map((_, k) => bodyStart(ownSlot(gi0 + k)))));
+      // 行ごとに切り抜いて描いた段落は、切り抜きの内まで（その先へ動かした字は、切り抜かれる）。ページの先の端も越えない：
+      // 越えた幅まで「入る」と見ると、折らずに伸びて、はみ出しで断られる（監査役の pdf-editor#71）
+      if (shape.align === "start") {
+        const bodies = lines.map((_, k) => bodyStart(ownSlot(gi0 + k)));
+        const edge = pageEnd(page, d) - Math.max(...bodies);
+        const clip = clipRoom(page, lines.map((g) => g.line), bodies);
+        // 元からページの端を越えている段落では、端を限りにしない
+        raise(shape, reaches, candidate, eps, edge > shape.measure ? Math.min(clip ?? Infinity, edge) : clip);
+      }
     }
     lines.forEach((_, k) => {
       const r = reach[gi0 + k];
@@ -3605,13 +3612,16 @@ function besideStart(page: ParagraphPage, lines: readonly EditableLine[], from: 
   return near;
 }
 
+/** ページの範囲の、行の向き d の先の端 */
+function pageEnd(page: ParagraphPage, d: Vector): number {
+  const [x0, y0, x1, y1] = page.bounds;
+  return Math.max(x0 * d[0] + y0 * d[1], x1 * d[0] + y0 * d[1], x0 * d[0] + y1 * d[1], x1 * d[0] + y1 * d[1]);
+}
+
 /** 行が、使える幅の外へ出ているか：インクの終わりが、隣の段の始まり（besideStart）か、ページの範囲の先の端を越える */
 function overruns(page: ParagraphPage, line: EditableLine, beside: number | null): boolean {
-  const d = line.direction;
   const end = inkEnd(line);
-  const [x0, y0, x1, y1] = page.bounds;
-  const hi = Math.max(x0 * d[0] + y0 * d[1], x1 * d[0] + y0 * d[1], x0 * d[0] + y1 * d[1], x1 * d[0] + y1 * d[1]);
-  return end > hi + 1e-6 * line.line.size || (beside !== null && beside < end);
+  return end > pageEnd(page, line.direction) + 1e-6 * line.line.size || (beside !== null && beside < end);
 }
 
 /**
