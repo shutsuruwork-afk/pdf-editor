@@ -32,7 +32,7 @@ import { BLACK, sameColor, type Color } from "../text/color";
 import { layoutText, relineText, type TextLayout, type TextLine, type Vector } from "../text/layout";
 import { FontEncoders } from "./encode";
 import { GlyphSources, familyOf, type SimilarJob } from "./sources";
-import { extendFont, type FontAddition } from "./supplement";
+import { extendFont, unwrittenWidths, writeWidths, type FontAddition } from "./supplement";
 import type { PdfFont } from "../font/font";
 import { measuredLines } from "./measured";
 import { charCorners, clipOverrun, elementText, inferAnchor, insideArea, lineText, planLineEdit, withGaps, withHeld, type Anchor, type EditableLine, type HeldGap, type LineChange, type PlannedEdit } from "./line";
@@ -1036,6 +1036,8 @@ export class DocumentEditor {
    */
   supplement(missing: ReadonlyMap<PdfFont, readonly string[]>, options: { similar?: boolean } = {}): { supplied: string[]; similar: SimilarUse[] } | null {
     const plans: { ref: PdfRef; font: PdfFont; additions: FontAddition[] }[] = [];
+    /** 字形は足りていて、辞書の字幅だけを直す書体（0 と書いてある字） */
+    const widths: { ref: PdfRef; font: PdfFont; codes: ReadonlyMap<number, number>; chars: readonly string[] }[] = [];
     const similar: SimilarUse[] = [];
     this.wantedSimilar = [];
     const give = (why: string) => {
@@ -1049,6 +1051,11 @@ export class DocumentEditor {
       if (!ref) return give("the font is not an indirect object");
       // 印が編集を禁じる書体には、字形を足さない（その書体の行は編集させないので、ふつうは来ない）
       if (forbidsEditing(font.permission)) return give("the font's licence forbids editing documents with it");
+      const codes = unwrittenWidths(font, chars);
+      if (codes) {
+        widths.push({ ref, font, codes, chars });
+        continue;
+      }
       const additions: FontAddition[] = [];
       for (const ch of chars) {
         // 同じ書体（文書の中・パソコン）を先に。なければ同じ書体の部品から組み立て（é = e + ´）、それもできなければ、
@@ -1085,6 +1092,7 @@ export class DocumentEditor {
         const extended = extendFont(this.doc, p.ref, p.additions, this.codesInUse(p.font));
         changes.push(...extended.changes.map((c) => ({ ...c, font: true })));
       }
+      for (const w of widths) changes.push(...writeWidths(this.doc, w.ref, w.codes, this.codesInUse(w.font)).map((c) => ({ ...c, font: true })));
     } catch (e) {
       if (e instanceof EditError) return give(e.message);
       throw e;
@@ -1096,7 +1104,7 @@ export class DocumentEditor {
     this.apply(changes);
     this.pending = pending;
     this.commit(changes);
-    return { supplied: plans.flatMap((p) => p.additions.map((a) => a.text)), similar };
+    return { supplied: [...plans.flatMap((p) => p.additions.map((a) => a.text)), ...widths.flatMap((w) => w.chars)], similar };
   }
 
   /**

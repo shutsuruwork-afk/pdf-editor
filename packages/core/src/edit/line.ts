@@ -133,7 +133,7 @@ const delimited = new WeakMap<PdfFont, Map<string, boolean>>();
  * 読まれるので、書けないものとする（同じコードを2つ続けて、2つとも同じに読めることを確かめる）
  */
 export function encodeIn(encoders: FontEncoders, font: PdfFont, ch: string): EncodedGlyph | null {
-  const g = encoders.of(font).encode(ch);
+  const g = encoders.of(font).write(ch);
   if (!g) return null;
   let known = delimited.get(font);
   if (!known) delimited.set(font, (known = new Map()));

@@ -496,7 +496,7 @@ function encodeWith(font: PdfFont, encoder: FontEncoder, fallback: Fallback | nu
   let width = 0;
   const missing = new Set<string>();
   for (const ch of text) {
-    const g = encoder.encode(ch);
+    const g = encoder.write(ch);
     const f = g ? null : fallback?.codes.get(ch);
     if (!g && !f) {
       missing.add(ch);
@@ -658,7 +658,7 @@ function textAppearance(doc: PdfDocument, node: Node, form: PdfDict, widget: Pdf
   const box = boxOf(doc, widget, rect);
   const encoder = new FontEncoder(a.font);
   // 欄の書体で書けない字は、補う書体で書く（補えなければ断る）
-  const lacking = [...new Set(look.lines.flatMap((l) => [...l]))].filter((ch) => !encoder.encode(ch));
+  const lacking = [...new Set(look.lines.flatMap((l) => [...l]))].filter((ch) => !encoder.write(ch));
   const fallback = lacking.length ? fallbackFont(doc, lacking, glyphs, a.fontName, used) : null;
   const encoded = new Map<string, Encoded>();
   const missing = new Set<string>();
