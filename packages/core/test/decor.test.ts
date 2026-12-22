@@ -92,6 +92,19 @@ describe("decorations attached to characters", () => {
       expect(tail(editor)).toBe("0.5 w 178 698.5 m 202 698.5 l S");
     });
 
+    it("tells the screen that a decoration moved every time a word is typed, erased and typed again", () => {
+      // 消して文が元に戻ると、文書を前の編集の前に戻す。もう一度打っても、前に打った後の文に戻る（B82）
+      const [home, away] = [[[160, 698.75], [184, 698.75], [184, 698.25], [160, 698.25]], [[178, 698.75], [202, 698.75], [202, 698.25], [178, 698.25]]];
+      const editor = open(`${body} 0.5 w 160 698.5 m 184 698.5 l S`);
+      for (let i = 0; i < 3; i++) {
+        for (const [edit, from, to] of [[push, home, away], [pull, away, home]] as const) {
+          const r = edit(editor);
+          expect(r.scattered).toBeUndefined();
+          expect(r.decorated?.map((x) => [quads(x.from), quads(x.to), x.plain, x.over])).toEqual([[[from], [to], true, true]]);
+        }
+      }
+    });
+
     it("takes the underline to the next line with the word", () => {
       // "eeee"（220〜244）の下線。語は、2行目の始まり（100、686.5）へ
       const editor = open(`${body} 0.5 w 220 698.5 m 244 698.5 l S`);

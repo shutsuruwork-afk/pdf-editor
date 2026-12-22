@@ -27,7 +27,7 @@ import { SimilarFont, similarFontFrom, similarScript, type SimilarFit, type Simi
 import { PdfDict, PdfName, PdfRef, PdfStream, type PdfObject } from "../objects";
 import { pageAnnotations, redrawnAnnotation, reshapedAnnotation, shiftedAnnotation, type PlacedAnnotation, type RedrawnBlock } from "./annotations";
 import { drawsNothing } from "../text/cutout";
-import { TextExtractor, inherited, type Box, type PageText, type TextChar, type TextExecution, type TextRun } from "../text/extract";
+import { TextExtractor, inherited, type Box, type PageShape, type PageText, type TextChar, type TextExecution, type TextRun } from "../text/extract";
 import { formatName } from "../writer";
 import { BLACK, sameColor, type Color } from "../text/color";
 import { layoutText, relineText, type TextLayout, type TextLine, type Vector } from "../text/layout";
@@ -2305,8 +2305,9 @@ export class PageEditor {
     // 文が、続けて直してきたこのページの編集のどれかの前と同じに戻った（打った語を消した）：その前の文書に戻す。
     // 文が同じなら、そのときの組みが正しい組み（監査役の pdf-editor#18）。キャレットは、文の同じ所。覚えた隙間
     // （文書に書けない空白）は、文書が変わると忘れる：戻す先も、覚えた隙間のなかった時だけ
+    const decorated = this.decoratedBy(plan.decor, page, this.lines[from.line]!.line.chars[0] ?? 0);
     const back = plan.open === 0 ? editor.settle(this.index, () => page.fullText().text) : null;
-    if (back) return this.settled(position && back, plan.caret, plan.sent, plan.scattered ? [] : plan.moved, back.state, plan.scattered);
+    if (back) return this.settled(position && back, plan.caret, plan.sent, plan.scattered ? [] : plan.moved, back.state, plan.scattered, { page, decorated });
     const emptied = plan.lines.every((l) => l.empty);
     // 空いた所へ（ページの流れの帳簿）：段落の下の端が上がって場所が空いたら、場所がなくて落ち着いていなかった、ほかの
     // 段落の行を落ち着かせる。その後のページ（eased）では、直した段落そのものも動いていることがある：キャレットと
@@ -2320,48 +2321,6 @@ export class PageEditor {
     const atLine = eased && at ? eased.lines[at.line] : undefined;
     const caret = atLine && at ? PageEditor.point(atLine, atLine.stops[at.index] ?? 0, atLine.baseline) : plan.caret;
     const held = stopped;
-    const first = this.lines[from.line]!.line.chars[0] ?? 0;
-    // 見える飾り：図形と、見える注釈（リンクは、外観がなければ見えない）
-    const removed = gone(plan.decor.shapes);
-    const moving = new Set(plan.decor.drawn.map((x) => x.shape));
-    // 書き戻した後の図形の番号：消した飾りの分だけ、前へ詰まる
-    const after = (i: number) => i - removed.filter((g) => g < i).length;
-    const movingAfter = new Set([...moving].filter((i) => !removed.includes(i)).map(after));
-    // 飾りごとの、変わる四角（前・後）と、そのまま残る四角
-    const parts = plan.decor.drawn.map((x) => ({
-      was: x.from.filter((q) => !x.to.some((r) => sameQuad(q, r))),
-      now: x.to.filter((q) => !x.from.some((r) => sameQuad(q, r))),
-      stay: x.from.filter((q) => x.to.some((r) => sameQuad(q, r))),
-    }));
-    let inks: Box[] | null = null;
-    const decorated = plan.decor.drawn.map((x, k): DecoratedShape => {
-      const shape = this.text.shapes[x.shape]!;
-      const filled = shape.fill !== null && shape.fill.alpha > 0;
-      const paint = filled ? shape.fill! : shape.stroke!;
-      const dashed = paint === shape.stroke && shape.stroke.dashed;
-      // 塗りと線の両方が見える図形は、一色ではない
-      const single = !(filled && shape.stroke !== null && shape.stroke.alpha > 0) && paint.alpha === 1 && !dashed && !shape.blended && shape.mask === null && paint.color.space !== "Pattern";
-      const { was, now } = parts[k]!;
-      // 同じ編集で動く、ほかの飾り：そのまま残る四角は、動かないもの。変わる四角は、重ならなければよい
-      const others = parts.filter((_, j) => j !== k);
-      const stay = others.flatMap((o) => o.stay.map(boxOf));
-      const before: Surroundings = { text: this.text, annotations: this.annotations(), own: x.shape, skip: moving, stay, change: others.flatMap((o) => o.was.map(boxOf)) };
-      const behind: Surroundings = { text: page.text, annotations: page.annotations(), own: after(x.shape), skip: movingAfter, stay, change: others.flatMap((o) => o.now.map(boxOf)) };
-      const plain = single && was.every((q) => plainAround(q, before, shape.clip)) && now.every((q) => plainAround(q, behind, shape.clip));
-      const paper = plain ? x.from.map((q) => (was.includes(q) ? paperBeside(q, before, (inks ??= inkBoxes(this.text))) : null)) : [];
-      return { from: x.from, to: x.to, color: paint.color, alpha: paint.alpha, dashed, line: !filled, over: shape.before > first, annotation: false, plain, paper };
-    });
-    const notes = this.annotations();
-    for (const [i, parts] of plan.decor.annotations) {
-      const note = notes[i];
-      if (!note || !note.visible || (!note.drawn && note.subtype === "Link")) continue;
-      const ring = (q: readonly number[]): readonly [Vector, Vector, Vector, Vector] => {
-        const [xs, ys] = [q.filter((_, k) => k % 2 === 0), q.filter((_, k) => k % 2 === 1)];
-        const [x0, y0, x1, y1] = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
-        return [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
-      };
-      decorated.push({ from: (note.quads ?? [[note.box[0], note.box[1], note.box[2], note.box[3]]]).map(ring), to: parts.map(ring), color: BLACK, alpha: 1, dashed: false, line: false, over: true, annotation: true, plain: false, paper: [] });
-    }
     return {
       changed: true, rejected: [], caret, index: at?.index ?? 0, position: at, emptied, added: plan.added, overlap: plan.overlap, ...(plan.outside ? { outside: true } : {}), sent: plan.sent,
       ...(held ? { held } : {}), ...(plan.moved.length > 0 && !scattered ? { moved: plan.moved } : {}), ...(scattered ? { scattered: true as const } : {}), ...(decorated.length > 0 && !eased ? { decorated } : {}), ...(plan.decor.left > 0 ? { left: plan.decor.left } : {}),
@@ -2408,19 +2367,70 @@ export class PageEditor {
   }
 
   /**
+   * 字と一緒に動かした、見える飾り（EditResult.decorated）。page は書き戻した後のページ、first は、直した行の最初の字
+   * （これより後に描いた飾りは、字の上）
+   */
+  private decoratedBy(decor: PlannedDecor, page: PageEditor, first: number): DecoratedShape[] {
+    // 見える飾り：図形と、見える注釈（リンクは、外観がなければ見えない）
+    const removed = gone(decor.shapes);
+    const moving = new Set(decor.drawn.map((x) => x.shape));
+    // 書き戻した後の図形の番号：消した飾りの分だけ、前へ詰まる
+    const after = (i: number) => i - removed.filter((g) => g < i).length;
+    const movingAfter = new Set([...moving].filter((i) => !removed.includes(i)).map(after));
+    // 飾りごとの、変わる四角（前・後）と、そのまま残る四角
+    const parts = decor.drawn.map((x) => ({
+      was: x.from.filter((q) => !x.to.some((r) => sameQuad(q, r))),
+      now: x.to.filter((q) => !x.from.some((r) => sameQuad(q, r))),
+      stay: x.from.filter((q) => x.to.some((r) => sameQuad(q, r))),
+    }));
+    let inks: Box[] | null = null;
+    const decorated = decor.drawn.map((x, k): DecoratedShape => {
+      const shape = this.text.shapes[x.shape]!;
+      const filled = shape.fill !== null && shape.fill.alpha > 0;
+      const paint = filled ? shape.fill! : shape.stroke!;
+      const dashed = paint === shape.stroke && shape.stroke.dashed;
+      // 塗りと線の両方が見える図形は、一色ではない
+      const single = !(filled && shape.stroke !== null && shape.stroke.alpha > 0) && paint.alpha === 1 && !dashed && !shape.blended && shape.mask === null && paint.color.space !== "Pattern";
+      const { was, now } = parts[k]!;
+      // 同じ編集で動く、ほかの飾り：そのまま残る四角は、動かないもの。変わる四角は、重ならなければよい
+      const others = parts.filter((_, j) => j !== k);
+      const stay = others.flatMap((o) => o.stay.map(boxOf));
+      const before: Surroundings = { text: this.text, annotations: this.annotations(), own: x.shape, skip: moving, stay, change: others.flatMap((o) => o.was.map(boxOf)) };
+      const behind: Surroundings = { text: page.text, annotations: page.annotations(), own: after(x.shape), skip: movingAfter, stay, change: others.flatMap((o) => o.now.map(boxOf)) };
+      const plain = single && was.every((q) => plainAround(q, before, shape.clip)) && now.every((q) => plainAround(q, behind, shape.clip));
+      const paper = plain ? x.from.map((q) => (was.includes(q) ? paperBeside(q, before, (inks ??= inkBoxes(this.text))) : null)) : [];
+      return { from: x.from, to: x.to, color: paint.color, alpha: paint.alpha, dashed, line: !filled, over: shape.before > first, annotation: false, plain, paper };
+    });
+    const notes = this.annotations();
+    for (const [i, parts] of decor.annotations) {
+      const note = notes[i];
+      if (!note || !note.visible || (!note.drawn && note.subtype === "Link")) continue;
+      const ring = (q: readonly number[]): readonly [Vector, Vector, Vector, Vector] => {
+        const [xs, ys] = [q.filter((_, k) => k % 2 === 0), q.filter((_, k) => k % 2 === 1)];
+        const [x0, y0, x1, y1] = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+        return [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+      };
+      decorated.push({ from: (note.quads ?? [[note.box[0], note.box[1], note.box[2], note.box[3]]]).map(ring), to: parts.map(ring), color: BLACK, alpha: 1, dashed: false, line: false, over: true, annotation: true, plain: false, paper: [] });
+    }
+    return decorated;
+  }
+
+  /**
    * 文書を、前の編集の前に戻した（DocumentEditor.settle）ときの結果：キャレットは、ユーザーが直してきたとおりの文での所
    * spot と、文の同じ所（戻す前に組んだページの文で見ると、つないだ所に入れた空白の分だけずれる）。後ろに続くものは、組んだとおりに元の位置へ戻る（送った長さ・動いたかたまりは、組んだもの）。足した行の
-   * 様子（重なり・送れなかった理由）は、戻した先のもの
+   * 様子（重なり・送れなかった理由）は、戻した先のもの。composed は、戻す前に組んだページと、そこで字と一緒に動いた飾り：
+   * 図形が、戻した先でも同じ所にあれば、動いたとおりに伝える。違えば、画面は描き直しを待つ（scattered）
    */
-  private settled(spot: { readonly text: string; readonly caret: number } | null, fallback: Vector, sent: number, moved: readonly MovedBlock[], state: SettledState, scattered = false): EditResult {
+  private settled(spot: { readonly text: string; readonly caret: number } | null, fallback: Vector, sent: number, moved: readonly MovedBlock[], state: SettledState, scattered: boolean, composed: { readonly page: PageEditor; readonly decorated: readonly DecoratedShape[] }): EditResult {
     const back = this.editor.page(this.index);
+    const apart = scattered || !sameShapes(composed.page.text.shapes, back.text.shapes);
     const { text, starts } = back.fullText();
     const at = spot ? positionAt(back, starts, sameSpot(spot.text, spot.caret, text)) : null;
     const line = at ? back.lines[at.line] : undefined;
     const caret = line && at ? PageEditor.point(line, line.stops[at.index] ?? 0, line.baseline) : fallback;
     return {
       changed: true, rejected: [], caret, index: at?.index ?? 0, position: at, emptied: false, added: 0, overlap: state.overlap, ...(state.outside ? { outside: true } : {}), sent,
-      ...(state.held ? { held: state.held } : {}), ...(moved.length > 0 ? { moved } : {}), ...(scattered ? { scattered: true as const } : {}), open: 0, anchor: at,
+      ...(state.held ? { held: state.held } : {}), ...(moved.length > 0 && !apart ? { moved } : {}), ...(apart ? { scattered: true as const } : {}), ...(composed.decorated.length > 0 ? { decorated: composed.decorated } : {}), open: 0, anchor: at,
     };
   }
 
@@ -3397,6 +3407,9 @@ function indexAfter(before: PageText, patches: ReadonlyMap<TextRun, readonly Pla
 
 /** 字が残らずに消す飾りの番号（小さい順） */
 const gone = (plan: ReadonlyMap<number, readonly unknown[]>): number[] => [...plan].filter(([, parts]) => parts.length === 0).map(([i]) => i).sort((a, b) => a - b);
+
+/** 図形が、どれも同じ所にあるか（描き直した画で見分けのつかない差は、同じとみる） */
+const sameShapes = (a: readonly PageShape[], b: readonly PageShape[]): boolean => a.length === b.length && a.every((x, i) => x.box.every((v, k) => Math.abs(v - b[i]!.box[k]!) <= 0.01));
 
 const sameQuad = (a: readonly Vector[], b: readonly Vector[]): boolean => a.length === b.length && a.every((p, k) => Math.abs(p[0] - b[k]![0]) <= 1e-9 * Math.max(1, Math.abs(p[0])) && Math.abs(p[1] - b[k]![1]) <= 1e-9 * Math.max(1, Math.abs(p[1])));
 
