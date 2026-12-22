@@ -288,6 +288,30 @@ function letters(): Buffer {
   ]);
 }
 
+/**
+ * key を押し、描き直しが届く前の映しの画（clips の所）を撮って、描き直しが済むまで待つ。echoed：映しが出たか。撮り終えた
+ * ときに、映しがもう描き直しに替わっていれば、映しの画ではない（描き直しどうしを比べることになる）：back で戻して、
+ * やり直す。一度も撮れなければ、落とす
+ */
+async function echoOf(page: Page, clips: readonly { x: number; y: number; width: number; height: number }[], key: string, back: string): Promise<{ echoed: boolean; echo: Buffer[] }> {
+  for (let attempt = 0; attempt < 6; attempt++) {
+    if (attempt > 0) await press(page, 1, back);
+    await page.waitForSelector(`[data-overlay="1"] [data-echo]`, { state: "detached", timeout: 10_000 });
+    const from = await revision(page);
+    const mark = `[data-overlay="1"] [data-echo="${from + 1}"]`;
+    await page.keyboard.press(key);
+    await page.waitForSelector(`${mark}, [data-page="1"][data-rendered-revision="${from + 1}"]`, { state: "attached", timeout: 20_000 });
+    const echoed = (await page.locator(mark).count()) > 0;
+    const echo: Buffer[] = [];
+    for (const clip of clips) echo.push(await page.screenshot({ clip }));
+    const taken = clips.length === 0 || (await page.locator(mark).count()) > 0;
+    await settled(page, 1, from + 1);
+    await page.waitForSelector(`[data-overlay="1"] [data-echo]`, { state: "detached", timeout: 10_000 });
+    if (!echoed || taken) return { echoed, echo };
+  }
+  throw new Error("the echo was always replaced by the page drawn again before it could be captured");
+}
+
 describe("editing text in place in a real browser", () => {
   it("puts the caret where a line is clicked, types into it, and shows exactly what it saves", async () => {
     const s = await openEditor({ init: NO_PICKER });
@@ -933,15 +957,9 @@ describe("editing text in place in a real browser", () => {
       // 罫線の右の部分（足した行の字の右）：元の高さ（140）と、送った先（128）を含む。下の行（上の端 118）は含まない
       const box = (await slot(r.page, 1).boundingBox())!;
       const clip = { x: box.x + 100 * PX, y: box.y + (200 - 144) * PX, width: 70 * PX, height: 24 * PX };
-      const from = await revision(r.page);
-      await r.page.keyboard.press("Enter");
-      await r.page.waitForSelector(`[data-overlay="1"] [data-echo="${from + 1}"], [data-page="1"][data-rendered-revision="${from + 1}"]`, { state: "attached", timeout: 20_000 });
-      const echoed = (await r.page.locator(`[data-overlay="1"] [data-echo="${from + 1}"]`).count()) > 0;
-      const echo = await r.page.screenshot({ clip });
-      await settled(r.page, 1, from + 1);
-      await r.page.waitForSelector(`[data-overlay="1"] [data-echo]`, { state: "detached", timeout: 10_000 });
+      const { echoed, echo } = await echoOf(r.page, [clip], "Enter", "Backspace");
       expect(echoed, `the rule ${rule}: the line break is shown before the page is drawn again`).toBe(true);
-      expect(echo.equals(await r.page.screenshot({ clip })), `the rule ${rule}: the echo shows the rule where the page drawn again has it`).toBe(true);
+      expect(echo[0]!.equals(await r.page.screenshot({ clip })), `the rule ${rule}: the echo shows the rule where the page drawn again has it`).toBe(true);
       expect(await notice(r.page).filter({ hasText: "行が増えて" }).count()).toBe(0);
       const saved = (await download(r.page)).data;
       expect(new DocumentEditor(PdfDocument.load(new Uint8Array(saved))).page(0).text.shapes.map((x) => x.box.map((v) => Math.round(v * 10) / 10))).toEqual([[20, 128, 164, 128]]);
@@ -962,27 +980,17 @@ describe("editing text in place in a real browser", () => {
       // 枠の右の部分（足した行の字の右）：中の罫線（138 → 126）・右の辺・下の辺（104 → 92）を含む
       const box = (await slot(f.page, 1).boundingBox())!;
       const clip = { x: box.x + 100 * PX, y: box.y + (200 - 144) * PX, width: 76 * PX, height: 58 * PX };
-      const from = await revision(f.page);
-      await f.page.keyboard.press("Enter");
-      await f.page.waitForSelector(`[data-overlay="1"] [data-echo="${from + 1}"], [data-page="1"][data-rendered-revision="${from + 1}"]`, { state: "attached", timeout: 20_000 });
-      const echoed = (await f.page.locator(`[data-overlay="1"] [data-echo="${from + 1}"]`).count()) > 0;
-      const echo = await f.page.screenshot({ clip });
-      await settled(f.page, 1, from + 1);
-      await f.page.waitForSelector(`[data-overlay="1"] [data-echo]`, { state: "detached", timeout: 10_000 });
+      const { echoed, echo } = await echoOf(f.page, [clip], "Enter", "Backspace");
       expect(echoed, "the stretched frame: the line break is shown before the page is drawn again").toBe(true);
-      expect(echo.equals(await f.page.screenshot({ clip })), "the echo shows the stretched frame as the page drawn again has it").toBe(true);
+      expect(echo[0]!.equals(await f.page.screenshot({ clip })), "the echo shows the stretched frame as the page drawn again has it").toBe(true);
       expect(await notice(f.page).filter({ hasText: "行が増えて" }).count()).toBe(0);
       const saved = (await download(f.page)).data;
       expect(new DocumentEditor(PdfDocument.load(new Uint8Array(saved))).page(0).text.shapes.map((x) => x.box.map((v) => Math.round(v * 10) / 10))).toEqual([[14, 92, 170, 184]]);
       expect((await rowsOf(saved)).slice(-2)).toEqual([[" AB", 134], ["BA AB", 98]]);
       // 縮めるときの映しも、描き直しと同じ画（動いた跡から、縦の辺が消える）
-      const back = await revision(f.page);
-      await f.page.keyboard.press("Backspace");
-      await f.page.waitForSelector(`[data-overlay="1"] [data-echo="${back + 1}"], [data-page="1"][data-rendered-revision="${back + 1}"]`, { state: "attached", timeout: 20_000 });
-      const shrunk = await f.page.screenshot({ clip });
-      await settled(f.page, 1, back + 1);
-      await f.page.waitForSelector(`[data-overlay="1"] [data-echo]`, { state: "detached", timeout: 10_000 });
-      expect(shrunk.equals(await f.page.screenshot({ clip })), "the echo shows the frame shrunk back as the page drawn again has it").toBe(true);
+      const shrunk = await echoOf(f.page, [clip], "Backspace", "Enter");
+      expect(shrunk.echoed, "the frame shrunk back: joining the lines is shown before the page is drawn again").toBe(true);
+      expect(shrunk.echo[0]!.equals(await f.page.screenshot({ clip })), "the echo shows the frame shrunk back as the page drawn again has it").toBe(true);
       expect(await picture(f.page, 1)).toBe(original);
       expect(f.problems).toEqual([]);
       await f.context.close();
@@ -1000,15 +1008,9 @@ describe("editing text in place in a real browser", () => {
       // 右の辺・下の辺（104 → 92）を含む
       const box = (await slot(f.page, 1).boundingBox())!;
       const clip = { x: box.x + 52 * PX, y: box.y + (200 - 162) * PX, width: 242 * PX, height: 76 * PX };
-      const from = await revision(f.page);
-      await f.page.keyboard.press("Enter");
-      await f.page.waitForSelector(`[data-overlay="1"] [data-echo="${from + 1}"], [data-page="1"][data-rendered-revision="${from + 1}"]`, { state: "attached", timeout: 20_000 });
-      const echoed = (await f.page.locator(`[data-overlay="1"] [data-echo="${from + 1}"]`).count()) > 0;
-      const echo = await f.page.screenshot({ clip });
-      await settled(f.page, 1, from + 1);
-      await f.page.waitForSelector(`[data-overlay="1"] [data-echo]`, { state: "detached", timeout: 10_000 });
+      const { echoed, echo } = await echoOf(f.page, [clip], "Enter", "Backspace");
       expect(echoed, "the tight table: the line break is shown before the page is drawn again").toBe(true);
-      expect(echo.equals(await f.page.screenshot({ clip })), "the echo shows the stretched cells of the tight table as the page drawn again has them").toBe(true);
+      expect(echo[0]!.equals(await f.page.screenshot({ clip })), "the echo shows the stretched cells of the tight table as the page drawn again has them").toBe(true);
       expect(await notice(f.page).filter({ hasText: "行が増えて" }).count()).toBe(0);
       const saved = (await download(f.page)).data;
       expect(new DocumentEditor(PdfDocument.load(new Uint8Array(saved))).page(0).text.shapes.map((x) => x.box.map((v) => Math.round(v * 10) / 10))).toEqual([[14, 92, 290, 184]]);
@@ -1163,14 +1165,7 @@ describe("editing text in place in a real browser", () => {
      */
     const typeBefore = async (page: Page, clips: readonly { x: number; y: number; width: number; height: number }[]) => {
       await page.mouse.click(...(await at(page, 1, 36.6, 173)));
-      const from = await revision(page);
-      await page.keyboard.type("a");
-      await page.waitForSelector(`[data-overlay="1"] [data-echo="${from + 1}"], [data-page="1"][data-rendered-revision="${from + 1}"]`, { state: "attached", timeout: 20_000 });
-      const echoed = (await page.locator(`[data-overlay="1"] [data-echo="${from + 1}"]`).count()) > 0;
-      const echo: Buffer[] = [];
-      for (const clip of clips) echo.push(await page.screenshot({ clip }));
-      await settled(page, 1, from + 1);
-      await page.waitForSelector(`[data-overlay="1"] [data-echo]`, { state: "detached", timeout: 10_000 });
+      const { echoed, echo } = await echoOf(page, clips, "a", "Backspace");
       let most = 0;
       for (const [i, clip] of clips.entries()) most = Math.max(most, await apart(page, echo[i]!, await page.screenshot({ clip })));
       return { echoed, apart: most };
