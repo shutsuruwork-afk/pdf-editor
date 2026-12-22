@@ -1201,6 +1201,10 @@ export function flowBelow(
     let [u0, u1] = [o.t0, o.t1];
     const members = [o];
     let hasParts = !!o.parts;
+    /** members の先頭から indexed 個までの、図形・画像の範囲と、箱の上下の端（図の線が何千もあるまとまりで、全員とは比べない） */
+    const placed = new Nearby<Span>(size);
+    const heights = new Nearby<Span & { readonly of: Thing }>(size);
+    let indexed = 0;
     const connected = (x: Thing) => {
       // つながるには、範囲が触れ合うか、箱の上下がそろう必要がある。
       // どちらもありえないときだけ、1つずつの照合を省く。伸ばす辺は
@@ -1209,12 +1213,23 @@ export function flowBelow(
         if ((u0 > x.t1 + near && u0 - x.t1 > near) || (u1 < x.t0 - near && x.t1 - u1 > near)) return false;
         if (!boxed(x) && (grown[0] > x.s1 + near || grown[1] < x.s0 - near)) return false;
       }
-      // 上、左の順に見ているため、直近のものが隣にいることが多い。
-      for (let i = members.length - 1; i >= 0; i--) {
+      // 上、左の順に見ているため、直近のものが隣にいることが多い。多くなれば、残りは近くのものだけを引く
+      const recent = Math.max(0, members.length - MANY_MEMBERS);
+      for (let i = members.length - 1; i >= recent; i--) {
         const u = members[i]!;
         if (drawn(u) && (touches(u, x) || levelBoxes(u, x))) return true;
       }
-      return false;
+      if (recent === 0) return false;
+      for (; indexed < recent; indexed++) {
+        const u = members[indexed]!;
+        if (!drawn(u)) continue;
+        for (const part of partsOf(u)) placed.add(part);
+        if (boxed(u)) heights.add({ s0: topOf(u), s1: topOf(u), t0: u.t1, t1: u.t1, of: u });
+      }
+      return (
+        partsOf(x).some((q) => placed.near(q, near, (part) => touchesSpan(part, q))) ||
+        (boxed(x) && heights.near({ s0: topOf(x), s1: topOf(x), t0: x.t1, t1: x.t1 }, 2 * near, (h) => levelBoxes(h.of, x)))
+      );
     };
     while (first < below.length && moved.has(around[first]!)) first++;
     for (let more = true; more; ) {
@@ -1474,6 +1489,50 @@ interface Span {
   readonly t0: number;
   readonly t1: number;
 }
+
+/** まとまりに入ったもののうち、新しい順に直に比べる数。それより前に入ったものは、索引（Nearby）で近くだけを引く */
+const MANY_MEMBERS = 32;
+
+/** 1つずつ足しながら、近くにある範囲を引く索引（1辺 cell の升目）。升目の多くにまたがる範囲は、別に持つ */
+class Nearby<T extends Span> {
+  private readonly cells = new Map<number, T[]>();
+  private readonly wide: T[] = [];
+  private readonly all: T[] = [];
+  constructor(private readonly cell: number) {}
+
+  /** 範囲の掛かる升目の番号 [i0, i1, j0, j1]。多すぎる・数えられない（範囲が逆・有限でない）なら null */
+  private span(s0: number, s1: number, t0: number, t1: number): [number, number, number, number] | null {
+    const [i0, i1, j0, j1] = [Math.floor(s0 / this.cell), Math.floor(s1 / this.cell), Math.floor(t0 / this.cell), Math.floor(t1 / this.cell)];
+    const fits = i0 <= i1 && j0 <= j1 && i0 > -SIDE && i1 < SIDE && j0 > -SIDE && j1 < SIDE && (i1 - i0 + 1) * (j1 - j0 + 1) <= 256;
+    return fits ? [i0, i1, j0, j1] : null;
+  }
+
+  add(x: T): void {
+    this.all.push(x);
+    const at = this.span(x.s0, x.s1, x.t0, x.t1);
+    if (!at) {
+      this.wide.push(x);
+      return;
+    }
+    for (let i = at[0]; i <= at[1]; i++)
+      for (let j = at[2]; j <= at[3]; j++) {
+        const list = this.cells.get(i * 2 * SIDE + j);
+        if (list) list.push(x);
+        else this.cells.set(i * 2 * SIDE + j, [x]);
+      }
+  }
+
+  /** q から pad までの所にあるもののうち、test に合うものがあるか（pad より離れたものは、test に渡らないことがある） */
+  near(q: Span, pad: number, test: (x: T) => boolean): boolean {
+    const at = this.span(q.s0 - pad, q.s1 + pad, q.t0 - pad, q.t1 + pad);
+    if (!at) return this.all.some(test);
+    if (this.wide.some(test)) return true;
+    for (let i = at[0]; i <= at[1]; i++) for (let j = at[2]; j <= at[3]; j++) if (this.cells.get(i * 2 * SIDE + j)?.some(test)) return true;
+    return false;
+  }
+}
+/** 升目の番号の限り（2つの番号を1つの整数にする） */
+const SIDE = 1 << 24;
 
 /**
  * 字形の輪郭を囲む矩形（文字空間の [x0, y0, x1, y1]。曲線は、制御点ごと囲む）。画面のページの画（pdf.js）と同じ
