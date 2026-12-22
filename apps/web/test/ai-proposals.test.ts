@@ -120,3 +120,29 @@ it("tells what the reflow did: lines added to the paragraph and how far the rest
   expect(s.aiReplace(0, "qqqq.", `qqqq. ${"zzzz ".repeat(5)}end.`)).toEqual({ status: "sent" });
   expect(s.aiEffect()).toMatchObject({ linesAdded: 1, pushedDown: 12 });
 });
+
+it("leaves a ligature the AI did not touch as it is, even when the font has no f or i of its own", () => {
+  // 書体の字は、a〜e・空白と、合字「ﬁ」（番号 2）だけ
+  const open = () => new EditSession(PdfDocument.load(makePdf([
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+    { dict: "", stream: "BT /F1 14 Tf 20 150 Td (bad \\002d ace) Tj ET" },
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Lig /FirstChar 0 /LastChar 101 /Widths [" + Array(102).fill(500).join(" ") + "] /Encoding << /Differences [0 /.notdef /.notdef /fi " + Array(29).fill("/.notdef").join(" ") + " /space " + Array(64).fill("/.notdef").join(" ") + " /a /b /c /d /e] >> >>",
+  ])));
+  const raw = (s: EditSession) => s.page(0)!.fullText().text;
+  // 合字の前・後ろ・合字の途中（fid → fi：合字は残り、d だけが消える）
+  for (const [find, replace, want] of [["bad fid", "bed fid", "bed ﬁd ace"], ["fid ace", "fid dace", "bad ﬁd dace"], ["fid", "fi", "bad ﬁ ace"]] as const) {
+    const s = open();
+    expect(raw(s)).toBe("bad ﬁd ace");
+    expect(s.pageText(0)).toBe("bad fid ace");
+    expect(s.aiReplace(0, find, replace)).toEqual({ status: "sent" });
+    expect(raw(s)).toBe(want);
+    s.undo();
+    expect(raw(s)).toBe("bad ﬁd ace");
+  }
+  // 変えない直しは、合字を開いた字で書いてあっても、変えない
+  const s = open();
+  expect(s.aiReplace(0, "bad fid", "bad fid")).toEqual({ status: "same" });
+  expect(s.getSnapshot().dirty).toBeFalsy();
+});

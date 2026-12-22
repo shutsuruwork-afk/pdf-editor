@@ -4,7 +4,7 @@
 import { DocumentEditor, EditError, FillError, captionOf, checkSignatures, type FieldValue, type FillRefusal, type FormField, type FormReading, docMdpLevel, isSigned, PLAIN_MARGIN, PageEditor, PdfError, textSpacePath, type EditResult, type EditableLine, type LineLock, type PageText, type PdfDocument, type Position, type ReflowProblem, offsetOf, positionAt, type SimilarFit, type SimilarFontFile, type SimilarSamples, type SimilarSignature, type Vector, bestFit } from "@pdf-editor/core";
 import { fillRefused } from "./fill-refusals";
 import { exactColor } from "./color";
-import { changedPart, findIn, lineEndHyphens, lineKey, lineQuad, lineString, ordered, plainMap, plainText, samePosition } from "./lines";
+import { changedPart, findIn, keepLigatures, lineEndHyphens, lineKey, lineQuad, lineString, ordered, plainMap, plainText, samePosition } from "./lines";
 import { navDrag, navLine, navMove, navParagraph, navPress, navToEdge, wordEdge, type Nav } from "./navigate";
 
 // 行の形・選択の小さな関数は lines.ts（画面の流れでも使う）
@@ -780,7 +780,7 @@ export class EditSession {
   aiReplace(index: number, find: string, replace: string, occurrence?: number): { status: "sent" | "same" | "page" | "missing" | "boundary" } | { status: "ambiguous"; count: number } {
     const at = this.locate(index, find, occurrence);
     if (!("from" in at)) return at;
-    const clean = inputText(replace);
+    const clean = keepLigatures(at.text, inputText(replace));
     if (at.text === clean) return { status: "same" };
     this.run = null;
     this.caution = null;
