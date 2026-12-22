@@ -723,7 +723,7 @@ class Run {
       if (path.clip && !(path.curves === 0 && rectangle(path.lines, box))) {
         s.clipExact = false;
         // 途中で読むのをやめた経路は、形が分からない
-        if (path.curves === 0 && path.lines.length > 0 && this.edges <= MAX_EDGES) s.clipAreas = [...s.clipAreas, { edges: path.lines.concat(path.closing), evenOdd: path.evenOdd }];
+        if (path.curves === 0 && path.lines.length > 0 && this.edges <= MAX_EDGES) s.clipAreas = overlaid(s.clipAreas, { edges: path.lines.concat(path.closing), evenOdd: path.evenOdd });
       }
       if (path.clip) s.context = this.context(s.context, `${path.evenOdd ? "W*" : "W"} ${path.hash[0]} ${path.hash[1]} ${box.join(" ")}`);
       if (path.clip) this.clips.push({ execution, op, clip: s.clip, exact: s.clipExact && !s.textClip });
@@ -1222,7 +1222,7 @@ class Run {
       if (!((c[1] === 0 && c[2] === 0) || (c[0] === 0 && c[3] === 0))) {
         inner.clipExact = false;
         const ring = [0, 1, 3, 2].map((k) => [xs[k]!, ys[k]!] as const);
-        if (ring.flat().every(Number.isFinite)) inner.clipAreas = [...state.clipAreas, { edges: ring.flatMap((p, k) => [...p, ...ring[(k + 1) % 4]!]), evenOdd: false }];
+        if (ring.flat().every(Number.isFinite)) inner.clipAreas = overlaid(state.clipAreas, { edges: ring.flatMap((p, k) => [...p, ...ring[(k + 1) % 4]!]), evenOdd: false });
       }
     }
     // 透明グループ（§11.6.6）：中は不透明度 1 から始まり、描いた全体に、呼んだ時点の（塗りの）不透明度が掛かる
@@ -1277,6 +1277,13 @@ function box(doc: PdfDocument, o: PdfObject | undefined): [number, number, numbe
   if (!n.every((x) => typeof x === "number" && Number.isFinite(x))) return null;
   const [a, b, c, d] = n as number[];
   return [Math.min(a!, c!), Math.min(b!, d!), Math.max(a!, c!), Math.max(b!, d!)];
+}
+
+/** 覚えておく切り抜きの形の数の上限（切り抜きを何万回も重ねる入力で、増え続けない）。越えた分は忘れる：知っている形だけで確かめる */
+const MAX_CLIP_AREAS = 32;
+
+function overlaid(areas: readonly ClipArea[], area: ClipArea): readonly ClipArea[] {
+  return areas.length < MAX_CLIP_AREAS ? [...areas, area] : areas;
 }
 
 /** 2つの切り抜きの範囲の重なり（null は切り抜きなし） */
