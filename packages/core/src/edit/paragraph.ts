@@ -444,6 +444,8 @@ export interface ParagraphPage {
   composition?(paragraph: number): Composition | null;
   /** どのページにも同じ所にある行（柱・ページ番号。lines の番号）：後ろを送るときに、動かさない */
   pinned?(): ReadonlySet<number>;
+  /** 画像（text.images の番号）が、紙面の範囲 area に何も描かないと分かるか（透明な余白・抜いてある所） */
+  imageClear?(image: number, area: Box): boolean;
   /** ページの注釈：後ろを送るときに、流れのものとして扱う */
   annotations?(): readonly FlowAnnotation[];
   graphics?(execution: number): PageGraphics | null;
@@ -3988,7 +3990,9 @@ function overlaps(
   for (let i = 0; i < page.text.images.length; i++) {
     const image = page.text.images[i]!;
     if (image.hidden || image.fromAnnotation || image.throughText || !(image.alpha > 0) || !image.box || (same && !same.image(i))) continue;
-    if (crosses(image.box, sentImage(i))) return true;
+    const by = sentImage(i);
+    // 帯の所が透明なら（判子の画像の余白など）、何もない
+    if (crosses(image.box, by) && !page.imageClear?.(i, by ? [box[0] - by[0], box[1] - by[1], box[2] - by[0], box[3] - by[1]] : [...box])) return true;
   }
   return false;
 }
