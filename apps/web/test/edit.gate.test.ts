@@ -936,8 +936,8 @@ describe("editing text in place in a real browser", () => {
       const from = await revision(r.page);
       await r.page.keyboard.press("Enter");
       await r.page.waitForSelector(`[data-overlay="1"] [data-echo="${from + 1}"], [data-page="1"][data-rendered-revision="${from + 1}"]`, { state: "attached", timeout: 20_000 });
-      const echoed = (await r.page.locator(`[data-overlay="1"] [data-echo="${from + 1}"]`).count()) > 0;
       const echo = await r.page.screenshot({ clip });
+      const echoed = (await r.page.locator(`[data-overlay="1"] [data-echo="${from + 1}"]`).count()) > 0;
       await settled(r.page, 1, from + 1);
       await r.page.waitForSelector(`[data-overlay="1"] [data-echo]`, { state: "detached", timeout: 10_000 });
       expect(echoed, `the rule ${rule}: the line break is shown before the page is drawn again`).toBe(true);
@@ -965,8 +965,8 @@ describe("editing text in place in a real browser", () => {
       const from = await revision(f.page);
       await f.page.keyboard.press("Enter");
       await f.page.waitForSelector(`[data-overlay="1"] [data-echo="${from + 1}"], [data-page="1"][data-rendered-revision="${from + 1}"]`, { state: "attached", timeout: 20_000 });
-      const echoed = (await f.page.locator(`[data-overlay="1"] [data-echo="${from + 1}"]`).count()) > 0;
       const echo = await f.page.screenshot({ clip });
+      const echoed = (await f.page.locator(`[data-overlay="1"] [data-echo="${from + 1}"]`).count()) > 0;
       await settled(f.page, 1, from + 1);
       await f.page.waitForSelector(`[data-overlay="1"] [data-echo]`, { state: "detached", timeout: 10_000 });
       expect(echoed, "the stretched frame: the line break is shown before the page is drawn again").toBe(true);
@@ -1003,8 +1003,8 @@ describe("editing text in place in a real browser", () => {
       const from = await revision(f.page);
       await f.page.keyboard.press("Enter");
       await f.page.waitForSelector(`[data-overlay="1"] [data-echo="${from + 1}"], [data-page="1"][data-rendered-revision="${from + 1}"]`, { state: "attached", timeout: 20_000 });
-      const echoed = (await f.page.locator(`[data-overlay="1"] [data-echo="${from + 1}"]`).count()) > 0;
       const echo = await f.page.screenshot({ clip });
+      const echoed = (await f.page.locator(`[data-overlay="1"] [data-echo="${from + 1}"]`).count()) > 0;
       await settled(f.page, 1, from + 1);
       await f.page.waitForSelector(`[data-overlay="1"] [data-echo]`, { state: "detached", timeout: 10_000 });
       expect(echoed, "the tight table: the line break is shown before the page is drawn again").toBe(true);
@@ -1166,9 +1166,9 @@ describe("editing text in place in a real browser", () => {
       const from = await revision(page);
       await page.keyboard.type("a");
       await page.waitForSelector(`[data-overlay="1"] [data-echo="${from + 1}"], [data-page="1"][data-rendered-revision="${from + 1}"]`, { state: "attached", timeout: 20_000 });
-      const echoed = (await page.locator(`[data-overlay="1"] [data-echo="${from + 1}"]`).count()) > 0;
       const echo: Buffer[] = [];
       for (const clip of clips) echo.push(await page.screenshot({ clip }));
+      const echoed = (await page.locator(`[data-overlay="1"] [data-echo="${from + 1}"]`).count()) > 0;
       await settled(page, 1, from + 1);
       await page.waitForSelector(`[data-overlay="1"] [data-echo]`, { state: "detached", timeout: 10_000 });
       let most = 0;

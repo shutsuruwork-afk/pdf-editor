@@ -30,24 +30,6 @@ const LONG_TASKS = `
 `;
 
 /**
- * ページの中で、最初のキーと、版 revision の映し・描き直しが初めて出た時刻を覚える（window.__shown）。外から待つと、
- * 計算機が混んでいるときに気づくのが数百 ms 遅れ、映しが描き直しに替わった後で「映しが出なかった」と数えてしまう
- */
-const watchShown = (page: Page, revision: number) =>
-  page.evaluate(
-    ([r, echo]) => {
-      const shown: { key?: number; echo?: number; page?: number } = ((window as unknown as { __shown: object }).__shown = {});
-      addEventListener("keydown", () => (shown.key ??= performance.now()), { capture: true, once: true });
-      new MutationObserver(() => {
-        if (document.querySelector(echo)) shown.echo ??= performance.now();
-        if (document.querySelector(`[data-page="1"][data-rendered-revision="${r}"]`)) shown.page ??= performance.now();
-      }).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-echo", "data-rendered-revision"] });
-    },
-    [revision, echoOf(revision)] as const,
-  );
-const readShown = (page: Page) => page.evaluate(() => (window as unknown as { __shown: { key: number; echo?: number; page?: number } }).__shown);
-
-/**
  * 1ページ目の、編集できる行の終わりの字の原点（PDF の座標）・字の大きさ・字。その行の where（終わり・頭）に、その字を
  * count 字打つ。clear は、打つ前に、打つ所の字を消して空ける数：そのまま打つと断られる行（行が増え、足す行が
  * 収まらない：小さなページの1行など。docs/decisions.md の「収まらない編集は断る」）では count、そうでなければ 0。
@@ -622,21 +604,17 @@ describe("comfort", () => {
         (window as unknown as { __long: unknown[] }).__long = [];
       });
       const before = await page.evaluate(() => Number(document.querySelector("main")!.getAttribute("data-revision")));
-      await watchShown(page, before + 1);
       const t0 = Date.now();
       await page.keyboard.press("Enter");
       await page.waitForSelector(`main[data-revision="${before + 1}"]`, { timeout: 30_000 });
       const t1 = Date.now();
       await page.waitForSelector(`${echoOf(before + 1)}, [data-page="1"][data-rendered-revision="${before + 1}"]`, { state: "attached", timeout: 60_000 });
-      const first = await readShown(page);
-      const echoed = first.echo !== undefined && first.echo <= (first.page ?? Infinity);
-      const visible = Math.round(Math.min(first.echo ?? Infinity, first.page ?? Infinity) - first.key);
+      const t2 = Date.now();
+      const echoed = (await page.locator(echoOf(before + 1)).count()) > 0;
       // ページの見えている所の全体で比べる（送った行は、打った所から離れた所にある）
       const clip = { x: box.x, y: box.y, width: box.width, height: Math.min(box.height, 1400 - box.y) };
       const shot = async () => (await page.screenshot({ clip })).toString("base64");
-      // 撮り終えたときに映しがもう描き直しに替わっていれば、映しの画ではない：比べない
-      const taken = echoed ? await shot() : null;
-      const echoShot = (await page.locator(echoOf(before + 1)).count()) > 0 ? taken : null;
+      const echoShot = echoed ? await shot() : null;
       const parts: Record<string, number> = await page.evaluate(() => {
         const out: Record<string, number> = {};
         for (const m of performance.getEntriesByType("measure")) out[m.name] = (out[m.name] ?? 0) + m.duration;
@@ -657,10 +635,10 @@ describe("comfort", () => {
       await page.waitForSelector(`[data-page="1"][data-rendered-revision="${last}"]`, { timeout: 60_000 });
       await page.waitForSelector(ANY_ECHO, { state: "detached", timeout: 10_000 });
       const differsAgain = again ? await differing(page, again, await shot()) : -1;
-      rows.push([file, t.moved, t1 - t0, visible, echoed ? "yes" : "no", differs < 0 ? "-" : `${(differs * 100).toFixed(2)}%`, Math.round(parts.edit ?? 0), Math.round(parts.echo ?? 0), `${Math.round(Math.max(0, ...long))}/${Math.round(long.reduce((a, b) => a + b, 0))}`, differsAgain < 0 ? "-" : `${(differsAgain * 100).toFixed(2)}%`].join("\t"));
+      rows.push([file, t.moved, t1 - t0, t2 - t0, echoed ? "yes" : "no", differs < 0 ? "-" : `${(differs * 100).toFixed(2)}%`, Math.round(parts.edit ?? 0), Math.round(parts.echo ?? 0), `${Math.round(Math.max(0, ...long))}/${Math.round(long.reduce((a, b) => a + b, 0))}`, differsAgain < 0 ? "-" : `${(differsAgain * 100).toFixed(2)}%`].join("\t"));
       expect(s.problems).toEqual([]);
       over.push(...[
-        visible > BUDGET.breakToScreen ? `${file}: a line break took ${visible} ms to show` : "",
+        t2 - t0 > BUDGET.breakToScreen ? `${file}: a line break took ${t2 - t0} ms to show` : "",
         !echoed ? `${file}: the line break was not shown before the page was drawn again` : "",
         // 送った行が元の所に残る・ずれると、ページの全体の 1% を越える（実在の文書で、合っていれば 0.3% まで）
         differs > 0.01 ? `${file}: the instant echo of a line break differs from the page drawn again in ${(differs * 100).toFixed(2)}% of its pixels` : "",

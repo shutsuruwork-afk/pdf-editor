@@ -87,23 +87,11 @@ describe("words committed by the input method", () => {
       // 見本（キャレットの書体の字と、折り返さない幅）が届くのを待つ
       await page.waitForTimeout(500);
       const before = await page.evaluate(() => Number(document.querySelector("main")!.getAttribute("data-revision")));
-      // 映しが初めて出た時刻は、ページの中で覚える：予測の映しは数十 ms で本物の映しに替わり、外から待つと、計算機が
-      // 混んでいるときに見逃す
-      await page.evaluate((selector) => {
-        const w = window as unknown as { __started: number; __shown?: number };
-        w.__started = performance.now();
-        new MutationObserver(() => {
-          if (document.querySelector(selector)) w.__shown ??= performance.now();
-        }).observe(document, { subtree: true, childList: true, attributes: true });
-      }, `[data-overlay="1"] ${mark}`);
+      const started = Date.now();
       // 確定した語は、入力欄に1つの文字列で入る（IME の確定と同じ道：PageOverlay の commit）
       await page.keyboard.insertText(word);
-      const shown = await (
-        await page.waitForFunction(() => {
-          const w = window as unknown as { __started: number; __shown?: number };
-          return w.__shown === undefined ? null : { ms: Math.round(w.__shown - w.__started) };
-        }, undefined, { timeout: 10_000 })
-      ).evaluate((x) => x!.ms);
+      await page.waitForSelector(`[data-overlay="1"] ${mark}`, { state: "attached", timeout: 10_000 });
+      const shown = Date.now() - started;
       await page.waitForFunction(
         (b) => {
           const r = Number(document.querySelector("main")!.getAttribute("data-revision"));
