@@ -123,24 +123,17 @@ export interface HeldGap {
 
 const dot = (a: Vector, b: Vector) => a[0] * b[0] + a[1] * b[1];
 
-/** 書けなければ、字を置かずに隙間を空ける空白の字 */
-export const isSpace = (ch: string): boolean => ch === " " || ch === "\u00a0" || ch === "\u3000";
-
 /** 書体ごとの、コード（バイト列）が、ほかのコードの間に置いても同じに読めるか */
 const delimited = new WeakMap<PdfFont, Map<string, boolean>>();
 
 /**
  * 字を、書体 font で書くコード。書けなければ null。文字列の終わりでだけ1つの字に読めるコード（2バイトで符号化する
  * 書体の、1バイトだけの、途中で切れたコード：§9.7.6.3 の「合わないコード」）は、後ろにコードが続くと別の字に
- * 読まれるので、書けないものとする（同じコードを2つ続けて、2つとも同じに読めることを確かめる）。幅が 0 と書かれた
- * 空白で、文書が描いていないもの（語の間を字の位置で空ける文書）も、書けないものとする：書いても間が空かず、次の字と
- * 同じ所に来て並びも決まらない。空白の字のない書体と同じに、隙間を空ける
+ * 読まれるので、書けないものとする（同じコードを2つ続けて、2つとも同じに読めることを確かめる）
  */
 export function encodeIn(encoders: FontEncoders, font: PdfFont, ch: string): EncodedGlyph | null {
-  const encoder = encoders.of(font);
-  const g = encoder.encode(ch);
+  const g = encoders.of(font).encode(ch);
   if (!g) return null;
-  if (g.glyph.width === 0 && !font.vertical && isSpace(ch) && !encoder.drawn(ch)) return null;
   let known = delimited.get(font);
   if (!known) delimited.set(font, (known = new Map()));
   const key = g.bytes.join(" ");
@@ -683,7 +676,7 @@ export function planLineEdit(chars: readonly TextChar[], line: EditableLine, cha
       const g = glyphs[0]!.glyph;
       const [tx, ty] = glyphAdvance(g, c.font, c.run.fontSize, c.run.charSpacing, c.run.wordSpacing, c.run.hScale);
       fresh.push({ kind: "new", text: ch, advance: (c.font.vertical ? ty : tx) * penScale(c.run, d), glyphs: glyphs as NewCell["glyphs"], blank: drawsNothing({ font: c.font, glyph: g }) });
-    } else if (isSpace(ch)) {
+    } else if (ch === " " || ch === "\u00a0" || ch === "\u3000") {
       // 空白の字のない書体：字を置かずに、隙間を空ける（行にある語の間隔の中央値。なければ字の大きさから）
       const width = ch === "\u3000" ? line.line.size : (widths[widths.length >> 1] ?? 0.28 * line.line.size);
       fresh.push({ kind: "gap", start: 0, width });
