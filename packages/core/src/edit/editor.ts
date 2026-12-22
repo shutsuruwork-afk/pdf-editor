@@ -434,6 +434,8 @@ interface StepText {
   /** 編集の前の文（文書に書かずに覚えた直しも含む） */
   readonly before: string;
   readonly after: string;
+  /** 編集の後の文（after）での、キャレットの所：入れた文字列の終わり */
+  readonly caret: number;
   /** 編集の前に読んだ文 */
   readonly real: string;
   /** 編集の後の、足した行の様子（重なり・ページの外・送れなかった理由）。戻した先の様子として返す */
@@ -463,10 +465,24 @@ const sameInk = (a: string, b: string) => {
 };
 
 /**
- * ユーザーが直してきたとおりの文 base に、今読んだ文 real での直し edit を当てる。real と base が違う所（読み方の変化）は、
- * 直す範囲の前か後ろでなければならない。当てられなければ null
+ * 文 from の at 字目の手前と同じ所の、文 to での字の数。2つの文は、字が同じで、空白だけが違いうる（文書に書かずに覚えた、
+ * 行の終わりの空白など）：前にある字の数で探し、すぐ前の空白は、to にある分だけ進む
  */
-function applyEdit(base: string, real: string, edit: TextEdit): string | null {
+function sameSpot(from: string, at: number, to: string): number {
+  const before = from.slice(0, at);
+  let ink = before.replace(/\s+/gu, "").length;
+  let spaces = before.length - before.trimEnd().length;
+  let i = 0;
+  for (; i < to.length && ink > 0; i++) if (!/\s/u.test(to[i]!)) ink--;
+  for (; i < to.length && spaces > 0 && /\s/u.test(to[i]!); i++) spaces--;
+  return i;
+}
+
+/**
+ * ユーザーが直してきたとおりの文 base に、今読んだ文 real での直し edit を当てる。real と base が違う所（読み方の変化）は、
+ * 直す範囲の前か後ろでなければならない。返すのは、直した文と、入れた文字列の終わり（caret）。当てられなければ null
+ */
+function applyEdit(base: string, real: string, edit: TextEdit): { readonly text: string; readonly caret: number } | null {
   let at = edit.at;
   if (base !== real) {
     let p = 0;
@@ -477,7 +493,7 @@ function applyEdit(base: string, real: string, edit: TextEdit): string | null {
     at = end <= p ? edit.at : edit.at >= real.length - q ? base.length - (real.length - edit.at) : -1;
   }
   if (at < 0 || !base.startsWith(edit.removed, at)) return null;
-  return base.slice(0, at) + edit.inserted + base.slice(at + edit.removed.length);
+  return { text: base.slice(0, at) + edit.inserted + base.slice(at + edit.removed.length), caret: at + edit.inserted.length };
 }
 
 /** 似た書体から作った字 */
@@ -1228,7 +1244,7 @@ export class DocumentEditor {
     // （字形を足した）なら、後のもの。keep なら、足した行の様子は、前のもの（後のものは、ほかの段落を落ち着かせた
     // だけ：ユーザーが直した段落の様子ではない）
     const [a, b] = [first.text, last.text];
-    const text = a && b ? (a.page === b.page && b.from === a.after ? { ...a, after: b.after, state: keep ? a.state : b.state } : undefined) : !a && first.reading.length === 0 ? b : undefined;
+    const text = a && b ? (a.page === b.page && b.from === a.after ? { ...a, after: b.after, caret: b.caret, state: keep ? a.state : b.state } : undefined) : !a && first.reading.length === 0 ? b : undefined;
     if (this.groupRead?.mark === first.marks.before) this.previousRead = this.groupRead;
     this.groupRead = undefined;
     this.done[this.done.length - 1] = { changes: [...first.changes, ...last.changes], reading: [...first.reading, ...last.reading], marks: { before: first.marks.before, after: last.marks.after }, ...(text ? { text } : {}) };
@@ -1246,8 +1262,9 @@ export class DocumentEditor {
     const pending = this.unwritten?.page === page ? this.unwritten : null;
     const before = pending ? pending.text : chain;
     const after = before !== null ? applyEdit(before, real, edit) : null;
-    if (before !== null && after !== null) return { page, from: pending ? pending.from : chain, before, after, real };
-    return { page, from: held ? null : real, before: real, after: applyEdit(real, real, edit) ?? real, real };
+    if (before !== null && after !== null) return { page, from: pending ? pending.from : chain, before, after: after.text, caret: after.caret, real };
+    const fresh = applyEdit(real, real, edit) ?? { text: real, caret: edit.at };
+    return { page, from: held ? null : real, before: real, after: fresh.text, caret: fresh.caret, real };
   }
 
   /** 文書に書かずに覚えた直し（行の終わりに打った空白など）を、次の編集の前の文として覚える */
@@ -1260,14 +1277,15 @@ export class DocumentEditor {
    * ページ page の文が read() になった（直前の編集の後）。続けてこのページの文を直してきた編集（取り消しの単位。ほかの
    * 編集をはさまないもの）のどれかの前の文と同じなら、そのうち最も前のものの前の文書に戻し、直前の編集とまとめて
    * 1つの取り消しの単位にする。文が同じなら、そのときの組み（作者の組みか、そこまでの編集で組んだもの）が正しい
-   * 組み：打った語を消すと、元の組みに戻る（監査役の pdf-editor#18）。戻したら、戻した先の足した行の様子。戻さなければ null
+   * 組み：打った語を消すと、元の組みに戻る（監査役の pdf-editor#18）。戻したら、戻した先の足した行の様子と、その文・文でのキャレットの所。戻さなければ
+   * null
    */
-  settle(page: number, read: () => string): SettledState | null {
+  settle(page: number, read: () => string): { readonly state: SettledState; readonly text: string; readonly caret: number } | null {
     const top = this.done[this.done.length - 1]?.text;
     // 今の文：直前の編集の後の文（文書に書かずに覚えた直しがあれば、それも当てたもの）
     const pending = this.unwritten?.page === page ? this.unwritten : null;
     const current = pending ? pending.text : top?.page === page ? top.after : null;
-    if (current === null) return null;
+    if (current === null || top?.page !== page) return null;
     /** 読み直した文（戻す先の候補があるときだけ読む） */
     let text: string | undefined;
     let target = -1;
@@ -1308,7 +1326,7 @@ export class DocumentEditor {
     // 戻した先の、足した行の様子：その前の編集の後のもの（このページの文を直した編集でなければ、足した行はない）
     const prior = this.done[target - 1]?.text;
     const state: SettledState = prior?.page === page ? prior.state : { overlap: false, outside: false };
-    this.done.push({ changes, reading, marks, text: { page, from: top?.page === page ? top.after : null, before: current, after: steps[0]!.text!.from!, real: text!, state } });
+    this.done.push({ changes, reading, marks, text: { page, from: top.after, before: current, after: steps[0]!.text!.from!, caret: top.caret, real: text!, state } });
     this.undone.length = 0;
     this.unwritten = null;
     // 字形を足したフォントが戻る（作ったフォントのオブジェクトだけが消えても）：読んだフォントを作り直す。版は、直前の
@@ -1317,7 +1335,7 @@ export class DocumentEditor {
     this.refresh(changes, steps.some((s) => s.changes.some((c) => c.font)));
     this.revision = revision;
     this.joinLast();
-    return state;
+    return { state, text: current, caret: top.caret };
   }
 
   /**
@@ -2230,7 +2248,7 @@ export class PageEditor {
     // 文が同じなら、そのときの組みが正しい組み（監査役の pdf-editor#18）。キャレットは、文の同じ所。覚えた隙間
     // （文書に書けない空白）は、文書が変わると忘れる：戻す先も、覚えた隙間のなかった時だけ
     const back = plan.open === 0 ? editor.settle(this.index, () => page.fullText().text) : null;
-    if (back) return this.settled(page, position, plan.caret, plan.sent, plan.scattered ? [] : plan.moved, back, plan.scattered);
+    if (back) return this.settled(position && back, plan.caret, plan.sent, plan.scattered ? [] : plan.moved, back.state, plan.scattered);
     const emptied = plan.lines.every((l) => l.empty);
     // 空いた所へ（ページの流れの帳簿）：段落の下の端が上がって場所が空いたら、場所がなくて落ち着いていなかった、ほかの
     // 段落の行を落ち着かせる。その後のページ（eased）では、直した段落そのものも動いていることがある：キャレットと
@@ -2332,13 +2350,14 @@ export class PageEditor {
   }
 
   /**
-   * 文書を、前の編集の前に戻した（DocumentEditor.settle）ときの結果：キャレットは、戻す前のページ page の position と、
-   * 文の同じ所。後ろに続くものは、組んだとおりに元の位置へ戻る（送った長さ・動いたかたまりは、組んだもの）。足した行の
+   * 文書を、前の編集の前に戻した（DocumentEditor.settle）ときの結果：キャレットは、ユーザーが直してきたとおりの文での所
+   * spot と、文の同じ所（戻す前に組んだページの文で見ると、つないだ所に入れた空白の分だけずれる）。後ろに続くものは、組んだとおりに元の位置へ戻る（送った長さ・動いたかたまりは、組んだもの）。足した行の
    * 様子（重なり・送れなかった理由）は、戻した先のもの
    */
-  private settled(page: PageEditor, position: Position | null, fallback: Vector, sent: number, moved: readonly MovedBlock[], state: SettledState, scattered = false): EditResult {
+  private settled(spot: { readonly text: string; readonly caret: number } | null, fallback: Vector, sent: number, moved: readonly MovedBlock[], state: SettledState, scattered = false): EditResult {
     const back = this.editor.page(this.index);
-    const at = position ? positionAt(back, back.fullText().starts, offsetOf(page, page.fullText().starts, position)) : null;
+    const { text, starts } = back.fullText();
+    const at = spot ? positionAt(back, starts, sameSpot(spot.text, spot.caret, text)) : null;
     const line = at ? back.lines[at.line] : undefined;
     const caret = line && at ? PageEditor.point(line, line.stops[at.index] ?? 0, line.baseline) : fallback;
     return {
