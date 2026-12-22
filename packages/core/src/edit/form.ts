@@ -334,7 +334,8 @@ function describe(doc: PdfDocument, t: Terminal, kind: FieldKind, refusal: FillR
     readOnly: (ff & READ_ONLY) !== 0,
     required: (ff & REQUIRED) !== 0,
     ...(kind === "text" ? { multiline: (ff & MULTILINE) !== 0 } : {}),
-    ...(maxLength !== null && maxLength >= 0 ? { maxLength: Math.floor(maxLength) } : {}),
+    // 0 は、上限なし（閲覧ソフトと同じ読み方。0 字しか入らない欄では、入れられない）
+    ...(maxLength !== null && maxLength >= 1 ? { maxLength: Math.floor(maxLength) } : {}),
     ...(kind === "choice" ? { editable: (ff & COMBO) !== 0 && (ff & EDIT) !== 0, multiple: (ff & MULTI_SELECT) !== 0 } : {}),
     scripted: scriptedField(doc, t),
     widgets,
@@ -387,7 +388,7 @@ function daFont(ops: readonly ContentOp[]): { name: string; size: number } | nul
 /**
  * /DA（§12.7.4.3）を読む：書体の名前・大きさ・色。書体は欄の /DR、なければ AcroForm の /DR から。欄の /DA の書体が
  * どの /DR にもなければ（IRS の書式にある：/DR に置かれていない書体の名前）、AcroForm の /DA の書体で書く（大きさと色は
- * 欄のもの。閲覧ソフトも、ない書体は置き換えて描く）
+ * 欄のもの。閲覧ソフトも、ない書体は置き換えて描く）。それもなければ（書体の名前が空・/DR がない）、標準の Helvetica で書く
  */
 function appearanceOf(doc: PdfDocument, node: Node, form: PdfDict, widget: PdfDict): Appearance | null {
   const ops = daOps(textOf(doc, widget.get("DA")) ?? textOf(doc, inheritedOf(node, "DA")) ?? textOf(doc, form.get("DA")));
@@ -412,8 +413,17 @@ function appearanceOf(doc: PdfDocument, node: Node, form: PdfDict, widget: PdfDi
   const found = fontIn(own.name);
   if (found !== undefined) return found;
   const fallback = daFont(daOps(textOf(doc, form.get("DA"))) ?? []);
-  return fallback && fallback.name !== own.name ? (fontIn(fallback.name) ?? null) : null;
+  const shared = fallback && fallback.name !== own.name ? fontIn(fallback.name) : undefined;
+  return shared !== undefined ? shared : { fontName: "Helv", fontRef: HELVETICA, font: loadFont(doc, HELVETICA), size: own.size, color };
 }
+
+/** 標準14書体の Helvetica（埋め込まなくてよい：§9.6.2.2）。外観の /Resources に、そのまま書く */
+const HELVETICA = new PdfDict(new Map<string, PdfObject>([
+  ["Type", new PdfName("Font")],
+  ["Subtype", new PdfName("Type1")],
+  ["BaseFont", new PdfName("Helvetica")],
+  ["Encoding", new PdfName("WinAnsiEncoding")],
+]));
 
 /** /MK の色（§12.5.6.19：成分の数で灰・RGB・CMYK）。なければ null */
 function colorOf(doc: PdfDocument, raw: PdfObject | undefined, stroke: boolean): ContentOp | null {

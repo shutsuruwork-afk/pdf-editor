@@ -12,8 +12,8 @@ import { DocumentEditor, PdfDocument, loadPredefined } from "@pdf-editor/core";
 import { documentsDir } from "../../../packages/core/test/helpers/corpus";
 import { openApp, slot, startApp, upload, waitRendered, type App } from "./helpers/app";
 
-/** 打ってから映るまでの予算（ms。comfort.gate.test.ts の keyToScreen と同じ） */
-const KEY_TO_SCREEN = 300;
+/** 打ってから映るまでの予算（ms。ページの中で測る：混んだ計算機でも 100 まで。外から測る comfort.gate.test.ts の keyToScreen より狭い） */
+const KEY_TO_SCREEN = 200;
 const FILE = "mhlw-5fa64dc4dd5e.pdf";
 const MISSING = "桜";
 

@@ -4,7 +4,7 @@ import { PdfBuilder } from "./helpers/build";
 import { empty, font, simple } from "./helpers/truetype";
 
 // 記入欄（§12.7）：欄を読み、値を入れ、外観を作る。取り消しは字の編集と同じ履歴。
-function formPdf(opts: { xfa?: "static" | "dynamic"; notesFont?: string; notesSize?: number } = {}): Uint8Array {
+function formPdf(opts: { xfa?: "static" | "dynamic"; notesFont?: string; notesSize?: number; bare?: boolean; zipMax?: number } = {}): Uint8Array {
   const b = new PdfBuilder();
   const fields = "[10 0 R 11 0 R 12 0 R 13 0 R 16 0 R 17 0 R 20 0 R 21 0 R 22 0 R 23 0 R 24 0 R]";
   const xfa = opts.xfa ? " /XFA 30 0 R" : "";
@@ -12,13 +12,13 @@ function formPdf(opts: { xfa?: "static" | "dynamic"; notesFont?: string; notesSi
     .obj(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
     .obj(3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [10 0 R 11 0 R 12 0 R 14 0 R 15 0 R 16 0 R 18 0 R 19 0 R 20 0 R 21 0 R 22 0 R 23 0 R 24 0 R] >>")
     .obj(4, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
-    .obj(5, `<< /Fields ${fields} /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 4 0 R >> >>${xfa} >>`)
+    .obj(5, `<< /Fields ${fields} /DA (/Helv 0 Tf 0 g)${opts.bare ? "" : " /DR << /Font << /Helv 4 0 R >> >>"}${xfa} >>`)
     // 文字の欄（人に見せる名前、中央そろえ、自動の大きさ）
     .obj(10, "<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /TU (Your name) /Q 1 /Rect [72 700 272 720] /P 3 0 R /MK << /BC [0 0 1] >> >>")
     // 複数行
     .obj(11, `<< /Type /Annot /Subtype /Widget /FT /Tx /T (notes) /Ff 4096 /DA (/${opts.notesFont ?? "Helv"} ${opts.notesSize ?? 10} Tf 0 0 1 rg) /Rect [72 600 272 660] /P 3 0 R >>`)
     // 升目（/MaxLen 5、Comb）
-    .obj(12, "<< /Type /Annot /Subtype /Widget /FT /Tx /T (zip) /Ff 16777216 /MaxLen 5 /Rect [72 560 172 580] /P 3 0 R >>")
+    .obj(12, `<< /Type /Annot /Subtype /Widget /FT /Tx /T (zip) /Ff ${opts.zipMax === 0 ? 0 : 16777216} /MaxLen ${opts.zipMax ?? 5} /Rect [72 560 172 580] /P 3 0 R >>`)
     // 親（addr）の子 city：2か所に表示
     .obj(13, "<< /T (addr) /Kids [25 0 R] >>")
     .obj(25, "<< /T (city) /FT /Tx /Parent 13 0 R /Kids [14 0 R 15 0 R] >>")
@@ -43,7 +43,7 @@ function formPdf(opts: { xfa?: "static" | "dynamic"; notesFont?: string; notesSi
   return b.bytes();
 }
 
-function open(opts?: { xfa?: "static" | "dynamic"; notesFont?: string; notesSize?: number }) {
+function open(opts?: { xfa?: "static" | "dynamic"; notesFont?: string; notesSize?: number; bare?: boolean; zipMax?: number }) {
   const doc = PdfDocument.load(formPdf(opts));
   return { doc, editor: new DocumentEditor(doc) };
 }
@@ -197,6 +197,30 @@ describe("form fields", () => {
     const content = new TextDecoder().decode(doc.decodeStream(n));
     expect(content).toMatch(/\/Helv 10 Tf/);
     expect(content).toContain("0 0 1 rg");
+  });
+
+  it("writes in Helvetica when neither the field's font nor the form's is anywhere in the document", () => {
+    // 書体の表（/DR）がなく、欄の /DA の書体の名前も空（「/ 12 Tf」）
+    for (const notesFont of ["", "F1"]) {
+      const { doc, editor } = open({ notesFont, bare: true });
+      expect(editor.fill("notes", "Hi")).toMatchObject({ changed: true, field: { value: "Hi" } });
+      expect(editor.fill("name", "Taro")).toMatchObject({ changed: true });
+      const again = reopened(doc);
+      expect(pageText(again)).toContain("Hi");
+      const n = again.resolve((again.resolve(annot(again, 1).get("AP")) as PdfDict).get("N")) as PdfStream;
+      // 大きさと色は、欄のまま
+      expect(new TextDecoder().decode(again.decodeStream(n))).toMatch(/0 0 1 rg\s+\/Helv 10 Tf/);
+      const used = again.resolve((again.resolve((again.resolve(n.dict.get("Resources")) as PdfDict).get("Font")) as PdfDict).get("Helv")) as PdfDict;
+      expect((used.get("BaseFont") as PdfName).name).toBe("Helvetica");
+      while (editor.canUndo) editor.undo();
+      expect(readForm(doc).fields.find((f) => f.name === "notes")?.value).toBe("");
+    }
+  });
+
+  it("reads a maximum length of 0 as no limit", () => {
+    const { editor } = open({ zipMax: 0 });
+    expect(editor.form().fields.find((f) => f.name === "zip")).not.toHaveProperty("maxLength");
+    expect(editor.fill("zip", "123456")).toMatchObject({ changed: true, field: { value: "123456" } });
   });
 
   it("writes the characters the field's font lacks with the given typeface, once it is handed over", () => {
