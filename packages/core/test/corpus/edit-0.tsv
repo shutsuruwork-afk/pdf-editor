@@ -198,7 +198,7 @@ issue18561.pdf	1	0/2	0/0	0	-	-	-
 issue18694.pdf	1	0/0	0/0	0	-	-	-
 issue18768_stateful_spacing.pdf	1	2/2	8/8	0	same	external	external
 issue18768_type3_wide_glyph.pdf	1	1/1	5/5	0	same	nothing	nothing:U+42
-issue18823.pdf	1	6/10	8/11	0	same	drawn	skip:rejected
+issue18823.pdf	1	6/10	6/11	0	same	drawn	skip:rejected
 issue18956.pdf	1	0/0	0/0	0	-	-	-
 issue19083.pdf	1	0/1	0/0	0	-	-	-
 issue19182.pdf	1	5/5	11/11	0	same	external	external
@@ -305,7 +305,7 @@ knockout_inner_backdrop.pdf	1	0/0	0/0	0	-	-	-
 knockout_nested_group_alpha.pdf	1	0/0	0/0	0	-	-	-
 labelled_pages.pdf	3	0/0	0/0	0	-	-	-
 many_inferred_links.pdf	1	20/20	11/11	0	same	external	external
-mixedfonts.pdf	1	10/11	8/8	0	same	external	external
+mixedfonts.pdf	1	10/11	5/8	0	same	external	skip:rejected
 multiline_inferred_links.pdf	1	3/3	11/11	0	same	external	external
 named_dest_collision_for_editor.pdf	1	0/0	0/0	0	-	-	-
 noembed-identity-2.pdf	1	1/1	4/5	0	same	external	external

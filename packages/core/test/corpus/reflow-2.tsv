@@ -108,7 +108,7 @@ checkbox_no_appearance.pdf	1	0/0	0/0/0	-	-	-	-	-	-	-	-
 cidfont_cmap_overflow.pdf	1	0/1	0/0/0	-	-	-	-	-	-	-	-
 cmykjpeg.pdf	1	0/0	0/0/0	-	-	-	-	-	-	-	-
 colorspace_atan.pdf	1	0/0	0/0/0	-	-	-	-	-	-	-	-
-comments.pdf	2	41/72	17/17/24	font:3,room:3,size:1	same	back	same	sent:2	-	-	1/0
+comments.pdf	2	41/72	18/18/24	font:3,room:2,size:1	same	back	same	sent:2	-	-	1/0
 copy_paste_ligatures.pdf	1	0/1	1/1/3	font:1,room:1	-	-	-	-	-	-	-
 dates_save.pdf	1	0/3	0/0/0	-	-	-	-	-	-	-	-
 devicen.pdf	1	0/0	0/0/0	-	-	-	-	-	-	-	-
@@ -200,7 +200,7 @@ issue18768_narrow_space_font.pdf	1	0/1	3/3/3	-	same	back	same	-	-	-	-
 issue18768_type3.pdf	1	0/1	2/2/3	unchanged:1	same	back	same	-	-	-	-
 issue18816.pdf	1	0/0	0/0/0	-	-	-	-	-	-	-	-
 issue18911.pdf	2	41/72	22/22/23	size:1	same	back	same	sent:9	same	-	-
-issue1905.pdf	1	3/190	5/5/12	room:6,size:1	same	back	same	sent:1	-	-	-
+issue1905.pdf	1	3/190	4/4/12	room:7,size:1	-	-	-	sent:1	-	-	-
 issue19176.pdf	1	0/0	0/0/0	-	-	-	-	-	-	-	-
 issue19239.pdf	2	41/72	19/19/23	room:3,size:1	same	back	same	sent:10	same	-	-
 issue1936_reduced.pdf	1	0/1	3/3/3	-	same	back	same	-	-	-	-
@@ -208,7 +208,7 @@ issue19474.pdf	2	0/0	0/0/0	-	-	-	-	-	-	-	-
 issue19505.pdf	1	0/0	0/0/0	-	-	-	-	-	-	-	-
 issue19550.pdf	1	0/1	0/0/0	-	-	-	-	-	-	-	-
 issue19695.pdf	1	0/1	0/0/0	-	-	-	-	-	-	-	-
-issue19848.pdf	1	0/1	1/1/3	hidden:1,unchanged:1	same	back	same	-	-	-	-
+issue19848.pdf	1	0/1	1/1/3	room:1,unchanged:1	same	back	same	-	-	-	-
 issue19971.pdf	2	7/47	18/18/24	clip:4,hidden:1,room:1	same	back	same	sent:7	same	skip:font	-
 issue20102.pdf	1	0/1	3/3/3	-	same	back	same	-	-	-	-
 issue20232.pdf	1	0/25	2/2/8	font:2,room:4	same	back	same	-	-	-	-
@@ -228,7 +228,7 @@ issue22673.pdf	1	0/0	0/0/0	-	-	-	-	-	-	-	-
 issue2462.pdf	1	0/2	1/1/7	hidden:2,room:2,unchanged:2	-	-	-	-	-	-	-
 issue269_2.pdf	1	0/67	3/3/3	-	same	back	same	-	-	-	-
 issue2840.pdf	1	0/1	3/3/3	-	same	back	same	-	-	-	-
-issue2948.pdf	1	5/5	10/10/12	font:1,room:1	same	back	same	sent:2	-	-	-
+issue2948.pdf	1	5/5	9/9/12	font:1,room:2	same	back	same	sent:2	-	-	-
 issue3061.pdf	1	0/1	3/3/3	-	same	back	same	sent:1	-	-	-
 issue3207r.pdf	1	0/1	2/2/3	unchanged:1	same	back	same	-	-	-	-
 issue3323.pdf	1	0/1	0/0/0	-	-	-	-	-	-	-	-

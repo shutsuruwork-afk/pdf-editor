@@ -235,7 +235,7 @@ issue13343.pdf	0	added	2	4/0/0/0	0	back
 issue13447.pdf	-	none:refused:room	-	-	-	-
 issue1350.pdf	-	closed	-	-	-	-
 issue13916.pdf	3	added	2	66/0/0/0	0	back
-issue13931.pdf	-	none:refused:room	-	-	-	-
+issue13931.pdf	-	none:held:container,line,refused:room	-	-	-	-
 issue14048.pdf	0	added	2	12/0/0/0	0	back
 issue14117.pdf	-	none:far,refused:room	-	-	-	-
 issue14130.pdf	1	added	2	36/0/0/0	0	back
@@ -456,7 +456,7 @@ issue6605.pdf	-	none:blank,far	-	-	-	-
 issue6612.pdf	0	added	2	33/0/0/0	0	back
 issue6721_reduced.pdf	0	added	2	4/0/0/0	0	back
 issue6782.pdf	0	added	2	36/0/0/0	0	back
-issue6889.pdf	0	added	2	23/0/0/0	0	back
+issue6889.pdf	0	added	2	20/0/0/0	0	back
 issue6894.pdf	2	added	2	7/0/0/0	0	back
 issue6901.pdf	0	added	2	14/0/0/0	0	back
 issue6931_reduced.pdf	1	added	2	40/0/0/0	0	back
@@ -548,7 +548,7 @@ outlines_se.pdf	-	none:far	-	-	-	-
 page_with_number.pdf	-	closed	-	-	-	-
 page_with_number_and_link.pdf	1	added	2	9/0/0/0	0	back
 paragraph_and_link.pdf	-	none:font	-	-	-	-
-pattern_text_embedded_font.pdf	0	added	2	6/0/0/0	0	-
+pattern_text_embedded_font.pdf	0	added	2	6/0/0/0	0	back
 pattern_text_non_embedded_font.pdf	-	none:refused:room	-	-	-	-
 pattern_text_rotated_fallback_glyphs.pdf	-	none:refused:room	-	-	-	-
 pdfjs_wikipedia.pdf	-	none:line,refused:room	-	-	-	-

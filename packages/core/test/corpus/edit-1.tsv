@@ -314,7 +314,7 @@ nonisolated_blend_smask.pdf	1	5/5	11/11	0	same	external	external
 operator_list_cycle.pdf	1	0/0	0/0	0	-	-	-
 outlines_for_editor.pdf	3	0/0	0/0	0	-	-	-
 page_with_number_and_link.pdf	3	4/4	13/14	0	same	drawn	skip:rejected
-pattern_text_embedded_font.pdf	1	2/2	5/8	0	same	drawn	skip:rejected
+pattern_text_embedded_font.pdf	1	2/2	4/8	0	same	drawn	skip:rejected
 pdfjs_wikipedia.pdf	1	65/65	11/11	0	same	drawn	drawn
 pdkids.pdf	3	118/118	29/29	0	same	drawn	drawn
 perf_codecs_jpeg_cmyk.pdf	1	0/0	0/0	0	-	-	-
