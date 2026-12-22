@@ -37,7 +37,7 @@ export interface RuleOptions {
 }
 
 /** これより細い面は線（ユーザー空間の単位。1/72 インチ） */
-export const THIN = 3;
+const THIN = 3;
 /** 太さ 0 の線（装置の最も細い線）の、ここでの太さ */
 const HAIR = 0.1;
 /** 色を比べる点を、辺からどれだけ離すか */

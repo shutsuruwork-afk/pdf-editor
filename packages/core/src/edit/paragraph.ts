@@ -23,7 +23,6 @@
 import type { FontGlyph, PdfFont } from "../font/font";
 import { glyphAdvance, type Box, type PageShape, type PageText, type TextChar, type TextRun } from "../text/extract";
 import { drawsNothing, type TextLayout, type Vector } from "../text/layout";
-import { THIN } from "../text/rules";
 import { findDecorations, redecorate, type DecorCandidate, type DecorChange, type DecorRect, type Decoration } from "./decor";
 import { REDRAWN_KINDS } from "./annotations";
 import { sameDigitPlace } from "./digit";
@@ -1256,13 +1255,10 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
         }
       }
       // 行ごとに切り抜いて描いた段落は、切り抜きの内まで（その先へ動かした字は、切り抜かれる）。枠・表のマスの中の
-      // 段落は、右の罫線の手前まで（越える字は断るので、ここで折り返す）。ページの先の端も越えない：越えた幅まで
-      // 「入る」と見ると、折らずに伸びて、はみ出しで断られる（監査役の pdf-editor#71）
+      // 段落は、右の罫線の手前まで（越える字は断るので、ここで折り返す）
       if (shape.align === "start") {
         const bodies = lines.map((_, k) => bodyStart(ownSlot(gi0 + k)));
-        const edge = pageEnd(page, d) - Math.max(...bodies);
-        // 元からページの端を越えている段落では、端を限りにしない
-        const caps = [clipRoom(page, lines.map((g) => g.line), bodies), ruleRoom(page, lines.map((g) => g.line), bodies), edge > shape.measure ? edge : null].filter((v): v is number => v !== null);
+        const caps = [clipRoom(page, lines.map((g) => g.line), bodies), ruleRoom(page, lines.map((g) => g.line), bodies)].filter((v): v is number => v !== null);
         raise(shape, reaches, candidate, eps, caps.length > 0 ? Math.min(...caps) : null);
       }
     }
@@ -1523,15 +1519,6 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     const g = group[gi]!;
     return shapes[g.para] === shape && g.first === first && (idle || gi <= edited - 2 || base[gi]! >= hi);
   };
-
-  // つないだ段落：上げた限り（raise）は、上の段落の切れ目だけから読んだ見立て。後ろの段落の、2行以上から読んだ限りも
-  // 越えない（越えると、どの元の行も入れずに折った所より先へ、行が出る）。上の段落の行が実際に使った幅（pull）は使える
-  for (const items of paragraphs) {
-    const paras = new Set(items.flatMap((x) => (x.kind === "old" ? [group[x.line]!.para] : [])));
-    const [own, ...joined] = [...paras].map((p, k) => (k === 0 || linesOf(p).length >= 2 ? shapes[p]! : null));
-    if (!own || own.align !== "start" || own.measure === null || own.pull == null) continue;
-    for (const s of joined) if (s && (s.align === "start" || s.align === "justify") && s.measure !== null) own.measure = Math.max(own.pull, Math.min(own.measure, s.measure));
-  }
 
   // 組む
   const rows: Row[] = [];
@@ -3735,16 +3722,13 @@ function besideStart(page: ParagraphPage, lines: readonly EditableLine[], from: 
   return near;
 }
 
-/** ページの範囲の、行の向き d の先の端 */
-function pageEnd(page: ParagraphPage, d: Vector): number {
-  const [x0, y0, x1, y1] = page.bounds;
-  return Math.max(x0 * d[0] + y0 * d[1], x1 * d[0] + y0 * d[1], x0 * d[0] + y1 * d[1], x1 * d[0] + y1 * d[1]);
-}
-
 /** 行が、使える幅の外へ出ているか：インクの終わりが、隣の段の始まり（besideStart）か、ページの範囲の先の端を越える */
 function overruns(page: ParagraphPage, line: EditableLine, beside: number | null): boolean {
+  const d = line.direction;
   const end = inkEnd(line);
-  return end > pageEnd(page, line.direction) + 1e-6 * line.line.size || (beside !== null && beside < end);
+  const [x0, y0, x1, y1] = page.bounds;
+  const hi = Math.max(x0 * d[0] + y0 * d[1], x1 * d[0] + y0 * d[1], x0 * d[0] + y1 * d[1], x1 * d[0] + y1 * d[1]);
+  return end > hi + 1e-6 * line.line.size || (beside !== null && beside < end);
 }
 
 /**
@@ -3914,14 +3898,10 @@ export function grownRoom(
   }
   // ただし、行を囲む枠の線（1つの四角で描いた欄など）は、元の行の帯を通っていなければ、伸びて越えると新しく重なる：
   // 欄を別々の線で描いた文書と、同じ判定にする（#44）。元から帯を通っていた線（下線など）・模様は、数えない
-  // 元の行のない場所へ動いた行（間に仕切りの線がある段落をつないだ行など）は、行の全体を、どの図形の線とも比べる
-  const crossed = (added ? page.text.shapes.map((_, i) => i) : [...touching]).some((i) => {
+  const crossed = [...touching].some((i) => {
     const shape = page.text.shapes[i]!;
-    if (attached.has(i) || !painted(shape) || (moved.beside && !moved.beside.shape(i))) return false;
-    // 引いた線のほか、動いた行では、細い塗りで描いた線も（伸びた所の細い塗りは、overlaps が見る）
-    const b = shape.box;
-    if (!(shape.stroke !== null && shape.stroke.alpha > 0) && !(added && Math.min(b[2] - b[0], b[3] - b[1]) <= THIN)) return false;
-    return shapeCuts(shape, pulledShape(shape, moved.stretched?.(i), n), noted, d, n, moved.sentShape?.(i), homes);
+    if (attached.has(i) || !painted(shape) || !(shape.stroke !== null && shape.stroke.alpha > 0) || (moved.beside && !moved.beside.shape(i))) return false;
+    return shapeCuts(shape, pulledShape(shape, moved.stretched?.(i), n), slices, d, n, moved.sentShape?.(i), homes);
   });
   // 元の行の帯に、元から重なっていた行の字も、新しく重なったのではない
   const before = new Set(own);
