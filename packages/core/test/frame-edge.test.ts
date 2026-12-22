@@ -46,6 +46,21 @@ describe("the edge of a frame around a line", () => {
     ] as const) expect(add(drawing, "ggggggg"), name).toMatchObject({ changed: true });
   });
 
+  it("folds the line of a paragraph before the frame, one character at a time too", () => {
+    // 終わりがほぼそろう行（x 250・251：両端ぞろえではない）の、次の行の語はどれも長い：行はその語の幅まで伸ばせると見立てるが、枠（右の線 x 262）の
+    // 手前まで
+    const rows = ["the first line of the box", "extraordinarily long word", "considerations at the end", "straightforward and plain", "notwithstanding the frame", "characteristics"];
+    const text = ` 0 g BT /F2 10 Tf 12 TL 100 700 Td ${rows.map((r, i) => `${[0.04, 0, 0, 0.04, 0, 0][i]} Tc (${r}) Tj`).join(" T* ")} ET`;
+    const editor = open("94 630 168 85 re S" + text);
+    let at = { line: 0, index: 9 };
+    for (const c of " and one more") {
+      const r = editor.page(0).edit(at, at, c);
+      expect(r, c).toMatchObject({ changed: true });
+      at = r.position!;
+      for (const l of editor.page(0).lines) expect(Math.max(...l.elements.map((e, k) => (e.kind === "cell" && e.text.trim() !== "" ? l.stops[k + 1]! : 0)))).toBeLessThan(262);
+    }
+  });
+
   it("moves with a frame that grows with its paragraph", () => {
     // 枠の中で折り返す段落：行が増えると枠も下へ伸びる。伸びる前の下の線は、もうそこにない
     const editor = open("90 670 130 45 re S 0 g BT /F1 10 Tf 12 TL 100 700 Td (some words in a frame) Tj T* (and more words here) Tj T* (to end) Tj ET");

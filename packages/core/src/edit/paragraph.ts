@@ -697,6 +697,8 @@ const NO_START = /^[、。，．・：；？！゛゜ヽヾゝゞ々ー）〕］
 const NO_END = /[（〔［｛〈《「『【‘“([{]$/u;
 /** 重なりを避けて段落の行を広げるときの、限りの倍率の上限 */
 const WIDEN = 1.1;
+/** 行と罫線の間に空ける幅（字の大きさの倍数） */
+const RULE_GAP = 0.25;
 const HYPHEN = /^[-\u2010\u00ad]$/u;
 const LETTERS = /^[\p{L}\p{M}]+$/u;
 /** 箇条の印・番号で始まる行（1行だけの段落のぶら下げを読む） */
@@ -1203,8 +1205,13 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
           if (over.length > 0) shape.overrun = over;
         }
       }
-      // 行ごとに切り抜いて描いた段落は、切り抜きの内まで（その先へ動かした字は、切り抜かれる）
-      if (shape.align === "start") raise(shape, reaches, candidate, eps, clipRoom(page, lines.map((g) => g.line), lines.map((_, k) => bodyStart(ownSlot(gi0 + k)))));
+      // 行ごとに切り抜いて描いた段落は、切り抜きの内まで（その先へ動かした字は、切り抜かれる）。枠・表のマスの中の
+      // 段落は、右の罫線の手前まで（越える字は断るので、ここで折り返す）
+      if (shape.align === "start") {
+        const bodies = lines.map((_, k) => bodyStart(ownSlot(gi0 + k)));
+        const caps = [clipRoom(page, lines.map((g) => g.line), bodies), ruleRoom(page, lines.map((g) => g.line), bodies)].filter((v): v is number => v !== null);
+        raise(shape, reaches, candidate, eps, caps.length > 0 ? Math.min(...caps) : null);
+      }
     }
     lines.forEach((_, k) => {
       const r = reach[gi0 + k];
@@ -3576,6 +3583,15 @@ function raise(shape: Shape, reaches: readonly number[], candidate: number | nul
   }
 }
 
+/** 段落の行の先にある罫線（枠・表のマスの線）の手前まで（行の幅の限りと同じ測り方）。罫線がなければ null */
+function ruleRoom(page: ParagraphPage, lines: readonly EditableLine[], bodies: readonly number[]): number | null {
+  const rooms = lines.flatMap((l, k) => {
+    const after = page.layout.rooms.get(l.line)?.after;
+    return after == null ? [] : [after - RULE_GAP * l.line.size - bodies[k]!];
+  });
+  return rooms.length > 0 ? Math.min(...rooms) : null;
+}
+
 /**
  * 段落の行の字の切り抜きの、行の向きの先の端まで（行の幅の限りと同じ測り方：bodies からの幅。字1つぶんの余白を
  * 除く）。切り抜きのない段落は null。切り抜きの形が矩形でなければ、限りを上げない（-Infinity）
@@ -3694,8 +3710,8 @@ function roomOf(page: ParagraphPage, lines: readonly EditableLine[], shape: Shap
   let width = Infinity;
   lines.forEach((l, k) => {
     const r = rooms[k];
-    const left = r?.before != null ? r.before + 0.25 * size : lo + margin;
-    const right = r?.after != null ? r.after - 0.25 * size : hi - margin;
+    const left = r?.before != null ? r.before + RULE_GAP * size : lo + margin;
+    const right = r?.after != null ? r.after - RULE_GAP * size : hi - margin;
     const [start, end] = [l.stops[0] ?? 0, inkEnd(l)];
     width = Math.min(width, shape.align === "end" ? end - left : 2 * Math.min((start + end) / 2 - left, right - (start + end) / 2));
   });
