@@ -19,7 +19,6 @@ import { PdfError } from "../errors";
 import { deflate } from "../filters";
 import { forbidsEditing } from "../font/license";
 import { encodingTable, namedEncoding } from "../font/encodings";
-import { programAdvance } from "../font/advance";
 import { FontLoader, simpleTrueTypeInput, type FontGlyph, type PdfFont } from "../font/font";
 import { glyphNameOf } from "../font/glyphs";
 import { parseCMap } from "../font/cmap";
@@ -40,7 +39,7 @@ import { PdfDict, PdfName, PdfRef, PdfStream, PdfString, type PdfObject } from "
 import type { Change } from "./editor";
 import { EditError } from "./patch";
 import { CompositeCodes, withWidths, writeByteUnicode, writeUnicode } from "./composite-codes";
-import { codeBytes, stuck } from "./encode";
+import { codeBytes } from "./encode";
 
 /**
  * 字形の取り寄せ元のグリフ：TrueType の輪郭（glyf）を持つフォントか、CFF のフォントの、グリフ番号。または、形を
@@ -133,47 +132,6 @@ export function extendFont(doc: PdfDocument, fontRef: PdfRef, additions: readonl
 }
 
 /**
- * 字 texts を書くコードのうち、幅が 0 と書いてあり（encode.ts の stuck）、本当の幅が書体の名前から分かるもの（字 → コードと
- * 幅）。どれか1字でもなければ null。字形は表示するソフトが持っている（埋め込まれていない書体）ので、幅を直せば書ける
- */
-export function unwrittenWidths(font: PdfFont, texts: readonly string[]): ReadonlyMap<number, number> | null {
-  if (!font.namedWidth) return null;
-  const out = new Map<number, number>();
-  for (const text of texts) {
-    let found = false;
-    for (let c = 33; c < 256 && !found; c++) {
-      const g = font.decode(Uint8Array.of(c))[0]!;
-      const width = g.unicode === text && font.widthDeclared(g) && stuck(font, g) ? font.namedWidth(g) : null;
-      if (width === null || !(width > 0)) continue;
-      out.set(c, width);
-      found = true;
-    }
-    if (!found) return null;
-  }
-  return out;
-}
-
-/**
- * 書体 fontRef の辞書の /Widths の、コードの幅を書き直す（unwrittenWidths の答え）。文書で描かれているコード（used）の幅は
- * 変えない（前からの字が動く）。書き直せなければ EditError。changes は extendFont と同じ
- */
-export function writeWidths(doc: PdfDocument, fontRef: PdfRef, widths: ReadonlyMap<number, number>, used: ReadonlySet<number>): readonly Change[] {
-  const dict = asDict(doc.resolve(fontRef));
-  const list = dict ? doc.resolve(dict.get("Widths")) : null;
-  const first = dict ? (numberOf(doc.resolve(dict.get("FirstChar"))) ?? 0) : 0;
-  if (!dict || !Array.isArray(list)) throw new EditError("the font has no widths");
-  const next = [...list];
-  for (const [code, width] of widths) {
-    if (used.has(code)) throw new EditError(`the width of code ${code} is in use`);
-    if (code < first || code >= first + list.length) throw new EditError(`the width of code ${code} is not written`);
-    next[code - first] = width;
-  }
-  const map = new Map(dict.map);
-  map.set("Widths", next);
-  return [{ ref: fontRef, before: dict, after: new PdfDict(map) }];
-}
-
-/**
  * 前からのコードの意味が変わらないか。問題があればその説明。
  * - 文書で描かれているコード（used）：字・字幅・字形の有無・幅が書いてあるかが、すべて前と同じ（見え方が変わらない）。
  * - 描かれていないコード：意味は変わってよい（見え方には出ない）が、書ける字（字形があり幅が書いてある）になるなら、
@@ -182,7 +140,38 @@ export function writeWidths(doc: PdfDocument, fontRef: PdfRef, widths: ReadonlyM
 function compareFonts(before: PdfFont, after: PdfFont, added: ReadonlySet<number>, twoByte: boolean, used: ReadonlySet<number>): string | null {
   const same = (a: FontGlyph, b: FontGlyph) => a.code === b.code && a.length === b.length && a.unicode === b.unicode && a.width === b.width && a.cid === b.cid;
   const writable = (f: PdfFont, g: FontGlyph) => f.presence(g) === "present" && f.widthDeclared(g) && f.drawnAlike(g);
-  const advanceOf = (g: FontGlyph) => programAdvance(after, g);
+  /** 字形の本当の送り幅（字の大きさ 1000 あたり） */
+  const advanceOf = (g: FontGlyph): number | null => {
+    if (after.trueType) {
+      const a = after.trueType.sfnt.advance(after.trueType.glyph(g));
+      return a === null ? null : (a * 1000) / after.trueType.sfnt.unitsPerEm;
+    }
+    if (after.cff) {
+      const cff = after.cff.cff;
+      const gid = after.cff.glyph(g);
+      const p = cff.privates[cff.fdOf(gid)];
+      const cs = cff.charStrings[gid];
+      if (!p || !cs) return null;
+      try {
+        return runType2(cs, { localSubrs: p.localSubrs, globalSubrs: cff.globalSubrs, nominalWidthX: p.nominalWidthX, defaultWidthX: p.defaultWidthX }).width * (cff.fontMatrices[cff.fdOf(gid)] ?? cff.fontMatrix)[0]! * 1000;
+      } catch (e) {
+        if (!(e instanceof PdfError)) throw e;
+        return null;
+      }
+    }
+    if (after.type1) {
+      const name = after.type1.glyph(g);
+      if (!name) return null;
+      try {
+        const o = type1GlyphOutline(after.type1.program, name);
+        return o.advance * (after.type1.program.fontMatrix ?? [0.001])[0]! * 1000;
+      } catch (e) {
+        if (!(e instanceof PdfError)) throw e;
+        return null;
+      }
+    }
+    return null;
+  };
   /** コードの着くグリフ（番号か名前。前からのグリフの番号・名前は、足しても変わらない） */
   const glyphOf = (f: PdfFont, g: FontGlyph): number | string | null => (f.trueType ? f.trueType.glyph(g) : f.cff ? f.cff.glyph(g) : f.type1 ? f.type1.glyph(g) : f.type3?.name(g.code) ?? null);
   const codes: number[] = [];
@@ -605,7 +594,7 @@ function extendSimple(doc: PdfDocument, fontRef: PdfRef, dict: PdfDict, font: Pd
       for (let k = from; k <= to; k++) if (glyphed[k] && !taken.has(k)) return true;
       return false;
     };
-    // 自分の字形：すでにその字形に着くコード（描かれていなくて、字幅が書かれていないか 0 のもの）があれば、それ（字幅を書くだけ）
+    // 自分の字形：すでにその字形に着くコード（描かれていなくて、字幅が書かれていないもの）があれば、それ（字幅を書くだけ）
     const reach = (c: number) => {
       const g = font.decode(Uint8Array.of(c))[0]!;
       if (font.type1 && prog.kind === "Type1") return prog.names.indexOf(font.type1.glyph(g) ?? "");
@@ -615,8 +604,7 @@ function extendSimple(doc: PdfDocument, fontRef: PdfRef, dict: PdfDict, font: Pd
     // 名前を重ねないために ".1" などを付けたとき：元の名前を置くコード（その名前で引くソフトが、古い空のグリフでなく
     // 新しいグリフを描くように、そのコードを使って名前を書き換える）
     const plain = glyphNameOf(a.text);
-    const unwritten = (g: FontGlyph) => !font.widthDeclared(g) || stuck(font, g);
-    const mapped = a.glyph.own ? [...Array(256).keys()].find((c) => c >= 33 && !used.has(c) && !taken.has(c) && unwritten(font.decode(Uint8Array.of(c))[0]!) && reach(c) === ownGid) : undefined;
+    const mapped = a.glyph.own ? [...Array(256).keys()].find((c) => c >= 33 && !used.has(c) && !taken.has(c) && !font.widthDeclared(font.decode(Uint8Array.of(c))[0]!) && reach(c) === ownGid) : undefined;
     if (mapped !== undefined) name = names[mapped] || name;
     const code =
       mapped ??

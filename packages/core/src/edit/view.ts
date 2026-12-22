@@ -264,7 +264,7 @@ export interface CaretPalette {
 
 /** 書体の字を書くコード（DocumentEditor.encoders：既存の字で打つときと同じもの） */
 export interface PaletteEncoders {
-  of(font: ViewFont): { write(text: string): { readonly glyph: ViewGlyph & { readonly width: number; readonly space: boolean } } | null };
+  of(font: ViewFont): { encode(text: string): { readonly glyph: ViewGlyph & { readonly width: number; readonly space: boolean } } | null };
 }
 
 /** 見本にする字：英数字と記号（ASCII）・Latin-1 の字と、ページにその書体で描かれている字 */
@@ -309,7 +309,7 @@ export function caretPalette(page: ViewSource & ParagraphPage, line: number, ind
   const [ra, rb] = run.matrix;
   for (const text of texts) {
     if (text.trim() === "") continue;
-    const glyph = encoder.write(text)?.glyph;
+    const glyph = encoder.encode(text)?.glyph;
     if (!glyph) continue;
     // 送り（テキスト空間 → ユーザー空間 → 行の向き）：§9.4.4
     const tx = ((glyph.width / 1000) * run.fontSize + run.charSpacing + (glyph.space ? run.wordSpacing : 0)) * run.hScale;

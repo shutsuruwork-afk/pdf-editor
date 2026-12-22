@@ -70,11 +70,6 @@ export interface PdfFont {
    */
   widthDeclared(glyph: FontGlyph): boolean;
   /**
-   * 埋め込まれていない、標準14書体と同じ字幅の書体（Arial・Times New Roman など）の、このグリフの本当の字幅（標準14書体の
-   * 表。辞書に書いた字幅とは別）。辞書の英数字の幅が表と合わない（幅を変えた書体）か、分からなければ null
-   */
-  readonly namedWidth?: (glyph: FontGlyph) => number | null;
-  /**
    * 表示するソフト（poppler・pdf.js。font/viewers.ts）が、このグリフのコードに、こちらの読み取り（trueType.glyph）と
    * 同じ字形を描くか。ソフトごとに引き方の違う、単純な TrueType・OpenType でだけ false になりうる。編集で新しく書く
    * コードは、これが true のものに限る（違えば、打った字が別の字形や空白で描かれる）
@@ -282,14 +277,6 @@ function simpleFont(doc: PdfDocument, dict: PdfDict, subtype: string | null, pro
     return alike[g.code] ?? true;
   };
 
-  // 名前の書体と、辞書の幅の書体が同じか：幅の書いてある英数字がどれも表と合う（使っていない字の 0 は数えない。丸めの差は許す）
-  let metric: boolean | null = null;
-  const sameMetrics = () =>
-    (metric ??= (() => {
-      const known = glyphs.filter((g) => /^[A-Za-z0-9]$/.test(g.unicode) && declared(g.code) && g.width > 0 && std!.widths.has(names[g.code] ?? ""));
-      return known.length > 0 && known.every((g) => Math.abs(g.width - std!.widths.get(names[g.code]!)!) <= 5);
-    })());
-
   return {
     kind,
     name: baseFont,
@@ -304,7 +291,6 @@ function simpleFont(doc: PdfDocument, dict: PdfDict, subtype: string | null, pro
     decode: (bytes) => Array.from(bytes, (b) => glyphs[b]!),
     presence,
     widthDeclared: (g) => declared(g.code),
-    ...(std && !embedded ? { namedWidth: (g: FontGlyph) => (sameMetrics() ? std.widths.get(names[g.code] ?? "") ?? null : null) } : {}),
     drawnAlike,
     trueType: sfnt && program?.format === "TrueType" && glyfPresence(sfnt) ? { sfnt, glyph: trueTypeGid } : null,
     cff: (program?.format === "CFF" || program?.format === "OpenType") && program.cff && cffGids ? { cff: program.cff, ...(openType ? { openType: openType.sfnt } : {}), glyph: (g: FontGlyph) => cffGids.get(names[g.code] ?? "") ?? 0 } : null,
