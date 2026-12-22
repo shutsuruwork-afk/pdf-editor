@@ -3792,6 +3792,13 @@ export function grownRoom(
       if (sb[0] <= box[2] && sb[2] >= box[0] && sb[1] <= box[3] && sb[3] >= box[1]) touching.add(i);
     });
   }
+  // ただし、行を囲む枠の線（1つの四角で描いた欄など）は、元の行の帯を通っていなければ、伸びて越えると新しく重なる：
+  // 欄を別々の線で描いた文書と、同じ判定にする（#44）。元から帯を通っていた線（下線など）・模様は、数えない
+  const crossed = [...touching].some((i) => {
+    const shape = page.text.shapes[i]!;
+    if (attached.has(i) || !painted(shape) || !(shape.stroke !== null && shape.stroke.alpha > 0) || (moved.beside && !moved.beside.shape(i))) return false;
+    return shapeCuts(shape, slices, d, n, moved.sentShape?.(i), homes);
+  });
   // 元の行の帯に、元から重なっていた行の字も、新しく重なったのではない
   const before = new Set(own);
   page.lines.forEach((_, i) => {
@@ -3801,14 +3808,56 @@ export function grownRoom(
   own = before;
   return {
     overlap:
+      crossed ||
       slices.some((r) => overlaps(page, r, d, n, own, moved.carried, moved.sentShape, moved.sentImage, moved.stretched, touching, moved.beside)) ||
       annotationHit(page, noted.map((r) => bandBox(r, d, n)), homeBoxes, tol, moved.sentAnnotations, moved.attachedAnnotations),
     outside: !was.some((h) => leaves(page, h, d, n, lift)) && slices.some((r) => leaves(page, r, d, n, lift)),
   };
 }
 
-/** 線分 (x0, y0)–(x1, y1) が四角 box の中（縁を除く）を通るか（Liang–Barsky の切り取り） */
-function segmentMeets(box: Box, x0: number, y0: number, x1: number, y1: number): boolean {
+/**
+ * 図形 shape（by だけ動かしたもの）の直線の辺が、帯 bands のどれかを通るか（縁に沿うだけの線は、通っていない）。帯は行の
+ * 向き d・行送りの向き n で見る（傾いた行でも、帯のとおり）。
+ * was は、元の帯（図形を動かす前の所で見る）：そこを通って
+ * いた辺（下線など）は数えない。行を横切る辺が元から通っていたなら、行は図形（斜線の模様・表）の上に書いてある：
+ * 図形の全体を数えない
+ */
+function shapeCuts(shape: PageShape, bands: readonly Band[], d: Vector, n: Vector, by: readonly [number, number] | undefined, was: readonly Band[] = []): boolean {
+  const [dx, dy] = by ?? [0, 0];
+  const area = (r: Band): Box => {
+    const [s0, s1, t0, t1] = [Math.min(r.start, r.end), Math.max(r.start, r.end), r.slot.baseline - r.slot.ascent, r.slot.baseline + r.slot.descent];
+    const eps = 1e-6 * Math.max(1, Math.abs(s0), Math.abs(s1), Math.abs(t0), Math.abs(t1));
+    return [s0 + eps, t0 + eps, s1 - eps, t1 - eps];
+  };
+  const [inner, known] = [bands.map(area), was.map(area)];
+  // 切り抜きの縁の上に引いた線は、太さの半分が見える
+  const half = Math.max(1e-3, (shape.stroke?.width ?? 0) / 2);
+  const clip: Box | null = shape.clip && [shape.clip[0] - half, shape.clip[1] - half, shape.clip[2] + half, shape.clip[3] + half];
+  let cut = false;
+  for (let k = 0; k + 3 < shape.lines.length; k += 4) {
+    let [x0, y0, x1, y1] = [shape.lines[k]!, shape.lines[k + 1]!, shape.lines[k + 2]!, shape.lines[k + 3]!];
+    // 切り抜きで見えない所には、線はない
+    const seen = clip ? segmentIn(clip, x0, y0, x1, y1) : [0, 1];
+    if (!seen) continue;
+    [x0, y0, x1, y1] = [x0 + seen[0]! * (x1 - x0), y0 + seen[0]! * (y1 - y0), x0 + seen[1]! * (x1 - x0), y0 + seen[1]! * (y1 - y0)];
+    const at = (x: number, y: number) => [x * d[0] + y * d[1], x * n[0] + y * n[1]] as const;
+    const [[s0, t0], [s1, t1]] = [at(x0, y0), at(x1, y1)];
+    if (known.some((b) => segmentMeets(b, s0, t0, s1, t1))) {
+      if (Math.abs(t1 - t0) > 0.1 * Math.abs(s1 - s0)) return false;
+      continue;
+    }
+    const [ds, dt] = at(dx, dy);
+    if (inner.some((b) => segmentMeets(b, s0 + ds, t0 + dt, s1 + ds, t1 + dt))) cut = true;
+    if (cut && known.length === 0) return true;
+  }
+  return cut;
+}
+
+/** 線分 (x0, y0)–(x1, y1) が四角 box の中（縁を除く）を通るか */
+const segmentMeets = (box: Box, x0: number, y0: number, x1: number, y1: number): boolean => segmentIn(box, x0, y0, x1, y1) !== null;
+
+/** 線分 (x0, y0)–(x1, y1) の、四角 box の中（縁を除く）を通る所（始まり 0〜終わり 1 の割合。Liang–Barsky の切り取り）。通らなければ null */
+function segmentIn(box: Box, x0: number, y0: number, x1: number, y1: number): readonly [number, number] | null {
   let [u0, u1] = [0, 1];
   const clip = (p: number, q: number): boolean => {
     if (p === 0) return q > 0;
@@ -3817,7 +3866,7 @@ function segmentMeets(box: Box, x0: number, y0: number, x1: number, y1: number):
     else u1 = Math.min(u1, r);
     return u0 < u1;
   };
-  return clip(x0 - x1, x0 - box[0]) && clip(x1 - x0, box[2] - x0) && clip(y0 - y1, y0 - box[1]) && clip(y1 - y0, box[3] - y0);
+  return clip(x0 - x1, x0 - box[0]) && clip(x1 - x0, box[2] - x0) && clip(y0 - y1, y0 - box[1]) && clip(y1 - y0, box[3] - y0) ? [u0, u1] : null;
 }
 
 /** 行 l（字の始まり〜字の終わり、上〜下）が、帯 h の中にあるか（tol の余裕） */
@@ -3953,17 +4002,6 @@ function overlaps(
     // 収まっていれば重ならない
     return !(b[0] <= box[0] && b[1] <= box[1] && b[2] >= box[2] && b[3] >= box[3]);
   };
-  // 線だけで描いた図形（塗っていない枠・表）が帯を囲んでいても、その中の線（1つの経路で引いた表の罫線）が帯を
-  // 通れば、重なる。帯の縁に沿うだけの線は、通っていない
-  const eps = 1e-6 * Math.max(1, Math.abs(box[0]), Math.abs(box[1]), Math.abs(box[2]), Math.abs(box[3]));
-  const cuts = (shape: PageShape, by: readonly [number, number] | undefined): boolean => {
-    const [dx, dy] = by ?? [0, 0];
-    for (let k = 0; k + 3 < shape.lines.length; k += 4) {
-      // 線分を、帯の矩形（縁を除く）で切る
-      if (segmentMeets([box[0] + eps, box[1] + eps, box[2] - eps, box[3] - eps], shape.lines[k]! + dx, shape.lines[k + 1]! + dy, shape.lines[k + 2]! + dx, shape.lines[k + 3]! + dy)) return true;
-    }
-    return false;
-  };
   for (let i = 0; i < page.text.shapes.length; i++) {
     let shape = page.text.shapes[i]!;
     if (!painted(shape) || attached.has(i) || (same && !same.shape(i))) continue;
@@ -3982,7 +4020,9 @@ function overlaps(
       shape = { ...shape, lines, box: [far(b[0], dx, false), far(b[1], dy, false), far(b[2], dx, true), far(b[3], dy, true)] };
     }
     if (crosses(shape.box, sentShape(i))) return true;
-    if (!(shape.fill !== null && shape.fill.alpha > 0) && cuts(shape, sentShape(i))) return true;
+    // 線だけで描いた図形（塗っていない枠・表）が帯を囲んでいても、その中の線（1つの経路で引いた表の罫線）が帯を
+    // 通れば、重なる
+    if (!(shape.fill !== null && shape.fill.alpha > 0) && shapeCuts(shape, [row], d, n, sentShape(i))) return true;
   }
   // 画像：範囲の決まらないもの（切り抜きのないシェーディング：ページの全体を塗る）は下地
   for (let i = 0; i < page.text.images.length; i++) {
