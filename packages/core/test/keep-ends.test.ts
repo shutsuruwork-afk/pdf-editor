@@ -30,12 +30,13 @@ function open(content: string): DocumentEditor {
   const b = new PdfBuilder();
   b.obj(1, "<< /Type /Catalog /Pages 2 0 R >>");
   b.obj(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
-  b.obj(3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /F1 5 0 R /F2 6 0 R /F3 7 0 R >> >> >>");
+  b.obj(3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /F1 5 0 R /F2 6 0 R /F3 7 0 R /F4 8 0 R >> >> >>");
   b.stream(4, "", enc(content));
   b.obj(5, "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>");
   b.obj(6, "<< /Type /Font /Subtype /Type1 /BaseFont /Courier-Bold >>");
   b.obj(7, "<< /Type /Font /Subtype /Type1 /BaseFont /Marks /FirstChar 42 /LastChar 42 /Widths [600] /Encoding << /Differences [42 /g77] >> >>");
-  b.xrefTable("<< /Size 8 /Root 1 0 R >>");
+  b.obj(8, `<< /Type /Font /Subtype /Type1 /BaseFont /Courier /FirstChar 0 /LastChar 126 /Widths [${"600 ".repeat(127)}] /Encoding << /Type /Encoding /BaseEncoding /WinAnsiEncoding /Differences [2 /f_i] >> >>`);
+  b.xrefTable("<< /Size 9 /Root 1 0 R >>");
   return new DocumentEditor(PdfDocument.load(b.bytes()));
 }
 /** 行ごとの文。太字は [ ] で囲む */
@@ -64,6 +65,47 @@ describe("replacing a range over a line break", () => {
     // 頭だけ：「must pay … full」
     expect(e.page(0).edit({ line: 0, index: 4 }, { line: 1, index: 8 }, "shall pay the whole of the full")).toMatchObject({ changed: true });
     expect(shown(e)).toEqual(["You shall pay the whole of", "the [full amount] due by Friday", "to our office."]);
+  });
+
+  it("leaves a phrase in another font between two changes as it is drawn", () => {
+    const at = [{ line: 0, index: 17 }, { line: 1, index: 29 }] as const;
+    const after = (text: string) => {
+      const e = open(PARAGRAPH);
+      const old = e.page(0).lines[1]!.elements[4]!;
+      expect(e.page(0).edit(...at, text)).toMatchObject({ changed: true, rejected: [] });
+      const out = shown(e);
+      e.undo();
+      expect(shown(e)).toEqual(["You must pay the whole of", "the [full amount] due by Friday", "to our office."]);
+      expect(e.page(0).lines[1]!.elements[4]).toMatchObject({ start: old.start });
+      return out;
+    };
+    expect(after("sum of the full amount due by Monday")).toEqual(["You must pay the sum of", "the [full amount] due by Monday", "to our office."]);
+    // 太字の句だけを残す
+    expect(after("full amount")).toEqual(["You must pay the [full amount]", "to our office."]);
+    // 句そのものを変えた・2つに増えた・別の語の途中に当たる：これまでどおり、変わる所をひと続きで打ち直す
+    expect(after("sum of the whole amount due by Monday").join(" ")).not.toContain("[");
+    expect(after("full amount or full amount due by Monday").join(" ")).not.toContain("[");
+    expect(after("sum of the full amounts due by Monday").join(" ")).not.toContain("[");
+  });
+
+  it("leaves a word with one glyph for two letters between two changes as it is drawn", () => {
+    // 番号 2 の字形は「fi」の2文字（ToUnicode のない合字の名前）
+    const e = open("BT 100 700 Td /F4 10 Tf (we \\002nd it here) Tj ET");
+    const glyphs = () => e.page(0).text.chars.map((c) => c.glyph.code);
+    expect(e.page(0).lines[0]!.elements.map((x) => (x.kind === "cell" ? x.text : " ")).join("|")).toBe("w|e| |fi|n|d| |i|t| |h|e|r|e");
+    expect(e.page(0).edit({ line: 0, index: 0 }, { line: 0, index: 14 }, "he find it there")).toMatchObject({ changed: true });
+    expect(lineText(e.page(0).lines[0]!)).toBe("he find it there");
+    expect(glyphs()).toContain(2);
+  });
+
+  it("keeps the underline of the phrase it keeps", () => {
+    // 句の下に、下線（塗った四角）：句は (124, 688) から 11 字
+    const e = open(`${PARAGRAPH} 124 685 66 0.6 re f`);
+    const line = () => e.page(0).text.shapes.map((s) => s.box.map((v) => Math.round(v)));
+    const [before] = line();
+    expect(e.page(0).edit({ line: 0, index: 17 }, { line: 1, index: 29 }, "sum of the full amount due by Monday")).toMatchObject({ changed: true });
+    expect(shown(e)[1]).toBe("the [full amount] due by Monday");
+    expect(line()).toEqual([before]);
   });
 
   it("changes nothing when the text put in is the text that is there", () => {

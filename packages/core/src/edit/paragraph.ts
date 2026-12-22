@@ -30,7 +30,7 @@ import { codeBytes, type FontEncoders } from "./encode";
 import { clipped as seenBox, flowBelow, jointExceeds, jointShifts, lineCarry, type Flow, type FlowAnnotation, type FlowHome, type FlowOrigin, type FlowProp, type FlowRef, type FlowStop, type JointFlow, type JointShifts } from "./flow";
 import { lineCore, paginate, sheetAt, sheetOffsets, type PageBody, type PageUnit } from "./pages";
 import { subpaths, type PageGraphics } from "./graphics";
-import { chooseModel } from "./script";
+import { chooseModel, sameStyle } from "./script";
 import { UNSPACED, charCorners, clipOverrun, elementText, encodeIn, inferAnchor, keepEnds, penScale, runLeads, steadyLead, usualLead, wordLeads, type EditableLine, type LineCell, type LineElement, type PlannedEdit } from "./line";
 import { EditError, type PlacedGlyph } from "./patch";
 
@@ -737,6 +737,53 @@ const soften = (items: readonly Item[], i: number): void => {
   soft.before = items[i - 1] ?? null;
   soft.after = items[i + 1] ?? null;
 };
+/**
+ * 要素の列の lo 〜 hi を text に替えるときに、中ほどでそのまま残すひと続き：打ち直すと見た目の変わるもの
+ * - 前後と書体（大きさ・色も）の違う字の並び（太字の語など）
+ * - 1つの字形で2字以上を表す字（合字）のある語
+ * のうち、その文字列が、消す範囲にも text にも1か所だけ、同じ順にあるもの。ほかは、これまでどおり、変わる所を
+ * ひと続きで見る（打ち直しても同じ見た目）。at・length は、text の中の所
+ */
+function keptRuns(stream: readonly Item[], lo: number, hi: number, text: string, spelled: (i: Item) => string, charOf: (i: OldCell) => TextChar): { from: number; to: number; at: number; length: number }[] {
+  const runs: { from: number; to: number }[] = [];
+  const words: { from: number; to: number }[] = [];
+  let style: TextChar | null = null, word: { from: number; to: number } | null = null;
+  for (let i = lo; i < hi; i++) {
+    const x = stream[i]!;
+    if (x.kind === "para") style = null;
+    if (!isInk(x) || x.kind !== "old") {
+      word = null;
+      continue;
+    }
+    const c = charOf(x);
+    if (style && style.font === c.font && sameStyle(style, c)) runs[runs.length - 1]!.to = i + 1;
+    else runs.push({ from: i, to: i + 1 });
+    style = c;
+    if (word) word.to = i + 1;
+    else words.push((word = { from: i, to: i + 1 }));
+  }
+  const joined = (w: { from: number; to: number }) => stream.slice(w.from, w.to).some((x) => [...spelled(x)].length > 1);
+  const candidates = [...(runs.length > 1 ? runs : []), ...words.filter(joined)].sort((a, b) => a.from - b.from || b.to - a.to);
+  if (candidates.length === 0) return [];
+  const spell = (a: number, b: number) => stream.slice(a, b).map(spelled).join("");
+  const whole = spell(lo, hi);
+  const once = (t: string, part: string) => { const at = t.indexOf(part); return at >= 0 && t.indexOf(part, at + 1) < 0 ? at : -1; };
+  const letter = (c: string | undefined) => c !== undefined && /[\p{L}\p{N}]/u.test(c);
+  const out: { from: number; to: number; at: number; length: number }[] = [];
+  let [after, next] = [lo, 0];
+  for (const r of candidates) {
+    if (r.from < after) continue;
+    const part = spell(r.from, r.to);
+    const [was, at] = [once(whole, part), once(text, part)];
+    if (was < 0 || at < next) continue;
+    // 語の切れ目だった端が、別の語の途中に当たったのは、違う字（「art」が「party」に当たる）
+    const [end, wasEnd] = [at + part.length, was + part.length];
+    if ((letter(text[at - 1]) && !letter(whole[was - 1])) || (letter(text[end]) && !letter(whole[wasEnd]))) continue;
+    out.push({ from: r.from, to: r.to, at, length: part.length });
+    [after, next] = [r.to, end];
+  }
+  return out;
+}
 const median = (values: number[]): number | null => {
   if (values.length === 0) return null;
   values.sort((a, b) => a - b);
@@ -1245,11 +1292,15 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
   // 行末のハイフンのうち、つないだ語がページのほかの所にあるものは、ページの文にない
   const dropped = new Set<Item | null>(stream.slice(lo, hi).some((i) => i.kind === "soft" && i.join === "hyphen") ? [...resolve(stream).values()].map((r) => r.drop) : []);
   const spelled = (i: Item): string => (dropped.has(i) ? "" : i.kind === "old" ? elementText(i.e) : i.kind === "para" ? "\n" : i.kind === "soft" && i.join === "space" ? " " : "");
-  const ends = keepEnds(lo, hi, text.normalize("NFC").replace(/\r\n?/g, "\n"), (i) => spelled(stream[i]!), (i) => stream[i]!.kind !== "old" || dropped.has(stream[i]!));
+  const keep = (a: number, b: number, t: string) => keepEnds(a, b, t, (i) => spelled(stream[i]!), (i) => stream[i]!.kind !== "old" || dropped.has(stream[i]!));
+  const ends = keep(lo, hi, text.normalize("NFC").replace(/\r\n?/g, "\n"));
   const suffix = hi - ends.to;
   const insert = ends.text;
   [lo, hi] = [ends.from, ends.to];
-  const removed = stream.slice(lo, hi);
+  // 残る範囲の中でも、打ち直すと見た目の変わるひと続き（太字の語・合字のある語）が、入れる文字列にそのまま出てくれば、残す
+  const islands = keptRuns(stream, lo, hi, insert, spelled, (i) => chars[i.e.chars[0]!]!);
+  const kept = new Set<Item>(islands.flatMap((k) => stream.slice(k.from, k.to)));
+  let removed = stream.slice(lo, hi).filter((x) => !kept.has(x));
   // 段落の切れ目を消して、字の大きさの違う段落（1.15 倍より違う：柱・見出しと本文）をつなぐことはしない。つなぐと、
   // 前の段落の形（柱の幅・見出しの寄せ）で本文が組まれる（#14）。段をまたぐ続きの読み方と同じ割合
   const sizeOf = (para: number) => median(group.filter((g) => g.para === para).map((g) => g.line.line.size)) ?? 0;
@@ -1270,6 +1321,82 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
   let fresh: Item[] = [];
   const rejected: string[] = [];
   const missing = new Map<PdfFont, string[]>();
+  /** stream の x 〜 y を、insert に替えた要素を、fresh に足す。after・before：すぐ前・すぐ後ろに、残すひと続きがある */
+  const put = (x: number, y: number, insert: string, after: boolean, before: boolean): void => {
+    const tail: Item[] = [];
+    if (after || before) {
+      // 残すひと続きの端の字も付けて見比べる（その間の行の切れ目は、両側の字が残る）
+      const [a, b] = [after ? spelled(stream[x - 1]!) : "", before ? spelled(stream[y]!) : ""];
+      const same = keep(after ? x - 1 : x, before ? y + 1 : y, a + insert + b);
+      const [from, to] = [Math.min(Math.max(same.from, x), y), Math.max(Math.min(same.to, y), x)];
+      if (from <= to) {
+        fresh.push(...stream.slice(x, from));
+        tail.push(...stream.slice(to, y));
+        [x, y, insert] = [from, to, same.text];
+      }
+    }
+    if (insert !== "") {
+      // 手本のセル：消す最初の字。なければ、入れる位置の前の字（同じ段落の）、それもなければ後ろの字
+      const cell = (i: Item | undefined): i is OldCell => !!i && i.kind === "old" && i.e.kind === "cell";
+      let model: OldCell | null = null;
+      let side: "before" | "after" = "after";
+      for (let i = x; i < y && !model; i++) if (cell(stream[i])) model = stream[i] as OldCell;
+      for (let i = x - 1; i >= 0 && !model && stream[i]!.kind !== "para"; i--) if (cell(stream[i])) model = stream[i] as OldCell;
+      for (let i = y; i < stream.length && !model && stream[i]!.kind !== "para"; i++) {
+        if (cell(stream[i])) [model, side] = [stream[i] as OldCell, "before"];
+      }
+      for (let i = x - 1; i >= 0 && !model; i--) if (cell(stream[i])) model = stream[i] as OldCell;
+      for (let i = y; i < stream.length && !model; i++) if (cell(stream[i])) [model, side] = [stream[i] as OldCell, "before"];
+      if (!model) throw new EditError("the paragraph has no glyph to take the font from");
+      const g = group[model.line]!;
+      // 字ごとの手本（Phase 3。edit/script.ts）：打つ字の書き方（和文・欧文）が手本の字と違えば、同じ段落の、同じ大きさ・色の
+      // 字のうち、書き方の同じ字のいちばん近いもの（Word の和文の文書で、和文の行の終わりの欧文の空白から、漢字を打つ）
+      const candidates: { cell: OldCell; side: "before" | "after" }[] = [];
+      for (let a = x - 1, b = y; (a >= 0 && stream[a]!.kind !== "para") || (b < stream.length && stream[b]!.kind !== "para"); ) {
+        if (a >= 0 && stream[a]!.kind !== "para") {
+          if (cell(stream[a]) && stream[a] !== model) candidates.push({ cell: stream[a] as OldCell, side: "after" });
+          a--;
+        }
+        if (b < stream.length && stream[b]!.kind !== "para") {
+          if (cell(stream[b]) && stream[b] !== model) candidates.push({ cell: stream[b] as OldCell, side: "before" });
+          b++;
+        }
+      }
+      const primaryChar = (m: { cell: OldCell }) => chars[m.cell.e.chars[0]!]!;
+      // 既定の手本は、前に入れた字の手本（1字ずつ打てば、前に打った字が手本になる：まとめて入れても同じに選ぶ）
+      let fallback = { cell: model, side };
+      for (const ch of insert) {
+        if (ch === "\n") {
+          fresh.push({ kind: "para" });
+          continue;
+        }
+        const chosen = chooseModel(ch, fallback, candidates, {
+          text: (m) => m.cell.e.text,
+          style: primaryChar,
+          writes: (m) => encode(ch, m.cell, m.side) !== null,
+          blank: (m) => m.cell.e.blank,
+        });
+        const item = chosen.write ? encode(ch, chosen.write.cell, chosen.write.side) : null;
+        if (item) fallback = chosen.write!;
+        if (item) fresh.push(item);
+        else if (ch === " " || ch === "\u00a0" || ch === "\u3000") {
+          // 空白の字のない書体：字を置かずに、隙間を空ける。幅は段落の、広げる前の語の間（組みの形の space）：手本の字の
+          // 行の語の間（両端ぞろえで広げた行のもの）にすると、手本の字がどの行にあるか（打つ順）で幅が変わる（#14）
+          fresh.push({ kind: "gap", width: ch === "\u3000" ? g.line.line.size : shapes[g.para]!.space });
+        } else if (!rejected.includes(ch)) {
+          rejected.push(ch);
+          // 字形を足すのは、書き方の同じ手本の書体（なければ既定の手本の書体）
+          chosen.supply.cell.e.chars.forEach((i) => {
+            const font = chars[i]!.font;
+            if (encodeIn(encoders, font, ch) !== null) return;
+            const list = missing.get(font) ?? missing.set(font, []).get(font)!;
+            if (!list.includes(ch)) list.push(ch);
+          });
+        }
+      }
+    }
+    fresh.push(...tail);
+  };
   if (insert === "" && removed.length === 1 && removed[0]!.kind === "para") {
     // 段落の切れ目だけを消した：行の切れ目に替える（2つの段落が1つになり、語の間には空白が入る）
     fresh = [{ kind: "soft", forced: false, preferred: false, join: "none", before: null, after: null }];
@@ -1277,63 +1404,16 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     // 選んだ行の切れ目だけを消した：ふつうの行の切れ目に替える（意味は同じ。後ろの行が、流れ込む）
     fresh = [{ ...removed[0]!, forced: false }];
   } else if (insert !== "") {
-    // 手本のセル：消す最初の字。なければ、入れる位置の前の字（同じ段落の）、それもなければ後ろの字
-    const cell = (i: Item | undefined): i is OldCell => !!i && i.kind === "old" && i.e.kind === "cell";
-    let model: OldCell | null = null;
-    let side: "before" | "after" = "after";
-    for (let i = lo; i < hi && !model; i++) if (cell(stream[i])) model = stream[i] as OldCell;
-    for (let i = lo - 1; i >= 0 && !model && stream[i]!.kind !== "para"; i--) if (cell(stream[i])) model = stream[i] as OldCell;
-    for (let i = hi; i < stream.length && !model && stream[i]!.kind !== "para"; i++) {
-      if (cell(stream[i])) [model, side] = [stream[i] as OldCell, "before"];
+    // 残すひと続きの間ごとに、消す字と入れる字を決める
+    let [x, at] = [lo, 0];
+    for (const k of [...islands, { from: hi, to: hi, at: insert.length, length: 0 }]) {
+      put(x, k.from, insert.slice(at, k.at), x > lo, k.from < hi);
+      fresh.push(...stream.slice(k.from, k.to));
+      [x, at] = [k.to, k.at + k.length];
     }
-    for (let i = lo - 1; i >= 0 && !model; i--) if (cell(stream[i])) model = stream[i] as OldCell;
-    for (let i = hi; i < stream.length && !model; i++) if (cell(stream[i])) [model, side] = [stream[i] as OldCell, "before"];
-    if (!model) throw new EditError("the paragraph has no glyph to take the font from");
-    const g = group[model.line]!;
-    // 字ごとの手本（Phase 3。edit/script.ts）：打つ字の書き方（和文・欧文）が手本の字と違えば、同じ段落の、同じ大きさ・色の
-    // 字のうち、書き方の同じ字のいちばん近いもの（Word の和文の文書で、和文の行の終わりの欧文の空白から、漢字を打つ）
-    const candidates: { cell: OldCell; side: "before" | "after" }[] = [];
-    for (let a = lo - 1, b = hi; (a >= 0 && stream[a]!.kind !== "para") || (b < stream.length && stream[b]!.kind !== "para"); ) {
-      if (a >= 0 && stream[a]!.kind !== "para") {
-        if (cell(stream[a]) && stream[a] !== model) candidates.push({ cell: stream[a] as OldCell, side: "after" });
-        a--;
-      }
-      if (b < stream.length && stream[b]!.kind !== "para") {
-        if (cell(stream[b]) && stream[b] !== model) candidates.push({ cell: stream[b] as OldCell, side: "before" });
-        b++;
-      }
-    }
-    const primaryChar = (m: { cell: OldCell }) => chars[m.cell.e.chars[0]!]!;
-    // 既定の手本は、前に入れた字の手本（1字ずつ打てば、前に打った字が手本になる：まとめて入れても同じに選ぶ）
-    let fallback = { cell: model, side };
-    for (const ch of insert) {
-      if (ch === "\n") {
-        fresh.push({ kind: "para" });
-        continue;
-      }
-      const chosen = chooseModel(ch, fallback, candidates, {
-        text: (m) => m.cell.e.text,
-        style: primaryChar,
-        writes: (m) => encode(ch, m.cell, m.side) !== null,
-        blank: (m) => m.cell.e.blank,
-      });
-      const item = chosen.write ? encode(ch, chosen.write.cell, chosen.write.side) : null;
-      if (item) fallback = chosen.write!;
-      if (item) fresh.push(item);
-      else if (ch === " " || ch === "\u00a0" || ch === "\u3000") {
-        // 空白の字のない書体：字を置かずに、隙間を空ける。幅は段落の、広げる前の語の間（組みの形の space）：手本の字の
-        // 行の語の間（両端ぞろえで広げた行のもの）にすると、手本の字がどの行にあるか（打つ順）で幅が変わる（#14）
-        fresh.push({ kind: "gap", width: ch === "\u3000" ? g.line.line.size : shapes[g.para]!.space });
-      } else if (!rejected.includes(ch)) {
-        rejected.push(ch);
-        // 字形を足すのは、書き方の同じ手本の書体（なければ既定の手本の書体）
-        chosen.supply.cell.e.chars.forEach((i) => {
-          const font = chars[i]!.font;
-          if (encodeIn(encoders, font, ch) !== null) return;
-          const list = missing.get(font) ?? missing.set(font, []).get(font)!;
-          if (!list.includes(ch)) list.push(ch);
-        });
-      }
+    if (islands.length > 0) {
+      for (const x of fresh) kept.add(x);
+      removed = removed.filter((x) => !kept.has(x));
     }
   }
   // 書けない字があれば、何も変えない
@@ -1610,7 +1690,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
   })();
   /** 元の行ごとの、残る字（消さない字）の、最初と最後（要素の番号。なければ -1） */
   const inkEdges = decorations.length ? group.map((g, gi): [number, number] => {
-    const ink = (i: number) => (i < lo || i >= hi) && isInk(stream[i]);
+    const ink = (i: number) => (i < lo || i >= hi || kept.has(stream[i]!)) && isInk(stream[i]);
     const first = base[gi]!;
     const end = first + g.line.elements.length;
     let start = first, last = end - 1;

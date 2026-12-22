@@ -131,8 +131,8 @@ it("leaves a ligature the AI did not touch as it is, even when the font has no f
     "<< /Type /Font /Subtype /Type1 /BaseFont /Lig /FirstChar 0 /LastChar 101 /Widths [" + Array(102).fill(500).join(" ") + "] /Encoding << /Differences [0 /.notdef /.notdef /fi " + Array(29).fill("/.notdef").join(" ") + " /space " + Array(64).fill("/.notdef").join(" ") + " /a /b /c /d /e] >> >>",
   ])));
   const raw = (s: EditSession) => s.page(0)!.fullText().text;
-  // 合字の前・後ろ・合字の途中（fid → fi：合字は残り、d だけが消える）
-  for (const [find, replace, want] of [["bad fid", "bed fid", "bed ﬁd ace"], ["fid ace", "fid dace", "bad ﬁd dace"], ["fid", "fi", "bad ﬁ ace"]] as const) {
+  // 合字の前・後ろ・合字の途中（fid → fi：合字は残り、d だけが消える）・前と後ろの両方
+  for (const [find, replace, want] of [["bad fid", "bed fid", "bed ﬁd ace"], ["fid ace", "fid dace", "bad ﬁd dace"], ["fid", "fi", "bad ﬁ ace"], ["bad fid ace", "dab fid cab", "dab ﬁd cab"]] as const) {
     const s = open();
     expect(raw(s)).toBe("bad ﬁd ace");
     expect(s.pageText(0)).toBe("bad fid ace");

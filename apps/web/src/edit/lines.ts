@@ -92,8 +92,9 @@ export function changedPart(find: string, replace: string): { head: number; tail
 }
 
 /**
- * 元の字 raw（合字は開いていない）を replace に直す文字列の、頭と終わりの変わらない所を、元の字のままにする：AI は合字を
- * 開いた字（plainText）で指すので、そのまま入れると、触っていない合字まで打ち直す（書体に f や i の字形がなければ、断られる）
+ * 元の字 raw（合字は開いていない）を replace に直す文字列の、変わらない合字を、元の字のままにする：AI は合字を開いた字
+ * （plainText）で指すので、そのまま入れると、触っていない合字まで打ち直す（書体に f や i の字形がなければ、断られる）。
+ * 頭と終わりの変わらない所は、元の字。間は、合字のある語が、どちらにも1つだけあるとき
  */
 export function keepLigatures(raw: string, replace: string): string {
   const { text, at } = plainMap(raw);
@@ -101,8 +102,19 @@ export function keepLigatures(raw: string, replace: string): string {
   // 合字の途中では切らない
   while (at[head]! < 0) head--;
   while (at[text.length - tail]! < 0) tail--;
-  return raw.slice(0, at[head]!) + replace.slice(head, replace.length - tail) + raw.slice(at[text.length - tail]!);
+  const [from, to] = [at[head]!, at[text.length - tail]!];
+  const was = raw.slice(from, to);
+  let now = replace.slice(head, replace.length - tail);
+  for (const [word] of was.matchAll(LIGATURE_WORD)) {
+    const plain = plainText(word);
+    const places = wordsOf(now).filter((w) => w[0] === plain);
+    if (places.length === 1 && wordsOf(plainText(was)).filter((w) => w[0] === plain).length === 1) now = now.slice(0, places[0]!.index) + word + now.slice(places[0]!.index + plain.length);
+  }
+  return raw.slice(0, from) + now + raw.slice(to);
 }
+const wordsOf = (text: string) => [...text.matchAll(/[\p{L}\p{M}\p{N}]+/gu)];
+/** 合字（plainMap が開くもの）のある語 */
+const LIGATURE_WORD = /[\p{L}\p{M}\p{N}]*[\ufb00-\ufb06][\p{L}\p{M}\p{N}]*/gu;
 
 /** 行の形（基準線・両端・文字列）。同じ版の同じ行は、同じ形 */
 export function lineKey(line: EditableLine): string {
