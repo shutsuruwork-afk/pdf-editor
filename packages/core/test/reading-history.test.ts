@@ -47,7 +47,8 @@ it("rebuilds held gaps and reading from the history, also when keystrokes are jo
   expect(e.undo()).toBe(true);
   expect(e.canUndo).toBe(false);
   expect(contentOf(e)).toEqual(old);
-  expect(text(e)).toEqual(["MARK HOME"]);
+  // 編集の前に覚えていた隙間も戻る（一覧 B72）
+  expect(text(e)).toEqual(["MARK HOME "]);
   expect(e.redo()).toBe(true);
   expect(placed(e.page(0))).toEqual(after);
   expect(save(e)).toEqual(written);

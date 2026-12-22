@@ -410,11 +410,22 @@ const UNREAD: Reading = { pins: [], composed: [] };
 const RESEND = 4;
 
 /** 取り消しの単位：オブジェクトの置き換えと、覚えた読み方の変化 */
+/** ページ page の、文書に書けていない隙間 */
+interface Held {
+  readonly page: number;
+  readonly gaps: readonly HeldGap[];
+}
+
 interface Step {
   readonly changes: Change[];
   readonly reading: { readonly page: number; readonly before: Reading; readonly after: Reading }[];
   /** 文書の変更の記録の、編集の前と後の印（取り消すと、編集で作ったオブジェクトも記録から消える） */
   readonly marks: { readonly before: ChangeMark; readonly after: ChangeMark };
+  /**
+   * 編集の前と、取り消したときの、文書に書けていない隙間（DocumentEditor.pending）：文書の変更の記録には載らないので、
+   * 取り消し・やり直しでは、ここから戻す。after は、取り消すまで分からない（編集の後に打った空白も入る）
+   */
+  readonly held: { readonly before: Held | null; readonly after: Held | null };
   /** ページの文を直した編集の、直す前と後の文（DocumentEditor.settle が比べる） */
   readonly text?: StepText;
 }
@@ -592,7 +603,12 @@ export class DocumentEditor {
    * 行の終わりの、まだ文書に書けていない隙間（空白の字のない書体で、行の終わりに打った空白など）。
    * char はその行の最後の字（ページの chars の添字）。文書が次に変わるまで覚えていて、その行の要素として見せる。
    */
-  private pending: { readonly page: number; readonly gaps: readonly HeldGap[] } | null = null;
+  private pending: Held | null = null;
+  /**
+   * 今の印（mark）の文書での、書けていない隙間。文書を置き換えると pending は消えるが、これは、編集を履歴に入れる
+   * （commit）まで残る：書き戻しをやめたら、ここから戻す
+   */
+  private heldHere: Held | null = null;
   /** ページ（の辞書）ごとの、行の場所と文：隣のページと比べて、どのページにも同じ所にある行を見分ける。ページが変わるまで使い回す */
   private readonly marks = new WeakMap<PdfDict, PageMarks>();
 
@@ -770,6 +786,7 @@ export class DocumentEditor {
 
   private restorePage(step: Step, leaving: ReadAtMark | undefined): void {
     this.refresh(step.changes);
+    this.pending = this.heldHere;
     const target = this.previousRead;
     this.groupRead = undefined;
     this.previousRead = step.changes.some((c) => c.font) ? undefined : leaving;
@@ -792,7 +809,8 @@ export class DocumentEditor {
     // 記録から消している。それを置き換えた編集を1つずつ戻そうとすると、ないオブジェクトに当たる
     this.restoreMark(step.marks.before);
     for (let i = step.reading.length - 1; i >= 0; i--) this.readings.set(step.reading[i]!.page, step.reading[i]!.before);
-    this.undone.push(step);
+    this.undone.push({ ...step, held: { before: step.held.before, after: this.heldHere } });
+    this.heldHere = step.held.before;
     this.restorePage(step, leaving);
     return true;
   }
@@ -808,6 +826,7 @@ export class DocumentEditor {
     this.restoreMark(step.marks.after);
     for (const r of step.reading) this.readings.set(r.page, r.after);
     this.done.push(step);
+    this.heldHere = step.held.after;
     this.restorePage(step, leaving);
     return true;
   }
@@ -825,7 +844,7 @@ export class DocumentEditor {
     const saved = checkpoint
       ? {
           document: this.doc.changeMark(), done: this.done.slice(), undone: this.undone.slice(), readings: new Map(this.readings),
-          unwritten: this.unwritten, pending: this.pending, wanted: this.wantedSimilar, supplement: this.supplementProblem,
+          unwritten: this.unwritten, pending: this.pending, heldHere: this.heldHere, wanted: this.wantedSimilar, supplement: this.supplementProblem,
         }
       : null;
     try {
@@ -848,6 +867,7 @@ export class DocumentEditor {
         this.refresh([], true);
         this.unwritten = saved.unwritten;
         this.pending = saved.pending;
+        this.heldHere = saved.heldHere;
         this.wantedSimilar = saved.wanted;
         this.supplementProblem = saved.supplement;
         this.revision = revision;
@@ -926,6 +946,7 @@ export class DocumentEditor {
   revert(changes: readonly Change[]): void {
     for (let i = changes.length - 1; i >= 0; i--) this.doc.setObject(changes[i]!.ref, changes[i]!.before);
     this.refresh(changes);
+    this.pending = this.heldHere;
   }
 
   /** 直前の編集を、やり直しに残さずに戻す（字形を足したが、続く書き換えができなかったとき） */
@@ -935,6 +956,7 @@ export class DocumentEditor {
     this.unwritten = null;
     this.pageCodes.clear();
     for (let i = step.reading.length - 1; i >= 0; i--) this.readings.set(step.reading[i]!.page, step.reading[i]!.before);
+    this.heldHere = step.held.before;
     this.revert(step.changes);
     this.restoreMark(step.marks.before);
   }
@@ -1215,7 +1237,8 @@ export class DocumentEditor {
     this.unwritten = null;
     this.mark = marks.after;
     this.markedAt = markedAt;
-    const step: Step = { changes, reading: reading && after && before ? [{ page: reading.page, before, after }] : [], marks, ...(text ? { text } : {}) };
+    const step: Step = { changes, reading: reading && after && before ? [{ page: reading.page, before, after }] : [], marks, held: { before: this.heldHere, after: null }, ...(text ? { text } : {}) };
+    this.heldHere = this.pending;
     if (reading && after && before) {
       this.readings.set(reading.page, after);
       if (changes.length === 0) this.revision++;
@@ -1247,7 +1270,7 @@ export class DocumentEditor {
     const text = a && b ? (a.page === b.page && b.from === a.after ? { ...a, after: b.after, caret: b.caret, state: keep ? a.state : b.state } : undefined) : !a && first.reading.length === 0 ? b : undefined;
     if (this.groupRead?.mark === first.marks.before) this.previousRead = this.groupRead;
     this.groupRead = undefined;
-    this.done[this.done.length - 1] = { changes: [...first.changes, ...last.changes], reading: [...first.reading, ...last.reading], marks: { before: first.marks.before, after: last.marks.after }, ...(text ? { text } : {}) };
+    this.done[this.done.length - 1] = { changes: [...first.changes, ...last.changes], reading: [...first.reading, ...last.reading], marks: { before: first.marks.before, after: last.marks.after }, held: { before: first.held.before, after: null }, ...(text ? { text } : {}) };
     return true;
   }
 
@@ -1326,7 +1349,8 @@ export class DocumentEditor {
     // 戻した先の、足した行の様子：その前の編集の後のもの（このページの文を直した編集でなければ、足した行はない）
     const prior = this.done[target - 1]?.text;
     const state: SettledState = prior?.page === page ? prior.state : { overlap: false, outside: false };
-    this.done.push({ changes, reading, marks, text: { page, from: top.after, before: current, after: steps[0]!.text!.from!, caret: top.caret, real: text!, state } });
+    this.done.push({ changes, reading, marks, held: { before: this.heldHere, after: null }, text: { page, from: top.after, before: current, after: steps[0]!.text!.from!, caret: top.caret, real: text!, state } });
+    this.heldHere = null;
     this.undone.length = 0;
     this.unwritten = null;
     // 字形を足したフォントが戻る（作ったフォントのオブジェクトだけが消えても）：読んだフォントを作り直す。版は、直前の
@@ -1345,6 +1369,7 @@ export class DocumentEditor {
   hold(page: number, gaps: readonly HeldGap[]): void {
     const kept = gaps.filter((g) => g.char >= 0 && g.widths.length > 0);
     const next = kept.length > 0 ? { page, gaps: kept } : null;
+    this.heldHere = next;
     if (!next && !this.pending) return;
     if (this.pending) this.editors.delete(this.pending.page);
     if (next) this.editors.delete(next.page);

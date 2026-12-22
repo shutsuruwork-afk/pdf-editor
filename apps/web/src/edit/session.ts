@@ -1217,6 +1217,9 @@ export class EditSession {
       // 文書は変わらない：同じ字への置き換え、行の終わりの（あとに字がなく、文書に書けない）空白、空の段落
       if (!selection && !next) return this.set({ notice: null });
       this.pending = next;
+      // 直前の編集に続けて打った空白・改行：やり直したら、それも戻る（覚えた隙間は core が戻す）。キャレットも、その後へ
+      const last = this.done[this.done.length - 1];
+      if (last && sel && last.after === sel) this.done[this.done.length - 1] = { ...last, after: selection, ghost, pending: next };
       return this.set({ selection, ghost, notice: null });
     }
     const space = "text" in change && /^\s+$/u.test(change.text);
