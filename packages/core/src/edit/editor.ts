@@ -2233,7 +2233,7 @@ export class PageEditor {
     if (!written && options.follow) return { changed: false, rejected: [], caret: here, index: from.index, position: from };
     if (!written && this.sameParagraphs(plan, rows, from.line, to.line) && this.sameTrails(trails, from.line, to.line)) {
       // 文書も読み方も変わらない：変わるのは、文書に書けない隙間（キャレットのある行の終わりのもの）だけ
-      editor.noteUnwritten(this.index, this.fullText().text, this.textEdit(from, to, text, options.erase ?? 0), holding);
+      editor.noteUnwritten(this.index, this.fullText().text, this.textEdit(from, to, text, options.erase ?? 0, plan.open), holding);
       editor.hold(this.index, gaps);
       const page = editor.page(this.index);
       return { changed: false, rejected: [], caret: plan.caret, index: from.index, position: plan.open > 0 ? null : page.caretOf(plan, rows), added: 0, overlap: false, open: plan.open, anchor: page.locate(plan.anchor, Infinity) };
@@ -2265,7 +2265,7 @@ export class PageEditor {
       beyond: plan.decor.kept.beyond.map((x) => ({ kind: x.kind, index: x.index, chars: x.chars.map(charOf).filter((i) => i >= 0) })).filter((x) => x.chars.length > 0),
       ...(plan.decor.kept.bare.length > 0 ? { bare: plan.decor.kept.bare.map(charOf).filter((i) => i >= 0) } : {}),
     };
-    editor.commit(written?.changes ?? [], { page: this.index, ...unlisted(this.readingFor(plan, rows, prefer, origins, anchors, moved, from.line, to.line, gaps, trails, decor, options.unsent !== undefined || unsent), gone(plan.decor.shapes), gone(plan.decor.annotations)), ...(written && written.spread !== undefined ? { spread: written.spread } : {}) }, { page: this.index, real: this.fullText().text, edit: options.follow ? { at: 0, removed: "", inserted: "" } : this.textEdit(from, to, text, options.erase ?? 0), held: holding, state: { overlap: plan.overlap, outside: plan.outside, ...(stopped ? { held: stopped } : {}) } });
+    editor.commit(written?.changes ?? [], { page: this.index, ...unlisted(this.readingFor(plan, rows, prefer, origins, anchors, moved, from.line, to.line, gaps, trails, decor, options.unsent !== undefined || unsent), gone(plan.decor.shapes), gone(plan.decor.annotations)), ...(written && written.spread !== undefined ? { spread: written.spread } : {}) }, { page: this.index, real: this.fullText().text, edit: options.follow ? { at: 0, removed: "", inserted: "" } : this.textEdit(from, to, text, options.erase ?? 0, plan.open), held: holding, state: { overlap: plan.overlap, outside: plan.outside, ...(stopped ? { held: stopped } : {}) } });
     editor.hold(this.index, options.follow ? keptGaps.map((g) => ({ ...g, char: moved ? (moved[g.char] ?? -1) : g.char })) : gaps);
     const page = editor.page(this.index);
     // 送ったものは、次の編集でも、同じ流れとして読めること（打って消すと、元の位置に戻る）。流れは、送ってある
@@ -2471,8 +2471,12 @@ export class PageEditor {
     return this.wholeText;
   }
 
-  /** 編集（from 〜 to を text で置き換え。erase は1つ分を消す）を、ページの文（pageText）の直しとして */
-  private textEdit(from: Position, to: Position, text: string, erase: -1 | 0 | 1): TextEdit {
+  /**
+   * 編集（from 〜 to を text で置き換え。erase は1つ分を消す）を、ページの文（pageText）の直しとして。open は、終わりに続く空の
+   * 段落の数（ParagraphPlan.open）：その改行は文書に書かず、次に打つ字と一緒に入れ直すので、文に数えない（数えると、改行を
+   * やめて前の段落とつないだとき、文が元と同じになったと読んで、つないだ編集を戻してしまう）
+   */
+  private textEdit(from: Position, to: Position, text: string, erase: -1 | 0 | 1, open = 0): TextEdit {
     if (from.line > to.line || (from.line === to.line && from.index > to.index)) [from, to] = [to, from];
     const { text: real, starts } = this.fullText();
     let at = offsetOf(this, starts, from);
@@ -2483,7 +2487,9 @@ export class PageEditor {
       if (erase < 0) at -= one.length;
       removed = one;
     }
-    return { at, removed, inserted: text.normalize("NFC").replace(/\r\n?/g, "\n") };
+    const inserted = text.normalize("NFC").replace(/\r\n?/g, "\n");
+    const tail = /\n*$/.exec(inserted)![0].length;
+    return { at, removed, inserted: inserted.slice(0, inserted.length - Math.min(open, tail)) };
   }
 
   /** 字（chars の番号）のある行（lines の番号）。どの行にもなければ -1 */
