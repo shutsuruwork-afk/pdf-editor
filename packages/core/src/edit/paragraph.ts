@@ -3885,7 +3885,7 @@ export function grownRoom(
   const crossed = [...touching].some((i) => {
     const shape = page.text.shapes[i]!;
     if (attached.has(i) || !painted(shape) || !(shape.stroke !== null && shape.stroke.alpha > 0) || (moved.beside && !moved.beside.shape(i))) return false;
-    return shapeCuts(shape, slices, d, n, moved.sentShape?.(i), homes);
+    return shapeCuts(shape, pulledShape(shape, moved.stretched?.(i), n), slices, d, n, moved.sentShape?.(i), homes);
   });
   // 元の行の帯に、元から重なっていた行の字も、新しく重なったのではない
   const before = new Set(own);
@@ -3904,14 +3904,12 @@ export function grownRoom(
 }
 
 /**
- * 図形 shape（by だけ動かしたもの）の直線の辺が、帯 bands のどれかを通るか（縁に沿うだけの線は、通っていない）。帯は行の
- * 向き d・行送りの向き n で見る（傾いた行でも、帯のとおり）。
- * was は、元の帯（図形を動かす前の所で見る）：そこを通って
- * いた辺（下線など）は数えない。行を横切る辺が元から通っていたなら、行は図形（斜線の模様・表）の上に書いてある：
- * 図形の全体を数えない
+ * 図形 shape（組み直しで伸ばした形。by だけ動かす。before は、元の形）の直線の辺が、帯 bands のどれかを通るか（縁に沿う
+ * だけの線は、通っていない）。帯は行の向き d・行送りの向き n で見る（傾いた行でも、帯のとおり）。was は、元の帯（図形の
+ * 元の形で見る）：そこを通っていた辺（下線など）は数えない。行を横切る辺が元から通っていたなら、行は図形（斜線の模様・
+ * 表）の上に書いてある：図形の全体を数えない
  */
-function shapeCuts(shape: PageShape, bands: readonly Band[], d: Vector, n: Vector, by: readonly [number, number] | undefined, was: readonly Band[] = []): boolean {
-  const [dx, dy] = by ?? [0, 0];
+function shapeCuts(before: PageShape, shape: PageShape, bands: readonly Band[], d: Vector, n: Vector, by: readonly [number, number] | undefined, was: readonly Band[] = []): boolean {
   const area = (r: Band): Box => {
     const [s0, s1, t0, t1] = [Math.min(r.start, r.end), Math.max(r.start, r.end), r.slot.baseline - r.slot.ascent, r.slot.baseline + r.slot.descent];
     const eps = 1e-6 * Math.max(1, Math.abs(s0), Math.abs(s1), Math.abs(t0), Math.abs(t1));
@@ -3921,24 +3919,44 @@ function shapeCuts(shape: PageShape, bands: readonly Band[], d: Vector, n: Vecto
   // 切り抜きの縁の上に引いた線は、太さの半分が見える
   const half = Math.max(1e-3, (shape.stroke?.width ?? 0) / 2);
   const clip: Box | null = shape.clip && [shape.clip[0] - half, shape.clip[1] - half, shape.clip[2] + half, shape.clip[3] + half];
+  /** 図形 of の k 番目の辺の、見える所（行の向き・行送りの向きで。at だけ動かす）。切り抜きで見えなければ null */
+  const edge = (of: PageShape, k: number, [dx, dy]: readonly [number, number]) => {
+    const [x0, y0, x1, y1] = [of.lines[k]!, of.lines[k + 1]!, of.lines[k + 2]!, of.lines[k + 3]!];
+    const seen = clip ? segmentIn(clip, x0, y0, x1, y1) : [0, 1];
+    if (!seen) return null;
+    const at = (u: number) => {
+      const [x, y] = [x0 + u * (x1 - x0) + dx, y0 + u * (y1 - y0) + dy];
+      return [x * d[0] + y * d[1], x * n[0] + y * n[1]] as const;
+    };
+    return [...at(seen[0]!), ...at(seen[1]!)] as const;
+  };
   let cut = false;
   for (let k = 0; k + 3 < shape.lines.length; k += 4) {
-    let [x0, y0, x1, y1] = [shape.lines[k]!, shape.lines[k + 1]!, shape.lines[k + 2]!, shape.lines[k + 3]!];
-    // 切り抜きで見えない所には、線はない
-    const seen = clip ? segmentIn(clip, x0, y0, x1, y1) : [0, 1];
-    if (!seen) continue;
-    [x0, y0, x1, y1] = [x0 + seen[0]! * (x1 - x0), y0 + seen[0]! * (y1 - y0), x0 + seen[1]! * (x1 - x0), y0 + seen[1]! * (y1 - y0)];
-    const at = (x: number, y: number) => [x * d[0] + y * d[1], x * n[0] + y * n[1]] as const;
-    const [[s0, t0], [s1, t1]] = [at(x0, y0), at(x1, y1)];
-    if (known.some((b) => segmentMeets(b, s0, t0, s1, t1))) {
-      if (Math.abs(t1 - t0) > 0.1 * Math.abs(s1 - s0)) return false;
+    const old = known.length > 0 ? edge(before, k, [0, 0]) : null;
+    if (old && known.some((b) => segmentMeets(b, ...old))) {
+      if (Math.abs(old[3] - old[1]) > 0.1 * Math.abs(old[2] - old[0])) return false;
       continue;
     }
-    const [ds, dt] = at(dx, dy);
-    if (inner.some((b) => segmentMeets(b, s0 + ds, t0 + dt, s1 + ds, t1 + dt))) cut = true;
+    const now = edge(shape, k, by ?? [0, 0]);
+    if (now && inner.some((b) => segmentMeets(b, ...now))) cut = true;
     if (cut && known.length === 0) return true;
   }
   return cut;
+}
+
+/** 伸ばす図形 shape の、伸ばした形（境目 level より先の頂点が動く。範囲は、行送りの向き n の先の端が動く） */
+function pulledShape(shape: PageShape, pull: { readonly level: number; readonly by: number } | undefined, n: Vector): PageShape {
+  if (!pull || pull.by === 0) return shape;
+  const lines = [...shape.lines];
+  for (let k = 0; k + 1 < lines.length; k += 2) {
+    if (lines[k]! * n[0] + lines[k + 1]! * n[1] < pull.level) continue;
+    lines[k] = lines[k]! + pull.by * n[0];
+    lines[k + 1] = lines[k + 1]! + pull.by * n[1];
+  }
+  const b = shape.box;
+  const [dx, dy] = [pull.by * n[0], pull.by * n[1]];
+  const far = (v: number, along: number, high: boolean) => ((high ? n[0] + n[1] > 0 : n[0] + n[1] < 0) ? v + along : v);
+  return { ...shape, lines, box: [far(b[0], dx, false), far(b[1], dy, false), far(b[2], dx, true), far(b[3], dy, true)] };
 }
 
 /** 線分 (x0, y0)–(x1, y1) が四角 box の中（縁を除く）を通るか */
@@ -4093,24 +4111,11 @@ function overlaps(
   for (let i = 0; i < page.text.shapes.length; i++) {
     let shape = page.text.shapes[i]!;
     if (!painted(shape) || attached.has(i) || (same && !same.shape(i))) continue;
-    // 伸ばす図形は、伸ばした形で見る（境目より下の頂点が動く。範囲は、行送りの向きの先の端が動く）
-    const pull = stretched(i);
-    if (pull && pull.by !== 0) {
-      const lines = [...shape.lines];
-      for (let k = 0; k + 1 < lines.length; k += 2) {
-        if (lines[k]! * n[0] + lines[k + 1]! * n[1] < pull.level) continue;
-        lines[k] = lines[k]! + pull.by * n[0];
-        lines[k + 1] = lines[k + 1]! + pull.by * n[1];
-      }
-      const b = shape.box;
-      const [dx, dy] = [pull.by * n[0], pull.by * n[1]];
-      const far = (v: number, along: number, high: boolean) => ((high ? n[0] + n[1] > 0 : n[0] + n[1] < 0) ? v + along : v);
-      shape = { ...shape, lines, box: [far(b[0], dx, false), far(b[1], dy, false), far(b[2], dx, true), far(b[3], dy, true)] };
-    }
+    shape = pulledShape(shape, stretched(i), n);
     if (crosses(shape.box, sentShape(i))) return true;
     // 線だけで描いた図形（塗っていない枠・表）が帯を囲んでいても、その中の線（1つの経路で引いた表の罫線）が帯を
     // 通れば、重なる
-    if (!(shape.fill !== null && shape.fill.alpha > 0) && shapeCuts(shape, [row], d, n, sentShape(i))) return true;
+    if (!(shape.fill !== null && shape.fill.alpha > 0) && shapeCuts(shape, shape, [row], d, n, sentShape(i))) return true;
   }
   // 画像：範囲の決まらないもの（切り抜きのないシェーディング：ページの全体を塗る）は下地
   for (let i = 0; i < page.text.images.length; i++) {

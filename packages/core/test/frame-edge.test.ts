@@ -46,6 +46,20 @@ describe("the edge of a frame around a line", () => {
     ] as const) expect(add(drawing, "ggggggg"), name).toMatchObject({ changed: true });
   });
 
+  it("moves with a frame that grows with its paragraph", () => {
+    // 枠の中で折り返す段落：行が増えると枠も下へ伸びる。伸びる前の下の線は、もうそこにない
+    const editor = open("90 670 130 45 re S 0 g BT /F1 10 Tf 12 TL 100 700 Td (some words in a frame) Tj T* (and more words here) Tj T* (to end) Tj ET");
+    const at = { line: 0, index: 10 };
+    expect(editor.page(0).edit(at, at, " and some and some and some and some and some")).toMatchObject({ changed: true });
+    const page = editor.page(0);
+    expect(page.lines.length).toBeGreaterThan(4);
+    const frame = page.text.shapes[0]!.box;
+    for (const l of page.lines) {
+      expect(l.stops.at(-1)).toBeLessThan(frame[2]);
+      expect(-l.baseline).toBeGreaterThan(frame[1]);
+    }
+  });
+
   it("is found along a line that is turned", () => {
     const turn = "q 0.8 0.6 -0.6 0.8 300 100 cm";
     const text = " 0 g BT /F1 10 Tf 100 200 Td (Interpreting) Tj ET Q";
