@@ -481,7 +481,34 @@ export function lineText(line: EditableLine): string {
 }
 
 export function elementText(e: LineElement): string {
-  return e.kind === "gap" ? " " : e.text === "" ? "�" : e.text;
+  return e.kind === "gap" ? " " : e.text === "" ? UNKNOWN : e.text;
+}
+const UNKNOWN = "�";
+
+/**
+ * 要素の列の from 〜 to を text に置き換えるときに、頭と終わりの、同じ字のまま残す所を除く（残りの範囲と、入れる字）。
+ * textOf は要素の文字列、edge は切れ目（行・段落の切れ目）か：切れ目は、その両側の字が残るときだけ残す（片側だけなら、
+ * 範囲に残す）。Unicode の分からない字（U+FFFD）は、どの字かが文字列からは分からない：範囲と text で数が同じとき
+ * （どれも消していない）だけ、同じ字とみなす
+ */
+export function keepEnds(from: number, to: number, text: string, textOf: (i: number) => string, edge: (i: number) => boolean = () => false): { readonly from: number; readonly to: number; readonly text: string } {
+  const unknowns = (s: string) => s.split(UNKNOWN).length - 1;
+  let left = unknowns(text);
+  for (let i = from; i < to && left >= 0; i++) left -= unknowns(textOf(i));
+  const same = (t: string) => left === 0 || !t.includes(UNKNOWN);
+  for (let i = from, rest = text; i < to; i++) {
+    const t = textOf(i);
+    if (!rest.startsWith(t) || !same(t)) break;
+    rest = rest.slice(t.length);
+    if (!edge(i)) [from, text] = [i + 1, rest];
+  }
+  for (let i = to - 1, rest = text; i >= from; i--) {
+    const t = textOf(i);
+    if (!rest.endsWith(t) || !same(t)) break;
+    rest = rest.slice(0, rest.length - t.length);
+    if (!edge(i)) [to, text] = [i, rest];
+  }
+  return { from, to, text };
 }
 
 interface NewCell {
@@ -645,22 +672,10 @@ export function planLineEdit(chars: readonly TextChar[], line: EditableLine, cha
   });
 
   // 同じ字は残す
-  let text = change.text.normalize("NFC");
-  const known = (e: LineElement) => (e.kind === "gap" ? " " : e.text === "" ? null : e.text);
-  while (from < to) {
-    const t = known(elements[from]!);
-    if (t === null || !text.startsWith(t)) break;
-    text = text.slice(t.length);
-    from++;
-  }
-  let suffix = 0;
-  while (from < to) {
-    const t = known(elements[to - 1]!);
-    if (t === null || !text.endsWith(t)) break;
-    text = text.slice(0, text.length - t.length);
-    to--;
-    suffix++;
-  }
+  const ends = keepEnds(from, to, change.text.normalize("NFC"), (i) => elementText(elements[i]!));
+  const suffix = to - ends.to;
+  const text = ends.text;
+  ({ from, to } = ends);
   if (from === to && text === "") return unchanged(to + suffix);
 
   // 手本のセル

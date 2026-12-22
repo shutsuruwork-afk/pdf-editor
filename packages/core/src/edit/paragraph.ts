@@ -31,7 +31,7 @@ import { clipped as seenBox, flowBelow, jointExceeds, jointShifts, lineCarry, ty
 import { lineCore, paginate, sheetAt, sheetOffsets, type PageBody, type PageUnit } from "./pages";
 import { subpaths, type PageGraphics } from "./graphics";
 import { chooseModel } from "./script";
-import { UNSPACED, charCorners, clipOverrun, elementText, encodeIn, inferAnchor, penScale, runLeads, steadyLead, usualLead, wordLeads, type EditableLine, type LineCell, type LineElement, type PlannedEdit } from "./line";
+import { UNSPACED, charCorners, clipOverrun, elementText, encodeIn, inferAnchor, keepEnds, penScale, runLeads, steadyLead, usualLead, wordLeads, type EditableLine, type LineCell, type LineElement, type PlannedEdit } from "./line";
 import { EditError, type PlacedGlyph } from "./patch";
 
 /** 行の中の位置：行（PageEditor.lines の番号）と、その行の境目（stops の番号） */
@@ -1240,23 +1240,15 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     }
   }
 
-  // 編集：同じ字は残す（範囲の頭と尻で、要素の文字列が入れる文字列と一致するところ）
-  let insert = text.normalize("NFC").replace(/\r\n?/g, "\n");
-  const known = (i: Item): string | null => (i.kind === "old" ? (i.e.kind === "gap" ? " " : i.e.text === "" ? null : i.e.text) : null);
-  while (lo < hi) {
-    const t = known(stream[lo]!);
-    if (t === null || !insert.startsWith(t)) break;
-    insert = insert.slice(t.length);
-    lo++;
-  }
-  let suffix = 0;
-  while (lo < hi) {
-    const t = known(stream[hi - 1]!);
-    if (t === null || !insert.endsWith(t)) break;
-    insert = insert.slice(0, insert.length - t.length);
-    hi--;
-    suffix++;
-  }
+  // 編集：同じ字は残す（範囲の頭と尻で、要素の文字列が入れる文字列と一致するところ）。行・段落の切れ目は、ページの文
+  // （textBetween）と同じ字に読む：行をまたいで指した直しで、切れ目の先の変えない字を打ち直さない
+  // 行末のハイフンのうち、つないだ語がページのほかの所にあるものは、ページの文にない
+  const dropped = new Set<Item | null>(stream.slice(lo, hi).some((i) => i.kind === "soft" && i.join === "hyphen") ? [...resolve(stream).values()].map((r) => r.drop) : []);
+  const spelled = (i: Item): string => (dropped.has(i) ? "" : i.kind === "old" ? elementText(i.e) : i.kind === "para" ? "\n" : i.kind === "soft" && i.join === "space" ? " " : "");
+  const ends = keepEnds(lo, hi, text.normalize("NFC").replace(/\r\n?/g, "\n"), (i) => spelled(stream[i]!), (i) => stream[i]!.kind !== "old" || dropped.has(stream[i]!));
+  const suffix = hi - ends.to;
+  const insert = ends.text;
+  [lo, hi] = [ends.from, ends.to];
   const removed = stream.slice(lo, hi);
   // 段落の切れ目を消して、字の大きさの違う段落（1.15 倍より違う：柱・見出しと本文）をつなぐことはしない。つなぐと、
   // 前の段落の形（柱の幅・見出しの寄せ）で本文が組まれる（#14）。段をまたぐ続きの読み方と同じ割合
