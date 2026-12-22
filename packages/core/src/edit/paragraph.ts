@@ -25,6 +25,7 @@ import { glyphAdvance, type Box, type PageShape, type PageText, type TextChar, t
 import { drawsNothing, type TextLayout, type Vector } from "../text/layout";
 import { findDecorations, redecorate, type DecorCandidate, type DecorChange, type DecorRect, type Decoration } from "./decor";
 import { REDRAWN_KINDS } from "./annotations";
+import { sameDigitPlace } from "./digit";
 import { codeBytes, type FontEncoders } from "./encode";
 import { clipped as seenBox, flowBelow, jointExceeds, jointShifts, lineCarry, type Flow, type FlowAnnotation, type FlowHome, type FlowOrigin, type FlowProp, type FlowRef, type FlowStop, type JointFlow, type JointShifts } from "./flow";
 import { lineCore, paginate, sheetAt, sheetOffsets, type PageBody, type PageUnit } from "./pages";
@@ -1349,6 +1350,12 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     return { ...failed("locked"), problem: null, rejected, missing, caret: point(at.stops[Math.min(from.index, at.stops.length - 1)] ?? 0, at.baseline) };
   }
   const next: Item[] = [...stream.slice(0, lo), ...fresh, ...stream.slice(hi)];
+  // 同じ送りの数字 1 桁は、置き場所だけ元の桁と同じ。書き戻す字は新しいまま、飾りや移動・
+  // 表示の検査もふつうの置換と同じ経路を通す。行を組み直して元の字間や折り返しを失わない。
+  const one = fresh[0];
+  const digit = removed.length === 1 && fresh.length === 1 && one?.kind === "new" && one.model === removed[0]
+    && sameDigitPlace(one.model.e, one) ? one : null;
+  const placeOf = (x: Item): OldItem | null => x.kind === "old" ? x : x === digit ? digit.model : null;
   if (fresh[0]?.kind === "soft" && removed[0]?.kind === "para") soften(next, lo);
   /** キャレット：入れた文字列の終わり（列の中の位置） */
   const caretAt = lo + fresh.length + suffix;
@@ -1426,7 +1433,7 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
   // 後ろに続く字が変わらないので、詰め直しても元と同じ所で切れる
   const edited = group.findIndex((g, gi) => lo <= base[gi]! + g.line.elements.length);
   // 何も変えない編集（同じ字への置き換え・何も入れない）は、どの行も届かない：何も動かさない
-  const idle = removed.length === 0 && fresh.length === 0;
+  const idle = digit !== null || (removed.length === 0 && fresh.length === 0);
   const settled = (gi: number, first: boolean, shape: Shape): boolean => {
     const g = group[gi]!;
     return shapes[g.para] === shape && g.first === first && (idle || gi <= edited - 2 || base[gi]! >= hi);
@@ -1468,9 +1475,9 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     for (let u = 0; u < units.length; ) {
       const slot = slotAt(used);
       const room = available(slot, u === 0, shape);
-      const head = units[u]!.items[0]!;
+      const head = placeOf(units[u]!.items[0]!);
       let m = 1;
-      if (head.kind === "old" && head.k === 0 && settled(head.line, u === 0, shape)) {
+      if (head && head.k === 0 && settled(head.line, u === 0, shape)) {
         // 編集の届かない行：元の切れ目のまま
         const soft = softAfter[head.line];
         let end = u;
@@ -1518,22 +1525,24 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
   /** 行を組む：そろえ方に合わせて置き、両端ぞろえなら語の間を広げる。元の行と同じなら、元のまま */
   function compose(items: readonly Item[], slot: Slot, first: boolean, final: boolean, room: number | null, shape: Shape, ctx: Arrange, paragraph: number, chosen: boolean): Row {
     const own = slot.own === null ? null : group[slot.own]!;
-    const whole = (gi: number) => items.length === group[gi]!.line.elements.length && items.every((x, k) => x.kind === "old" && x.line === gi && x.k === k);
+    const whole = (gi: number) => items.length === group[gi]!.line.elements.length && items.every((x, k) => {
+      const original = placeOf(x);
+      return original?.line === gi && original.k === k;
+    });
     // 元の行のまま：同じ場所に、同じ要素が、同じ役（最初の行か・最後の行か）で並ぶ
     if (own && slot.own !== null && whole(slot.own) && own.first === first && (shape.align !== "justify" || own.last === final) && shapes[own.para] === shape) {
       const at = new Map<Item, number>();
-      for (const x of items) at.set(x, (x as OldItem).e.start);
+      for (const x of items) at.set(x, placeOf(x)!.e.start);
       return { slot, paragraph, first, items, at, start: slot.start, end: slot.end, kept: true, chosen, stretch: stretch[slot.own] ?? 1 };
     }
     // 元の1行がそのまま、別の場所へ動く（段落が伸び縮みして、後ろの行が1行ずつずれる）：字の並びは元のまま、行送りの
     // 向きにだけ動かす（形を保って送る：監査役の pdf-editor#26。組み直すと、語の間が段落のふつうの間隔になり、字の
     // 位置が少しずつ変わる）。同じ役（最初の行か・両端ぞろえの最後の行か）で、同じ組みの形のときだけ
-    const head = items[0];
-    const source = head && head.kind === "old" ? head.line : -1;
+    const source = items.length ? placeOf(items[0]!)?.line ?? -1 : -1;
     const from = source >= 0 ? group[source]! : null;
     if (from && source !== slot.own && whole(source) && from.first === first && (shape.align !== "justify" || from.last === final) && shapes[from.para] === shape) {
       const at = new Map<Item, number>();
-      for (const x of items) at.set(x, (x as OldItem).e.start);
+      for (const x of items) at.set(x, placeOf(x)!.e.start);
       return { slot, paragraph, first, items, at, start: from.line.stops[0] ?? 0, end: inkEnd(from.line), kept: false, chosen, stretch: stretch[source] ?? 1 };
     }
     // 字の間隔：元の行の場所に残る隣どうしは元のまま、ほかは段落のふつうの間隔（arrange）。行ごと別の場所へ動く
@@ -2872,13 +2881,14 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     for (const row of rows) {
       if (row.paragraph !== q) continue;
       for (const x of row.items) {
-        if (x.kind === "new") {
+        const original = placeOf(x);
+        if (x.kind === "new" && !original) {
           const placed = placedNew.get(x);
           if (placed) out.push({ ref: { placed }, baseline: TYPED_ORIGIN });
           continue;
         }
-        if (x.kind !== "old" || x.e.kind !== "cell") continue;
-        const b = originOf(x);
+        if (original?.e.kind !== "cell") continue;
+        const b = originOf(original);
         if (Math.abs(b - row.slot.baseline) > tol) out.push({ ref: refOf(x as Cell), baseline: b });
       }
     }
@@ -2888,7 +2898,10 @@ export function planParagraphEdit(page: ParagraphPage, from: Position, to: Posit
     const out: { ref: { placed?: PlacedGlyph; char?: number }; at: Anchor }[] = [];
     for (const row of rows) {
       if (row.paragraph !== q) continue;
-      for (const x of row.items) if (x.kind === "old" && x.e.kind === "cell") out.push({ ref: refOf(x as Cell), at: anchorOf(x) });
+      for (const x of row.items) {
+        const original = placeOf(x);
+        if (original?.e.kind === "cell") out.push({ ref: refOf(x as Cell), at: anchorOf(original) });
+      }
     }
     return out;
   });
