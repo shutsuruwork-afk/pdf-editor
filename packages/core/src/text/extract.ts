@@ -9,7 +9,6 @@
 import type { PdfDocument } from "../document";
 import { PdfError } from "../errors";
 import { PdfDict, PdfName, PdfRef, PdfStream, PdfString, type PdfObject } from "../objects";
-import { cutoutOf, type Cutout } from "./cutout";
 import { OptionalContent } from "../content/optional";
 import { pageContent } from "../content/page";
 import { pageProgram, tracked } from "../content/program";
@@ -314,10 +313,8 @@ export interface PageImage {
    * 全体を塗るので、切り抜きの範囲（切り抜いていなければ null：ページの全体）
    */
   readonly box: Box | null;
-  /** 不透明度（塗りの不透明度。画像のマスクや透明の画素は見ない：cutout） */
+  /** 不透明度（塗りの不透明度。画像のマスクや透明の画素は見ない） */
   readonly alpha: number;
-  /** 画像の /SMask・/Mask（抜いてある所には、何も描かない）。なければ null */
-  readonly cutout?: Cutout | null;
   /** 切り抜きの範囲（PageShape.clip と同じ） */
   readonly clip: Box | null;
   /** 切り抜きが、ちょうど clip の矩形か（PageShape.clipExact と同じ） */
@@ -734,7 +731,7 @@ class Run {
     };
 
     /** 画像・シェーディングを描く */
-    const image = (op: number, kind: PageImage["kind"], concealed = false, dict: PdfDict | null = null) => {
+    const image = (op: number, kind: PageImage["kind"], concealed = false) => {
       let box: Box | null = s.clip;
       let upright = true;
       if (kind !== "shading") {
@@ -745,7 +742,7 @@ class Run {
         if (![...xs, ...ys].every(Number.isFinite)) return;
         box = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
       }
-      this.images.push({ execution, op, kind, annotation: this.annotation, fromAnnotation: this.inAnnotation, widget: this.widget, box, alpha: s.opacity * s.fillAlpha, cutout: dict && cutoutOf(this.doc, dict, s.ctm), clip: s.clip, clipExact: s.clipExact && !s.textClip, upright, throughText: s.textClip, mask: s.mask, hidden: hidden || concealed, before: this.chars.length });
+      this.images.push({ execution, op, kind, annotation: this.annotation, fromAnnotation: this.inAnnotation, widget: this.widget, box, alpha: s.opacity * s.fillAlpha, clip: s.clip, clipExact: s.clipExact && !s.textClip, upright, throughText: s.textClip, mask: s.mask, hidden: hidden || concealed, before: this.chars.length });
     };
 
     // 字形の座標が同じでも、色・印・隠す指定・実行は新しく読んだもの。
@@ -1085,7 +1082,7 @@ class Run {
         }
         case "Do": {
           const drawn = this.form(nameOf(a[0]), resources, s, depth, marks, execution, i);
-          if (drawn !== null) image(i, "image", drawn.hidden, drawn.dict);
+          if (drawn !== null) image(i, "image", drawn === "hidden");
           break;
         }
         case "BI":
@@ -1159,8 +1156,8 @@ class Run {
     }
   }
 
-  /** Do：フォームなら中を描いて null。画像なら、その辞書と、見えないか（XObject の /OC）を返す（描くのは呼んだ側） */
-  private form(name: string | null, resources: PdfDict | null, state: State, depth: number, marks: readonly MarkedContent[], execution: number, op: number): { dict: PdfDict; hidden: boolean } | null {
+  /** Do：フォームなら中を描いて null。画像なら、見えるか（XObject の /OC）を返す（描くのは呼んだ側） */
+  private form(name: string | null, resources: PdfDict | null, state: State, depth: number, marks: readonly MarkedContent[], execution: number, op: number): "shown" | "hidden" | null {
     if (name === null) return null;
     const entry = asDict(this.doc.resolve(resources?.get("XObject")))?.get(name);
     const stream = this.doc.resolve(entry);
@@ -1168,7 +1165,7 @@ class Run {
     const subtype = this.doc.resolve(stream.dict.get("Subtype"));
     if (subtype instanceof PdfName && subtype.name === "Image") {
       const oc = stream.dict.get("OC");
-      return { dict: stream.dict, hidden: oc !== undefined && !this.extractor.optional.visible(oc) };
+      return oc !== undefined && !this.extractor.optional.visible(oc) ? "hidden" : "shown";
     }
     if (!(subtype instanceof PdfName) || subtype.name !== "Form") return null;
     // XObject の /OC（§8.11.3.3）：/OC の印で囲んだのと同じ

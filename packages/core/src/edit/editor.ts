@@ -26,7 +26,6 @@ import { parseSfnt } from "../font/sfnt";
 import { SimilarFont, similarFontFrom, similarScript, type SimilarFit, type SimilarScript, type SimilarSignature } from "../font/similar";
 import { PdfDict, PdfName, PdfRef, PdfStream, type PdfObject } from "../objects";
 import { pageAnnotations, redrawnAnnotation, reshapedAnnotation, shiftedAnnotation, type PlacedAnnotation, type RedrawnBlock } from "./annotations";
-import { drawsNothing } from "../text/cutout";
 import { TextExtractor, inherited, type Box, type PageText, type TextChar, type TextExecution, type TextRun } from "../text/extract";
 import { formatName } from "../writer";
 import { BLACK, sameColor, type Color } from "../text/color";
@@ -1663,12 +1662,6 @@ export class PageEditor {
       this.bodies.set(key, found);
     }
     return found;
-  }
-
-  /** 画像 i（text.images の番号）が、紙面の範囲 area に何も描かないと分かるか（paragraph.ts の ParagraphPage） */
-  imageClear(i: number, area: Box): boolean {
-    const image = this.text.images[i];
-    return !!image?.box && drawsNothing(this.editor.doc, image.cutout, image.box, area);
   }
 
   /**
