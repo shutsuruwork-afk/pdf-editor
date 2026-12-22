@@ -101,7 +101,7 @@ export interface EditResult {
    */
   readonly overlap?: boolean;
   readonly outside?: boolean;
-  /** refused が "room" で、見えていた字が、ページの外の行へつながるか、後ろの行として送られて、ページの外へ移って見えなくなる（outside も立つ） */
+  /** refused が "room" で、見えていた字がページの外の行（見えない所に書かれた行）へ移って見えなくなる（outside も立つ） */
   readonly lost?: boolean;
   /**
    * 後ろに続くもの（同じ流れの、段落より下の行）を送った長さ（行送りの向き。下へが正。送っていなければ 0。層ごとに

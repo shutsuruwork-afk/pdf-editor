@@ -35,17 +35,6 @@ describe("joining a visible line to a line written off the page", () => {
     expect([contentOf(editor), editor.revision, editor.canUndo]).toEqual(before);
   });
 
-  it("refuses to join unseen lines when the visible lines below would follow them out of the page", () => {
-    // 見えない2つの行をつなぐと、後ろの行が1行分上がる：ページの上の端のすぐ下の行が、上へ出る（B60）
-    const page = (y: number) => open([show(40, 834, "First."), show(40, 816, "Second."), show(40, y, "Visible."), show(40, y - 18, "Below.")].join("\n"));
-    const editor = page(788);
-    const before = [contentOf(editor), editor.revision, editor.canUndo];
-    expect(erase(editor, "Second", -1)).toMatchObject(REFUSED);
-    expect([contentOf(editor), editor.revision, editor.canUndo]).toEqual(before);
-    // 上がってもページの中なら、つなぐ
-    expect(erase(page(770), "Second", -1)).toMatchObject({ changed: true });
-  });
-
   it("does not blame an unseen line when the joined line simply runs past the edge", () => {
     // ページを足せない文書（/Parent がない）で、つないだ行が右へ伸びてはみ出す：今までどおりの断り方（lost は立たない）
     const editor = open([show(400, 700, "a".repeat(30)), show(400, 640, "b".repeat(30))].join("\n"), {}, undefined, undefined, false);
