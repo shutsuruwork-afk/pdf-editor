@@ -124,6 +124,11 @@ export interface TextRun {
    * そうなら、矩形の中に置いた字は切り抜かれない。そうでなければ、矩形の中でも見えないことがある
    */
   readonly clipExact: boolean;
+  /**
+   * 重ねた切り抜きのうち、矩形でなく、直線だけで囲んだもの（回したフォームの枠も）。どれか1つの外にある所は、必ず
+   * 見えない。どれの中にあっても、見えるとは限らない（曲線のある経路・字の形での切り抜きは、ここに入らない）
+   */
+  readonly clipAreas: readonly ClipArea[];
   /** ソフトマスク（PageShape.mask と同じ） */
   readonly mask: MaskSource | null;
   /** 通常（Normal・Compatible）でない重ね方で描く（PageShape.blended と同じ。読むだけ：抽出と書き直しには使わない） */
@@ -221,6 +226,12 @@ export type Box = readonly [number, number, number, number];
 export interface MaskSource {
   readonly execution: number;
   readonly op: number;
+}
+
+/** 直線で囲んだ範囲：辺（x0 y0 x1 y1 の並び。どの部分も閉じている）と、中の決め方（§8.5.3.3） */
+export interface ClipArea {
+  readonly edges: readonly number[];
+  readonly evenOdd: boolean;
 }
 
 /** 切り抜きの経路（§8.5.4。W・W* の付いた経路）の1つと、それを重ねた後の切り抜き */
@@ -392,6 +403,8 @@ interface State {
   clip: Box | null;
   /** 切り抜きが、ちょうど clip の矩形か（TextRun.clipExact） */
   clipExact: boolean;
+  /** 矩形でない、直線で囲んだ切り抜き（TextRun.clipAreas） */
+  clipAreas: readonly ClipArea[];
   /** 字の形で切り抜いている（PageShape.throughText） */
   textClip: boolean;
   /** ソフトマスク（PageShape.mask） */
@@ -400,7 +413,7 @@ interface State {
 
 /** 初期のグラフィックス状態（§8.4.1）のうち、文字に関わるもの */
 function initialState(ctm: Matrix): State {
-  return { ctm, font: null, fontSize: 0, charSpacing: 0, wordSpacing: 0, hScale: 1, scaling: 100, fontName: null, fillLocal: true, strokeLocal: true, context: 0, leading: 0, rise: 0, renderMode: 0, fill: BLACK, stroke: BLACK, fillAlpha: 1, strokeAlpha: 1, blended: false, opacity: 1, lineWidth: 1, dashed: false, clip: null, clipExact: true, textClip: false, mask: null };
+  return { ctm, font: null, fontSize: 0, charSpacing: 0, wordSpacing: 0, hScale: 1, scaling: 100, fontName: null, fillLocal: true, strokeLocal: true, context: 0, leading: 0, rise: 0, renderMode: 0, fill: BLACK, stroke: BLACK, fillAlpha: 1, strokeAlpha: 1, blended: false, opacity: 1, lineWidth: 1, dashed: false, clip: null, clipExact: true, clipAreas: [], textClip: false, mask: null };
 }
 
 /** 1ページで実行する命令の上限の既定値（入れ子のフォームで指数的に増える入力を止める） */
@@ -707,7 +720,11 @@ class Run {
       }
       // W・W*（§8.5.4）：切り抜きは、この経路を描いた後から効く
       if (path.clip && box[0] <= box[2]) s.clip = intersect(s.clip, box);
-      if (path.clip && !(path.curves === 0 && rectangle(path.lines, box))) s.clipExact = false;
+      if (path.clip && !(path.curves === 0 && rectangle(path.lines, box))) {
+        s.clipExact = false;
+        // 途中で読むのをやめた経路は、形が分からない
+        if (path.curves === 0 && path.lines.length > 0 && this.edges <= MAX_EDGES) s.clipAreas = [...s.clipAreas, { edges: path.lines.concat(path.closing), evenOdd: path.evenOdd }];
+      }
       if (path.clip) s.context = this.context(s.context, `${path.evenOdd ? "W*" : "W"} ${path.hash[0]} ${path.hash[1]} ${box.join(" ")}`);
       if (path.clip) this.clips.push({ execution, op, clip: s.clip, exact: s.clipExact && !s.textClip });
       path = { lines: [], closing: [], curves: 0, box: [Infinity, Infinity, -Infinity, -Infinity], sx: 0, sy: 0, x: 0, y: 0, started: false, open: false, clip: false, evenOdd: false, hash: newHash() };
@@ -773,6 +790,7 @@ class Run {
         context: s.context,
         clip: s.clip,
         clipExact: s.clipExact && !s.textClip,
+        clipAreas: s.clipAreas,
         mask: s.mask,
         blended: s.blended,
         textMatrix,
@@ -1201,7 +1219,11 @@ class Run {
       const ys = [bbox[0], bbox[2]].flatMap((x) => [bbox[1], bbox[3]].map((y) => x * c[1] + y * c[3] + c[5]));
       if ([...xs, ...ys].every(Number.isFinite)) inner.clip = intersect(state.clip, [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]);
       // 回した・傾けたフォームの枠は、軸に平行な矩形ではない
-      if (!((c[1] === 0 && c[2] === 0) || (c[0] === 0 && c[3] === 0))) inner.clipExact = false;
+      if (!((c[1] === 0 && c[2] === 0) || (c[0] === 0 && c[3] === 0))) {
+        inner.clipExact = false;
+        const ring = [0, 1, 3, 2].map((k) => [xs[k]!, ys[k]!] as const);
+        if (ring.flat().every(Number.isFinite)) inner.clipAreas = [...state.clipAreas, { edges: ring.flatMap((p, k) => [...p, ...ring[(k + 1) % 4]!]), evenOdd: false }];
+      }
     }
     // 透明グループ（§11.6.6）：中は不透明度 1 から始まり、描いた全体に、呼んだ時点の（塗りの）不透明度が掛かる
     const group = asDict(this.doc.resolve(stream.dict.get("Group")));

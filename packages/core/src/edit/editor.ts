@@ -35,7 +35,7 @@ import { GlyphSources, familyOf, type SimilarJob } from "./sources";
 import { extendFont, type FontAddition } from "./supplement";
 import type { PdfFont } from "../font/font";
 import { measuredLines } from "./measured";
-import { charCorners, clipOverrun, elementText, inferAnchor, lineText, planLineEdit, withGaps, withHeld, type Anchor, type EditableLine, type HeldGap, type LineChange, type PlannedEdit } from "./line";
+import { charCorners, clipOverrun, elementText, inferAnchor, insideArea, lineText, planLineEdit, withGaps, withHeld, type Anchor, type EditableLine, type HeldGap, type LineChange, type PlannedEdit } from "./line";
 import { clipped, flowBelow, glyphBox, graphicMarks, jointShifts, lineMarks, pinnedGraphics, pinnedLines, type FlowOrigin, type FlowProp, type FlowRef, type FlowStop, type PageMarks } from "./flow";
 import { pageGraphics } from "./picture";
 import { carrierShift, moveGraphics, readGraphics, redrawPath, stretchPath, type PageGraphics } from "./graphics";
@@ -3050,34 +3050,51 @@ export class PageEditor {
 }
 
 /**
- * 字のインクの、その字の切り抜き（囲む矩形）からのはみ出し（ユーザー空間の長さ）。インクは字形の輪郭を囲む矩形
- * （inkBoxes と同じ）：空白など輪郭に何もない字は 0。輪郭の分からない字形・塗りのほかの描き方の字は、字の枠（送り ×
- * 書体の上下の端）。切り抜いていなければ 0
+ * 字のインクの枠の四隅（ユーザー空間。左下・右下・左上・右上の順）。字形の輪郭を囲む矩形（inkBoxes と同じ）：空白など
+ * 輪郭に何もない字は null。輪郭の分からない字形・塗りのほかの描き方の字は、字の枠（送り × 書体の上下の端）
  */
+function inkCorners(c: TextChar): [number, number][] | null {
+  const known = glyphBox(c.font, c.glyph);
+  if (known === null) return null;
+  const m = c.matrix;
+  return known === undefined || c.renderMode !== 0
+    ? charCorners(c)
+    : [[known[0], known[1]], [known[2], known[1]], [known[0], known[3]], [known[2], known[3]]].map(([x, y]) => [m[0] * x! + m[2] * y! + m[4], m[1] * x! + m[3] * y! + m[5]]);
+}
+
+/** 字のインクの、その字の切り抜き（囲む矩形）からのはみ出し（ユーザー空間の長さ）。切り抜いていなければ 0 */
 function inkOverrun(c: TextChar): number {
   const clip = c.run.clip;
-  if (!clip) return 0;
-  const known = glyphBox(c.font, c.glyph);
-  if (known === null) return 0;
-  const m = c.matrix;
-  const corners: [number, number][] =
-    known === undefined || c.renderMode !== 0
-      ? charCorners(c)
-      : [[known[0], known[1]], [known[2], known[1]], [known[0], known[3]], [known[2], known[3]]].map(([x, y]) => [m[0] * x! + m[2] * y! + m[4], m[1] * x! + m[3] * y! + m[5]]);
-  return Math.max(...corners.map(([x, y]) => clipOverrun(clip, x, y)));
+  const corners = clip && inkCorners(c);
+  return corners ? Math.max(...corners.map(([x, y]) => clipOverrun(clip, x, y))) : 0;
+}
+
+/**
+ * 字のインクの枠のうち、直線で囲んだ切り抜き（TextRun.clipAreas）の外にある割合（枠の中の 5 × 5 の点で数える：
+ * 切り抜きの穴は、枠の角を通らないことがある）
+ */
+function inkHidden(c: TextChar): number {
+  const areas = c.run.clipAreas;
+  const corners = areas.length > 0 ? inkCorners(c) : null;
+  if (!corners) return 0;
+  const [o, right, up] = corners as [[number, number], [number, number], [number, number]];
+  const steps = [0, 0.25, 0.5, 0.75, 1];
+  const points = steps.flatMap((u) => steps.map((v) => [0, 1].map((k) => o[k]! + u * (right[k]! - o[k]!) + v * (up[k]! - o[k]!)) as [number, number]));
+  return points.filter(([x, y]) => areas.some((area) => !insideArea(area, x, y))).length / points.length;
 }
 
 /**
  * 行の中の編集で書き戻した字（入れた字・動かした字）のうち、切り抜きの外へはみ出して見えなくなるものがあるか。
  * after は書き戻して読み直したページ、placedAt は置いた字の読み直した番号。字のはみ出しは、インクで測る（inkOverrun）。元からある字は、元のはみ出しまで許す。
  * 入れた字（と動かした字）は、行の元の字のいちばん大きいはみ出しまで許す（縁から少しはみ出して描かれた行：段落の
- * 組み直しと同じ許し方）。切り抜きは囲む矩形で測る：矩形の外は、どの描き方でも見えない（矩形の形でない切り抜きの
- * 中は、見えるとは限らない。そこまでは確かめない）
+ * 組み直しと同じ許し方）。切り抜きは囲む矩形と、直線で囲んだ形（TextRun.clipAreas）で測る：どちらの外も、
+ * どの描き方でも見えない（曲線のある切り抜き・字の形での切り抜きは、囲む矩形の外だけを確かめる）
  */
 function hidesText(before: PageText, after: PageText, line: EditableLine, placedAt: ReadonlyMap<PlacedGlyph, number>): boolean {
   const charOverrun = inkOverrun;
   const own = line.elements.flatMap((e) => (e.kind === "cell" ? e.chars : []));
   const slack = Math.max(0, ...own.map((i) => charOverrun(before.chars[i]!)));
+  const hidden = Math.max(0, ...own.map((i) => inkHidden(before.chars[i]!)));
   for (const [g, at] of placedAt) {
     if (!g.edited) continue;
     const c = after.chars[at];
@@ -3088,6 +3105,8 @@ function hidesText(before: PageText, after: PageText, line: EditableLine, placed
     // 0.01pt はみ出すことになる）。それより大きいはみ出しは、紙面で字が欠けて見える
     const tolerance = Math.max(1e-6 * Math.max(1, Math.abs(clip[2] - clip[0]), Math.abs(clip[3] - clip[1])), 0.02 * Math.hypot(c.matrix[0], c.matrix[1]));
     if (charOverrun(c) > allowed + tolerance) return true;
+    // 縁の傾いた切り抜きは、行を伸ばすだけで、字の頭が少しずつ多く欠ける：点の1列分（枠の 1/4 まで）の欠けは許す
+    if (inkHidden(c) > hidden + 0.2 + 1e-9) return true;
   }
   return false;
 }

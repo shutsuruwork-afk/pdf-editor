@@ -57,6 +57,38 @@ describe("text that would be clipped out of sight", () => {
     expect(append(editor, "!")).toMatchObject({ changed: true });
   });
 
+  // 切り抜きの経路が矩形でないとき、囲む矩形の中でも見えない所がある
+  it("refuses text typed over a hole in the clip", () => {
+    // 写真の所をくり抜いた切り抜き（実在の文書の issue13447 と同じ形）：135〜155 に入った字は見えない
+    const editor = open("q 90 680 110 40 re 135 690 20 20 re W* n BT /F2 10 Tf 100 700 Td (Hello) Tj ET Q");
+    refuses(editor, () => append(editor, "ab"));
+    expect(saved(editor)).toBe("Hello");
+  });
+
+  it("refuses text typed past the slanted edge of the clip, and takes text that stays inside it", () => {
+    // 右の縁が (150, 680) から (130, 720) へ傾く：字の高さでは 137〜140 あたり
+    const slanted = "q 90 680 m 150 680 l 130 720 l 90 720 l h W n BT /F2 10 Tf 100 700 Td (Hell) Tj ET Q";
+    const past = open(slanted);
+    refuses(past, () => append(past, "oooo"));
+    const inside = open(slanted);
+    expect(append(inside, "o")).toMatchObject({ changed: true });
+  });
+
+  it("refuses text typed past the edge of a turned form's box", () => {
+    // 45 度回したフォームの枠（字は 0〜30）：囲む矩形の角には、枠の外が大きく残る
+    const turned = (box: string) => open("/Fm Do", { 12: [`/Type /XObject /Subtype /Form /BBox [${box}] /Matrix [0.7071 0.7071 -0.7071 0.7071 200 200]`, "BT /F2 10 Tf 0 0 Td (Hello) Tj ET"] }, "<< /Font << /F2 11 0 R >> /XObject << /Fm 12 0 R >> >>");
+    const editor = turned("0 -20 60 35");
+    refuses(editor, () => append(editor, " World"));
+    const wide = turned("0 -20 120 35");
+    expect(append(wide, " World")).toMatchObject({ changed: true });
+  });
+
+  it("does not refuse where a clip with curves might show the text", () => {
+    // 曲線のある切り抜きは、どこまで見えるか確かめない：囲む矩形の中なら、これまでどおり入る
+    const editor = open("q 90 680 m 200 680 l 200 700 200 720 180 720 c 90 720 l h W n BT /F2 10 Tf 100 700 Td (Hello) Tj ET Q");
+    expect(append(editor, " World")).toMatchObject({ changed: true });
+  });
+
   // 報告の再現：足した文字の行（印のフォームの中）の終わりに字を入れると、保存データにだけ字が増え、紙面は変わらなかった
   it("refuses text added at the end of a line written by rewriteWithAdditions", () => {
     const face = font({

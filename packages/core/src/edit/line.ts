@@ -7,7 +7,7 @@
 
 import { isFallbackFont, type FontGlyph, type PdfFont } from "../font/font";
 import { bidiClass, bidiClassIndex } from "../text/bidi";
-import { glyphAdvance, type Box, type PageText, type TextChar, type TextRun } from "../text/extract";
+import { glyphAdvance, type Box, type ClipArea, type PageText, type TextChar, type TextRun } from "../text/extract";
 import { drawsNothing, type TextLayout, type TextLine, type Vector } from "../text/layout";
 import { codeBytes, type EncodedGlyph, type FontEncoders } from "./encode";
 import { EditError, type PlacedGlyph } from "./patch";
@@ -188,6 +188,19 @@ export function charCorners(c: TextChar): [number, number][] {
 /** 点の、矩形 clip からのはみ出し（中なら 0） */
 export function clipOverrun(clip: Box, px: number, py: number): number {
   return Math.max(0, clip[0] - px, px - clip[2], clip[1] - py, py - clip[3]);
+}
+
+/** 点が、直線で囲んだ範囲 area の中にあるか（§8.5.3.3） */
+export function insideArea({ edges, evenOdd }: ClipArea, px: number, py: number): boolean {
+  let [winding, crossings] = [0, 0];
+  for (let i = 0; i + 3 < edges.length; i += 4) {
+    const [x0, y0, x1, y1] = [edges[i]!, edges[i + 1]!, edges[i + 2]!, edges[i + 3]!];
+    // 点から右へ引いた線と交わる辺
+    if (y0 <= py === y1 <= py || x0 + ((py - y0) / (y1 - y0)) * (x1 - x0) <= px) continue;
+    winding += y1 > y0 ? 1 : -1;
+    crossings++;
+  }
+  return evenOdd ? crossings % 2 !== 0 : winding !== 0;
 }
 
 /** run のペンの進む向き（ユーザー空間。単位にしていない）：横書きは行列の x 軸、縦書きは y 軸 */
